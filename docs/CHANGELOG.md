@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- CloudZao 领码请求发送实际硬件板型，兼容新版首次绑定和已有机主换固件的领码接口。/ CloudZao pairing sends the actual board type for first-time pairing and firmware switches by existing owners.
 - 关闭阅读页脚后，屏幕底部保留 3px 的全书进度细线，不显示页脚文字。/ With the reader footer off, a 3px whole-book progress line stays visible at the bottom, without footer text.
 - 书架、文件和设置页的主题背景淡出由 20px 加长到 40px，首页不变。/ Extend the theme background fade from 20px to 40px on Shelf, Files and Settings. Home is unchanged.
 - 九宫格翻页可为任一格设置「打开目录」或「切换书签」；同一格点一下添加，再点一下取消。正文右上角的实心黑色书签随之出现或消失，不弹出成功提示。/ Assign Open Contents or Toggle Bookmark to any reader tap zone. Tap the same zone to add or remove the bookmark; the solid black mark appears or disappears in the upper right without a confirmation.

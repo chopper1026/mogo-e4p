@@ -14,6 +14,10 @@
 #define SLOW_DOWN_SECONDS 30u
 #define PAIR_TIMEOUT_RETRY_SECONDS 10u
 
+// 使用原厂上报给智控台的 board.type，不使用文档示例别名。/ Match the factory board.type sent to the control console, not the sample alias.
+#define PARTNER_BOARD_TYPE "metalio-e-ink4-plus"
+_Static_assert(sizeof(PARTNER_BOARD_TYPE) > 1 && sizeof(PARTNER_BOARD_TYPE) <= 51, "CloudZao boardType length");
+
 static const cz_session_record_t empty = {0}, rotating = {.state = CZ_SESSION_ROTATING};
 
 void cloudzao_partner_wipe(void *data, size_t size) {
@@ -230,8 +234,11 @@ cz_status_t cloudzao_partner_pair(cz_partner_t *p, cz_job_t job, const char *int
         status.error = CZ_INVALID;
         return status;
     }
-    char body[CLOUDZAO_TOKEN_MAX + 128];
-    snprintf(body, sizeof(body), "{\"integrationId\":\"%s\",\"deviceMac\":\"%s\",\"currentVersion\":\"%s\"}", integration, mac, version);
+    char body[CLOUDZAO_TOKEN_MAX + 128 + sizeof(PARTNER_BOARD_TYPE)];
+    const int length = snprintf(body, sizeof(body),
+        "{\"integrationId\":\"%s\",\"deviceMac\":\"%s\",\"boardType\":\"" PARTNER_BOARD_TYPE "\",\"currentVersion\":\"%s\"}",
+        integration, mac, version);
+    if (length < 0 || (size_t)length >= sizeof(body)) { status.error = CZ_INVALID; return status; }
     cJSON *root = NULL;
     status.error = json_request(p, CZ_BIND, body, &root, NULL);
     if (status.error == CZ_OK) {

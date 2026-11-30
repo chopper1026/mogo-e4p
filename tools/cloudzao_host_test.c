@@ -393,7 +393,7 @@ static cz_error_t partner_raw(void *context, cz_request_t op, const cz_http_requ
         if (op == CZ_BIND) {
             assert(strstr(wire, "POST " BIND_PATH " HTTP/1.1"));
             assert(!strcmp(req->body, "{\"integrationId\":\"integration_fixture\",\"deviceMac\":\"" MAC
-                          "\",\"currentVersion\":\"1.1.6\"}"));
+                          "\",\"boardType\":\"metalio-e-ink4-plus\",\"currentVersion\":\"1.1.6\"}"));
         } else if (op == CZ_EXCHANGE) {
             assert(strstr(wire, "POST " BASE "/device-tokens HTTP/1.1"));
             assert(!strcmp(req->body, "{\"deviceCode\":\"pdc_fixture\"}"));
@@ -447,6 +447,7 @@ static void partner_regression(void) {
     cz_status_t status = pair(&p, false);
     assert(status.error == CZ_OK && !strcmp(status.code, "012345") && status.poll_after_s == 5);
     assert(f.durable.state == CZ_SESSION_PAIRING && !strcmp(f.durable.credential, "pdc_fixture"));
+    assert(f.durable.expires_at == f.now + 86400);
     p.record = f.durable;
     status = pair(&p, false);
     assert(status.error == CZ_PAIR_PENDING && status.poll_after_s == 5 && f.calls[CZ_BIND] == 3);
@@ -502,6 +503,26 @@ static void partner_regression(void) {
     assert(pair(&p, true).error == CZ_PAIR_EXPIRED && f.durable.state == CZ_SESSION_EMPTY);
     assert(pair(&p, true).error == CZ_PAIR_EXPIRED);
     puts("CloudZao Partner pairing, reboot, backoff, rotation, 401 and ambiguous refresh: PASS");
+}
+
+static void partner_owned_pairing_regression(void) {
+    partner_fixture_t f = {.now = 1794787500, .expected = CZ_BIND, .http = 200,
+        .body = "{\"activationCode\":\"012345\",\"deviceCode\":\"pdc_fixture\",\"expiresIn\":600,\"pollInterval\":5}"};
+    const cz_ops_t ops = {.context = &f, .request = partner_raw, .now = partner_clock, .stop = partner_stop};
+    char reply[CLOUDZAO_PARTNER_RESPONSE_CAP];
+    cz_partner_t p = {.raw = &ops, .persist = partner_persist, .response = reply};
+    cz_status_t status = cloudzao_partner_pair(&p, CZ_JOB_REBIND, "integration_fixture", MAC, "1.1.6");
+    assert(status.error == CZ_OK && !strcmp(status.code, "012345") && status.poll_after_s == 5);
+    assert(f.durable.expires_at == f.now + 600 && f.calls[CZ_BIND] == 1);
+
+    f.now += 599;
+    p.record = f.durable;
+    status = pair(&p, false);
+    assert(status.error == CZ_PAIR_PENDING && status.poll_after_s == 1 && f.calls[CZ_BIND] == 1);
+
+    ++f.now;
+    status = pair(&p, true);
+    assert(status.error == CZ_PAIR_EXPIRED && !status.code[0] && !f.calls[CZ_EXCHANGE] && f.calls[CZ_BIND] == 1);
 }
 
 static void partner_check_authorization_regression(void) {
@@ -712,6 +733,7 @@ int main(int argc, char **argv) {
     empty_preview_regression();
     test_t test = {.root = argv[1], .space = 1ULL << 30};
     partner_regression();
+    partner_owned_pairing_regression();
     partner_check_authorization_regression();
     partner_interrupted_refresh_regression();
     cloudzao_refresh_transport_regression();
