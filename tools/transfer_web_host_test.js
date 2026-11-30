@@ -125,7 +125,8 @@ async function edit(t,action,name){
   const password=transferHeader.match(/#define WIFI_TRANSFER_PASSWORD "([^"]+)"/)[1];
   assert.equal(password,'mogo1234');assert.ok(password.length>=8&&password.length<=63);
   const transfer=fs.readFileSync('components/wifi_transfer/wifi_transfer.c','utf8');
-  assert.match(transfer,/"mogo-%02X%02X", mac\[4\], mac\[5\]/);
+  assert.match(transferHeader,/#define WIFI_TRANSFER_SYNC_SSID_PREFIX "mogo-sync-"/);
+  assert.match(transfer,/snprintf\(\(char \*\)wifi\.ap\.ssid,\s*sizeof\(wifi\.ap\.ssid\),\s*cfg->sync_only\s*\?\s*WIFI_TRANSFER_SYNC_SSID_PREFIX "%02X%02X"\s*:\s*"mogo-%02X%02X",\s*mac\[4\],\s*mac\[5\]\);/);
   assert.match(transfer,/strcpy\(\(char \*\)wifi\.ap\.password, WIFI_TRANSFER_PASSWORD\)/);
   assert.match(html,/<title>mogo · WiFi 传书<\/title>/);
   assert.match(html,/<span>mogo<span class="brand-note">WiFi 传书/);

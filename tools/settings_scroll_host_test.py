@@ -94,6 +94,8 @@ static EpdRect upgrade_progress_area(void){return(EpdRect){52,468,580,64};}
 unit += (root/'main/display/display_list.h').read_text().replace('#pragma once','').replace('#include "display_refresh.h"','')
 unit += source[source.index('enum { LIST_TOP'):source.index('static void list_drag_reset')]
 unit += r'''
+// 主列表滚动夹具不打开存储恢复确认。/ Main-list scrolling never opens storage recovery confirmation.
+static bool recovery_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool has_rules=true;
 static void paint_main_list(uint8_t *fb){(void)fb;++paints;paint_mode=selected_mode;}
 bool display_list_paint(EpdiyHighlevelState *hl,EpdRect a,void (*paint)(uint8_t *)){

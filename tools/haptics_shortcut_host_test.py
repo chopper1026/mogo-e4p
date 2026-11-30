@@ -56,6 +56,8 @@ static bool s_upgrade_confirm,s_upgrade_online,s_upgrade_shortcut_back;
 enum {PICO_UPDATE_AVAILABLE};
 static struct {int state;bool busy;} s_update;
 static void upgrade_open(void){}
+// 震动快捷入口不能发起存储恢复。/ Haptics shortcuts must never initiate storage recovery.
+static void recovery_begin_automatic(bool return_to_origin){(void)return_to_origin;assert(false);}
 static bool available=true,enabled=true;
 static uint8_t intensity=2;
 static unsigned writes,pulses;
