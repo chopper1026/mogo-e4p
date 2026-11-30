@@ -25,7 +25,7 @@ extern "C" {
 #define UI_HEADER_BG_HEIGHT 200
 #define UI_HEADER_BG_ACTIVE_HEIGHT 200
 #define UI_HEADER_BG_FADE_HOME_PX 80
-#define UI_HEADER_BG_FADE_OTHER_PX 20
+#define UI_HEADER_BG_FADE_OTHER_PX 40
 #define UI_HEADER_BG_MAX_RECTS 8
 
 /// 需要保持内部纯白、不被背景透入的前景保护几何（如首页圆形头像、连续阅读空心书脊）。

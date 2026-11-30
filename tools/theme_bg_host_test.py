@@ -264,15 +264,21 @@ static void test_header_compositor(void) {
     assert(memcmp(fg_partial + 168 * stride, fg + 168 * stride, (size_t)32 * stride) == 0);
     free(fg_partial);
 
-    // 6. 设置页 20px 底缘微柔边（y=0..160）绝不触碰 y>=160 列表区
-    memset(fg, 0xFF, (size_t)stride * H);
-    ui_header_bg_composite_packed_fade(fg, W, H, bg, (EpdRect){0, 0, W, 160}, NULL, 160, UI_HEADER_BG_FADE_OTHER_PX,
-                                       work_a, work_b, bits);
-    assert(packed_get(fg, stride, 400, 130) == 6);  // 140 之前全墨
-    assert(packed_get(fg, stride, 400, 159) == 15); // 159 收白
-    for (int y = 160; y < H; ++y)
-        for (int x = 0; x < W; ++x)
-            assert(packed_get(fg, stride, x, y) == 15);
+    // 6. 书架、文件、设置的末 40px 淡出，不改各自下方的列表区域。
+    // Fade the final 40px on Shelf, Files and Settings without painting below their cutoffs.
+    const int cutoffs[] = {176, 200, 160};
+    for (unsigned i = 0; i < sizeof(cutoffs) / sizeof(*cutoffs); ++i) {
+        const int cutoff = cutoffs[i];
+        memset(fg, 0xFF, (size_t)stride * H);
+        ui_header_bg_composite_packed_fade(fg, W, H, bg, (EpdRect){0, 0, W, cutoff}, NULL,
+                                           cutoff, UI_HEADER_BG_FADE_OTHER_PX, work_a, work_b, bits);
+        assert(packed_get(fg, stride, 400, cutoff - 41) == 6);
+        assert(packed_get(fg, stride, 400, cutoff - 24) > 6);
+        assert(packed_get(fg, stride, 400, cutoff - 1) == 15);
+        for (int y = cutoff; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                assert(packed_get(fg, stride, x, y) == 15);
+    }
 
     free(fg); free(bg); free(work_a); free(work_b); free(bits);
 }
