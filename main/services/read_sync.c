@@ -22,6 +22,7 @@
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
 static rs_status_t status;
 static atomic_bool running, stop, confirmed, scan_presented;
+static atomic_bool exchange_active, refresh_pause_req, worker_paused;
 static bool host, ap;
 static char ssid[33], device_name[RS_DEVICE_NAME_CAP];
 static uint32_t peer;
@@ -42,6 +43,18 @@ static void report(rs_counts_t s) {
     portENTER_CRITICAL(&lock);
     status.counts = s;
     portEXIT_CRITICAL(&lock);
+}
+static void report_progress(const rs_progress_t* p) {
+    portENTER_CRITICAL(&lock);
+    status.progress = *p;
+    portEXIT_CRITICAL(&lock);
+}
+static void pause_checkpoint(void) {
+    if (!atomic_load_explicit(&refresh_pause_req, memory_order_relaxed)) return;
+    atomic_store_explicit(&worker_paused, true, memory_order_release);
+    while (atomic_load_explicit(&refresh_pause_req, memory_order_acquire) && !cancelled())
+        vTaskDelay(pdMS_TO_TICKS(5));
+    atomic_store_explicit(&worker_paused, false, memory_order_release);
 }
 void read_sync_status(rs_status_t* s) {
     portENTER_CRITICAL(&lock);
@@ -91,7 +104,7 @@ static int ready(int fd, bool write) {
     fd_set set;
     FD_ZERO(&set);
     FD_SET(fd, &set);
-    struct timeval t = { .tv_usec = 100000 };
+    struct timeval t = { .tv_usec = 50000 };
     return select(fd + 1, write ? NULL : &set, write ? &set : NULL, NULL, &t);
 }
 static bool io(int fd, void* buf, size_t n, bool write) {
@@ -99,9 +112,13 @@ static bool io(int fd, void* buf, size_t n, bool write) {
     if (io_until) until = io_until;
     uint8_t* p = buf;
     while (n && !cancelled() && now() < until) {
+        if (atomic_load_explicit(&exchange_active, memory_order_relaxed)) pause_checkpoint();
+        if (cancelled()) return false;
         int r = ready(fd, write);
         if (r < 0) return false;
         if (!r) continue;
+        if (atomic_load_explicit(&exchange_active, memory_order_relaxed)) pause_checkpoint();
+        if (cancelled()) return false;
         int k = write ? send(fd, p, n, 0) : recv(fd, p, n, 0);
         if (k < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) continue;
         if (k <= 0) return false;
@@ -323,9 +340,20 @@ static void worker(void* arg) {
             vTaskDelay(pdMS_TO_TICKS(50));
         if (!atomic_load(&confirmed) || cancelled()) goto end;
     }
-    if (!begin_exchange(&link) || !rs_exchange(&link, host, cancelled, report)) goto end;
+    if (!begin_exchange(&link)) goto end;
+    const rs_exchange_hooks_t hooks = {
+        .counts = report,
+        .progress = report_progress,
+        .pause_point = pause_checkpoint,
+    };
+    atomic_store_explicit(&exchange_active, true, memory_order_release);
+    bool exchanged = rs_exchange(&link, host, cancelled, &hooks);
+    atomic_store_explicit(&exchange_active, false, memory_order_release);
+    if (!exchanged) goto end;
     ok = finish_exchange(&link);
 end:
+    atomic_store_explicit(&exchange_active, false, memory_order_release);
+    atomic_store_explicit(&worker_paused, false, memory_order_release);
     rs_link_close(&link);
     if (link.fd >= 0) close(link.fd);
     if (lease.active) network_service_release(&lease);
@@ -347,6 +375,9 @@ bool read_sync_start(bool is_host, bool hotspot, const char* name) {
     atomic_store(&stop, false);
     atomic_store(&confirmed, false);
     atomic_store(&scan_presented, false);
+    atomic_store(&exchange_active, false);
+    atomic_store(&refresh_pause_req, false);
+    atomic_store(&worker_paused, false);
     host = is_host;
     ap = hotspot;
     snprintf(ssid, sizeof(ssid), "%s", name ? name : "");
@@ -381,7 +412,25 @@ void read_sync_confirm(void) {
 void read_sync_scan_presented(void) {
     atomic_store(&scan_presented, true);
 }
+bool read_sync_pause_for_refresh(unsigned timeout_ms) {
+    if (!atomic_load_explicit(&exchange_active, memory_order_acquire) || cancelled()) return false;
+    atomic_store_explicit(&refresh_pause_req, true, memory_order_release);
+    const int64_t until = now() + (int64_t)timeout_ms;
+    while (!cancelled() && atomic_load_explicit(&exchange_active, memory_order_acquire) &&
+           !atomic_load_explicit(&worker_paused, memory_order_acquire) && now() < until) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (!cancelled() && atomic_load_explicit(&exchange_active, memory_order_acquire) &&
+        atomic_load_explicit(&worker_paused, memory_order_acquire))
+        return true;
+    atomic_store_explicit(&refresh_pause_req, false, memory_order_release);
+    return false;
+}
+void read_sync_resume_after_refresh(void) {
+    atomic_store_explicit(&refresh_pause_req, false, memory_order_release);
+}
 void read_sync_stop(void) {
     atomic_store(&stop, true);
+    atomic_store_explicit(&refresh_pause_req, false, memory_order_release);
     while (atomic_load(&running)) vTaskDelay(pdMS_TO_TICKS(10));
 }

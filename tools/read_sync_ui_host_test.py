@@ -76,8 +76,10 @@ enum {
 #define FIN_DRAIN_MS 1000
 
 static atomic_bool stop, confirmed, scan_presented;
+static atomic_bool exchange_active, refresh_pause_req, worker_paused;
 static bool host, ap, drive_ui, cancel_in_wait, screen_guarded, is_sync_screen, has_counts;
-static unsigned messages, draws, area_draws, selected_calls, connect_calls, scan_calls, stop_calls;
+static bool park_worker_on_pause, saw_progress_text;
+static unsigned messages, draws, area_draws, progress_draws, selected_calls, connect_calls, scan_calls, stop_calls;
 static uint32_t peer, local, mask, connected_to;
 static char started_ssid[33];
 static bool saw_device_name, saw_device_ip;
@@ -157,6 +159,8 @@ static void observe_text(const char* str) {
     has_counts |= !strcmp(str, "3/3");
     saw_device_name |= !strcmp(str, "书房阅读器");
     saw_device_ip |= !strcmp(str, "192.168.4.3");
+    saw_progress_text |= (strstr(str, "62%") != NULL || strstr(str, "活着") != NULL ||
+                          strstr(str, "已同步") != NULL || strstr(str, "已校验") != NULL);
 }
 static void ui_text_fixed_vc(uint8_t* fb, int x, int y, int px, const char* str, int align, bool inv) {
     (void)fb; (void)x; (void)y; (void)px; (void)align; (void)inv;
@@ -181,8 +185,17 @@ static int update_display_fast_page(void* hl) {
 }
 static int display_refresh_area(void* hl, int kind, EpdRect area, int opts) {
     (void)hl; (void)opts;
-    assert(kind == DISPLAY_REFRESH_FEEDBACK && area.width == 612 && area.y == 220);
-    area_draws++;
+    assert(kind == DISPLAY_REFRESH_FEEDBACK);
+    if (area.y == 220) {
+        assert(area.width == 612);
+        area_draws++;
+    } else {
+        // 同步进度局刷必须先让工作线程停在安全检查点。
+        // Sync progress partial DU refresh must run only while the worker is parked.
+        assert(area.x == 52 && area.y == 506 && area.width == 580 && area.height == 232);
+        assert(atomic_load(&refresh_pause_req) && atomic_load(&worker_paused));
+        progress_draws++;
+    }
     return 2;
 }
 static void guard_draw_result(void* hl, int error) {
@@ -199,9 +212,13 @@ static void guard_draw_result(void* hl, int error) {
 CASES = r'''
 static void vTaskDelay(int ms) {
     clock_ms += ms;
+    if (atomic_load(&refresh_pause_req)) {
+        if (park_worker_on_pause) atomic_store(&worker_paused, true);
+        return;
+    }
     if (cancel_in_wait) { reading_sync_ui_stop(); return; }
     if (!drive_ui) return;
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
     assert(!atomic_load(&scan_presented));
     assert(!reading_sync_ui_present(&ctx, APP_REDRAW_NONE));
     assert(reading_sync_ui_present(&ctx, APP_REDRAW_PAGE));
@@ -216,14 +233,18 @@ static app_redraw_t tap_rect(EpdRect r) {
 }
 static void fixture(bool as_host) {
     reading_sync_ui_enter();
-    host = as_host; drive_ui = true; cancel_in_wait = false;
+    host = as_host; drive_ui = true; cancel_in_wait = false; park_worker_on_pause = true;
     atomic_store(&stop, false);
     atomic_store(&confirmed, false);
     atomic_store(&scan_presented, false);
+    atomic_store(&exchange_active, false);
+    atomic_store(&refresh_pause_req, false);
+    atomic_store(&worker_paused, false);
     s_active = true; s_creating = as_host; s_page = PAGE_SESSION;
     status = (rs_status_t){ .phase = as_host ? RS_CONFIRM : RS_PAIR };
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
-    clock_ms = 0; draws = messages = area_draws = 0; screen_guarded = false;
+    clock_ms = 0;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
+    draws = messages = area_draws = progress_draws = 0; screen_guarded = false;
     ctx.request_return = false;
 }
 static void exchange_ok(bool as_host, rs_phase_t outcome) {
@@ -240,26 +261,79 @@ static void exchange_ok(bool as_host, rs_phase_t outcome) {
         // 加入方握手拿到对端名称时，RS_PAIR 内只刷新一次以展示创建方名。
         // On joiner, peer name arrival during RS_PAIR refreshes once to show the host name.
         status.remote = (rs_peer_t){ .ip = "192.168.4.1", .name = "书房阅读器" };
-        assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
-        assert(reading_sync_ui_tick() == APP_REDRAW_NONE);
+        assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
+        assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_NONE);
     }
     rs_link_t link = { 0 };
     assert(begin_exchange(&link) && screen_guarded && draws == 1 && messages == 1);
-    // 同步期间边缘返回应被拦截防误触，且不因逐本计数重绘。
-    // Edge back is guarded during active sync and per-book counts never redraw.
+    // 同步期间边缘返回应被拦截防误触。
+    // Edge back is guarded during active sync.
     assert(!reading_sync_ui_back(&ctx, true).accepted);
+    atomic_store(&exchange_active, true);
+
+    // 同步开始后短时间内（<300ms）频繁进度更新应被节流合并，不触发逐本刷新。
+    // Rapid progress updates within the throttle window are coalesced without per-book redraws.
     for (unsigned i = 1; i <= 3; i++) {
+        clock_ms += 50;
         status.counts = (rs_counts_t){ .total = 3, .completed = i, .updated = i, .skipped = 1 };
-        assert(reading_sync_ui_tick() == APP_REDRAW_NONE);
-        assert(s_status.counts.completed == 0);
+        status.progress = (rs_progress_t){
+            .stage = RS_STAGE_HASH, .scanned = 10, .hash_done = i, .hash_total = 10,
+            .current_book = "三体",
+        };
+        assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_NONE);
     }
+    assert(progress_draws == 0 && draws == 1);
+
+    // 超过阶段切换间隔（>=300ms）后，仅局部 DU 刷新进度子区，且先暂停工作线程再推屏。
+    // Past the stage interval (>=300ms), run a partial DU refresh while the worker is parked.
+    clock_ms += 300;
+    saw_progress_text = false;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_AREA);
+    assert(reading_sync_ui_present(&ctx, APP_REDRAW_AREA));
+    assert(progress_draws == 1 && draws == 1 && saw_progress_text);
+    assert(!atomic_load(&refresh_pause_req));
+    atomic_store(&worker_paused, false);
+
+    // 同一阶段内 <1200ms 不重复局刷；满 1200ms 后允许下一次局刷。
+    // Within the same stage, suppress refreshes under 1200ms and permit again at 1200ms.
+    clock_ms += 600;
+    status.progress.hash_done = 5;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_NONE);
+    clock_ms += 650;
+    status.progress = (rs_progress_t){
+        .stage = RS_STAGE_SYNC, .scanned = 320, .hash_done = 320, .hash_total = 320,
+        .sync_done = 198, .sync_total = 320, .updated = 45, .current_book = "活着",
+    };
+    saw_progress_text = false;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_AREA);
+    assert(reading_sync_ui_present(&ctx, APP_REDRAW_AREA));
+    assert(progress_draws == 2 && saw_progress_text && !atomic_load(&refresh_pause_req));
+    atomic_store(&worker_paused, false);
+
+    // 若工作线程未能在超时前暂停（或已退出交换期），必须跳过局刷，绝不并发推屏。
+    // If the worker fails to park before timeout (or left exchange), skip the partial refresh.
+    park_worker_on_pause = false;
+    clock_ms += 1300;
+    status.progress.sync_done = 250;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_AREA);
+    assert(reading_sync_ui_present(&ctx, APP_REDRAW_AREA));
+    assert(progress_draws == 2 && !atomic_load(&refresh_pause_req));
+
+    atomic_store(&exchange_active, false);
+    park_worker_on_pause = true;
+    clock_ms += 1300;
+    status.progress.sync_done = 320;
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_AREA);
+    assert(reading_sync_ui_present(&ctx, APP_REDRAW_AREA));
+    assert(progress_draws == 2);
+
     status.phase = outcome;
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
     assert(s_status.counts.completed == 3 && s_status.counts.updated == 3 && s_status.counts.skipped == 1);
     assert(!reading_sync_ui_present(&ctx, APP_REDRAW_PAGE));
     reading_sync_ui_draw(NULL);
     assert(has_counts && !is_sync_screen);
-    assert(reading_sync_ui_tick() == APP_REDRAW_NONE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_NONE);
     if (outcome == RS_DONE) {
         assert(tap_rect(primary_footer_rect()) == APP_REDRAW_NONE && ctx.request_return);
     } else {
@@ -271,13 +345,13 @@ static void discovery_and_ip(void) {
     local = inet_addr("192.168.4.2"); mask = inet_addr("255.255.255.0"); peer = 0;
     strcpy(status.ip, "192.168.4.2");
     status.phase = RS_DISCOVER;
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
     assert(!read_sync_choose("192.168.5.1") && !read_sync_choose("192.168.4.255"));
     assert(!read_sync_choose("bad") && !read_sync_choose("192.168.4.2"));
     status.peers[0] = (rs_peer_t){ .ip = "192.168.4.3", .name = "书房阅读器" };
     status.peers_n = 1;
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE);
-    assert(reading_sync_ui_tick() == APP_REDRAW_NONE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_NONE);
     saw_device_name = saw_device_ip = false;
     reading_sync_ui_draw(NULL);
     assert(saw_device_name && saw_device_ip);
@@ -332,11 +406,11 @@ static void hotspot_deferred_and_direct(void) {
     // Tapping Join in hotspot mode shows the scanning view immediately; tick runs the scan.
     assert(tap_rect(role_card_rect(1)) == APP_REDRAW_PAGE && s_page == PAGE_HOTSPOTS && s_hotspot_scan_pending && scan_calls == 0);
     assert(!reading_sync_ui_back(&ctx, true).accepted);
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE && !s_hotspot_scan_pending && scan_calls == 1 && s_hotspot_count == 1);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE && !s_hotspot_scan_pending && scan_calls == 1 && s_hotspot_count == 1);
     assert(!strcmp(s_hotspots[0].ssid, "mogo-sync-AB12") && s_hotspots[0].rssi == -55);
     // 重新搜索按钮可再次延迟扫描。/ Rescan triggers another deferred scan.
     assert(tap_rect(hotspot_rescan_rect()) == APP_REDRAW_PAGE && s_hotspot_scan_pending);
-    assert(reading_sync_ui_tick() == APP_REDRAW_PAGE && scan_calls == 2 && s_hotspot_count == 1);
+    assert(reading_sync_ui_tick(clock_ms) == APP_REDRAW_PAGE && scan_calls == 2 && s_hotspot_count == 1);
     assert(tap_rect(hotspot_row_rect(0)) == APP_REDRAW_PAGE && s_page == PAGE_SESSION);
     assert(!strcmp(started_ssid, "mogo-sync-AB12") && s_status.phase == RS_WIFI);
 
@@ -404,7 +478,8 @@ def run_logic_tests():
     with tempfile.TemporaryDirectory(prefix="read-sync-ui-") as tmp:
         source, binary = (Path(tmp) / name for name in ("ui.c", "ui"))
         service = "\n".join(function(name, SERVICE) for name in (
-            "cancelled", "wait_for_scan_screen", "begin_exchange", "read_sync_scan_presented", "local_peer",
+            "cancelled", "wait_for_scan_screen", "begin_exchange", "read_sync_scan_presented",
+            "read_sync_pause_for_refresh", "read_sync_resume_after_refresh", "local_peer",
             "valid_name", "valid_offer", "read_sync_choose", "connect_session_peer",
             "wait_for_peer_fin", "finish_exchange"))
         service += "\n" + function("wifi_transfer_is_sync_ssid", WIFI)
@@ -444,6 +519,8 @@ void read_sync_status(rs_status_t* out) { memset(out, 0, sizeof(*out)); }
 bool read_sync_choose(const char* ip) { (void)ip; return true; }
 void read_sync_confirm(void) {}
 void read_sync_scan_presented(void) {}
+bool read_sync_pause_for_refresh(unsigned timeout_ms) { (void)timeout_ms; return true; }
+void read_sync_resume_after_refresh(void) {}
 void read_sync_stop(void) {}
 static int update_display_fast_page(void* hl) { (void)hl; return 0; }
 static int display_refresh_area(void* hl, int k, EpdRect r, int o) { (void)hl; (void)k; (void)r; (void)o; return 0; }
@@ -519,7 +596,32 @@ static void render_all_views(uint8_t* fb, const char* dir, const char* prefix) {
     snap(fb, dir, prefix, "15-confirm");
 
     s_status.phase = RS_SCAN;
-    snap(fb, dir, prefix, "16-syncing");
+    s_status.progress = (rs_progress_t){ 0 };
+    snap(fb, dir, prefix, "16a-syncing-prepare");
+    s_status.progress = (rs_progress_t){
+        .stage = RS_STAGE_SCAN, .scanned = 1280, .current_book = "百年孤独（典藏版）",
+    };
+    snap(fb, dir, prefix, "16b-syncing-scan");
+    s_status.progress = (rs_progress_t){
+        .stage = RS_STAGE_HASH, .scanned = 1280, .hash_done = 350, .hash_total = 1000,
+        .current_book = "三体全集：地球往事·黑暗森林·死神永生（完整修订版）",
+    };
+    snap(fb, dir, prefix, "16c-syncing-hash");
+    s_status.progress = (rs_progress_t){
+        .stage = RS_STAGE_MATCH, .scanned = 1280, .hash_done = 1000, .hash_total = 1000,
+    };
+    snap(fb, dir, prefix, "16d-syncing-match");
+    s_status.progress = (rs_progress_t){
+        .stage = RS_STAGE_SYNC, .scanned = 1280, .hash_done = 1000, .hash_total = 1000,
+        .sync_done = 198, .sync_total = 320, .updated = 45,
+        .current_book = "The Hitchhiker's Guide to the Galaxy (Complete Omnibus Edition)",
+    };
+    snap(fb, dir, prefix, "16e-syncing-progress");
+    s_status.progress = (rs_progress_t){
+        .stage = RS_STAGE_FINISH, .scanned = 1280, .hash_done = 1000, .hash_total = 1000,
+        .sync_done = 320, .sync_total = 320, .updated = 68,
+    };
+    snap(fb, dir, prefix, "16f-syncing-finish");
 
     s_status.phase = RS_DONE;
     s_status.counts = (rs_counts_t){ .completed = 12, .total = 12, .updated = 5, .skipped = 3 };

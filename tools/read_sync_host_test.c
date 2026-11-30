@@ -14,12 +14,46 @@
 #include "read_sync_exchange.h"
 
 static rs_counts_t counts;
+static rs_progress_t last_prog;
+static unsigned stage_mask, pause_hits;
+static bool saw_expected_book;
+static char expected_book[RS_BOOK_NAME_CAP];
 static bool fail_ack;
 static unsigned fail_write, stop_after_ack, acks;
 static bool corrupt_finish;
 static bool never(void) { return false; }
 static bool always(void) { return true; }
 static void report(rs_counts_t c) { counts = c; }
+static void valid_utf8_prefix(const char* s) {
+    const unsigned char* p = (const unsigned char*)s;
+    while (*p) {
+        if (*p < 0x80u) { p++; continue; }
+        unsigned more = (*p >= 0xc2u && *p <= 0xdfu) ? 1u
+                      : (*p >= 0xe0u && *p <= 0xefu) ? 2u
+                      : (*p >= 0xf0u && *p <= 0xf4u) ? 3u : 99u;
+        assert(more <= 3u);
+        p++;
+        while (more--) {
+            assert((*p & 0xc0u) == 0x80u);
+            p++;
+        }
+    }
+}
+static void report_prog(const rs_progress_t* p) {
+    assert(p != NULL);
+    valid_utf8_prefix(p->current_book);
+    if (p->stage >= RS_STAGE_SCAN && p->stage <= RS_STAGE_FINISH)
+        stage_mask |= 1u << (unsigned)p->stage;
+    if (expected_book[0] && p->stage == RS_STAGE_SYNC && !strcmp(p->current_book, expected_book))
+        saw_expected_book = true;
+    last_prog = *p;
+}
+static void on_pause(void) { pause_hits++; }
+static const rs_exchange_hooks_t test_hooks = {
+    .counts = report,
+    .progress = report_prog,
+    .pause_point = on_pause,
+};
 
 esp_err_t book_store_existing_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX], int* n) {
     *n = 1;
@@ -85,12 +119,20 @@ static void sync_pair(const char* a, const char* b, bool drop, unsigned failure,
         rs_link_t l = { .fd = fd[i] };
         fail_ack = i && drop;
         fail_write = i ? failure : 0;
-        bool ok = rs_exchange(&l, !i, never, report) && rs_exchange_finish(&l, !i);
+        stage_mask = pause_hits = 0;
+        saw_expected_book = false;
+        expected_book[0] = 0;
+        bool ok = rs_exchange(&l, !i, never, &test_hooks) && rs_exchange_finish(&l, !i);
         close(l.fd);
         assert(ok == !(drop || failure) && !counts.incompatible);
         assert(counts.total == 1 && counts.completed == (unsigned)ok);
         assert(counts.updated == (i ? updates_b : updates_a));
         assert(counts.skipped == (i ? 0 : skipped_a));
+        assert((stage_mask & (1u << RS_STAGE_SCAN)) && (stage_mask & (1u << RS_STAGE_HASH)) &&
+               (stage_mask & (1u << RS_STAGE_MATCH)) && (stage_mask & (1u << RS_STAGE_SYNC)));
+        assert(pause_hits > 0 && last_prog.hash_total > 0 && last_prog.hash_done == last_prog.hash_total);
+        assert(last_prog.sync_total == 1 && last_prog.sync_done == (unsigned)ok);
+        if (ok) assert(last_prog.stage == RS_STAGE_FINISH);
         _exit(0);
     }
     close(fd[0]);
@@ -117,7 +159,7 @@ static void test_version(bool host, bool obsolete) {
     }
     close(fd[1]);
     rs_link_t l = { .fd = fd[0] };
-    assert(!rs_exchange(&l, host, always, report));
+    assert(!rs_exchange(&l, host, always, &test_hooks));
     assert(counts.incompatible == obsolete && !counts.total && !counts.updated);
     close(l.fd);
     wait_ok(peer);
@@ -164,13 +206,18 @@ static void finish_pair(bool lose_last_ack) {
         assert(!chdir(devices[i]));
         rs_link_t link = { .fd = fds[i] };
         stop_after_ack = !i && lose_last_ack ? 6 : 0;
-        bool books_ok = rs_exchange(&link, !i, never, report);
+        stage_mask = pause_hits = 0;
+        saw_expected_book = false;
+        strcpy(expected_book, "book-5");
+        bool books_ok = rs_exchange(&link, !i, never, &test_hooks);
         bool ok = books_ok && rs_exchange_finish(&link, !i);
         close(link.fd);
         // 旧版会把 books_ok 当作创建方的成功。/ Previously books_ok alone made the host report success.
         assert(books_ok == (!i || !lose_last_ack) && ok == !lose_last_ack);
         assert(counts.total == 6u && counts.completed == (i && lose_last_ack ? 5u : 6u));
         assert(counts.updated == (i && lose_last_ack ? 6u : 0u));
+        assert(last_prog.scanned == 6u && last_prog.hash_total == 6u && last_prog.hash_done == 6u);
+        assert(last_prog.sync_total == 6u && saw_expected_book && pause_hits >= 12u);
         _exit(0);
     }
     close(fds[0]);
@@ -220,10 +267,78 @@ static void reject_bad_finish(bool host) {
     close(link.fd);
     wait_ok(child);
 }
+static void progress_and_utf8_cases(void) {
+    // 验证大文件 64KiB 哈希让位检查点、超长 UTF-8 中文书名截断与 0 本共有书边界。
+    // Verify 64 KiB hash pause checkpoints, long UTF-8 title truncation and zero-shared-book handling.
+    const char* long_title =
+        "books/三体全集典藏版之地球往事黑暗森林死神永生超长中文书名截断边界测试第一卷第二卷第三卷.epub";
+    char big[70000];
+    memset(big, 'Z', sizeof(big));
+    for (int i = 0; i < 2; i++) {
+        const char* dir = i ? "utf8_b" : "utf8_a";
+        assert(!mkdir(dir, 0700) && !chdir(dir) && !mkdir("books", 0700));
+        FILE* f = fopen(long_title, "wb");
+        assert(f && fwrite(big, 1, sizeof(big), f) == sizeof(big) && !fclose(f));
+        if (!i) seed(long_title, sizeof(big), 3, 42);
+        assert(!chdir(".."));
+    }
+    int fds[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    pid_t kids[2];
+    for (int i = 0; i < 2; i++) {
+        kids[i] = fork();
+        assert(kids[i] >= 0);
+        if (kids[i]) continue;
+        close(fds[1 - i]);
+        assert(!chdir(i ? "utf8_b" : "utf8_a"));
+        rs_link_t l = { .fd = fds[i] };
+        stage_mask = pause_hits = 0;
+        expected_book[0] = 0;
+        bool ok = rs_exchange(&l, !i, never, &test_hooks) && rs_exchange_finish(&l, !i);
+        close(l.fd);
+        assert(ok && counts.total == 1 && counts.completed == 1);
+        assert(last_prog.stage == RS_STAGE_FINISH && last_prog.hash_total == 1 && last_prog.hash_done == 1);
+        assert(pause_hits >= 4u);
+        _exit(0);
+    }
+    close(fds[0]);
+    close(fds[1]);
+    wait_ok(kids[0]);
+    wait_ok(kids[1]);
+
+    // 0 本共有书（两端目录均为空）。/ Zero shared books (empty libraries on both sides).
+    for (int i = 0; i < 2; i++) {
+        const char* dir = i ? "empty_b" : "empty_a";
+        assert(!mkdir(dir, 0700) && !chdir(dir) && !mkdir("books", 0700));
+        assert(!chdir(".."));
+    }
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    for (int i = 0; i < 2; i++) {
+        kids[i] = fork();
+        assert(kids[i] >= 0);
+        if (kids[i]) continue;
+        close(fds[1 - i]);
+        assert(!chdir(i ? "empty_b" : "empty_a"));
+        rs_link_t l = { .fd = fds[i] };
+        stage_mask = pause_hits = 0;
+        expected_book[0] = 0;
+        bool ok = rs_exchange(&l, !i, never, &test_hooks) && rs_exchange_finish(&l, !i);
+        close(l.fd);
+        assert(ok && counts.total == 0 && counts.completed == 0);
+        assert((stage_mask & (1u << RS_STAGE_SCAN)) && !(stage_mask & (1u << RS_STAGE_HASH)) &&
+               (stage_mask & (1u << RS_STAGE_FINISH)) && last_prog.stage == RS_STAGE_FINISH);
+        _exit(0);
+    }
+    close(fds[0]);
+    close(fds[1]);
+    wait_ok(kids[0]);
+    wait_ok(kids[1]);
+}
 int main(int argc, char** argv) {
     assert(argc == 2 && !chdir(argv[1]));
     signal(SIGPIPE, SIG_IGN);
     finish_cases();
+    progress_and_utf8_cases();
     reject_bad_finish(true);
     reject_bad_finish(false);
     test_version(true, true);

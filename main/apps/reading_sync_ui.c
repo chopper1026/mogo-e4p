@@ -5,8 +5,12 @@
  * 中文：本地双机阅读进度同步全流程子页；绘制只消费 UI 快照，热点扫描与网络状态在 tick 推进。
  * English: Full-flow subview for local reader-to-reader progress sync; painting reads UI snapshots only, while hotspot scans and session polling advance on ticks.
  *
- * 冻结：同步中页面必须先完成一次推屏再通知工作任务开始交换；同步期间不因逐本计数刷新屏幕。
- * Frozen: present the syncing screen once before releasing the worker; never redraw on per-book counts during sync.
+ * 冻结：同步中页面必须先完成一次整页推屏再通知工作任务开始交换；同步期间禁止逐本整页刷新，
+ *       仅允许按节流间隔局部 DU 刷新进度子区，且每次局刷前必须通过协作暂停门闩让工作线程停在安全检查点。
+ *       （2026-11-30 由「同步期零重绘」调整为「协作暂停 + 限频局部 DU」，以支持大书库进度显示同时防 EPD 欠载。）
+ * Frozen: present the full syncing screen once before releasing the worker; never run per-book full-page
+ *         redraws during sync. Incremental progress updates are restricted to throttled partial DU refreshes
+ *         of the progress sub-area while the worker is parked at a cooperative pause checkpoint.
  */
 #include "reading_sync_ui.h"
 #include <stdio.h>
@@ -26,7 +30,13 @@
 
 /* ---- 页面状态与快照 / View state and snapshots ---- */
 enum sync_page { PAGE_MENU, PAGE_HOTSPOTS, PAGE_SESSION, PAGE_IP_INPUT };
-enum { HOTSPOT_ROWS = 6, DISCOVER_ROWS = 5 };
+enum {
+    HOTSPOT_ROWS = 6,
+    DISCOVER_ROWS = 5,
+    SYNC_PROGRESS_PAINT_MS = 1200,
+    SYNC_STAGE_PAINT_MS = 300,
+    SYNC_PAUSE_TIMEOUT_MS = 250,
+};
 
 typedef struct {
     char ssid[33];
@@ -35,9 +45,11 @@ typedef struct {
 
 static enum sync_page s_page;
 static rs_status_t s_status;
+static rs_progress_t s_drawn_progress;
 static bool s_active, s_creating, s_session_ap, s_hotspot_mode;
-static bool s_scan_present_pending, s_ip_area_pending;
+static bool s_scan_present_pending, s_sync_progress_pending, s_ip_area_pending;
 static bool s_hotspot_scan_pending, s_hotspot_scan_error;
+static int64_t s_last_tick_ms, s_last_progress_paint_ms;
 static char s_input[16], s_target_ssid[33], s_local_name[RS_DEVICE_NAME_CAP];
 static sync_hotspot_t s_hotspots[WIFI_TRANSFER_SCAN_MAX];
 static size_t s_hotspot_count, s_hotspot_page;
@@ -57,14 +69,18 @@ static void reset_session_state(bool keep_mode) {
     s_session_ap = false;
     s_hotspot_mode = mode;
     s_scan_present_pending = false;
+    s_sync_progress_pending = false;
     s_ip_area_pending = false;
     s_hotspot_scan_pending = false;
     s_hotspot_scan_error = false;
+    s_last_tick_ms = 0;
+    s_last_progress_paint_ms = 0;
     s_notice = NULL;
     s_hotspot_count = 0;
     s_hotspot_page = 0;
     s_discover_page = 0;
     s_status = (rs_status_t){ 0 };
+    s_drawn_progress = (rs_progress_t){ 0 };
     memset(s_input, 0, sizeof(s_input));
     memset(s_target_ssid, 0, sizeof(s_target_ssid));
     refresh_local_name();
@@ -94,6 +110,7 @@ static EpdRect discover_cancel_rect(void) { return (EpdRect){ 36, 1058, 612, 72 
 static EpdRect ip_display_rect(void) { return (EpdRect){ 36, 224, 612, 96 }; }
 static EpdRect ip_quick_rect(void) { return (EpdRect){ 430, 336, 218, 48 }; }
 static EpdRect ip_refresh_area(void) { return (EpdRect){ 36, 220, 612, 174 }; }
+static EpdRect sync_progress_area(void) { return (EpdRect){ 52, 506, 580, 232 }; }
 static EpdRect ip_key_rect(int i) {
     return (EpdRect){ 36 + (i % 3) * 210, 414 + (i / 3) * 132, 192, 114 };
 }
@@ -615,23 +632,145 @@ static void draw_confirm(uint8_t* fb) {
     sync_button(fb, secondary_footer_rect(), "不同意并取消", false, true);
 }
 
+static bool progress_equal(const rs_progress_t* a, const rs_progress_t* b) {
+    return a->stage == b->stage && a->scanned == b->scanned &&
+           a->hash_done == b->hash_done && a->hash_total == b->hash_total &&
+           a->sync_done == b->sync_done && a->sync_total == b->sync_total &&
+           a->updated == b->updated && strcmp(a->current_book, b->current_book) == 0;
+}
+
+static void draw_sync_progress(uint8_t* fb) {
+    EpdRect area = sync_progress_area();
+    ui_clear_rect_fast(fb, area);
+
+    const rs_progress_t* p = &s_status.progress;
+    const char* stage_label = "正在准备同步…";
+    bool has_pct = false;
+    unsigned done = 0, total = 0, pct = 0;
+    char count_left[96] = "";
+    char count_right[48] = "";
+    char book_line[160] = "";
+
+    switch (p->stage) {
+        case RS_STAGE_SCAN:
+            stage_label = "步骤 1/3 · 扫描本机书库";
+            snprintf(count_left, sizeof(count_left), ui_tr("已扫描 %u 本书籍"), p->scanned);
+            if (p->current_book[0])
+                snprintf(book_line, sizeof(book_line), ui_tr("当前：%s"), p->current_book);
+            else
+                snprintf(book_line, sizeof(book_line), "%s", ui_tr("正在扫描书库目录…"));
+            break;
+        case RS_STAGE_HASH:
+            stage_label = "步骤 2/3 · 校验共有书籍";
+            total = p->hash_total;
+            done = p->hash_done > total ? total : p->hash_done;
+            has_pct = total > 0;
+            pct = total ? (unsigned)((uint64_t)done * 100u / total) : 0u;
+            snprintf(count_left, sizeof(count_left), ui_tr("已校验 %u / %u 本"), done, total);
+            if (p->current_book[0])
+                snprintf(book_line, sizeof(book_line), ui_tr("正在校验：%s"), p->current_book);
+            else
+                snprintf(book_line, sizeof(book_line), "%s", ui_tr("正在读取候选书籍…"));
+            break;
+        case RS_STAGE_MATCH:
+            stage_label = "步骤 2/3 · 等待对方校验";
+            total = p->hash_total;
+            done = total;
+            has_pct = total > 0;
+            pct = has_pct ? 100u : 0u;
+            if (total)
+                snprintf(count_left, sizeof(count_left), ui_tr("本机已校验 %u 本"), total);
+            else
+                snprintf(count_left, sizeof(count_left), "%s", ui_tr("正在比对共有书籍…"));
+            snprintf(book_line, sizeof(book_line), "%s", ui_tr("等待对方完成书籍校验…"));
+            break;
+        case RS_STAGE_SYNC:
+            stage_label = "步骤 3/3 · 同步阅读进度";
+            total = p->sync_total;
+            done = p->sync_done > total ? total : p->sync_done;
+            has_pct = total > 0;
+            pct = total ? (unsigned)((uint64_t)done * 100u / total) : 0u;
+            snprintf(count_left, sizeof(count_left), ui_tr("已同步 %u / %u 本"), done, total);
+            snprintf(count_right, sizeof(count_right), ui_tr("更新 %u 本"), p->updated);
+            if (p->current_book[0])
+                snprintf(book_line, sizeof(book_line), ui_tr("正在同步：%s"), p->current_book);
+            else
+                snprintf(book_line, sizeof(book_line), "%s", ui_tr("正在交换阅读位置…"));
+            break;
+        case RS_STAGE_FINISH:
+            stage_label = "正在完成同步";
+            has_pct = true;
+            done = 1;
+            total = 1;
+            pct = 100u;
+            if (p->sync_total) {
+                unsigned fin = p->sync_done > p->sync_total ? p->sync_total : p->sync_done;
+                snprintf(count_left, sizeof(count_left), ui_tr("已同步 %u / %u 本"), fin, p->sync_total);
+                snprintf(count_right, sizeof(count_right), ui_tr("更新 %u 本"), p->updated);
+            } else {
+                snprintf(count_left, sizeof(count_left), "%s", ui_tr("暂未发现含进度的共有书籍"));
+            }
+            snprintf(book_line, sizeof(book_line), "%s", ui_tr("正在确认双端保存完成…"));
+            break;
+        default:
+            snprintf(count_left, sizeof(count_left), "%s", ui_tr("正在等待双方就绪…"));
+            snprintf(book_line, sizeof(book_line), "%s", ui_tr("正在启动同步任务…"));
+            break;
+    }
+
+    // 阶段名称与右侧百分比。/ Stage label and right-aligned percentage.
+    ui_text_box(fb, (EpdRect){ 64, 516, has_pct ? 428 : 556, 44 }, 21,
+                stage_label, EPD_DRAW_ALIGN_LEFT, false);
+    if (has_pct) {
+        char pct_label[16];
+        snprintf(pct_label, sizeof(pct_label), "%u%%", pct);
+        ui_text_box(fb, (EpdRect){ 498, 514, 122, 46 }, 27,
+                    pct_label, EPD_DRAW_ALIGN_RIGHT, false);
+    }
+
+    // 黑白高对比进度条，避免 DU 局刷产生中灰漂移。
+    // High-contrast binary progress bar to avoid mid-gray drift under partial DU refresh.
+    ui_fill_rect_fast((EpdRect){ 64, 574, 556, 16 }, UI_GRAY_BLACK, fb);
+    ui_fill_rect_fast((EpdRect){ 66, 576, 552, 12 }, UI_GRAY_WHITE, fb);
+    if (has_pct && total) {
+        int fill_w = (int)((uint64_t)done * 552u / total);
+        if (fill_w > 552) fill_w = 552;
+        if (fill_w > 0) ui_fill_rect_fast((EpdRect){ 66, 576, fill_w, 12 }, UI_GRAY_BLACK, fb);
+    }
+
+    // 书籍总数与当前更新数。/ Book count summary and local update count.
+    if (count_right[0]) {
+        ui_text_box(fb, (EpdRect){ 64, 604, 370, 40 }, 19, count_left, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){ 440, 604, 180, 40 }, 19, count_right, EPD_DRAW_ALIGN_RIGHT, false);
+    } else {
+        ui_text_box(fb, (EpdRect){ 64, 604, 556, 40 }, 19, count_left, EPD_DRAW_ALIGN_LEFT, false);
+    }
+
+    // 当前处理书名框（自动按 UTF-8 边界省略过长书名）。
+    // Current book box (ellipsizes long titles cleanly at UTF-8 boundaries).
+    sync_subcard(fb, (EpdRect){ 64, 658, 556, 66 }, 14);
+    ui_text_value_box(fb, (EpdRect){ 80, 670, 524, 42 }, 20, book_line, EPD_DRAW_ALIGN_LEFT, false);
+}
+
 static void draw_syncing(uint8_t* fb) {
     sync_steps(fb, 2, false);
-    EpdRect card = { 36, 248, 612, 434 };
+    EpdRect card = { 36, 228, 612, 574 };
     sync_card(fb, card, 22);
-    sync_circle_badge(fb, 342, 354, 52, false);
-    ui_draw_icon(fb, 342, 354, 54, UI_ICON_FOLDER_SYNC, UI_GRAY_BLACK);
-    ui_text_box(fb, (EpdRect){ 64, 432, 556, 50 }, 31, "正在比对并同步", EPD_DRAW_ALIGN_CENTER, false);
+    sync_circle_badge(fb, 342, 316, 46, false);
+    ui_draw_icon(fb, 342, 316, 48, UI_ICON_FOLDER_SYNC, UI_GRAY_BLACK);
+    ui_text_box(fb, (EpdRect){ 64, 382, 556, 48 }, 30, "正在比对并同步", EPD_DRAW_ALIGN_CENTER, false);
     char pair_line[160];
     snprintf(pair_line, sizeof(pair_line), "%s  ·  %s",
              s_status.name[0] ? s_status.name : s_local_name,
              s_status.remote.name[0] ? s_status.remote.name : s_status.remote.ip);
-    ui_text_value_box(fb, (EpdRect){ 64, 492, 556, 40 }, 21, pair_line, EPD_DRAW_ALIGN_CENTER, false);
-    sync_rule(fb, 80, 550, 524);
-    ui_text_box(fb, (EpdRect){ 64, 570, 556, 36 }, 19,
-                "正在校验共有书籍并更新较远进度", EPD_DRAW_ALIGN_CENTER, false);
-    ui_text_box(fb, (EpdRect){ 64, 612, 556, 36 }, 18,
-                "同步期间画面保持静止，请勿离开或锁屏", EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_value_box(fb, (EpdRect){ 64, 438, 556, 38 }, 20, pair_line, EPD_DRAW_ALIGN_CENTER, false);
+    sync_rule(fb, 64, 492, 556);
+
+    draw_sync_progress(fb);
+
+    sync_rule(fb, 64, 744, 556);
+    ui_text_box(fb, (EpdRect){ 64, 756, 556, 36 }, 17,
+                "同步期间请勿离开或锁屏", EPD_DRAW_ALIGN_CENTER, false);
 
     sync_button(fb, secondary_footer_rect(), "取消同步", false, true);
 }
@@ -750,7 +889,8 @@ void reading_sync_ui_draw(uint8_t* fb) {
 }
 
 /* ---- 轮询、推屏与会话启动 / Polling, presentation and start ---- */
-app_redraw_t reading_sync_ui_tick(void) {
+app_redraw_t reading_sync_ui_tick(int64_t now_ms) {
+    s_last_tick_ms = now_ms;
     // 热点扫描放在提示页呈现后的 tick 执行，避免点击后屏幕卡顿无反馈。
     // Run the synchronous hotspot scan on the tick after showing the scanning screen.
     if (s_page == PAGE_HOTSPOTS && s_hotspot_scan_pending) {
@@ -776,8 +916,19 @@ app_redraw_t reading_sync_ui_tick(void) {
     if (!s_active) return APP_REDRAW_NONE;
     rs_status_t next;
     read_sync_status(&next);
-    // 同一阶段仅在发现列表变化或握手拿到创建方名称时重绘；同步中计数只在末态显示。
-    // Redraw within a phase only for discovery changes or peer-name arrival; show sync counts at the end.
+    // 同步中阶段按节流间隔局部刷新进度子区，不触发逐本整页重绘。
+    // During active sync, throttle progress changes to partial-area DU updates instead of full-page redraws.
+    if (s_status.phase == RS_SCAN && next.phase == RS_SCAN) {
+        if (s_scan_present_pending || progress_equal(&next.progress, &s_drawn_progress))
+            return APP_REDRAW_NONE;
+        const bool stage_changed = next.progress.stage != s_drawn_progress.stage;
+        const int64_t min_gap = stage_changed ? SYNC_STAGE_PAINT_MS : SYNC_PROGRESS_PAINT_MS;
+        if (now_ms - s_last_progress_paint_ms < min_gap)
+            return APP_REDRAW_NONE;
+        s_status = next;
+        s_sync_progress_pending = true;
+        return APP_REDRAW_AREA;
+    }
     bool discover_changed = next.phase == RS_DISCOVER &&
         (s_status.peers_n != next.peers_n ||
          memcmp(s_status.peers, next.peers, next.peers_n * sizeof(next.peers[0])) != 0);
@@ -788,6 +939,11 @@ app_redraw_t reading_sync_ui_tick(void) {
         return APP_REDRAW_NONE;
     s_status = next;
     s_scan_present_pending = (s_status.phase == RS_SCAN);
+    s_sync_progress_pending = false;
+    if (s_status.phase == RS_SCAN) {
+        s_drawn_progress = s_status.progress;
+        s_last_progress_paint_ms = now_ms;
+    }
     if (s_status.phase == RS_FAILED || s_status.phase == RS_DONE || s_status.phase == RS_PAIR) {
         s_page = PAGE_SESSION;
         s_ip_area_pending = false;
@@ -800,7 +956,27 @@ bool reading_sync_ui_present(app_ctx_t* ctx, app_redraw_t redraw) {
         reading_sync_ui_draw(ctx->fb);
         guard_draw_result(ctx->hl, update_display_fast_page(ctx->hl));
         s_scan_present_pending = false;
+        s_drawn_progress = s_status.progress;
+        s_last_progress_paint_ms = s_last_tick_ms;
         read_sync_scan_presented();
+        return true;
+    }
+    if (redraw == APP_REDRAW_AREA && s_sync_progress_pending &&
+        s_page == PAGE_SESSION && s_status.phase == RS_SCAN) {
+        s_sync_progress_pending = false;
+        // 局部 DU 推屏前先让工作线程停在安全检查点，避免并发 I/O 触发欠载。
+        // Park the worker at a safe checkpoint before partial DU refresh to avoid concurrent-I/O underruns.
+        if (read_sync_pause_for_refresh(SYNC_PAUSE_TIMEOUT_MS)) {
+            rs_status_t fresh;
+            read_sync_status(&fresh);
+            if (fresh.phase == RS_SCAN) s_status = fresh;
+            draw_sync_progress(ctx->fb);
+            guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK,
+                                                            sync_progress_area(), DISPLAY_REFRESH_DEFAULT));
+            read_sync_resume_after_refresh();
+            s_drawn_progress = s_status.progress;
+        }
+        s_last_progress_paint_ms = s_last_tick_ms;
         return true;
     }
     if (redraw == APP_REDRAW_AREA && s_ip_area_pending && s_page == PAGE_IP_INPUT) {
@@ -829,7 +1005,11 @@ static void start_session(bool host, bool ap, const char* peer_ssid) {
     s_creating = host;
     s_session_ap = ap;
     s_discover_page = 0;
+    s_scan_present_pending = false;
+    s_sync_progress_pending = false;
     s_ip_area_pending = false;
+    s_drawn_progress = (rs_progress_t){ 0 };
+    s_last_progress_paint_ms = 0;
     snprintf(s_target_ssid, sizeof(s_target_ssid), "%.32s", peer_ssid ? peer_ssid : "");
     s_page = PAGE_SESSION;
     read_sync_status(&s_status);

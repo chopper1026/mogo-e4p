@@ -80,7 +80,7 @@ On an existing WiFi subnet, tap the device name and IP; manual IP entry is a fal
 
 Readers first filter by size, then match SHA-256 of the complete original file, even for renamed or unread copies. Only content identifiers, sizes, and reading positions (chapter, byte offset and percentage) are exchanged. The furthest position wins. Bookmarks, paths, book files, fonts, recency and settings stay local. Both readers must use compatible firmware; the progress-only protocol rejects older bookmark-sync test builds.
 
-确认后，两端先推送一次同步中页面再开始交换；期间不逐本刷新，结束后统一显示完成、更新和跳过的数量。/ After confirmation, each reader presents the syncing screen before exchanging records. Per-book updates do not refresh the display; final counts appear together at the end.
+确认后，两端先推送一次同步中整页再开始交换；同步期间不逐本整页刷新，改为按节流间隔在工作线程协作暂停到安全检查点时局部 DU 刷新进度子区，展示扫描本机书库、校验共有书籍与同步阅读进度三阶段的本数、百分比、进度条及当前本机书名（书名不经网络发送）；收尾确认与无线释放期间不再局刷，结束后统一显示完成、更新和跳过的数量。/ After confirmation, each reader presents the full syncing screen before exchanging records. Per-book full-page redraws stay disabled; instead, throttled partial DU refreshes update the progress sub-area while the worker is parked at a safe checkpoint, showing stage counts, percentage, progress bar and the local current book name (never sent over the wire) across scan, verification and sync. Finalization and radio teardown suppress partial refreshes so final counts appear cleanly at the end.
 
 热点搜索与创建均不抢占已启用的 WiFi 或蜂窝承载。本机已提交的进度即使中途失败也计入本机更新。收到最后一本的回执后，由加入方发起会话结束确认；创建方收到加入方的 TCP 写端关闭后才报告成功并停热点，异常时有界退出。此收尾协议要求两端均更新，不兼容早期免输码测试版；版本不符时不交换进度。
 

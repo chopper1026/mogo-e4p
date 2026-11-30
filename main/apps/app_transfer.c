@@ -2197,7 +2197,7 @@ static void transfer_on_exit(app_ctx_t* ctx) {
 
 static app_redraw_t on_tick(app_ctx_t* ctx) {
 #ifdef CONFIG_MOGO_READING_SYNC
-    if (s_view==TRANSFER_SYNC)return reading_sync_ui_tick();
+    if (s_view==TRANSFER_SYNC)return reading_sync_ui_tick(ctx->now_ms);
 #endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {

@@ -14,11 +14,11 @@ void reading_sync_ui_enter(void);
 void reading_sync_ui_stop(void);
 /// 按上次快照纯绘制。/ Draw only the last snapshot.
 void reading_sync_ui_draw(uint8_t* fb);
-/// 状态变化、延迟热点扫描或握手对端名更新时请求重绘，同步中计数除外。
-/// Redraw on phase changes, deferred hotspot scans or peer names, excluding live sync counts.
-app_redraw_t reading_sync_ui_tick(void);
-/// 同步中先推屏再放行后台交换；IP 输入局部更新走快刷。
-/// Present the syncing screen before releasing the worker; handle partial IP-input updates.
+/// 状态变化、延迟热点扫描、握手对端名更新或同步进度达到节流间隔时请求重绘。
+/// Redraw on phase changes, deferred hotspot scans, peer names or throttled sync progress updates.
+app_redraw_t reading_sync_ui_tick(int64_t now_ms);
+/// 同步中先推屏再放行后台交换；同步进度局刷前先暂停工作线程，IP 输入局部更新走快刷。
+/// Present the syncing screen before releasing the worker; pause worker for progress partial DU refresh and handle IP partial updates.
 bool reading_sync_ui_present(app_ctx_t* ctx, app_redraw_t redraw);
 /// 处理触控点击、滑动与输入反馈。/ Handle touch taps, swipes and input feedback.
 app_redraw_t reading_sync_ui_tap(app_ctx_t* ctx, const ui_gesture_event_t* ev);
