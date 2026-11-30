@@ -10,6 +10,7 @@
 typedef struct {
     char path[BOOK_STORE_PATH_MAX], title[128], author[128];
     uint32_t size, recent;
+    int64_t modified; ///< 用于复用作者和封面时核对文件版本。/ Source mtime for safe author and cover reuse.
     uint8_t pct;
     bool has_progress;
 } book_mini_item_t;

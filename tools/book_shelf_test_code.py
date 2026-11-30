@@ -72,6 +72,44 @@ static unsigned test_service_revision(void){test_event('R');return book_store_re
 #define nvs_close test_nvs_close
 '''
 
+sd_dir_fixture = r'''
+struct board_sd_dir { const board_sd_dir_entry_t *next; };
+static int test_sd_dirs, test_sd_reads, test_sd_categories;
+static bool test_sd_read_fault;
+static const board_sd_dir_entry_t test_sd_root[] = {
+    {.name=".dot.txt"}, {.name="hidden.txt",.hidden=true}, {.name="private",.directory=true,.hidden=true},
+    {.name="nested",.directory=true}, {.name="root.txt",.size=42}, {0}
+};
+static const board_sd_dir_entry_t test_sd_nested[] = { {.name="样书.txt",.size=1048576,.modified=1700000000}, {0} };
+static const board_sd_dir_entry_t test_sd_legacy[] = { {.name="old.txt",.hidden=true,.size=21}, {0} };
+static esp_err_t board_sd_dir_open(const char *path,board_sd_dir_t **out){
+    const board_sd_dir_entry_t *entries;
+    if(!strcmp(path,"/sdcard/books"))entries=test_sd_root;
+    else if(!strcmp(path,"/sdcard/books/nested"))entries=test_sd_nested;
+    else if(!strcmp(path,"/sdcard/book"))entries=test_sd_legacy;
+    else return ESP_FAIL;
+    *out=malloc(sizeof(**out));assert(*out);
+    (*out)->next=entries;++test_sd_dirs;return ESP_OK;
+}
+static esp_err_t board_sd_dir_read(board_sd_dir_t *dir,board_sd_dir_entry_t *out){
+    if(test_sd_read_fault && dir->next==test_sd_nested)return ESP_FAIL;
+    *out=*dir->next++;
+    if(out->name)++test_sd_reads;
+    return ESP_OK;
+}
+static void board_sd_dir_close(board_sd_dir_t *dir){assert(test_sd_dirs>0);--test_sd_dirs;free(dir);}
+static bool test_sd_cancel(void *ctx){(void)ctx;return test_sd_dirs==2;}
+static int test_sd_add_category(const char *path){assert(!strcmp(path,"/sdcard/books/nested"));return ++test_sd_categories;}
+static int test_sd_cache_checks;
+static bool test_scan_cache_lookup(const book_shelf_cache_t *cache,const char *path,uint32_t size,
+                                   int64_t modified,char *name,size_t name_cap,char *author,size_t author_cap){
+    if(!strcmp(path,"/sdcard/books/nested/样书.txt")){
+        assert(size==1048576 && modified==1700000000);++test_sd_cache_checks;
+    }
+    return book_shelf_cache_lookup(cache,path,size,modified,name,name_cap,author,author_cap);
+}
+'''
+
 service_hooks = r'''
 #define heap_caps_calloc test_service_calloc
 #define heap_caps_realloc test_service_realloc
@@ -82,6 +120,7 @@ service_hooks = r'''
 #define book_progress_forget test_service_forget
 #define book_store_notify_changed test_service_notify
 #define book_store_revision test_service_revision
+#define book_shelf_cache_lookup test_scan_cache_lookup
 '''
 
 service_unhooks = r'''
@@ -94,6 +133,7 @@ service_unhooks = r'''
 #undef book_progress_forget
 #undef book_store_notify_changed
 #undef book_store_revision
+#undef book_shelf_cache_lookup
 #undef stat
 '''
 
@@ -112,6 +152,71 @@ static void test_scan_flags(const book_shelf_scan_t *scan,const char *root,bool 
     book_shelf_scan_dir(scan,root,false,0,0,&truncated,&unreadable,&skipped);
     assert(truncated==truncated_expected && unreadable==unreadable_expected && !skipped);
     assert(*scan->catalog.count==expected && !test_open_dirs && !test_service_live);
+}
+static void test_shelf_sd_scan(void){
+    strcpy(test_roots[0].path,"/sdcard/books");
+    book_shelf_entry_t *entries=NULL;int count=0;size_t capacity=0;
+    char cache_token=0;
+    book_shelf_scan_t scan={.catalog={&entries,&count,&capacity},.query="",.category_add=test_sd_add_category,
+                            .cache=(void *)&cache_token};
+    // 假 TF 根不走 POSIX；只扫描一次目录项，缓存仍用原始字节数和修改时间。
+    // The synthetic TF root cannot use POSIX; enumerate entries once and carry raw size and mtime to the cache.
+    test_scan_flags(&scan,"/sdcard/books",false,false,2);
+    assert(!test_sd_dirs && test_sd_reads==6 && test_sd_categories==1 && test_sd_cache_checks==1);
+    assert(!strcmp(entries[0].path,"/sdcard/books/nested/样书.txt") && entries[0].size==1048576);
+    assert(!strcmp(entries[1].path,"/sdcard/books/root.txt") && entries[1].size==42);
+    test_scan_flags(&scan,"/sdcard/book",false,false,1);
+    assert(!test_sd_dirs && test_sd_categories==1 && !strcmp(entries[0].path,"/sdcard/book/old.txt"));
+    scan.cancel=test_sd_cancel;test_scan_flags(&scan,"/sdcard/books",false,false,0);assert(!test_sd_dirs);
+    scan.cancel=NULL;test_sd_read_fault=true;
+    test_scan_flags(&scan,"/sdcard/books",false,true,1);
+    assert(!test_sd_dirs && !strcmp(entries[0].path,"/sdcard/books/root.txt"));test_sd_read_fault=false;
+    free(entries);
+}
+static book_shelf_entry_t *test_find_row(const char *path) {
+    for (int i=0;i<s_count;++i)if(!strcmp(s_shelf[i].path,path))return &s_shelf[i];
+    return NULL;
+}
+static void test_shelf_fast_catalog(void){
+    char tmp[64];snprintf(tmp,sizeof(tmp),"/tmp/shelf-fast-catalog-%d",(int)getpid());assert(mkdir(tmp,0700)==0);
+    char root[96], path[160];snprintf(root,sizeof(root),"%s/books",tmp);assert(mkdir(root,0700)==0);
+    char nested[128];snprintf(nested,sizeof(nested),"%s/category",root);assert(mkdir(nested,0700)==0);
+    for(int i=0;i<623;++i){
+        snprintf(path,sizeof(path),"%s/title-%03d.epub",i==622?nested:root,i);test_file(path);
+    }
+    test_root_count=1;strcpy(test_roots[0].path,root);
+    snprintf(test_progress[0].path,sizeof(test_progress[0].path),"%s/title-622.epub",nested);
+    snprintf(test_progress[1].path,sizeof(test_progress[1].path),"%s/title-001.epub",root);
+    snprintf(test_progress[2].path,sizeof(test_progress[2].path),"%s/history.epub",tmp);test_file(test_progress[2].path);
+    snprintf(test_progress[3].path,sizeof(test_progress[3].path),"%s/title-550.epub",root);
+    test_progress[0].value=(book_progress_t){.file_size=1,.pct=62,.chapter=2,.last_open_s=700};
+    test_progress[1].value=(book_progress_t){.file_size=2,.pct=99};
+    test_progress[2].value=(book_progress_t){.file_size=1,.pct=4};
+    test_progress[3].value=(book_progress_t){.file_size=1,.pct=25};
+    test_progress_count=4;
+    app_ctx_t ctx={0};s_view=SHELF;
+    unsigned lookups=test_progress_reads, walks=test_history_walks, meta=author_cache_reads, opens=author_reads;
+    strcpy(s_query,"title-622");
+    scan_shelf(&ctx);
+    assert(s_count==624 && s_visible_count==1 && !strcmp(s_shelf[0].path,test_progress[0].path));
+    assert(s_shelf[0].has_progress && s_shelf[0].pct==62 && s_shelf[0].chapter==2 && s_shelf[0].recent==700);
+    assert(!test_find_row(test_progress[1].path)->has_progress && test_find_row(test_progress[2].path)->pct==4);
+    assert(test_find_row(test_progress[3].path)->pct==25);
+    assert(test_history_walks==walks+1 && test_progress_reads==lookups);
+    assert(author_cache_reads==meta && author_reads==opens);
+    // 模拟枚举失败：已合并条目不重读，后续目录条目仍从旧入口退回取值。
+    // An interrupted enumeration keeps joined rows and falls back for remaining directory entries.
+    s_query[0]=0;test_progress_list_limit=3;scan_shelf(&ctx);
+    assert(s_count==624 && test_find_row(test_progress[3].path)->pct==25);
+    assert(test_progress_reads==lookups+622 && test_history_walks==walks+2);
+    assert(book_shelf_sort(s_shelf,s_count,&(book_shelf_query_t){.root=root,.category_path=nested,.recent_sort=true})==1);
+    assert(!strcmp(s_shelf[0].path,test_progress[0].path));
+    assert(book_shelf_sort(s_shelf,s_count,&(book_shelf_query_t){.root=root,.recent_sort=true})==624);
+    assert(!strcmp(s_shelf[0].path,test_progress[0].path));
+    test_progress_count=0;test_progress_list_limit=-1;
+    for(int i=0;i<623;++i){snprintf(path,sizeof(path),"%s/title-%03d.epub",i==622?nested:root,i);assert(unlink(path)==0);}
+    assert(unlink(test_progress[2].path)==0 && rmdir(nested)==0 && rmdir(root)==0 && rmdir(tmp)==0);
+    puts("book_shelf_fast_catalog: PASS (623 EPUBs, off-page search/category, recency, bulk join, size, no author I/O, fallback)");
 }
 static void test_shelf_services(void){
     char root[96],chain[4][BOOK_STORE_PATH_MAX],path[340];

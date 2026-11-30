@@ -8,7 +8,6 @@
 #include "home_library_jobs.h"
 #include "home_components.h"
 #include "book_shelf_scan.h"
-#include "book_metadata.h"
 #include "book_store.h"
 #include "book_progress.h"
 #include "book_cover_jobs.h"
@@ -29,10 +28,10 @@
 static book_mini_library_t s_model;
 static home_library_cover_t s_covers[BOOK_MINI_LIBRARY_MAX];
 static book_mini_item_t s_cover_keys[BOOK_MINI_LIBRARY_MAX];
-static time_t s_cover_modified[BOOK_MINI_LIBRARY_MAX];
+static int64_t s_cover_modified[BOOK_MINI_LIBRARY_MAX];
 static bool s_cover_failed[BOOK_MINI_LIBRARY_MAX];
 typedef enum { LIBRARY_NONE, LIBRARY_CHECK, LIBRARY_PROGRESS, LIBRARY_FULL } library_work_t;
-typedef struct { bool valid; time_t modified; } library_file_t;
+typedef struct { bool valid; int64_t modified; } library_file_t;
 typedef struct {
     atomic_bool cancelled;
     library_work_t work;
@@ -67,10 +66,24 @@ static bool cover_matches(unsigned cached, const book_mini_item_t *book) {
     return key->size == book->size && !strcmp(key->path, book->path) &&
         !strcmp(key->title, book->title) && !strcmp(key->author, book->author);
 }
+static void retain_author(book_mini_item_t *item, const book_mini_library_t *old) {
+    if (item->author[0]) return;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+        const book_mini_item_t *items = mode ? old->recent : old->random;
+        const unsigned count = mode ? old->recent_count : old->random_count;
+        for (unsigned i = 0; i < count; ++i) {
+            if (items[i].author[0] && items[i].size == item->size && items[i].modified == item->modified &&
+                !strcmp(items[i].path, item->path)) {
+                memcpy(item->author, items[i].author, sizeof(item->author));
+                return;
+            }
+        }
+    }
+}
 static bool reconcile_covers(const library_file_t *files) {
     home_library_view_t view = home_library_view();
     home_library_cover_t kept[BOOK_MINI_LIBRARY_MAX] = {0};
-    time_t modified[BOOK_MINI_LIBRARY_MAX] = {0};
+    int64_t modified[BOOK_MINI_LIBRARY_MAX] = {0};
     bool changed = false;
     for (unsigned j = 0; j < BOOK_MINI_LIBRARY_MAX; ++j) {
         if (!s_covers[j].pixels) continue;
@@ -165,15 +178,18 @@ static bool scan_cancelled(void *ctx) { return atomic_load(&((library_job_t *)ct
 static void scan(library_job_t *job) {
     book_shelf_entry_t *entries = NULL; int count = 0; size_t capacity = 0;
     book_shelf_scan_t request = {.catalog={&entries,&count,&capacity}, .query="", .cancel=scan_cancelled, .cancel_ctx=job,
-        .favorite_read=ignore_favorite, .hidden_read=book_shelf_hidden_read};
+        .favorite_read=ignore_favorite, .hidden_read=book_shelf_hidden_read, .bulk_progress=true,
+    };
     nvs_handle_t hidden = 0, progress = 0;
     esp_err_t error = nvs_open("rp_shelf", NVS_READONLY, &hidden);
     if (error != ESP_OK && error != ESP_ERR_NVS_NOT_FOUND) {
         job->notice = "书架状态读取失败，请稍后重试"; return;
     }
-    error = nvs_open("rp_books", NVS_READONLY, &progress);
-    request.progress = progress;
-    request.progress_checked = error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND;
+    bool progress_checked = false;
+    if (job->work == LIBRARY_PROGRESS) {
+        error = nvs_open("rp_books", NVS_READONLY, &progress);
+        progress_checked = error == ESP_OK || error == ESP_ERR_NVS_NOT_FOUND;
+    }
     bool truncated = false, unreadable = false, skipped = false;
     if (job->work == LIBRARY_FULL) {
         if (job->mounted && !scan_cancelled(job)) {
@@ -203,7 +219,7 @@ static void scan(library_job_t *job) {
                 for (unsigned i = 0; i < job->model.random_count && !scan_cancelled(job); ++i) {
                     book_mini_item_t *item = &job->model.random[i];
                     book_progress_t p = {0};
-                    item->has_progress = request.progress_checked ? book_progress_load_handle((uintptr_t)progress, item->path, item->size, &p) :
+                    item->has_progress = progress_checked ? book_progress_load_handle((uintptr_t)progress, item->path, item->size, &p) :
                         book_progress_load(item->path, item->size, &p);
                     item->pct = item->has_progress ? p.pct : 0;
                     item->recent = item->has_progress ? p.last_open_s : 0;
@@ -228,18 +244,20 @@ static void scan_worker(void *ctx) {
             unsigned count = mode ? job->model.recent_count : job->model.random_count;
             for (unsigned i = 0; i < count && !scan_cancelled(job); ++i) {
                 book_mini_item_t *item = &items[i];
-                struct stat st;
                 library_file_t *file = &job->files[mode][i];
+                if (job->work == LIBRARY_FULL || (job->work == LIBRARY_PROGRESS && mode)) {
+                    // 新目录与历史补入已核对文件；首屏不重新打开候选书。
+                    // Fresh traversal and history already stamped each file; don't reopen candidates for first paint.
+                    *file = (library_file_t){true, item->modified};
+                    continue;
+                }
+                struct stat st;
                 file->valid = !stat(item->path, &st) && S_ISREG(st.st_mode) && st.st_size == item->size;
                 if (!file->valid) continue;
                 file->modified = st.st_mtime;
-                // 只查入选书目的逐书缓存，不读取书架正在维护的整表文件。
-                // Read per-book metadata only for selected entries, not the shelf's mutable catalog file.
-                if (!scan_cancelled(job) && job->updated && (mode || job->work == LIBRARY_FULL) &&
-                    book_metadata_supported(item->path) && pico_boot_asset_allowed(item->path)) {
-                    char title[sizeof(item->title)], author[sizeof(item->author)];
-                    if (book_metadata_cached(item->path, title, sizeof(title), author, sizeof(author)) == ESP_OK)
-                        snprintf(item->author, sizeof(item->author), "%s", author);
+                if (item->modified != file->modified) {
+                    item->modified = file->modified;
+                    item->author[0] = 0;
                 }
             }
         }
@@ -269,19 +287,34 @@ static bool collect_scan(const board_sd_info_t *sd) {
         } else {
             s_work = LIBRARY_NONE;
             s_shuffle = false;
-            if (job->updated) {
+            if (job->updated || job->work == LIBRARY_CHECK) {
                 job->model.random_selected = job->shuffle ? 0 : keep_focus(s_model.random, s_model.random_count,
                     s_model.random_selected, job->model.random, job->model.random_count);
                 job->model.recent_selected = keep_focus(s_model.recent, s_model.recent_count,
                     s_model.recent_selected, job->model.recent, job->model.recent_count);
+                // 封面解码前只复用同一文件版本的已知作者；不在首屏查作者索引。
+                // Reuse known authors only for the same file stamp; never query author caches for first paint.
+                if (job->updated) {
+                    for (unsigned i = 0; i < job->model.random_count; ++i) retain_author(&job->model.random[i], &s_model);
+                    for (unsigned i = 0; i < job->model.recent_count; ++i) retain_author(&job->model.recent[i], &s_model);
+                }
+                if (job->work == LIBRARY_CHECK) {
+                    const bool recent = app_home_library_recent();
+                    const book_mini_item_t *old = recent ? s_model.recent : s_model.random;
+                    const book_mini_item_t *checked = recent ? job->model.recent : job->model.random;
+                    const unsigned count = recent ? s_model.recent_count : s_model.random_count;
+                    for (unsigned i = 0; i < count; ++i) repaint |= strcmp(old[i].author, checked[i].author) != 0;
+                }
                 s_model = job->model;
+            }
+            if (job->updated) {
                 s_valid = job->complete;
                 s_store_revision = job->store_revision; s_progress_revision = job->progress_revision;
                 s_sd_present = job->present; s_sd_mounted = job->mounted; s_flash = job->flash;
                 strcpy(s_root, job->root); strcpy(s_identity, job->identity);
                 s_need_generation = true;
             }
-            repaint = job->work >= LIBRARY_PROGRESS;
+            repaint |= job->work >= LIBRARY_PROGRESS;
             if (job->work == LIBRARY_CHECK || job->updated)
                 repaint |= reconcile_covers(job->files[app_home_library_recent()]);
             if (repaint) snprintf(s_notice, sizeof(s_notice), "%s", job->notice ? job->notice : "");
@@ -338,7 +371,7 @@ bool home_library_poll(void) {
         if (!pico_boot_asset_allowed(view.books[i].path)) { s_cover_failed[i] = true; continue; }
         // 最多五个176×240灰阶结果；低内存时保留文字封面。/ Bound results to five 176x240 gray covers; keep text covers on low memory.
         if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < 512u*1024u) { s_cover_failed[i] = true; continue; }
-        book_cover_job_t job = {.list=true, .fast=fast, .natural=true, .width=176, .height=240,
+        book_cover_job_t job = {.list=true, .fast=fast, .natural=true, .read_author=true, .width=176, .height=240,
             .stride=fast?22:176, .contrast=contrast, .phase=17};
         snprintf(job.path, sizeof(job.path), "%s", view.books[i].path);
         snprintf(job.title, sizeof(job.title), "%s", view.books[i].title);
@@ -347,10 +380,18 @@ bool home_library_poll(void) {
         book_cover_result_t result = {0};
         int status = book_cover_jobs_take(s_generation, i+1, &result);
         if (!status) return false;
-        if (status < 0) { s_cover_failed[i] = true; continue; }
-        if (result.size != view.books[i].size) { free(result.pixels); s_cover_failed[i] = true; continue; }
+        bool author_changed = false;
+        if (result.size != view.books[i].size || result.modified != view.books[i].modified) {
+            free(result.pixels); s_cover_failed[i] = true; continue;
+        }
+        if (result.author[0]) {
+            book_mini_item_t *item = view.recent ? &s_model.recent[i] : &s_model.random[i];
+            author_changed = strcmp(item->author, result.author) != 0;
+            memcpy(item->author, result.author, sizeof(item->author));
+        }
+        if (status < 0) { free(result.pixels); s_cover_failed[i] = true; if (author_changed) return true; continue; }
         unsigned width = 176, height = 240;
-        if (!result.width || !result.height) { free(result.pixels); s_cover_failed[i] = true; continue; }
+        if (!result.width || !result.height) { free(result.pixels); s_cover_failed[i] = true; if (author_changed) return true; continue; }
         if ((uint64_t)result.width * height > (uint64_t)result.height * width)
             height = (uint64_t)result.height * width / result.width;
         else width = (uint64_t)result.width * height / result.height;
@@ -369,7 +410,7 @@ bool home_library_poll(void) {
             }
         }
         free(result.pixels);
-        if (!small) { s_cover_failed[i] = true; continue; }
+        if (!small) { s_cover_failed[i] = true; if (author_changed) return true; continue; }
         s_covers[i] = (home_library_cover_t){small,width,height,fast};
         s_cover_keys[i] = view.books[i]; s_cover_modified[i] = result.modified;
         return true;

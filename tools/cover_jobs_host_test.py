@@ -26,7 +26,7 @@ unit=r'''
 typedef int portMUX_TYPE;
 static int64_t mono;
 static int jobs,decodes,fonts,writes,reads,mode,fail_alloc,task_ok=1,worker_context;
-static unsigned replaced;
+static unsigned replaced, author_reads;
 static size_t live,largest;
 static struct{void *p;size_t n;} memory[64];
 static void *heap_caps_malloc(size_t n,int caps){assert(caps==3);if(fail_alloc)return NULL;void *p=malloc(n);if(!p)return NULL;for(unsigned i=0;i<64;++i)if(!memory[i].p){memory[i].p=p;memory[i].n=n;live+=n;if(n>largest)largest=n;return p;}abort();}
@@ -45,6 +45,11 @@ static int mock_stat(const char *p,struct stat *st){assert(worker_context);++rea
 static book_cover_job_t request(const char *p){book_cover_job_t q={.width=164,.height=214,.stride=21,.contrast=100};strcpy(q.path,p);strcpy(q.title,"title");return q;}
 static bool book_auto_cover_render(const char*,const char*,const char*,unsigned,unsigned,uint8_t*);
 static bool book_title_from_path(const char *p,char *out,size_t cap){(void)p;(void)out;(void)cap;return false;}
+#define ESP_OK 0
+static bool book_metadata_supported(const char *p){assert(worker_context);return *p=='N'||*p=='P';}
+static int book_metadata_cached(const char *p,char *t,size_t tc,char *a,size_t ac){
+ (void)p;(void)t;(void)tc;assert(worker_context);++author_reads;snprintf(a,ac,"cached creator");return ESP_OK;
+}
 '''
 unit+='\n'.join(x for x in (root/'main/book/book_cover_jobs.c').read_text().splitlines() if not x.startswith('#include'))
 unit+=r'''
@@ -58,7 +63,7 @@ int book_cover_load_io(const char*p,const char*t,const char*a,uint8_t*out,bool l
  if(mode==2){mode=0;assert(!book_cover_jobs_quiesce(0));}
  return *p=='N'?0:1;
 }
-static bool book_auto_cover_render(const char*p,const char*t,const char*a,unsigned w,unsigned h,uint8_t*out){(void)p;(void)t;(void)a;assert(!worker_context&&w==176&&h==240);++fonts;memset(out,33,w*h);return true;}
+static bool book_auto_cover_render(const char*p,const char*t,const char*a,unsigned w,unsigned h,uint8_t*out){(void)p;(void)t;assert(!worker_context&&w==176&&h==240);if(author_reads)assert(!strcmp(a,"cached creator"));++fonts;memset(out,33,w*h);return true;}
 static void run(void){worker_context=1;if(!setjmp(done))task_fn(NULL);worker_context=0;}
 int main(void){
  unsigned generation=book_cover_jobs_begin();book_cover_result_t result={0};
@@ -93,6 +98,12 @@ int main(void){
  generation=book_cover_jobs_begin();assert(book_cover_jobs_submit(generation,0,&q));assert(!book_cover_jobs_quiesce(20));run();assert(book_cover_jobs_quiesce(0));
  generation=book_cover_jobs_begin();for(unsigned slot=0;slot<9;++slot){q=request("A");assert(book_cover_jobs_submit(generation,slot,&q));}run();
  for(unsigned slot=0;slot<9;++slot){assert(book_cover_jobs_take(generation,slot,&result)==1);free(result.pixels);}
+ generation=book_cover_jobs_begin();q=request("N");q.read_author=true;
+ assert(book_cover_jobs_submit(generation,0,&q)&&!author_reads);run();assert(author_reads==1);
+ assert(book_cover_jobs_submit(generation,0,&q));assert(book_cover_jobs_take(generation,0,&result)==0);run();
+ assert(book_cover_jobs_take(generation,0,&result)==1&&author_reads==1&&!strcmp(result.author,"cached creator")&&result.modified==200);free(result.pixels);
+ generation=book_cover_jobs_begin();q=request("P");q.read_author=true;assert(book_cover_jobs_submit(generation,0,&q));
+ fail_alloc=1;run();assert(book_cover_jobs_take(generation,0,&result)==-1&&author_reads==2&&!result.pixels&&!strcmp(result.author,"cached creator"));fail_alloc=0;
  assert(book_cover_jobs_quiesce(0));free(s_jobs);s_jobs=NULL;assert(!live);
  puts("PASS: real bounded cover worker has no UI IO on queue/poll, packed hits skip gray/decode, stale generations and media cancellation discard results, UI-only auto glyphs, transient fallback not cached, all9 slots and OOM/task failures release resources");
 }

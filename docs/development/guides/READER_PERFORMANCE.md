@@ -48,14 +48,29 @@ Caches are removable derived data excluded from settings backups. Missing/unwrit
 `shelf` 与 `management` 编译真实的书架数据模块，分别覆盖目录/分页记忆及搜索、排序、选择和管理失败重试；保留页面适配层的回归断言。
 `shelf` and `management` compile the actual shelf data module, covering folder/page memory and search, ordering, selection and management retries while retaining page-adapter regression assertions.
 
-`book_shelf_scan` 同步借用页面持有的条目数组，沿用 PSRAM 增长策略和十二层目录深度限制；每次遍历独占有界目录栈，在导航中断、读取错误或内存不足时关闭本次打开的目录。页面负责根目录、收藏与隐藏句柄、分类、导航及缓存提交；历史补入枚举内部进度桶及尚未迁移的 NVS 记录，只补入尺寸匹配的受支持书籍。旧删除清理记录优先于同路径重新出现的文件，避免后续重试误清新进度。
-`book_shelf_scan` synchronously borrows the page-owned catalog, retaining PSRAM growth and the twelve-level directory depth limit. Each traversal owns a bounded directory stack and closes its directories on navigation cancellation, read errors or allocation failure. The page retains roots, favorites/hidden handles, categories, navigation and cache commits. History backfill visits internal progress buckets and remaining legacy NVS rows and admits only supported, size-matched books. Old deletion-cleanup records override reappearing paths so later retries cannot erase new progress.
+`book_shelf_scan` 同步借用页面持有的条目数组，沿用 PSRAM 增长策略和十二层目录深度限制；每次遍历独占有界目录栈，在导航中断、读取错误或内存不足时关闭本次打开的目录。页面负责根目录、收藏与隐藏句柄、分类、导航及旧缓存读取；历史补入枚举内部进度桶及尚未迁移的 NVS 记录，只补入尺寸匹配的受支持书籍。旧删除清理记录优先于同路径重新出现的文件，避免后续重试误清新进度。
+`book_shelf_scan` synchronously borrows the page-owned catalog, retaining PSRAM growth and the twelve-level directory depth limit. Each traversal owns a bounded directory stack and closes its directories on navigation cancellation, read errors or allocation failure. The page retains roots, favorites/hidden handles, categories, navigation and legacy cache access. History backfill visits internal progress buckets and remaining legacy NVS rows and admits only supported, size-matched books. Old deletion-cleanup records override reappearing paths so later retries cannot erase new progress.
+
+书架与首页迷你书库共用 TF 目录扫描：直接从 FatFs 目录项取得类型、大小、修改时间与隐藏/系统属性，不再逐项按路径重查。修改时间与 VFS `stat` 一致以兼容旧缓存；仅 `books` 主根继续过滤 FAT 隐藏/系统条目，兼容 `book` 根和机内书库的规则不变。
+Shelf and Home mini-library share a TF scan that reads type, size, mtime and hidden/system attributes directly from each FatFs directory entry, without a second path lookup. Modification times match VFS `stat` to preserve existing caches. Only the main `books` root filters FAT hidden/system entries; legacy `book` and internal library rules are unchanged.
+
+主书架先建完整轻量书目（名称和目录归属），再从一次进度枚举合并路径和大小匹配的记录，按原规则补入书根之外读过的书。枚举遇硬错误才对未匹配条目回退逐本查询。搜索、分类、最近阅读排序和批量操作始终基于完整书目，而不是只对已翻过的页生效。各页封面仍按原批次显示；列表及便签本只在当前可见页空闲时逐本核对缺失作者，然后合并为一次区域刷新。首次显示不等作者或冷封面。
+The main Shelf builds the complete lightweight catalog first (names and folder membership), then walks progress once to join path- and size-matched rows and backfill reads from outside the roots. Only a hard enumeration error falls back to per-book lookups for unmatched entries. Search, categories, recent sorting and bulk operations use the entire catalog, not just visited pages. Covers keep their existing grouped reveal. List and notepad resolve missing authors one at a time on the idle visible page, then present them together. First content does not wait for authors or cold covers.
+
+旧稳定字段快照只读兼容，仍按路径、大小、修改时间匹配；不生成或覆盖整库快照。单书打开、单书作者缓存和封面缓存不变。
+Legacy stable-field snapshots are read-only hints matched by path, size and mtime; no whole-catalog snapshot is created or replaced. Book opening and per-book author/cover caches are unchanged.
+
+真机分别验证冷启动、热返回、无旧快照和退出 USB 传书。使用同一张卡和书架布局，从导航操作计时到可点选书目首次出现，书架目标 5 秒，迷你书库目标 3 秒；开机样本不计首页出现前的系统启动阶段。封面就绪及刷新欠载另记，不将占位界面或目录遍历耗时当作首屏时间。
+Test cold entry, warm returns, missing legacy snapshots and USB handoff separately on hardware. Use the same card and layout; time navigation to the first selectable titles, targeting five seconds for Shelf and three for the mini library. For a cold boot, record the delay on first reaching Home separately from system startup. Track cover readiness and underruns separately; neither the placeholder nor traversal time counts as first content.
 
 `book_shelf_manage` 同步执行单本及批量操作，页面保留确认、提示、排序和导航，并持有跨页退出的重试链。修改当前书前先交还阅读资源；删除前预留重试记录，预留失败不调用删除。文件删除后先标记重试、丢弃待保存进度并通知存储版本，再交回页面更新列表；清理失败保留记录，后续只重试进度清理。批量失败项保留选择并原地压紧，移出书架仍只修改隐藏记录，不交还书源或修改文件与进度。
 `book_shelf_manage` executes single and batch actions synchronously. The page retains confirmation, notices, ordering, navigation and the retry chain across exits. Reading resources are released before modifying the current book, and deletion requires a reserved retry record; reservation failure prevents deletion. After file removal the service marks the retry, discards pending progress and notifies the store revision before returning list updates to the page. Cleanup failure retains the record, and later attempts retry only progress cleanup. Batch failures retain selection during in-place compaction. Hiding still changes only shelf records without releasing sources or changing files/progress.
 
 `management` 抽取真实页面适配及扫描/管理服务，在临时文件树上覆盖嵌套目录、深度边界、导航中断后句柄归零、目录/文件读取错误、目录栈与条目增长失败、历史与重试合并失败，以及删除双路预留失败和清理重试顺序。受控文件系统错误模拟介质失效；不能代替实际拔卡、NVS 驱动故障或设备显示验证。测试只使用电脑上的临时文件，不要求删除设备中的真实书籍。
 `management` extracts actual page adapters and scan/management services, using temporary file trees for nesting, depth bounds, zero live handles after navigation cancellation, directory/file read errors, stack/catalog allocation failure, backfill/retry merge failure, both deletion-reservation failures and cleanup retry order. Controlled filesystem errors model media loss but do not replace physical card removal, NVS-driver faults or display verification. Tests use temporary host files and require no deletion of real books on the device.
+
+宿主测试还覆盖 TF 游标的大小、时间和属性转换，以及书架的 TF 嵌套遍历、取消/错误清理与旧根目录兼容。
+Host tests also cover TF cursor size, timestamp and attribute conversion, nested TF scans, cleanup after cancellation or errors, and legacy-root compatibility.
 
 `session` 使用真实 HTML 解析/释放代码并跟踪分配，检查书源排他与章节交接后回收；`images` 覆盖章节加载及排版失败回退；`book` 还验证会话与真实 TXT/EPUB 文件的联动。这些宿主检查不能替代设备上的预绘交还和资源峰值测量。
 `session` tracks allocations through real HTML parsing/cleanup to verify exclusive sources and chapter reclamation; `images` covers chapter-load and layout rollback; `book` also integrates sessions with real TXT/EPUB files. These host checks do not replace device prefetch handoff or peak-resource measurements.

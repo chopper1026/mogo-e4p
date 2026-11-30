@@ -72,9 +72,9 @@ static bool s_requested_resume;
 static int64_t s_resume_next_ms,s_resume_deadline_ms;
 typedef struct {shelf_entry_t **entries;int *count;size_t *capacity;} book_shelf_catalog_t;
 typedef struct book_shelf_cache book_shelf_cache_t;
-typedef struct {book_shelf_catalog_t catalog;const char *query;bool (*cancel)(void*);void *cancel_ctx;int (*category_add)(const char*);bool (*favorite_read)(nvs_handle_t,const char*);bool (*hidden_read)(nvs_handle_t,const char*);nvs_handle_t progress;bool progress_checked;book_shelf_cache_t *cache;bool metadata;} book_shelf_scan_t;
+typedef struct {book_shelf_catalog_t catalog;const char *query;bool (*cancel)(void*);void *cancel_ctx;int (*category_add)(const char*);bool (*favorite_read)(nvs_handle_t,const char*);bool (*hidden_read)(nvs_handle_t,const char*);nvs_handle_t progress;bool progress_checked;book_shelf_cache_t *cache;bool bulk_progress;} book_shelf_scan_t;
 static bool book_shelf_cache_lookup(const book_shelf_cache_t *cache,const char *path,uint32_t size,int64_t modified,char *name,size_t name_cap,char *author,size_t author_cap){(void)cache;(void)path;(void)size;(void)modified;(void)name;(void)name_cap;(void)author;(void)author_cap;return false;}
-typedef struct {const book_shelf_scan_t *scan;nvs_handle_t favorites,hidden;bool truncated;} shelf_backfill_t;
+typedef struct {const book_shelf_scan_t *scan;nvs_handle_t favorites,hidden;bool truncated,cancelled;} shelf_backfill_t;
 static bool shelf_reserve(void){++reserves;return s_count<8;}
 static bool book_shelf_catalog_reserve(const book_shelf_catalog_t *catalog){assert(catalog->count==&s_count);return shelf_reserve();}
 static book_shelf_scan_t shelf_scan_context(app_ctx_t *ctx){(void)ctx;return (book_shelf_scan_t){.catalog={&s_shelf,&s_count,NULL},.query=s_query,.favorite_read=favorite_read_handle,.hidden_read=shelf_hidden_read_handle};}

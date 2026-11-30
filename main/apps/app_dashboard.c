@@ -12,6 +12,8 @@
  * Frozen (user revision 2026-11-28): allow hiding the streak to reveal header art. Default to days, seven ascending spines and status. Preserve the avatar, slots, tracking, thirty-minute goal and cross-month summary; do not restore old monthly details or goal widgets.
  * 冻结（用户2026-11-10修订）：上下等高区增加唯一的迷你书库，最多五本书采用扇页书匣；随机或最近阅读，有限帧切换后定稿，满足用户选择的扇页交互。天气仍直角铺满并直接接导航。
  * Frozen (user revision 2026-11-10): add one five-book fan-deck mini library to either equal region, with random/recent selection and finite motion followed by settling, implementing the chosen fan interaction. Weather still meets navigation edge to edge.
+ * 冻结（用户2026-11-30修订）：为缩短首屏等待，真实书目先独立呈现，作者和封面随后补齐；仅迷你书库提前调度，扇页交互与其他组件保持不变。
+ * Frozen (user revision 2026-11-30): for faster entry, show real deck entries before enriching authors and covers. Schedule only the mini library earlier; retain fan interactions and other widgets.
  * 用户2026-11-03修订：最近阅读移除设置图标及其点击入口，组件配置保留长按区域或设置页入口。
  * User revision 2026-11-03: remove the Reading settings icon and tap target; retain configuration through a region hold or Settings.
  * 用户修订：缓存原位换位，只用一个条目的栈空间；保留复用速度，避免启动时复制七条占用半个主任务栈。
@@ -100,8 +102,10 @@ static home_cover_cache_t s_cover_cache[7];
 #define HOME_COVER_RESERVE (512u * 1024u)
 static int s_cover_next;
 #define HOME_BACKGROUND_QUIET_MS 1500
+#define HOME_MINI_QUIET_MS 180
 static bool s_weather_tomorrow[APP_HOME_SLOT_COUNT];
 static int64_t s_background_after_ms;
+static int64_t s_mini_after_ms;
 static unsigned s_widget_dirty;
 #define HOME_REGION_TOP 168
 #define HOME_REGION_HEIGHT ((UI_NAV_TOP - HOME_REGION_TOP) / APP_HOME_SLOT_COUNT)
@@ -620,12 +624,15 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
     if(redraw!=APP_REDRAW_AREA&&result==EPD_DRAW_SUCCESS)s_clock_minute=minute;
     if(redraw!=APP_REDRAW_AREA) {
         s_streak_pending=app_home_streak_visible()&&result!=EPD_DRAW_SUCCESS;
-        s_background_after_ms=esp_timer_get_time()/1000+HOME_BACKGROUND_QUIET_MS;
+        const int64_t now=esp_timer_get_time()/1000;
+        s_background_after_ms=now+HOME_BACKGROUND_QUIET_MS;
+        s_mini_after_ms=now+(result==EPD_DRAW_SUCCESS?HOME_MINI_QUIET_MS:HOME_BACKGROUND_QUIET_MS);
     }
     return true;
 }
 static void refresh_excerpt(void) {book_excerpt_load(featured()->path,s_excerpt);}
 static void on_enter(app_ctx_t *ctx) {
+    s_mini_after_ms=INT64_MAX;
     s_manual_refresh_pending = false;
     s_pending_open_path[0] = 0;
     app_weather_init();app_home_components_init(app_weather_view()->enabled);
@@ -637,10 +644,18 @@ static void on_enter(app_ctx_t *ctx) {
     mini_cancel();
     if(app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY))home_library_enter();
     home_cover_generation_begin();
-    const uint32_t progress_revision=book_progress_revision();
     (void)ctx;s_clock_pending=false;s_press_pending=false;
     s_home_force_full_once=app_settings_home_full_refresh();avatar_prepare_state();
     ui_header_bg_sync();
+    s_cover_next=0;
+    // 续读组件未启用时，不让它的书源和书摘读取挡住首页首帧。
+    // An unused resume widget must not block the first Home frame on sources or excerpts.
+    if(!app_home_has_widget(APP_HOME_WIDGET_READING)) {
+        s_scan_pending=false;
+        rp_boot_mark("scan");rp_boot_mark("excerpt");
+        return;
+    }
+    const uint32_t progress_revision=book_progress_revision();
     board_sd_info_t sd={0};esp_err_t error=board_sd_get_info(&sd);
     bool same=s_books_cache_valid&&error!=ESP_ERR_NOT_FINISHED&&s_cached_store_revision==book_store_revision()&&
         s_cached_sd_present==sd.present&&s_cached_sd_mounted==sd.mounted&&!strcmp(s_cached_books_dir,app_settings_books_dir());
@@ -656,7 +671,6 @@ static void on_enter(app_ctx_t *ctx) {
     if(!same||changed)restore_cover_cache();
     rp_boot_mark("scan");
     s_cached_progress_revision=progress_revision;
-    s_cover_next=0;
     refresh_excerpt();
     rp_boot_mark("excerpt");
 }
@@ -666,7 +680,7 @@ static void on_media_lost(app_ctx_t *ctx) {
     mini_cancel();home_library_media_lost();
     s_books_cache_valid=false;s_excerpt[0]=0;s_avatar_ready=s_avatar_pending=false;
 }
-static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_pending_open_path[0]=0;s_books_cache_valid=false;s_scan_pending=true;avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
+static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_pending_open_path[0]=0;s_books_cache_valid=false;s_scan_pending=app_home_has_widget(APP_HOME_WIDGET_READING);avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
 static bool home_book_work_running(void) {
     return home_library_scan_running() || book_cover_jobs_running();
 }
@@ -760,7 +774,8 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         s_cover_next=1;home_book_t *b=featured();
         if(b->path[0]&&!b->cover){int slot=b==&s_current?0:(int)(b-s_recent)+1;if(load_cover(b,slot))return redraw_widgets(APP_HOME_WIDGET_READING);if(s_cover_waiting)s_cover_next=0;}
     }
-    if(background_ready&&app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion==MINI_IDLE) {
+    const bool mini_ready=ctx->now_ms>=s_mini_after_ms && ctx->now_ms-ctx->last_input_ms>=HOME_MINI_QUIET_MS;
+    if(mini_ready&&app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion==MINI_IDLE) {
         if(!s_cover_generation||home_library_needs_generation())home_cover_generation_begin();
         if(home_library_poll())return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);
         if(ctx->request_app)return APP_REDRAW_NONE;

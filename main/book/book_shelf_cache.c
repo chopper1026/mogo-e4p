@@ -1,14 +1,12 @@
 /*
- * 中文：书架稳定条目的持久化缓存；只缓存显示字段，不缓存进度、收藏或隐藏状态。
- * English: Persistent cache for stable shelf fields; progress, favorites and hidden state stay live.
+ * 中文：只读兼容旧书架稳定字段缓存；新书架不再写全表。
+ * English: Read older stable shelf fields for compatibility; the shelf no longer rewrites the catalog.
  */
 #include "book_shelf_scan.h"
 #include <ctype.h>
-#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include "esp_heap_caps.h"
 
 #define BOOK_SHELF_CACHE_MAGIC UINT32_C(0x53434631) /* SCF1 */
@@ -119,55 +117,6 @@ bool book_shelf_cache_lookup(const book_shelf_cache_t *cache, const char *path, 
         return true;
     }
     return false;
-}
-
-bool book_shelf_cache_save(book_shelf_cache_t *cache, const book_shelf_entry_t *entries, int count) {
-    if (!cache || count < 0 || (count && !entries)) return false;
-    char temporary[sizeof(cache->path) + 5];
-    int written_path = snprintf(temporary, sizeof(temporary), "%s.tmp", cache->path);
-    if (written_path < 0 || (size_t)written_path >= sizeof(temporary)) return false;
-    FILE *file = fopen(temporary, "wb");
-    if (!file) return false;
-    book_shelf_cache_header_t header = {
-        .magic = BOOK_SHELF_CACHE_MAGIC, .version = BOOK_SHELF_CACHE_VERSION,
-        .record_size = sizeof(book_shelf_cache_record_t), .count = 0, .checksum = cache_hash(NULL, 0),
-    };
-    bool ok = fwrite(&header, 1, sizeof(header), file) == sizeof(header);
-    uint64_t hash = UINT64_C(1469598103934665603);
-    for (int i = 0; ok && i < count && header.count < BOOK_SHELF_CACHE_MAX_RECORDS; ++i) {
-        struct stat st;
-        if (stat(entries[i].path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-            (uint64_t)st.st_size > UINT32_MAX) continue;
-        book_shelf_cache_record_t record = {0};
-        snprintf(record.path, sizeof(record.path), "%s", entries[i].path);
-        snprintf(record.name, sizeof(record.name), "%s", entries[i].name);
-        snprintf(record.author, sizeof(record.author), "%s", entries[i].author);
-        record.size = (uint32_t)st.st_size;
-        record.modified = (int64_t)st.st_mtime;
-        ok = fwrite(&record, 1, sizeof(record), file) == sizeof(record);
-        if (ok) {
-            hash = cache_hash_update(hash, &record, sizeof(record));
-            ++header.count;
-        }
-    }
-    if (ok) {
-        header.checksum = hash;
-        ok = fseek(file, 0, SEEK_SET) == 0 && fwrite(&header, 1, sizeof(header), file) == sizeof(header);
-    }
-    ok = ok && fflush(file) == 0 && fclose(file) == 0;
-    if (!ok) {
-        remove(temporary);
-        return false;
-    }
-    /* FatFs may reject rename when the destination already exists. Keep the
-     * first atomic attempt, then replace the old cache explicitly. */
-    if (rename(temporary, cache->path) != 0) {
-        if (remove(cache->path) != 0 || rename(temporary, cache->path) != 0) {
-            remove(temporary);
-            return false;
-        }
-    }
-    return true;
 }
 
 void book_shelf_cache_close(book_shelf_cache_t *cache) {

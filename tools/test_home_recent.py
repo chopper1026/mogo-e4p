@@ -45,12 +45,14 @@ static char s_cached_books_dir[128],s_cached_last_path[BOOK_STORE_PATH_MAX];
 static bool s_manual_refresh_pending;
 static char s_pending_open_path[BOOK_STORE_PATH_MAX];
 static bool s_clock_pending,s_press_pending;
+static int64_t s_mini_after_ms;
 static bool s_streak_pending,s_weather_tomorrow[2];
 static unsigned s_widget_dirty;
 static int s_streak;
 typedef struct {bool enabled;} weather_t;
 static weather_t weather;
-enum {APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_MINI_LIBRARY};
+enum {APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_READING};
+static bool reading_widget=true;
 static void mini_cancel(void){}
 static void home_library_enter(void){}
 static void app_weather_init(void){}
@@ -61,7 +63,7 @@ static bool app_reading_journal_poll(void){return false;}
 static const void *app_reading_journal_model(void){return NULL;}
 static const void *app_reading_journal_today(void){return NULL;}
 static int reading_journal_streak_view(const void *model,const void *today){(void)model;(void)today;return 0;}
-static bool app_home_has_widget(int widget){(void)widget;return false;}
+static bool app_home_has_widget(int widget){return widget==APP_HOME_WIDGET_READING&&reading_widget;}
 static bool ui_weather_prepare(void){return true;}
 static uint32_t s_cached_progress_revision=UINT32_MAX;
 static int s_cover_next,scans,refreshes,probes;
@@ -105,7 +107,10 @@ int main(void){
     assert(excerpt_loads==3&&!strcmp(s_excerpt,quote));
     latest[0]=0;on_enter(&ctx);
     assert(scans==3&&!s_current.path[0]);
-    puts("home_recent: latest book invalidates the home cache without an SD reprobe");
+    reading_widget=false;s_scan_pending=true;strcpy(latest,"/sdcard/books/hidden-widget.epub");on_enter(&ctx);
+    assert(scans==3&&excerpt_loads==4&&!s_scan_pending&&s_mini_after_ms==INT64_MAX);
+    reading_widget=true;on_enter(&ctx);assert(scans==4&&excerpt_loads==5);
+    puts("home_recent: last-read invalidation without reprobe and no resume IO when the widget is disabled");
 }
 '''
 

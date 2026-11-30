@@ -123,8 +123,9 @@ static int64_t esp_timer_get_time(void){return mock_us;}
 // 此测试验证拔卡生命周期；空间计数由 sd_probe_host_test 独立覆盖。
 // This fixture checks media lifecycle; allocation counting is covered by sd_probe_host_test.
 BYTE ff_diskio_get_pdrv_card(const sdmmc_card_t *c){(void)c;return has_cd?0xff:0;}
-int f_opendir(FF_DIR *root,const char *path){(void)root;(void)path;return 1;}
-int f_closedir(FF_DIR *root){(void)root;return FR_OK;}
+FRESULT f_opendir(FF_DIR *root,const char *path){(void)root;(void)path;return FR_DISK_ERR;}
+FRESULT f_closedir(FF_DIR *root){(void)root;return FR_OK;}
+FRESULT f_readdir(FF_DIR *root,FILINFO *info){(void)root;(void)info;return FR_DISK_ERR;}
 int ff_mutex_take(int drive){(void)drive;return 1;}
 void ff_mutex_give(int drive){(void)drive;}
 // CD 故障由边界替身注入；当前 S31 无 CD 时由真实 CMD13 检测生命周期。

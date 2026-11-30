@@ -130,8 +130,8 @@ enum { MODE_DU=1, MODE_GL16=5 };
 enum { DISPLAY_REFRESH_DEFAULT, DISPLAY_REFRESH_FEEDBACK, DISPLAY_REFRESH_DETAIL, DISPLAY_REFRESH_SETTLE };
 static EpdRect s_area;
 static int s_mode,s_du_count;
-static unsigned s_notepad_author_rows;
-static int64_t s_notepad_author_retry_ms;
+static unsigned s_shelf_author_rows;
+static int64_t s_shelf_author_retry_ms;
 static unsigned author_probes;
 static void book_shelf_resolve_author(shelf_entry_t *entry,bool cache_only){
     assert(!cache_only&&!entry->author_checked);++author_probes;entry->author_checked=true;
@@ -170,7 +170,7 @@ static void guard_draw_result(display_state_t *hl,int error){(void)hl;if(error){
                  "category_input_paint", "category_gesture", "category_storage_ready", "category_error", "category_plan", "category_refresh_catalog", "category_tick"):
         code += host.function(name, ROOT / "main/apps/app_book.c") + "\n"
     # 真实输入呈现出口须在通用阅读出口之前接住分类键盘。/ The real input-present branch must catch category keys before reader routing.
-    code += host.function("notepad_author_present", BOOK) + "\n"
+    code += host.function("shelf_author_present", BOOK) + "\n"
     prefix = host.function("present", ROOT / "main/apps/app_book.c").split(
         "    if (redraw == APP_REDRAW_NONE", 1)[0]
     code += prefix.replace("static bool present(", "static bool input_present(", 1) + "return false; }\n"
@@ -327,7 +327,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     code += host.function("book_cover_crop", ROOT / "main/image/image_decode.c") + "\n"
     code += host.function("icon", NAV) + host.function("ui_nav_draw", NAV) + host.function("ui_nav_hit", NAV)
     for name in ("fit_text", "fit_fixed_text", "shelf_label", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
-                 "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "draw_list_title", "draw_notepad_row", "draw_list_row",
+                 "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
         code += host.function(name, BOOK) + "\n"
@@ -336,7 +336,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     tail = host.function("render", BOOK)
     tail = tail[tail.index("    ui_clear_page(fb);\n    // 留白保持纯白"):]
     code += "static void render(app_ctx_t *ctx,uint8_t *fb){\n" + tail + "\n"
-    code += host.function("notepad_author_tick", BOOK) + "\n"
+    code += host.function("shelf_author_tick", BOOK) + "\n"
     code += host.function("play_notepad_title_ink", BOOK) + "\n"
     action = host.function("action_at", BOOK)
     action = action[action.index("    if (s_view == SHELF) {\n        if(s_shelf_selecting"):]
@@ -466,21 +466,21 @@ static void notepad_author_batch_checks(app_ctx_t *ctx){
     s_shelf[4].pct=0;
     render(ctx,ctx->fb);memcpy(placeholder,ctx->fb,bytes);
     unsigned pushes=input_refreshes;
-    usb_active=true;assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&!author_probes);usb_active=false;
-    for(unsigned n=1;n<=3;++n)assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==n);
+    usb_active=true;assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&!author_probes);usb_active=false;
+    for(unsigned n=1;n<=3;++n)assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==n);
     render(ctx,ctx->fb);assert(!memcmp(placeholder,ctx->fb,bytes));
     // 翻到已缓存页不能提交旧页；返回后复用已读书目。/ A warm page must not publish the old batch; returning reuses completed probes.
     assert(shelf_press_pager(ctx,UI_PAGER_NEXT)==APP_REDRAW_AREA&&ctx->leaf==1);
-    render(ctx,ctx->fb);assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==3&&!s_notepad_author_rows);
+    render(ctx,ctx->fb);assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==3&&!s_shelf_author_rows);
     assert(shelf_press_pager(ctx,UI_PAGER_PREVIOUS)==APP_REDRAW_AREA&&ctx->leaf==0);
     render(ctx,ctx->fb);assert(!memcmp(placeholder,ctx->fb,bytes));
-    for(unsigned n=4;n<10;++n)assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==n);
+    for(unsigned n=4;n<10;++n)assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==n);
     assert(!memcmp(placeholder,ctx->fb,bytes)&&input_refreshes==pushes);
-    assert(notepad_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==10);
+    assert(shelf_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==10);
     EpdRect area=s_area;
     assert(area.x>372&&area.x<=390&&area.x+area.width>=543&&area.x+area.width<=551);
     assert(input_present(ctx,APP_REDRAW_AREA)&&input_intent==DISPLAY_REFRESH_DETAIL&&input_refreshes==pushes+1);
-    assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==10);
+    assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==10);
     memcpy(batch,ctx->fb,bytes);render(ctx,ctx->fb);assert(!memcmp(batch,ctx->fb,bytes));
     for(int r=0;r<10;++r){
         EpdRect line=ui_notepad_row(r,false);unsigned changes=0;
@@ -494,17 +494,47 @@ static void notepad_author_batch_checks(app_ctx_t *ctx){
     ctx->leaf=1;s_visible_count=13;s_shelf_selecting=true;s_shelf[11].author_checked=false;
     render(ctx,ctx->fb);memcpy(placeholder,ctx->fb,bytes);
     assert(book_shelf_categories_menu_open(&s_shelf_categories));
-    assert(notepad_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==10);
+    assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==10);
     book_shelf_categories_menu_close(&s_shelf_categories);
-    assert(notepad_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==11);
+    assert(shelf_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==11);
     EpdRect line=ui_notepad_row(1,true);assert(s_area.y>=line.y&&s_area.y+s_area.height<=line.y+line.height);
     fail_authors=true;assert(input_present(ctx,APP_REDRAW_AREA));fail_authors=false;
-    assert(s_shelf[11].author_pending&&notepad_author_tick(ctx)==APP_REDRAW_NONE);
-    ctx->now_ms+=1000;assert(notepad_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==11);
+    assert(s_shelf[11].author_pending&&shelf_author_tick(ctx)==APP_REDRAW_NONE);
+    ctx->now_ms+=1000;assert(shelf_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==11);
     assert(input_present(ctx,APP_REDRAW_AREA)&&!s_shelf[11].author_pending);
     memcpy(batch,ctx->fb,bytes);render(ctx,ctx->fb);assert(!memcmp(batch,ctx->fb,bytes)&&memcmp(batch,placeholder,bytes));
     free(placeholder);free(batch);memcpy(s_shelf,original,sizeof(original));
     s_count=count;s_visible_count=visible;s_shelf_selecting=false;ctx->leaf=0;
+}
+static void list_author_batch_checks(app_ctx_t *ctx){
+    const size_t bytes=684*1216/2;
+    uint8_t *blank=malloc(bytes),*batch=malloc(bytes);assert(blank&&batch);
+    shelf_entry_t original[20];memcpy(original,s_shelf,sizeof(original));
+    const int style=shelf_style,count=s_count,visible=s_visible_count;
+    shelf_style=5;s_count=s_visible_count=5;ctx->leaf=0;s_pressed_control=-1;
+    for(int r=0;r<5;r++){
+        s_shelf[r].author_checked=s_shelf[r].author_pending=false;s_shelf[r].author[0]=0;s_shelf[r].pct=2;
+    }
+    strcpy(s_shelf[1].name,"需要在书架列表上显示为两行并验证作者位置的示例书名");
+    unsigned probes=author_probes,pushes=input_refreshes;
+    render(ctx,ctx->fb);memcpy(blank,ctx->fb,bytes);
+    for(unsigned r=1;r<4;++r)assert(shelf_author_tick(ctx)==APP_REDRAW_NONE&&author_probes==probes+r);
+    render(ctx,ctx->fb);assert(!memcmp(blank,ctx->fb,bytes)&&input_refreshes==pushes);
+    assert(shelf_author_tick(ctx)==APP_REDRAW_AREA&&author_probes==probes+4);
+    EpdRect area=s_area;assert(area.x==240 && area.x+area.width==628);
+    assert(input_present(ctx,APP_REDRAW_AREA)&&input_intent==DISPLAY_REFRESH_DETAIL&&input_refreshes==pushes+1);
+    assert(!s_shelf[4].author_checked);
+    memcpy(batch,ctx->fb,bytes);render(ctx,ctx->fb);assert(!memcmp(batch,ctx->fb,bytes));
+    for(int r=0;r<4;++r){
+        unsigned changes=0; EpdRect line=row_rect(r);
+        for(int y=line.y;y<line.y+line.height;++y)for(int x=0;x<684;++x){
+            if(ui_read_pixel(blank,x,y)==ui_read_pixel(batch,x,y))continue;
+            assert(ui_rect_hit(area,x,y)&&y>=line.y+60&&y<line.y+135);++changes;
+        }
+        assert(changes&&!s_shelf[r].author_pending);
+    }
+    free(blank);free(batch);memcpy(s_shelf,original,sizeof(original));
+    shelf_style=style;s_count=count;s_visible_count=visible;
 }
 static void notepad_ink_pixels(app_ctx_t *ctx,const char *output){
     const size_t bytes=684*1216/2;
@@ -705,6 +735,7 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     }
     notepad_paging_checks(&ctx);
     notepad_author_batch_checks(&ctx);
+    list_author_batch_checks(&ctx);
     notepad_ink_pixels(&ctx,output);
     notepad_ink_gestures(&ctx);
     shelf_fast=true;font_scale=100;shelf_snapshot(&ctx,output,"shelf-notepad-fast");

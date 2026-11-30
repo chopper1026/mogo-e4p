@@ -56,44 +56,47 @@ bool book_progress_load_handle(uintptr_t handle,const char *path,uint32_t size,b
 }
 bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){return book_progress_load_handle(42,path,size,out);}
 static int path_index(const char *path);
-static unsigned missing_files, metadata_reads;
-bool book_metadata_supported(const char *path){assert(worker);return strstr(path,".epub")!=NULL;}
-esp_err_t book_metadata_cached(const char *path,char *title,size_t tc,char *author,size_t ac){
- assert(worker);++metadata_reads;
- snprintf(title,tc,"%s",catalog[path_index(path)].name);
- snprintf(author,ac,"%s",catalog[path_index(path)].author);
- return ESP_OK;
-}
+static unsigned missing_files, selected_stats, joined, bulk_books;
+static bool large_catalog, fail_cover, stale_cover;
 static int path_index(const char *path){const char *leaf=strrchr(path,'/');return leaf?atoi(leaf+1):-1;}
 static int cover_stat(const char *path,struct stat *st){
  assert(worker);
  if(!strstr(path,".epub")||(!sd.mounted&&!strncmp(path,"/sdcard/",8)))return -1;
+ ++selected_stats;
  int i=path_index(path);assert(i>=0&&i<12);if(missing_files&(1u<<i))return -1;
  *st=(struct stat){.st_mode=S_IFREG,.st_size=catalog[i].size,.st_mtime=file_modified[i]};return 0;
 }
 #define stat(...) cover_stat(__VA_ARGS__)
 void book_shelf_scan_dir(const book_shelf_scan_t *q,const char *path,bool is_flash,nvs_handle_t fav,nvs_handle_t hidden,bool *truncated,bool *unreadable,bool *skipped){
- (void)is_flash;(void)fav;(void)skipped;assert(worker&&hidden==42);assert(!q->category_add&&!q->favorite_read(10,path)&&!q->cache&&!q->metadata);
+ (void)is_flash;(void)fav;(void)skipped;assert(worker&&hidden==42);assert(!q->category_add&&!q->favorite_read(10,path)&&!q->cache&&q->bulk_progress);
  ++scans;if(q->cancel&&q->cancel(q->cancel_ctx))return;
  if(fail_catalog){*truncated=true;return;}if(fail_read){*unreadable=true;return;}
  if(strcmp(path,"/flash/books"))return;
+ if(large_catalog){
+  const int n=623;
+  book_shelf_entry_t *items=calloc(n,sizeof(*items));assert(items);
+  for(int i=0;i<n;++i){snprintf(items[i].path,sizeof(items[i].path),"/flash/books/%d.epub",i);snprintf(items[i].name,sizeof(items[i].name),"Book %d",i);items[i].size=100;items[i].modified=1000+i;}
+  *q->catalog.entries=items;*q->catalog.count=n;*q->catalog.capacity=n;return;
+ }
  *q->catalog.entries=malloc(sizeof(catalog));assert(*q->catalog.entries);memcpy(*q->catalog.entries,catalog,sizeof(catalog));*q->catalog.count=12;*q->catalog.capacity=12;
+ for(unsigned i=0;i<12;++i)(*q->catalog.entries)[i].modified=file_modified[i];
 }
 bool book_shelf_scan_backfill(const book_shelf_scan_t *q,bool *truncated){
- (void)truncated;assert(worker&&!q->favorite_read(9,"/flash/old.epub"));
- if(*q->catalog.entries)return false;
+ (void)truncated;assert(worker&&!q->favorite_read(9,"/flash/old.epub")&&q->bulk_progress);++joined;
+ if(*q->catalog.entries){bulk_books=*q->catalog.count;return false;}
  *q->catalog.entries=malloc(sizeof(catalog));assert(*q->catalog.entries);
- for(unsigned i=0;i<12;++i)if(catalog[i].has_progress)(*q->catalog.entries)[(*q->catalog.count)++]=catalog[i];
+ for(unsigned i=0;i<12;++i)if(catalog[i].has_progress){book_shelf_entry_t item=catalog[i];item.modified=file_modified[i];(*q->catalog.entries)[(*q->catalog.count)++]=item;}
  return *q->catalog.count!=0;
 }
 static book_cover_job_t jobs[9];
 static unsigned current_generation;
-bool book_cover_jobs_submit(unsigned gen,unsigned slot,const book_cover_job_t *q){assert(gen==current_generation&&slot>=1&&slot<=5);jobs[slot]=*q;++submits;return true;}
+bool book_cover_jobs_submit(unsigned gen,unsigned slot,const book_cover_job_t *q){assert(gen==current_generation&&slot>=1&&slot<=5&&q->read_author);jobs[slot]=*q;++submits;return true;}
 int book_cover_jobs_take(unsigned gen,unsigned slot,book_cover_result_t *out){assert(gen==current_generation&&slot>=1&&slot<=5);++takes;if(queue_pending)return 0;
  const book_cover_job_t *q=&jobs[slot];unsigned stride=q->fast?22:176;
- uint8_t *pixels=malloc(stride*240);assert(pixels);memset(pixels,q->fast?0xaa:128,stride*240);
+ uint8_t *pixels=fail_cover?NULL:malloc(stride*240);if(!fail_cover){assert(pixels);memset(pixels,q->fast?0xaa:128,stride*240);}
  int i=path_index(q->path);
- *out=(book_cover_result_t){.pixels=pixels,.width=176,.height=240,.fast=q->fast,.size=catalog[i].size,.modified=file_modified[i]};return 1;
+ *out=(book_cover_result_t){.pixels=pixels,.width=176,.height=240,.fast=q->fast,.size=catalog[i].size,.modified=file_modified[i]+stale_cover};
+ memcpy(out->author,catalog[i].author,sizeof(out->author));return fail_cover?-1:1;
 }
 #define pdPASS 1
 #define tskIDLE_PRIORITY 0
@@ -151,7 +154,7 @@ int main(void){
  home_library_leave();assert(!home_library_poll()&&!home_library_quiesce(0)&&home_library_scan_running());
  home_library_enter();assert(!home_library_poll()&&task&&!scans);
  run_worker();assert(!home_library_scan_running()&&!home_library_poll()&&!scans&&!home_library_view().count);
- assert(complete_work());assert(home_library_view().count==5&&home_library_needs_generation()&&metadata_reads==9);
+ assert(complete_work());assert(home_library_view().count==5&&home_library_needs_generation()&&!selected_stats&&!submits&&joined==1);
  home_library_select(3);char focus[288];strcpy(focus,home_library_view().books[3].path);home_library_select(99);assert(home_library_view().selected==3);
  generation();queue_pending=true;assert(!home_library_poll());queue_pending=false;
  for(unsigned i=0;i<5;++i)assert(home_library_poll());assert(!home_library_poll());
@@ -190,9 +193,19 @@ int main(void){
  home_library_invalidate();assert(!home_library_poll()&&task);run_worker();++store_revision;
  assert(!home_library_poll()&&home_library_view().loading);assert(complete_work());
  home_library_shuffle();fail_task=true;assert(home_library_poll()&&!task&&!home_library_view().loading);fail_task=false;
+ // A same-size stale cover result cannot publish its pixels or author; a valid author can arrive without artwork.
+ unsigned chosen=home_library_view().selected,id=path_index(home_library_view().books[chosen].path);
+ strcpy(catalog[id].author,"Cached author");home_library_cover_mode_changed();generation();
+ stale_cover=true;assert(!home_library_poll());assert(!home_library_view().books[chosen].author[0]&&!home_library_view().covers[chosen].pixels);
+ stale_cover=false;fail_cover=true;generation();assert(home_library_poll());
+ assert(!strcmp(home_library_view().books[chosen].author,"Cached author")&&!home_library_view().covers[chosen].pixels);fail_cover=false;
+ // Production-sized catalog publishes a deck before any selected book is reopened or any cover is queued.
+ unsigned before_stats=selected_stats,before_submits=submits,before_join=joined;
+ large_catalog=true;home_library_invalidate();assert(complete_work());
+ assert(home_library_view().count==5&&bulk_books==623&&joined==before_join+1&&selected_stats==before_stats&&submits==before_submits);
  home_library_leave();assert(!home_library_poll()&&home_library_quiesce(0));
  free_covers();
- puts("PASS: nonblocking scans, cancellation and obsolete-result rejection, media identity, 80 cached page/reader returns without cover jobs, progress/recent reordering reuse, per-file invalidation, mode rollback, partial/OOM rollback, novel shuffle, cover ownership/bounds, fast format and media loss");
+ puts("PASS: bulk join and first deck with zero selected-file opens for 623 books, stamp-checked late authors and covers, cancellation, media/cover reuse, progress-only reorder, partial/OOM rollback, novel shuffle and media loss");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='home-library-service-') as d:

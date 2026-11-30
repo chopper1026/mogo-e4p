@@ -16,6 +16,7 @@ typedef struct {
     char author[128];               ///< 作者。/ Author.
     char path[BOOK_STORE_PATH_MAX]; ///< 完整书源路径。/ Full source path.
     uint32_t size;                 ///< 文件字节数。/ File size in bytes.
+    int64_t modified;              ///< 枚举时的文件修改时间，不持久化。/ Source mtime at enumeration, not persisted.
     uint16_t chapter;              ///< 已保存章节。/ Saved chapter.
     bool is_flash;                 ///< 内置存储标记。/ Internal-storage marker.
     bool has_progress;             ///< 已有阅读记录。/ Saved reading progress exists.
@@ -27,7 +28,7 @@ typedef struct {
     bool favorite;                 ///< 收藏标记。/ Favorite marker.
     uint32_t category_id;          ///< 当前扫描从路径推导的显示 ID，零为根目录。/ Display ID derived from this scan; zero means root.
     bool author_checked;           ///< 本次扫描已核对作者，不持久化占位文案。/ Author resolved this scan; never persist placeholders.
-    bool author_pending;           ///< 已查得、待便签本合并显示；不持久化。/ Resolved but not yet revealed in a notepad batch; RAM only.
+    bool author_pending;           ///< 已查得、待当前页合并显示；不持久化。/ Resolved but not yet revealed in the current page batch; RAM only.
     bool new_book;                 ///< 本次完整扫描新发现。/ Newly discovered by this complete scan.
 } book_shelf_entry_t;
 

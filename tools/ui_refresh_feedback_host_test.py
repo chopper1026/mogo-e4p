@@ -86,8 +86,8 @@ static int shelf_rows(void){return test_style==APP_SHELF_STYLE_NOTEPAD?UI_NOTEPA
 typedef struct {char name[20],author[20];bool selected,has_progress,author_checked,author_pending;unsigned pct;} shelf_entry_t;
 static shelf_entry_t s_shelf[10];
 static int s_visible_count;
-static unsigned s_notepad_author_rows;
-static int64_t s_notepad_author_retry_ms;
+static unsigned s_shelf_author_rows;
+static int64_t s_shelf_author_retry_ms;
 static unsigned test_notepad_draws;
 static void ui_notepad_line(uint8_t *fb,int r,bool selecting,bool selected,bool pressed,bool fast,const char *title,const char *author,unsigned pct){
     (void)fb;(void)selecting;(void)selected;(void)pressed;(void)fast;(void)title;
@@ -261,7 +261,7 @@ shelf+='static bool reader_text_body(void){return book_layout_page_image_count(s
 shelf+='#define READER_PANEL_TOOLS 99\n'
 shelf += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", (root/"main/apps/app_book.c").read_text(), re.M).group(0) + "\n"
 for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
-             "reader_status_prepare", "notepad_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
+             "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
 shelf += r'''
 int main(void){

@@ -18,6 +18,7 @@ static void copy_item(book_mini_item_t *out, const book_shelf_entry_t *entry) {
     copy_text(out->title, sizeof(out->title), entry->name);
     copy_text(out->author, sizeof(out->author), entry->author);
     out->size = entry->size; out->recent = entry->recent;
+    out->modified = entry->modified;
     out->has_progress = entry->has_progress; out->pct = entry->pct > 100 ? 100 : entry->pct;
 }
 static bool contains(const book_mini_item_t *items, unsigned count, const char *path) {

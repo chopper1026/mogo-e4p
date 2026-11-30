@@ -75,7 +75,9 @@ static EpdRect s_pressed,s_area,last_area;
 static int64_t s_clock_minute=-2,minute;
 typedef enum {APP_HORIZONTAL_DEFAULT,APP_HORIZONTAL_LOCAL} app_horizontal_zone_t;
 #define HOME_BACKGROUND_QUIET_MS 1500
+#define HOME_MINI_QUIET_MS 180
 static int64_t s_background_after_ms;
+static int64_t s_mini_after_ms;
 static int64_t esp_timer_get_time(void){return 0;}
 static unsigned s_cover_generation;
 static int s_cover_next,cover_calls,scan_calls,nav=-1,open_calls,library_calls,weather_requests;
@@ -380,7 +382,10 @@ static void mini_interaction(void){
  mini_view.count=0;assert(on_gesture(&ctx,&e)==APP_REDRAW_NONE&&open_calls==opens+1);
  mini_generation_needed=true;s_cover_next=1;s_clock_minute=minute;s_streak_pending=false;
  unsigned generations=mini_generations,polls=mini_polls;
- ctx.last_input_ms=ctx.now_ms-HOME_BACKGROUND_QUIET_MS+1;
+ s_mini_after_ms=ctx.now_ms+1;
+ ctx.last_input_ms=ctx.now_ms-HOME_MINI_QUIET_MS+2;
+ assert(on_tick(&ctx)==APP_REDRAW_NONE&&mini_polls==polls);
+ ++ctx.now_ms;
  assert(on_tick(&ctx)==APP_REDRAW_NONE&&mini_polls==polls);
  ++ctx.now_ms;assert(on_tick(&ctx)==APP_REDRAW_NONE);assert(mini_generations==generations+1&&mini_polls==polls+1);
  slots[0]=APP_HOME_WIDGET_READING;polls=mini_polls;assert(on_tick(&ctx)==APP_REDRAW_NONE&&mini_polls==polls);
@@ -561,7 +566,8 @@ int main(void){
     for(int i=0;i<10;++i)assert(on_tick(&ctx)==APP_REDRAW_NONE);
     assert(cover_calls==2&&!scan_calls);
     s_home_force_full_once=true;present(&ctx,APP_REDRAW_PAGE);assert(fulls==1&&!s_home_force_full_once);
-    present(&ctx,APP_REDRAW_PAGE);assert(pages==1);present(&ctx,APP_REDRAW_FULL);assert(fulls==2);
+    present(&ctx,APP_REDRAW_PAGE);assert(pages==1&&s_mini_after_ms==HOME_MINI_QUIET_MS&&s_background_after_ms==HOME_BACKGROUND_QUIET_MS);
+    present(&ctx,APP_REDRAW_FULL);assert(fulls==2);
     for(unsigned slot=0;slot<2;++slot){
         slots[slot]=APP_HOME_WIDGET_WEATHER;slots[1-slot]=APP_HOME_WIDGET_READING;
         EpdRect region=home_region(slot);s_weather_tomorrow[slot]=false;render(&ctx,ctx.fb);

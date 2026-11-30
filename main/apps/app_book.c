@@ -73,6 +73,8 @@
  * 用户2026-11-22修订：在封面和列表样式之外增加便签本，白底每页十本，不加载封面，作者列统一左对齐；不改变收录与移出规则。
  * 冻结修订：连续逐行局刷会削弱静止书名的墨色。便签本首屏仍不等冷书，逐本核对后只合并刷新当前页的作者列。
  * Frozen revision: repeated row scans fade resting titles. Keep first paint independent of cold books; resolve one at a time and reveal only the current author column in one update.
+ * 冻结修订（2026-11-30）：书多时优先显示完整书目和导航；便签本和列表的缺失作者仅在当前页空闲时分批补齐，书目搜索、分类和排序不受分页限制。
+ * Frozen revision (2026-11-30): prioritize the complete catalog and navigation for large libraries; resolve missing notepad and list authors only on the idle visible page, without limiting search, categories or ordering to that page.
  * 底栏保留首页/书架/文件/设置，设置直接进入设置页；用户2026-11-05确认多选时以宽松批量操作栏替换导航，取消后恢复，解决误触与拥挤。
  * 用户修订：长按图书可用本机拼音输入编辑书名；阅读时长与翻页真实记录，供票根锁屏使用。
  * 用户最新修订：书名编辑可点选插入位置并用左右键微调，支持在文字中间插入和删除。
@@ -626,8 +628,8 @@ static bool s_water_turn_pending;
 static e0470_turn_dir_t s_water_turn_dir;
 static int s_pressed_control = -1;
 static bool s_shelf_feedback_pending;
-static unsigned s_notepad_author_rows; // 仅本次同步推屏借用行号。/ Row mask for the immediate synchronous present only.
-static int64_t s_notepad_author_retry_ms;
+static unsigned s_shelf_author_rows; // 仅本次同步推屏借用行号。/ Row mask for the immediate synchronous present only.
+static int64_t s_shelf_author_retry_ms;
 static bool s_cover_batch_present_pending;
 static bool s_shelf_page_pending;
 static unsigned s_key_tab;
@@ -1205,14 +1207,21 @@ static void draw_notepad_row(uint8_t *fb, int row, const shelf_entry_t *item, bo
     ui_notepad_line(fb, row, s_shelf_selecting, item->selected, s_shelf_selecting && s_pressed_control == row,
                     fast, item->name, author, item->has_progress ? item->pct : 0);
 }
+static EpdRect draw_list_author(uint8_t *fb, int row, const shelf_entry_t *item) {
+    const EpdRect card = row_rect(row);
+    char author[128]; copy_text(author, sizeof(author), item->author[0] ? item->author : "未知");
+    const int author_px = ttf_em_height_px(21);
+    fit_text(author, author_px, 378);
+    const int y = card.y + (ui_text_fixed_width_px(ttf_em_height_px(27), item->name) > 378 ? 106 : 83);
+    ui_text_fixed_ink_vc(fb, 244, y, author_px, author, EPD_DRAW_ALIGN_LEFT, 0x60);
+    // 待核对时作者格为空；只增加字迹，不擦相邻书名或进度。/ An unresolved cell is blank; add ink without erasing titles or progress.
+    return (EpdRect){240, y - author_px, 388, 2 * author_px + 1};
+}
 static void draw_list_row(uint8_t *fb, int row, const shelf_entry_t *item) {
     EpdRect card = row_rect(row);
     draw_list_title(fb, item->name, card.y + 42);
-    char author[128]; copy_text(author, sizeof(author), item->author[0] ? item->author : "未知");
-    int author_px = ttf_em_height_px(21), progress_px = ttf_em_height_px(19);
-    fit_text(author, author_px, 378);
-    int author_y = ui_text_fixed_width_px(ttf_em_height_px(27), item->name) > 378 ? 106 : 83;
-    ui_text_fixed_ink_vc(fb, 244, card.y + author_y, author_px, author, EPD_DRAW_ALIGN_LEFT, 0x60);
+    if (item->author_checked && !item->author_pending) (void)draw_list_author(fb, row, item);
+    const int progress_px = ttf_em_height_px(19);
     unsigned progress = item->has_progress ? item->pct : 0;
     if (progress > 100) progress = 100;
     char label[48]; snprintf(label, sizeof(label), progress == 100 ? ui_tr("已读完 · %u%%") :
@@ -4319,17 +4328,17 @@ static void reader_memory_snapshot(const char *event) {
 }
 #endif
 
-static bool notepad_author_present(app_ctx_t *ctx, app_redraw_t redraw) {
-    const unsigned rows = s_notepad_author_rows;
-    s_notepad_author_rows = 0;
+static bool shelf_author_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const unsigned rows = s_shelf_author_rows;
+    s_shelf_author_rows = 0;
     if (!rows || redraw != APP_REDRAW_AREA || ctx->request_app || s_view != SHELF) return false;
     const enum EpdDrawError err = display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, s_area, DISPLAY_REFRESH_DEFAULT);
     guard_draw_result(ctx->hl, err);
     if (err == EPD_DRAW_SUCCESS) {
-        const int first = ctx->leaf * UI_NOTEPAD_ROWS;
-        for (int r = 0; r < UI_NOTEPAD_ROWS; ++r)
+        const int count = shelf_rows(), first = ctx->leaf * count;
+        for (int r = 0; r < count && first + r < s_visible_count; ++r)
             if (rows & (1u << r)) s_shelf[first + r].author_pending = false;
-    } else s_notepad_author_retry_ms = ctx->now_ms + 1000;
+    } else s_shelf_author_retry_ms = ctx->now_ms + 1000;
     return true;
 }
 
@@ -4341,7 +4350,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     const bool tools_toggle = s_reader_tools_toggle;
     s_reader_tools_toggle = false;
     if (reader_slider_present(ctx, redraw)) return true;
-    if (notepad_author_present(ctx, redraw)) return true;
+    if (shelf_author_present(ctx, redraw)) return true;
     bool tools_band = false;
     if (s_dictionary_feedback_pending && redraw == APP_REDRAW_AREA) {
         s_dictionary_feedback_pending = false;
@@ -5463,16 +5472,12 @@ static book_shelf_scan_t shelf_scan_context(app_ctx_t *ctx) {
         .catalog = {&s_shelf, &s_count, &s_shelf_capacity}, .query = s_query,
         .cancel = shelf_scan_cancel, .cancel_ctx = ctx, .category_add = shelf_category_add,
         .favorite_read = favorite_read_handle, .hidden_read = shelf_hidden_read_handle,
-        .metadata = shelf_layout() != BOOK_SHELF_LAYOUT_GRID,
     };
 }
 // 缓存返回也补入书根以外读过的书，保留原调用时机。
 // Backfill outside-root reads on cached returns too, retaining the original call timing.
 static bool shelf_backfill_read_books(bool *truncated) {
     book_shelf_scan_t scan = shelf_scan_context(NULL);
-    // 书根之外的历史书可能直接成为首页/列表候选，补入时保留作者字段。
-    // History books outside the roots can become Home/list candidates, so keep their author field on backfill.
-    scan.metadata = true;
     return book_shelf_scan_backfill(&scan, truncated);
 }
 
@@ -5503,20 +5508,15 @@ static void scan_shelf(app_ctx_t* ctx) {
     bool truncated = false, unreadable = root_err != ESP_OK || book_store_roots_degraded(), skipped = false;
     nvs_handle_t favorites = 0;
     nvs_handle_t hidden = 0;
-    nvs_handle_t progress = 0;
     (void)nvs_open("rp_favs", NVS_READONLY, &favorites);
     (void)nvs_open(SHELF_HIDDEN_NS, NVS_READONLY, &hidden);
-    esp_err_t progress_error = nvs_open("rp_books", NVS_READONLY, &progress);
-    bool progress_open = progress_error == ESP_OK;
-    bool progress_checked = progress_error == ESP_OK || progress_error == ESP_ERR_NVS_NOT_FOUND;
     s_storage[0] = 0;
     book_shelf_scan_t scan = shelf_scan_context(ctx);
     board_sd_info_t cache_sd = {0};
     board_sd_get_info(&cache_sd);
     book_shelf_cache_t *shelf_cache = book_shelf_cache_open(cache_sd.mounted ? cache_sd.identity : "builtin");
     scan.cache = shelf_cache;
-    scan.progress = progress;
-    scan.progress_checked = progress_checked;
+    scan.bulk_progress = true;
     for (int i = 0; i < n; ++i) {
         if (i == 0 || roots[i].is_flash || roots[i - 1].is_flash) {
             char capacity[64];
@@ -5528,27 +5528,22 @@ static void scan_shelf(app_ctx_t* ctx) {
         book_shelf_scan_dir(&scan, roots[i].path, roots[i].is_flash, favorites, hidden,
                             &truncated, &unreadable, &skipped);
     }
+    if (favorites) nvs_close(favorites);
+    if (hidden) nvs_close(hidden);
+    if (!ctx->request_app) {
+        // 目录阶段只建书目；同一次进度枚举既合并已有书，也补齐书根外读过的书。
+        // Build names in the directory pass; one history walk joins known books and backfills outside-root reads.
+        (void)book_shelf_scan_backfill(&scan, &truncated);
+    }
+    book_shelf_cache_close(shelf_cache);
+    scan.cache = NULL;
     if (ctx->request_app) {
-        if (favorites) nvs_close(favorites);
-        if (hidden) nvs_close(hidden);
-        if (progress_open) nvs_close(progress);
-        book_shelf_cache_close(shelf_cache);
         s_shelf_cache_valid = false; s_scan_pending = true;
         return;
     }
     // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
     // Finish old cleanup even if the path reappears, before new reading can create progress.
     book_shelf_scan_retries(&scan, s_delete_retries, &truncated);
-    if (favorites) nvs_close(favorites);
-    if (hidden) nvs_close(hidden);
-    if (progress_open) nvs_close(progress);
-    // 补齐书根目录之外读过的书；显式移出书架的除外。
-    // Backfill books read outside the roots, minus the ones removed from the shelf.
-    // 回填使用独立上下文；稳定字段缓存只覆盖目录遍历结果，回填仍按实时文件信息生成。
-    // Backfill uses its own context; the stable cache covers directory entries only, so live files build these rows.
-    (void)shelf_backfill_read_books(&truncated);
-    if (!unreadable && !truncated && !skipped) (void)book_shelf_cache_save(shelf_cache, s_shelf, s_count);
-    book_shelf_cache_close(shelf_cache);
     (void)shelf_collection_sync(recovered_legacy && !unreadable && !truncated && !skipped);
     shelf_categories_recount();
     sort_shelf(ctx);
@@ -9108,13 +9103,14 @@ static app_redraw_t reader_shake_tick(app_ctx_t* ctx) {
 }
 // 读取状态跟书走，不在 tick 之间保存行号；翻页或重排时重新取可见条目。
 // Stage results on books, not row numbers between ticks: paging or sorting changes the visible slice.
-static app_redraw_t notepad_author_tick(app_ctx_t *ctx) {
-    if (s_scan_pending || s_pressed_control >= 0 || book_shelf_categories_menu_is_open(&s_shelf_categories) ||
-        ctx->now_ms < s_notepad_author_retry_ms) return APP_REDRAW_NONE;
-    const int first = ctx->leaf * UI_NOTEPAD_ROWS;
+static app_redraw_t shelf_author_tick(app_ctx_t *ctx) {
+    const book_shelf_layout_t layout = shelf_layout();
+    if (layout == BOOK_SHELF_LAYOUT_GRID || s_scan_pending || s_pressed_control >= 0 || book_shelf_categories_menu_is_open(&s_shelf_categories) ||
+        ctx->now_ms < s_shelf_author_retry_ms) return APP_REDRAW_NONE;
+    const int count = shelf_rows(), first = ctx->leaf * count;
     unsigned rows = 0;
     bool probed = false;
-    for (int r = 0; r < UI_NOTEPAD_ROWS && first + r < s_visible_count; ++r) {
+    for (int r = 0; r < count && first + r < s_visible_count; ++r) {
         shelf_entry_t *item = &s_shelf[first + r];
         if (!item->author_checked) {
             if (probed || usb_storage_active()) return APP_REDRAW_NONE;
@@ -9128,15 +9124,16 @@ static app_redraw_t notepad_author_tick(app_ctx_t *ctx) {
     if (!rows || usb_storage_active()) return APP_REDRAW_NONE;
     lock_draw();
     EpdRect area = {0};
-    for (int r = 0; r < UI_NOTEPAD_ROWS; ++r) {
+    for (int r = 0; r < count; ++r) {
         if (!(rows & (1u << r))) continue;
-        const char *author = s_shelf[first + r].author;
-        area = ui_rect_union(area, ui_notepad_paint_author(ctx->fb, r, s_shelf_selecting,
-                                                         author[0] ? author : ui_tr("未知")));
+        const shelf_entry_t *item = &s_shelf[first + r];
+        const EpdRect cell = layout == BOOK_SHELF_LAYOUT_LIST ? draw_list_author(ctx->fb, r, item) :
+            ui_notepad_paint_author(ctx->fb, r, s_shelf_selecting, item->author[0] ? item->author : ui_tr("未知"));
+        area = ui_rect_union(area, cell);
     }
     unlock_draw();
     s_area = area;
-    s_notepad_author_rows = rows;
+    s_shelf_author_rows = rows;
     return APP_REDRAW_AREA;
 }
 static app_redraw_t on_tick(app_ctx_t* ctx) {
@@ -9239,7 +9236,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     if ((s_view == SHELF || s_view == MANAGE) && !(ctx->touch && ctx->touch->touched)) {
         if (s_view == SHELF && app_settings_shelf_style() == APP_SHELF_STYLE_NOTEPAD)
-            return notepad_author_tick(ctx);
+            return shelf_author_tick(ctx);
         (void)prepare_cover_batch(ctx, false);
         // 整页准备好再合并推屏；占位页或失败输出不能消费已加载封面的待刷标记。
         // Reveal only a complete cover group; placeholders and failed output cannot consume pending artwork.
@@ -9266,6 +9263,10 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             s_cover_batch_present_pending = true;
             book_shelf_covers_presenting(&s_shelf_covers, changed);
             return APP_REDRAW_AREA;
+        }
+        if (s_view == SHELF && shelf_layout() == BOOK_SHELF_LAYOUT_LIST) {
+            app_redraw_t authors = shelf_author_tick(ctx);
+            if (authors != APP_REDRAW_NONE) return authors;
         }
     }
     warm_shelf_lock_cover(ctx);

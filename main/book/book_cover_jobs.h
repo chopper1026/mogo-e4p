@@ -9,6 +9,7 @@
 typedef struct {
     char path[288],title[256],author[128];
     bool list,fast,natural;
+    bool read_author; ///< 在后台读取缓存作者，不打开正文。/ Read the cached author in the worker, without opening body text.
     unsigned width,height,stride,contrast,phase;
     int x,y;
 } book_cover_job_t;
@@ -18,12 +19,14 @@ typedef struct {
     bool fast,white_edge;
     off_t size;
     int64_t modified;
+    char author[128]; ///< 可选的缓存作者，与文件戳一起返回。/ Optional cached author returned with the source stamp.
 } book_cover_result_t;
 /// 新页面代次取消旧结果；切页无需等待解码。/ A new page generation discards stale results without joining a decoder.
 unsigned book_cover_jobs_begin(void);
 bool book_cover_jobs_submit(unsigned generation,unsigned slot,const book_cover_job_t *request);
 /// 0待处理，1完成并转交像素所有权，-1失败；无封面时仅在UI生成字形。
 /// 0 pending,1 transfers pixels,-1 failed; missing artwork renders its glyphs only on the UI thread.
+/// 请求作者时，失败也可转交已读取的作者与文件戳（无像素）。/ Failure may still return author and stamp (without pixels) when requested.
 int book_cover_jobs_take(unsigned generation,unsigned slot,book_cover_result_t *result);
 void book_cover_jobs_cancel(unsigned generation);
 /// 查询后台任务是否尚未归还，不丢弃队列和结果。/ Check whether the worker is still active without discarding its queue or results.

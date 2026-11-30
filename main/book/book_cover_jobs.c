@@ -4,6 +4,7 @@
  */
 #include "book_cover_jobs.h"
 #include "book_cover_auto.h"
+#include "book_metadata.h"
 #include "book_title.h"
 #include "ui_image_dither.h"
 #include <stdlib.h>
@@ -49,9 +50,21 @@ static bool current(unsigned generation) {
 }
 static void prepare(cover_job_slot_t *job,unsigned generation) {
     book_cover_job_t *q=&job->request;unsigned sw=BOOK_COVER_W,sh=BOOK_COVER_H;
-    struct stat st;if(!current(generation)||stat(q->path,&st)||!S_ISREG(st.st_mode))return;
-    if(job->automatic&&(job->result.size!=st.st_size||job->result.modified!=st.st_mtime))return;
+    struct stat st;
+    if(!current(generation)||stat(q->path,&st)||!S_ISREG(st.st_mode)||
+       (job->automatic&&(job->result.size!=st.st_size||job->result.modified!=st.st_mtime))){
+        job->result.author[0]=0;return;
+    }
     job->result.size=st.st_size;job->result.modified=st.st_mtime;
+    if(q->read_author){
+        if(!job->automatic&&book_metadata_supported(q->path)){
+            char title[sizeof(q->title)];
+            if(book_metadata_cached(q->path,title,sizeof(title),job->result.author,sizeof(job->result.author))!=ESP_OK)
+                job->result.author[0]=0;
+            if(!current(generation))return;
+        }
+        if(job->result.author[0])memcpy(q->author,job->result.author,sizeof(q->author));
+    }
     if(!job->automatic&&q->fast&&(!q->natural||book_cover_list_cache_dimensions(q->path,q->title,q->author,&sw,&sh))){
         if(q->natural){q->width=sw;q->height=sh;q->stride=(sw+7)/8;}
         size_t bytes=(size_t)q->stride*q->height;
@@ -97,7 +110,9 @@ static void prepare(cover_job_slot_t *job,unsigned generation) {
 ready:
     job->result.width=q->width;job->result.height=q->height;
     struct stat after;
-    if(stat(q->path,&after)||after.st_size!=st.st_size||after.st_mtime!=st.st_mtime){free(job->result.pixels);job->result.pixels=NULL;}
+    if(stat(q->path,&after)||after.st_size!=st.st_size||after.st_mtime!=st.st_mtime){
+        free(job->result.pixels);job->result.pixels=NULL;job->result.author[0]=0;
+    }
 }
 static void worker(void *unused) {
     (void)unused;
@@ -144,7 +159,8 @@ unsigned book_cover_jobs_begin(void) {
 }
 static bool same_request(const book_cover_job_t *a,const book_cover_job_t *b) {
     return !strcmp(a->path,b->path)&&!strcmp(a->title,b->title)&&!strcmp(a->author,b->author)&&
-        a->list==b->list&&a->fast==b->fast&&a->natural==b->natural&&a->width==b->width&&a->height==b->height&&
+        a->list==b->list&&a->fast==b->fast&&a->natural==b->natural&&a->read_author==b->read_author&&
+        a->width==b->width&&a->height==b->height&&
         a->stride==b->stride&&a->contrast==b->contrast&&a->phase==b->phase&&a->x==b->x&&a->y==b->y;
 }
 bool book_cover_jobs_submit(unsigned generation,unsigned slot,const book_cover_job_t *request) {
@@ -161,12 +177,17 @@ int book_cover_jobs_take(unsigned generation,unsigned slot,book_cover_result_t *
     if(generation!=s_generation||s_paused)status=-1;
     else if(s_jobs[slot].state==READY){*result=s_jobs[slot].result;s_jobs[slot].result.pixels=NULL;s_jobs[slot].state=TAKEN;status=1;}
     else if(s_jobs[slot].state==AUTO){automatic=s_jobs[slot];s_jobs[slot].result.pixels=NULL;s_jobs[slot].state=RUNNING;}
-    else if(s_jobs[slot].state==FAILED||s_jobs[slot].state==TAKEN)status=-1;
+    else if(s_jobs[slot].state==FAILED){
+        if(s_jobs[slot].request.read_author)*result=s_jobs[slot].result;
+        s_jobs[slot].state=TAKEN;status=-1;
+    }
+    else if(s_jobs[slot].state==TAKEN)status=-1;
     portEXIT_CRITICAL(&s_lock);
     if(automatic.result.pixels){
         char canonical[256];const char *title=automatic.request.title;
         if(book_title_from_path(automatic.request.path,canonical,sizeof(canonical)))title=canonical;
-        bool ok=book_auto_cover_render(automatic.request.path,title,automatic.request.author,BOOK_COVER_W,BOOK_COVER_H,automatic.result.pixels);
+        const char *author=automatic.result.author[0]?automatic.result.author:automatic.request.author;
+        bool ok=book_auto_cover_render(automatic.request.path,title,author,BOOK_COVER_W,BOOK_COVER_H,automatic.result.pixels);
         portENTER_CRITICAL(&s_lock);
         if(generation==s_generation&&!s_paused){
             s_jobs[slot].state=ok?QUEUED:FAILED;

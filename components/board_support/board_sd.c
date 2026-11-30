@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "driver/sdmmc_host.h"
 #include "esp_log.h"
@@ -265,18 +266,77 @@ static void invalidate_mount_space(void) {
 #endif
 }
 
-esp_err_t board_sd_path_hidden(const char *path, bool *hidden) {
-    if (!path || !hidden || strncmp(path, SD_MOUNT_POINT "/", sizeof(SD_MOUNT_POINT))) return ESP_ERR_INVALID_ARG;
+#define SD_FAT_PATH_CAP 320
+
+static esp_err_t sd_fat_path(const char *path, char fat_path[SD_FAT_PATH_CAP]) {
+    if (!path || strncmp(path, SD_MOUNT_POINT "/", sizeof(SD_MOUNT_POINT))) return ESP_ERR_INVALID_ARG;
     if (!card) return ESP_ERR_INVALID_STATE;
     BYTE drive = ff_diskio_get_pdrv_card(card);
     if (drive == 0xff) return ESP_ERR_INVALID_STATE;
-    char fat_path[320];
-    int n = snprintf(fat_path, sizeof(fat_path), "%u:%s", (unsigned)drive, path + sizeof(SD_MOUNT_POINT) - 1);
-    if (n < 0 || (size_t)n >= sizeof(fat_path)) return ESP_ERR_INVALID_ARG;
+    int n = snprintf(fat_path, SD_FAT_PATH_CAP, "%u:%s", (unsigned)drive, path + sizeof(SD_MOUNT_POINT) - 1);
+    return n < 0 || n >= SD_FAT_PATH_CAP ? ESP_ERR_INVALID_ARG : ESP_OK;
+}
+
+esp_err_t board_sd_path_hidden(const char *path, bool *hidden) {
+    if (!hidden) return ESP_ERR_INVALID_ARG;
+    char fat_path[SD_FAT_PATH_CAP];
+    esp_err_t err = sd_fat_path(path, fat_path);
+    if (err != ESP_OK) return err;
     FILINFO entry;
     if (f_stat(fat_path, &entry) != FR_OK) return ESP_FAIL;
     *hidden = (entry.fattrib & (AM_HID | AM_SYS)) != 0;
     return ESP_OK;
+}
+
+struct board_sd_dir {
+    FF_DIR cursor;
+    FILINFO info;
+};
+
+esp_err_t board_sd_dir_open(const char *path, board_sd_dir_t **out) {
+    if (!out) return ESP_ERR_INVALID_ARG;
+    *out = NULL;
+    char fat_path[SD_FAT_PATH_CAP];
+    esp_err_t err = sd_fat_path(path, fat_path);
+    if (err != ESP_OK) return err;
+    board_sd_dir_t *dir = calloc(1, sizeof(*dir));
+    if (!dir) return ESP_ERR_NO_MEM;
+    if (f_opendir(&dir->cursor, fat_path) != FR_OK) { free(dir); return ESP_FAIL; }
+    *out = dir;
+    return ESP_OK;
+}
+
+esp_err_t board_sd_dir_read(board_sd_dir_t *dir, board_sd_dir_entry_t *out) {
+    if (!dir || !out) return ESP_ERR_INVALID_ARG;
+    *out = (board_sd_dir_entry_t){0};
+    FILINFO *info = &dir->info;
+    if (f_readdir(&dir->cursor, info) != FR_OK) return ESP_FAIL;
+    if (!info->fname[0]) return ESP_OK;
+    // 与 ESP-IDF FatFs VFS 的 stat 时间转换一致，保持书目缓存键兼容。
+    // Match ESP-IDF FatFs VFS stat time conversion to preserve catalog cache keys.
+    struct tm local = {
+        .tm_year = (info->fdate >> 9) + 80,
+        .tm_mon = ((info->fdate >> 5) & 15) - 1,
+        .tm_mday = info->fdate & 31,
+        .tm_hour = info->ftime >> 11,
+        .tm_min = (info->ftime >> 5) & 63,
+        .tm_sec = (info->ftime & 31) * 2,
+        .tm_isdst = -1,
+    };
+    *out = (board_sd_dir_entry_t){
+        .name = info->fname,
+        .size = info->fsize,
+        .modified = (int64_t)mktime(&local),
+        .directory = (info->fattrib & AM_DIR) != 0,
+        .hidden = (info->fattrib & (AM_HID | AM_SYS)) != 0,
+    };
+    return ESP_OK;
+}
+
+void board_sd_dir_close(board_sd_dir_t *dir) {
+    if (!dir) return;
+    (void)f_closedir(&dir->cursor);
+    free(dir);
 }
 
 static void fill_info(board_sd_info_t* info, esp_err_t mount_err) {

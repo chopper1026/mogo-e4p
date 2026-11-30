@@ -185,11 +185,16 @@ typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px
 typedef bool (*book_progress_visit_fn)(const char*,const book_progress_t*,void*);
 typedef struct {char path[BOOK_STORE_PATH_MAX];book_progress_t value;} test_progress_t;
 static test_progress_t test_progress[8];
-static int test_progress_count;
+static int test_progress_count, test_progress_list_limit=-1;
+static unsigned test_progress_reads, test_history_walks;
 static char test_recent_path[BOOK_STORE_PATH_MAX];
 static void book_progress_bump(void);
 static esp_err_t book_progress_list(book_progress_visit_fn visit,void* ctx){
-    for(int i=0;i<test_progress_count;i++)if(!visit(test_progress[i].path,&test_progress[i].value,ctx))break;
+    ++test_history_walks;
+    for(int i=0;i<test_progress_count;i++){
+        if(i==test_progress_list_limit)return ESP_FAIL;
+        if(!visit(test_progress[i].path,&test_progress[i].value,ctx))break;
+    }
     return ESP_OK;
 }
 typedef struct book_progress_watch {char path[288];atomic_bool invalidated;struct book_progress_watch* next;} book_progress_watch_t;
@@ -208,15 +213,16 @@ static bool book_store_roots_degraded(void){return test_degraded;}
 static uint64_t book_store_free_bytes(const book_store_root_t* root){(void)root;return 1000000;}
 static int book_store_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX],int* n){*n=test_root_count;memcpy(out,test_roots,sizeof(test_roots));return 0;}
 static bool book_progress_load(const char* p,uint32_t n,book_progress_t* out){
+    ++test_progress_reads;
     for(int i=0;i<test_progress_count;i++)if(!strcmp(p,test_progress[i].path)&&n==test_progress[i].value.file_size){*out=test_progress[i].value;return true;}
     *out=(book_progress_t){0};return false;
 }
 static bool book_progress_load_handle(uintptr_t h,const char* p,uint32_t n,book_progress_t* out){assert(h==1);return book_progress_load(p,n,out);}
 static bool book_progress_last_path(char* out,size_t cap){if(!test_recent_path[0])return false;snprintf(out,cap,"%s",test_recent_path);return true;}
 static bool book_metadata_supported(const char *path){const char *ext=strrchr(path,'.');return ext&&(!strcasecmp(ext,".epub")||!strcasecmp(ext,".mobi")||!strcasecmp(ext,".azw3"));}
-static unsigned author_reads;
+static unsigned author_reads, author_cache_reads;
 static int book_metadata_read(const char* path,char* title,size_t tcap,char* author,size_t acap){++author_reads;snprintf(title,tcap,"%s",strstr(path,"placeholder")?"《示例》作者：书名署名":"原书名");snprintf(author,acap,"%s",strstr(path,"placeholder")?" 未知 ":"作者");return ESP_OK;}
-static int book_metadata_cached(const char* path,char* title,size_t tcap,char* author,size_t acap){if(strstr(path,"cold"))return ESP_FAIL;return book_metadata_read(path,title,tcap,author,acap);}
+static int book_metadata_cached(const char* path,char* title,size_t tcap,char* author,size_t acap){++author_cache_reads;if(strstr(path,"cold"))return ESP_FAIL;return book_metadata_read(path,title,tcap,author,acap);}
 static bool book_title_get(const char* path,char* out,size_t cap){(void)path;(void)out;(void)cap;return false;}
 static void book_title_clean_import(char* title){(void)title;}
 static bool book_title_from_path(const char* path,char* out,size_t cap){const char* name=strrchr(path,'/');name=name?name+1:path;size_t n=strlen(name);const char* dot=strrchr(name,'.');if(dot)n=(size_t)(dot-name);if(n>=cap)n=cap-1;memcpy(out,name,n);out[n]=0;return n>0;}
@@ -467,7 +473,6 @@ static void book_lock_collage_invalidate(void){}
 SHELF_CONTEXT_DECLARATIONS
 book_shelf_cache_t *book_shelf_cache_open(const char *identity){(void)identity;return NULL;}
 bool book_shelf_cache_lookup(const book_shelf_cache_t *cache,const char *path,uint32_t size,int64_t modified,char *name,size_t name_cap,char *author,size_t author_cap){(void)cache;(void)path;(void)size;(void)modified;(void)name;(void)name_cap;(void)author;(void)author_cap;return false;}
-bool book_shelf_cache_save(book_shelf_cache_t *cache,const book_shelf_entry_t *entries,int count){(void)cache;(void)entries;(void)count;return true;}
 void book_shelf_cache_close(book_shelf_cache_t *cache){(void)cache;}
 static void free_book(void){s_text=NULL;s_path[0]=0;}
 static void refresh_cached_progress(app_ctx_t* ctx);
@@ -561,7 +566,7 @@ unit += function("set_reader_view") + "\n"
 unit += function("ble_pt_action_for_usage", source.parents[2] / "components/ble_page_turner/src/ble_page_turner.c") + "\n"
 unit += f'\n#include "{source.parents[1] / "book/reader_reflow.h"}"\n'
 unit += "static const reader_reflow_t *reader_reflow_context(void);\n"
-from book_shelf_test_code import shelf_hooks, service_hooks, service_unhooks, shelf_checks
+from book_shelf_test_code import shelf_hooks, sd_dir_fixture, service_hooks, service_unhooks, shelf_checks
 unit += shelf_hooks
 unit += "\nbool book_shelf_hidden_read(nvs_handle_t, const char *);\n"
 notepad = source.parents[1] / "ui/ui_shelf_notepad.c"
@@ -595,14 +600,16 @@ for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "re
     unit += function(name) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"
 manage_source = source.parents[1] / "book/book_shelf_manage.c"
-unit += service_hooks
+board_sd_header = scan_source.parents[2] / "components/board_support/include/board_sd.h"
+unit += re.search(r"typedef struct board_sd_dir board_sd_dir_t;\ntypedef struct \{[^{}]+\} board_sd_dir_entry_t;", board_sd_header.read_text()).group(0) + "\n"
+unit += sd_dir_fixture + service_hooks + "#define ESP_PLATFORM 1\n"
 unit += re.search(r"#define BOOK_SCAN_DEPTH_LIMIT [^\n]+\ntypedef struct \{[^{}]+\} shelf_scan_frame_t;", scan_source.read_text()).group(0) + "\n"
 unit += "#define copy_text shelf_service_copy_text\n#define clean_filename shelf_service_clean_filename\n"
 unit += re.search(r"typedef struct \{[^{}]+\} shelf_backfill_t;", scan_source.read_text()).group(0) + "\n"
-for name in ("book_shelf_hidden_read", "copy_text", "clean_filename", "clean_author", "title_byline", "book_shelf_resolve_author", "book_shelf_catalog_reserve", "book_shelf_scan_dir", "shelf_backfill_visit",
+for name in ("book_shelf_hidden_read", "copy_text", "clean_filename", "clean_author", "title_byline", "book_shelf_resolve_author", "book_shelf_catalog_reserve", "shelf_scan_open", "shelf_scan_close", "book_shelf_scan_dir", "shelf_backfill_visit",
              "book_shelf_scan_backfill", "book_shelf_scan_retries"):
     unit += function(name, scan_source) + "\n"
-unit += "#undef copy_text\n#undef clean_filename\n"
+unit += "#undef ESP_PLATFORM\n#undef copy_text\n#undef clean_filename\n"
 for name in ("book_shelf_retry_find", "delete_retry_reserve", "delete_retry_discard",
              "book_shelf_manage_one", "book_shelf_manage_batch"):
     unit += function(name, manage_source) + "\n"
@@ -774,7 +781,9 @@ int main(void) {
     }
     book_shelf_entry_t txt={.path="/普通 - 书名.txt"};book_shelf_resolve_author(&txt,true);assert(txt.author_checked&&!txt.author[0]);
     txt=(book_shelf_entry_t){.path="/《书》 作者: 未知子.txt"};book_shelf_resolve_author(&txt,true);assert(!strcmp(txt.author,"未知子"));
+    test_shelf_sd_scan();
     test_shelf_services();
+    test_shelf_fast_catalog();
     for(int i=0;i<3;++i){
         EpdRect r=bulk_nav_rect(i);
         assert(r.x+r.width/2==134+i*208);
@@ -987,8 +996,10 @@ int main(void) {
     strcpy(test_recent_path,outside);
     refresh_cached_progress(&ctx);assert(s_count==66&&s_visible_count==66);
     assert(!strcmp(s_shelf[0].path,outside)&&!strcmp(s_shelf[0].name,"读过")&&
-           !strcmp(s_shelf[0].author,"作者")&&s_shelf[0].favorite&&s_shelf[0].has_progress&&
+           !s_shelf[0].author_checked&&!s_shelf[0].author[0]&&s_shelf[0].favorite&&s_shelf[0].has_progress&&
            s_shelf[0].pct==42&&s_shelf[0].chapter==3&&s_shelf[0].recent==19);
+    book_shelf_resolve_author(&s_shelf[0],false);
+    assert(s_shelf[0].author_checked&&!strcmp(s_shelf[0].author,"作者"));
     refresh_cached_progress(&ctx);assert(s_count==66);
     // 六个按钮可命中；取消不写入，失败可重试，移出不删除文件或修改进度。
     // All six buttons respond; cancellation is safe and failed removal retries without data loss.

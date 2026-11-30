@@ -57,6 +57,23 @@ bool board_sd_is_mounted(void);
 esp_err_t board_sd_refresh_space(void);
 /// 读取已挂载 TF 的隐藏/系统属性；不挂载也不写入。/ Read FAT hidden/system attributes without mounting or writing.
 esp_err_t board_sd_path_hidden(const char *path, bool *hidden);
+typedef struct board_sd_dir board_sd_dir_t;
+typedef struct {
+    const char *name; ///< 借用至下次读取或关闭；NULL 表示结束。/ Borrowed until the next read or close; NULL at EOF.
+    uint64_t size; ///< 文件字节数。/ File size in bytes.
+    int64_t modified; ///< 与 VFS stat 相同的修改时间（秒）。/ Modification time in seconds, matching VFS stat.
+    bool directory; ///< FAT 目录条目。/ FAT directory entry.
+    bool hidden; ///< 设置了 FAT 隐藏或系统属性。/ FAT hidden or system attribute is set.
+} board_sd_dir_entry_t;
+
+/// 只读遍历已挂载的 TF 目录；不发起挂载。调用方必须在卸载或交给 USB 前关闭。
+/// Iterate a mounted TF directory read-only without mounting. Callers must close before unmount or USB handoff.
+esp_err_t board_sd_dir_open(const char *path, board_sd_dir_t **out);
+/// 单次读取同时返回文件属性；ESP_OK 且 name 为 NULL 表示结束。
+/// Read one entry with its attributes; ESP_OK with NULL name indicates EOF.
+esp_err_t board_sd_dir_read(board_sd_dir_t *dir, board_sd_dir_entry_t *out);
+/// 关闭目录并释放游标。/ Close the directory and release its cursor.
+void board_sd_dir_close(board_sd_dir_t *dir);
 /// 调用前关闭所有字体、阅读及上传句柄；这是拔卡失效后恢复挂载的唯一入口。
 /// / Close all font, reader and upload handles first; this is the only recovery entry after removal invalidation.
 esp_err_t board_sd_remount(void);

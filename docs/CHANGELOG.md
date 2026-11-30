@@ -15,6 +15,10 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 - 避免首页迷你书库加载与手动全刷、点书重叠：全刷等在途任务结束；点击最近阅读或迷你书库时，取消后台任务并在收尾后自动开书，不阻塞切页或锁屏。/ Avoid overlapping mini-library loading with manual refresh or opening a book: refresh after in-flight work finishes, or cancel the work and open the tapped book once it stops, without blocking navigation or lock.
 
+- 加快大型 TF 卡目录扫描。书架优先显示完整书目，搜索和分类不受分页限制；进度批量合并，缺失作者只在当前页补齐，不再写回整库缓存。/ Speed up large TF directory scans. Shelf shows the full catalog first for search and categories, joins progress in one pass, fills missing authors on the visible page, and no longer rewrites a whole-catalog cache.
+
+- 首页迷你书库优先显示可点选的书名，批量合并进度，不再等作者和封面读完。/ The Home mini library shows selectable titles first, joining progress in one pass without waiting for authors and covers.
+
 ## v1.2.4 · 2026-11-29
 
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.

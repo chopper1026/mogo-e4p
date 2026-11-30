@@ -23,7 +23,7 @@ typedef struct {
     nvs_handle_t progress; ///< 已尝试打开的只读进度句柄，扫描借用 / Borrowed read-only progress handle for this scan
     bool progress_checked; ///< 已完成一次进度命名空间打开尝试 / Progress namespace open was attempted once
     struct book_shelf_cache *cache; ///< 稳定条目缓存；按路径、大小和修改时间校验 / Static-entry cache, validated by path, size and mtime
-    bool metadata; ///< 需要显示作者时才读缓存 / Consult metadata caches only for views displaying authors
+    bool bulk_progress; ///< 扫描只建目录，回填时一次合并进度 / Build names first; join progress in one history walk
 } book_shelf_scan_t;
 
 typedef struct book_shelf_cache book_shelf_cache_t;
@@ -36,9 +36,6 @@ book_shelf_cache_t *book_shelf_cache_open(const char *identity);
 bool book_shelf_cache_lookup(const book_shelf_cache_t *cache, const char *path, uint32_t size,
                              int64_t modified, char *name, size_t name_cap,
                              char *author, size_t author_cap);
-/// 完整扫描成功后原子保存当前条目的稳定字段；失败不影响本次书架结果。
-/// Atomically save stable fields after a complete scan; failures do not affect this shelf result.
-bool book_shelf_cache_save(book_shelf_cache_t *cache, const book_shelf_entry_t *entries, int count);
 /// 释放缓存句柄与其外部内存。
 /// Release the cache handle and external memory.
 void book_shelf_cache_close(book_shelf_cache_t *cache);
@@ -56,8 +53,8 @@ void book_shelf_resolve_author(book_shelf_entry_t *item, bool cache_only);
 void book_shelf_scan_dir(const book_shelf_scan_t *scan, const char *root, bool is_flash,
                          nvs_handle_t favorites, nvs_handle_t hidden,
                          bool *truncated, bool *unreadable, bool *skipped);
-/// 按原顺序补入尺寸匹配的历史；返回是否新增，保留原枚举失败处理。
-/// Backfill size-matched history in the original order; report additions and retain original enumeration-error handling.
+/// 按原顺序补入尺寸匹配的历史；批量模式也更新现有条目，枚举失败时回退按书读取。
+/// Append size-matched history in visit order. Bulk mode joins existing rows and falls back to per-book reads on error.
 bool book_shelf_scan_backfill(const book_shelf_scan_t *scan, bool *truncated);
 /// 同路径重现仍以旧删除清理记录覆盖；不转移重试记录所有权。
 /// Old deletion-cleanup records override reappearing paths; retry ownership never transfers.

@@ -43,8 +43,50 @@ static sdmmc_card_t test_card = {
 
 static FATFS test_fat={.free_clst=1};
 BYTE ff_diskio_get_pdrv_card(const sdmmc_card_t *c){assert(c==&test_card);return 0;}
-int f_opendir(FF_DIR *root,const char *path){assert(!strcmp(path,"0:"));root->obj.fs=&test_fat;return FR_OK;}
-int f_closedir(FF_DIR *root){assert(root->obj.fs==&test_fat);return FR_OK;}
+static int test_book_dirs;
+static bool test_book_readdir_fails;
+FRESULT f_opendir(FF_DIR *root,const char *path){
+    root->books=!strcmp(path,"0:/books");
+    if(!root->books && strcmp(path,"0:"))return FR_DISK_ERR;
+    if(root->books)++test_book_dirs;
+    root->obj.fs=&test_fat;root->next=0;return FR_OK;
+}
+FRESULT f_closedir(FF_DIR *root){
+    assert(root->obj.fs==&test_fat);
+    if(root->books){assert(test_book_dirs>0);--test_book_dirs;}
+    return FR_OK;
+}
+FRESULT f_readdir(FF_DIR *root,FILINFO *info){
+    assert(root->books && root->obj.fs==&test_fat);
+    if(test_book_readdir_fails)return FR_DISK_ERR;
+    const uint16_t date=((2026-1980)<<9)|(11<<5)|30, time=(14<<11)|(23<<5)|17;
+    switch(root->next++){
+        case 0: *info=(FILINFO){.fname="样书.epub",.fsize=1048576,.fdate=date,.ftime=time};break;
+        case 1: *info=(FILINFO){.fname="hidden",.fattrib=AM_DIR|AM_HID};break;
+        case 2: *info=(FILINFO){.fname="system.epub",.fattrib=AM_SYS};break;
+        default: *info=(FILINFO){0};break;
+    }
+    return FR_OK;
+}
+
+static void test_dir_metadata(void){
+    board_sd_dir_t *dir=NULL;
+    assert(board_sd_dir_open("/flash/books",&dir)==ESP_ERR_INVALID_ARG && !dir);
+    assert(board_sd_dir_open("/sdcard/unreadable",&dir)==ESP_FAIL && !dir);
+    assert(board_sd_dir_open("/sdcard/books",&dir)==ESP_OK && test_book_dirs==1);
+    board_sd_dir_entry_t entry;
+    struct tm local={.tm_year=126,.tm_mon=10,.tm_mday=30,.tm_hour=14,.tm_min=23,.tm_sec=34,.tm_isdst=-1};
+    assert(board_sd_dir_read(dir,&entry)==ESP_OK && !strcmp(entry.name,"样书.epub"));
+    assert(entry.size==1048576 && entry.modified==mktime(&local) && !entry.hidden && !entry.directory);
+    assert(board_sd_dir_read(dir,&entry)==ESP_OK && !strcmp(entry.name,"hidden") && entry.hidden && entry.directory);
+    assert(board_sd_dir_read(dir,&entry)==ESP_OK && !strcmp(entry.name,"system.epub") && entry.hidden && !entry.directory);
+    assert(board_sd_dir_read(dir,&entry)==ESP_OK && !entry.name);
+    test_book_readdir_fails=true;
+    assert(board_sd_dir_read(dir,&entry)==ESP_FAIL);
+    test_book_readdir_fails=false;
+    board_sd_dir_close(dir);
+    assert(!test_book_dirs);
+}
 int ff_mutex_take(int drive){assert(drive==0&&!fat_locked);fat_locked=true;return 1;}
 void ff_mutex_give(int drive){assert(drive==0&&fat_locked&&test_fat.free_clst==UINT32_MAX);fat_locked=false;++invalidations;}
 esp_err_t test_host_init(void){return ESP_OK;}
@@ -138,6 +180,7 @@ int main(void) {
     mock_fat_attributes=AM_HID;assert(!board_sd_path_hidden("/sdcard/books/a.epub",&hidden) && hidden);
     mock_fat_attributes=AM_SYS;assert(!board_sd_path_hidden("/sdcard/books/a.epub",&hidden) && hidden);
     mock_fat_attributes=0;assert(!board_sd_path_hidden("/sdcard/books/a.epub",&hidden) && !hidden);
+    test_dir_metadata();
     assert(log_available);
     log_gate_blocked = true;
     assert(close_card() == ESP_ERR_TIMEOUT && unmount_calls == 0);

@@ -127,8 +127,34 @@ void book_shelf_resolve_author(book_shelf_entry_t *item, bool cache_only) {
 #define BOOK_SCAN_DEPTH_LIMIT 12
 typedef struct {
     DIR *dir;
+#ifdef ESP_PLATFORM
+    board_sd_dir_t *sd_dir;
+#endif
     char path[BOOK_STORE_PATH_MAX];
 } shelf_scan_frame_t;
+
+static bool shelf_scan_open(shelf_scan_frame_t *frame, const char *path, bool use_sd) {
+#ifdef ESP_PLATFORM
+    if (use_sd) return board_sd_dir_open(path, &frame->sd_dir) == ESP_OK;
+#else
+    (void)use_sd;
+#endif
+    frame->dir = opendir(path);
+    return frame->dir != NULL;
+}
+
+static void shelf_scan_close(shelf_scan_frame_t *frame) {
+#ifdef ESP_PLATFORM
+    if (frame->sd_dir) {
+        board_sd_dir_close(frame->sd_dir);
+        frame->sd_dir = NULL;
+    }
+#endif
+    if (frame->dir) {
+        closedir(frame->dir);
+        frame->dir = NULL;
+    }
+}
 
 void book_shelf_scan_dir(const book_shelf_scan_t *scan, const char *root, bool is_flash,
                          nvs_handle_t favorites, nvs_handle_t hidden,
@@ -139,94 +165,141 @@ void book_shelf_scan_dir(const book_shelf_scan_t *scan, const char *root, bool i
     if (!frames) { *truncated = true; return; }
     size_t root_len = strnlen(root, sizeof(frames[0].path));
     if (root_len >= sizeof(frames[0].path)) { *skipped = true; free(frames); return; }
-    frames[0].dir = opendir(root);
-    if (!frames[0].dir) { *unreadable = true; free(frames); return; }
+    const bool main_sd_root = !is_flash && !strcmp(root, app_settings_books_dir());
+#ifdef ESP_PLATFORM
+    const bool use_sd = !is_flash && !strncmp(root, "/sdcard/", sizeof("/sdcard/") - 1);
+#else
+    const bool use_sd = false;
+#endif
+    if (!shelf_scan_open(&frames[0], root, use_sd)) {
+        *unreadable = true; free(frames); return;
+    }
     memcpy(frames[0].path, root, root_len + 1);
     int depth = 0;
     while (depth >= 0 && !*truncated) {
         if (scan->cancel && scan->cancel(scan->cancel_ctx)) break;
-        errno = 0;
-        struct dirent *ent = readdir(frames[depth].dir);
-        if (!ent) {
-            if (errno) *unreadable = true;
-            closedir(frames[depth].dir);
-            frames[depth].dir = NULL;
+        shelf_scan_frame_t *frame = &frames[depth];
+        const char *name;
+        bool directory = false, regular = false, fat_hidden = false;
+        uint64_t size = 0;
+        int64_t modified = 0;
+#ifdef ESP_PLATFORM
+        if (use_sd) {
+            board_sd_dir_entry_t entry;
+            esp_err_t err = board_sd_dir_read(frame->sd_dir, &entry);
+            if (err != ESP_OK) *unreadable = true;
+            name = err == ESP_OK ? entry.name : NULL;
+            if (name) {
+                directory = entry.directory;
+                regular = !directory;
+                fat_hidden = entry.hidden;
+                size = entry.size;
+                modified = entry.modified;
+            }
+        } else
+#endif
+        {
+            errno = 0;
+            struct dirent *ent = readdir(frame->dir);
+            name = ent ? ent->d_name : NULL;
+            if (!name && errno) *unreadable = true;
+        }
+        if (!name) {
+            shelf_scan_close(frame);
             --depth;
             continue;
         }
-        if (ent->d_name[0] == '.') continue;
+        if (name[0] == '.') continue;
         char path[BOOK_STORE_PATH_MAX];
-        int len = snprintf(path, sizeof(path), "%s/%s", frames[depth].path, ent->d_name);
+        int len = snprintf(path, sizeof(path), "%s/%s", frame->path, name);
         if (len < 0 || (size_t)len >= sizeof(path)) { *skipped = true; continue; }
-        struct stat st;
-        if (stat(path, &st) != 0) { *unreadable = true; continue; }
-#ifdef ESP_PLATFORM
-        if (!is_flash && !strcmp(root, app_settings_books_dir())) {
-            bool hidden_entry = false;
-            if (board_sd_path_hidden(path, &hidden_entry) != ESP_OK) { *unreadable = true; continue; }
-            if (hidden_entry) continue;
+        if (main_sd_root && fat_hidden) continue;
+        if (!use_sd) {
+            struct stat st;
+            int status = stat(path, &st);
+            if (status != 0) { *unreadable = true; continue; }
+            directory = S_ISDIR(st.st_mode);
+            regular = S_ISREG(st.st_mode);
+            size = st.st_size < 0 ? UINT64_MAX : (uint64_t)st.st_size;
+            modified = (int64_t)st.st_mtime;
         }
-#endif
-        if (S_ISDIR(st.st_mode)) {
-            if (scan->category_add && !is_flash && depth == 0 && !strcmp(root, app_settings_books_dir()) && scan->category_add(path)<0) *skipped=true;
+        if (directory) {
+            if (scan->category_add && main_sd_root && depth == 0 && scan->category_add(path) < 0) *skipped = true;
             if (depth == BOOK_SCAN_DEPTH_LIMIT) { *skipped = true; continue; }
-            DIR *child = opendir(path);
-            if (!child) { *unreadable = true; continue; }
+            shelf_scan_frame_t *child = &frames[depth + 1];
+            bool opened = shelf_scan_open(child, path, use_sd);
+            if (!opened) { *unreadable = true; continue; }
+            memcpy(child->path, path, (size_t)len + 1);
             ++depth;
-            frames[depth].dir = child;
-            memcpy(frames[depth].path, path, (size_t)len + 1);
             continue;
         }
-        if (!S_ISREG(st.st_mode)) continue;
+        if (!regular) continue;
         if (!book_file_path_supported(path)) continue;
         // 移出书架只隐藏文件，重新打开才恢复上架。
         // Removal hides a file from the shelf until the book is reopened.
         if (hidden && scan->hidden_read(hidden, path)) continue;
-        if (strlen(ent->d_name) >= sizeof(((book_shelf_entry_t *)0)->name) ||
-            st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { *skipped = true; continue; }
+        // 保持原 VFS 文件大小范围；原生 FAT 大小不能绕过有符号文件偏移上限。
+        // Preserve the VFS size range; raw FAT sizes must fit the signed file offset too.
+        if (strlen(name) >= sizeof(((book_shelf_entry_t *)0)->name) ||
+            size > UINT32_MAX || (off_t)size < 0) { *skipped = true; continue; }
         if (!book_shelf_catalog_reserve(&scan->catalog)) { *truncated = true; break; }
         book_shelf_entry_t candidate = {0};
         book_shelf_entry_t *item = &candidate;
         copy_text(item->path, sizeof(item->path), path);
         bool cached = scan->cache && book_shelf_cache_lookup(scan->cache, item->path,
-            (uint32_t)st.st_size, (int64_t)st.st_mtime, item->name, sizeof(item->name),
+            (uint32_t)size, modified, item->name, sizeof(item->name),
             item->author, sizeof(item->author));
         if (!cached && !book_title_from_path(item->path, item->name, sizeof(item->name)))
-            clean_filename(item->name, sizeof(item->name), ent->d_name);
-        // 首屏只读缓存，冷书留到可见行空闲时核对。/ Keep first paint cache-only; resolve cold visible rows on idle.
-        if (scan->metadata) book_shelf_resolve_author(item, true);
+            clean_filename(item->name, sizeof(item->name), name);
+        // 整库只使用已载入内存的稳定缓存；不打开逐书作者索引。
+        // For the full catalog use only the already-loaded snapshot, never individual author indexes.
+        clean_author(item->author);
+        item->author_checked = item->author[0] != 0;
         item->search_match = book_search_match(item->name, scan->query);
-        item->size = st.st_size;
+        item->size = (uint32_t)size;
+        item->modified = modified;
         item->is_flash = is_flash;
-        book_progress_t p;
-        item->has_progress = scan->progress_checked
-            ? book_progress_load_handle((uintptr_t)scan->progress, item->path, item->size, &p)
-            : book_progress_load(item->path, item->size, &p);
-        item->pct = item->has_progress ? p.pct : 0;
-        item->chapter = item->has_progress ? p.chapter : 0;
-        item->recent = item->has_progress ? p.last_open_s : 0;
+        if (!scan->bulk_progress) {
+            book_progress_t p;
+            item->has_progress = scan->progress_checked
+                ? book_progress_load_handle((uintptr_t)scan->progress, item->path, item->size, &p)
+                : book_progress_load(item->path, item->size, &p);
+            item->pct = item->has_progress ? p.pct : 0;
+            item->chapter = item->has_progress ? p.chapter : 0;
+            item->recent = item->has_progress ? p.last_open_s : 0;
+        }
         item->favorite = favorites && scan->favorite_read(favorites, item->path);
         (*scan->catalog.entries)[(*scan->catalog.count)++] = candidate;
     }
-    for (int i = 0; i <= depth; ++i)
-        if (frames[i].dir) closedir(frames[i].dir);
+    while (depth >= 0) shelf_scan_close(&frames[depth--]);
     free(frames);
 }
 
 typedef struct {
     const book_shelf_scan_t *scan;
     nvs_handle_t favorites, hidden;
-    bool truncated;
+    bool truncated, cancelled;
 } shelf_backfill_t;
 
 static bool shelf_backfill_visit(const char *path, const book_progress_t *progress, void *ctx) {
     shelf_backfill_t *backfill = ctx;
     const book_shelf_scan_t *scan = backfill->scan;
-    if (backfill->truncated) return false;
-    if (scan->cancel && scan->cancel(scan->cancel_ctx)) return false;
+    if (backfill->truncated && !scan->bulk_progress) return false;
+    if (scan->cancel && scan->cancel(scan->cancel_ctx)) { backfill->cancelled = true; return false; }
     if (!book_file_path_supported(path)) return true;
-    for (int i = 0; i < *scan->catalog.count; ++i)
-        if (!strcmp((*scan->catalog.entries)[i].path, path)) return true;
+    bool found = false;
+    for (int i = 0; i < *scan->catalog.count; ++i) {
+        book_shelf_entry_t *item = &(*scan->catalog.entries)[i];
+        if (strcmp(item->path, path)) continue;
+        if (!scan->bulk_progress) return true;
+        found = true;
+        if (item->removed || item->size != progress->file_size) continue;
+        item->has_progress = true;
+        item->pct = progress->pct;
+        item->chapter = progress->chapter;
+        item->recent = progress->last_open_s;
+    }
+    if (found || backfill->truncated) return true;
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
         (uint64_t)st.st_size > UINT32_MAX || (uint32_t)st.st_size != progress->file_size)
@@ -235,7 +308,7 @@ static bool shelf_backfill_visit(const char *path, const book_progress_t *progre
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     if (strlen(base) >= sizeof(((book_shelf_entry_t *)0)->name)) return true;
-    if (!book_shelf_catalog_reserve(&scan->catalog)) { backfill->truncated = true; return false; }
+    if (!book_shelf_catalog_reserve(&scan->catalog)) { backfill->truncated = true; return scan->bulk_progress; }
     book_shelf_entry_t candidate = {0};
     book_shelf_entry_t *item = &candidate;
     copy_text(item->path, sizeof(item->path), path);
@@ -245,8 +318,10 @@ static bool shelf_backfill_visit(const char *path, const book_progress_t *progre
     if (scan->cache) (void)book_shelf_cache_lookup(scan->cache, item->path,
         (uint32_t)st.st_size, (int64_t)st.st_mtime, item->name, sizeof(item->name),
         item->author, sizeof(item->author));
-    if (scan->metadata) book_shelf_resolve_author(item, true);
+    clean_author(item->author);
+    item->author_checked = item->author[0] != 0;
     item->size = (uint32_t)st.st_size;
+    item->modified = st.st_mtime;
     item->is_flash = !strncmp(path, "/flash/", 7);
     item->has_progress = true;
     item->pct = progress->pct;
@@ -264,7 +339,21 @@ bool book_shelf_scan_backfill(const book_shelf_scan_t *scan, bool *truncated) {
     (void)nvs_open("rp_shelf", NVS_READONLY, &hidden);
     const int before = *scan->catalog.count;
     shelf_backfill_t backfill = {.scan = scan, .favorites = favorites, .hidden = hidden};
-    (void)book_progress_list(shelf_backfill_visit, &backfill);
+    esp_err_t status = book_progress_list(shelf_backfill_visit, &backfill);
+    if (scan->bulk_progress && status != ESP_OK && !backfill.cancelled) {
+        // 只补未匹配的原目录条目；已合并的记录和清理重试不重读。
+        // Retry only unmatched directory rows; do not re-read joined history or deletion retries.
+        for (int i = 0; i < before; ++i) {
+            if (scan->cancel && scan->cancel(scan->cancel_ctx)) break;
+            book_shelf_entry_t *item = &(*scan->catalog.entries)[i];
+            book_progress_t p;
+            if (item->has_progress || item->removed || !book_progress_load(item->path, item->size, &p)) continue;
+            item->has_progress = true;
+            item->pct = p.pct;
+            item->chapter = p.chapter;
+            item->recent = p.last_open_s;
+        }
+    }
     if (favorites) nvs_close(favorites);
     if (hidden) nvs_close(hidden);
     if (truncated && backfill.truncated) *truncated = true;
