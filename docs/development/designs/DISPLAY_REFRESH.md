@@ -149,6 +149,9 @@ FOLLOW DU and capsule drag select FAST; other outputs retain FULL. These are tim
 OTA/display 递归互斥、供电检查、成功后提交 back buffer、失败后重建真实基准、欠载降频恢复继续由原物理出口负责。新策略不绕过这些出口，不提前确认一帧成功。
 Existing physical exits retain recursive OTA/display exclusion, power checks, success-only back-buffer commits, baseline reconstruction after failures and underrun frequency fallback. Policy never bypasses these exits or confirms success early.
 
+LCD 帧提前结束或丢失 VSYNC 时，中断只快照内部 RAM 中的计数，渲染任务待帧结束后再打印；中断路径不读取 Flash 日志字符串。
+For an early frame end or missing VSYNC, the LCD ISR snapshots counters in internal RAM; the rendering task reports them after frame completion. The ISR must not read flash-resident log strings.
+
 横屏阅读固定使用普通翻页，丢弃换向前等待输出的水波纹请求；保留普通正文、阅读背景、插图以及周期/手动全刷出口。效果设置不写回，竖屏阅读重新使用所选效果；主页水波纹与板级扫描时钟策略不变。
 Landscape reading always uses ordinary turns and discards any queued pre-rotation ripple. Ordinary text, reading backgrounds, illustrations and periodic/manual cleanups keep their existing paths. Do not rewrite the preference: portrait uses the selected effect again, and main-page ripple and board clock policy are unchanged.
 

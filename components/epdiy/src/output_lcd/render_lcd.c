@@ -95,6 +95,7 @@ void lcd_do_update(RenderContext_t* ctx) {
         for (int i = 0; i < NUM_RENDER_THREADS; i++) {
             xSemaphoreTake(ctx->feed_done_smphr[i], portMAX_DELAY);
         }
+        epd_lcd_report_frame_warning();
 
         // DMA 回调和生产者均已停止后再清队列，由调用方执行欠载恢复。
         // Reset only after DMA callbacks and producers stop; let the caller recover from underrun.
@@ -189,6 +190,7 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     epd_lcd_start_frame();
     xSemaphoreTake(ctx->frame_done, portMAX_DELAY);
     epd_set_mode(0);
+    epd_lcd_report_frame_warning();
 
     free(ctx->static_line_buffer);
     ctx->static_line_buffer = NULL;

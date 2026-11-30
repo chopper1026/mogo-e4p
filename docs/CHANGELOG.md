@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 修复刷新提前结束、同时 Flash 缓存关闭时可能重启的问题，保留原有欠载恢复。/ Prevent a reboot when a display frame ends early with the flash cache off; existing underrun recovery is unchanged.
+
 ## v1.2.4 · 2026-11-29
 
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.

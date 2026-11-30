@@ -137,6 +137,23 @@ extern rmt_block_mem_t RMTMEM;
 // spinlock for protecting the critical section at frame start
 static portMUX_TYPE frame_start_spinlock = portMUX_INITIALIZER_UNLOCKED;
 
+typedef enum {
+    LCD_FINISH_NONE = 0,
+    LCD_FINISH_VSYNC = 1,
+    LCD_FINISH_NO_VSYNC = 2,
+    LCD_FINISH_ABORT = 3,
+} lcd_finish_reason_t;
+
+typedef struct {
+    lcd_finish_reason_t reason;
+    bool early;
+    int display_lines;
+    size_t fed;
+    size_t scanned;
+    size_t batches;
+    size_t eof_count;
+} lcd_frame_warning_t;
+
 typedef struct {
     lcd_hal_context_t hal;
     intr_handle_t vsync_intr;
@@ -163,7 +180,7 @@ typedef struct {
     size_t bb_eof_count; // EOF 次序选 bounce，勿用 desc 指针比较（AXI 地址可能不一致）
     size_t lines_fed; // 本帧已喂行数（供数是扫描的前置，不能代表已扫行）
     size_t lines_scanned; // 本帧已被 LCD 取走的行数，只在 EOF 后累计
-    int finish_reason; // 1=VSYNC 2=no VSYNC 3=abort
+    lcd_frame_warning_t frame_warning;
     bool frame_finishing; // 防止重复 stop/回调
     bool bb_behind_cache; // bounce 在 cacheable 区时需 msync
 
@@ -216,17 +233,22 @@ void IRAM_ATTR epd_lcd_frame_done_cb(frame_done_func_t cb, void* payload) {
     lcd.frame_cb_payload = payload;
 }
 
-static IRAM_ATTR void lcd_finish_frame_from_isr(void) {
+static IRAM_ATTR void lcd_finish_frame_from_isr(lcd_finish_reason_t reason) {
     if (lcd.frame_finishing) {
         return;
     }
     lcd.frame_finishing = true;
-    // 早停（行数未喂满一个 bounce）会把仍在排队的 feeder 永久卡住，留下现场。
-    // An early stop leaves queued feeders blocked forever; leave the counters in the log.
-    if (lcd.lines_fed + BOUNCE_BUF_LINES < (size_t)lcd.display_lines) {
-        ESP_EARLY_LOGW(TAG, "frame end early reason=%d fed=%u/%d batches=%u eof=%u",
-                       lcd.finish_reason, (unsigned)lcd.lines_fed, lcd.display_lines,
-                       (unsigned)lcd.batches, (unsigned)lcd.bb_eof_count);
+    // 缓存关闭时中断仍可运行：只快照内部 RAM 中的数值，先停扫描并唤醒等待任务。
+    // The ISR can run with caches off: snapshot only internal RAM counters, then stop and notify.
+    const bool early = lcd.lines_fed + BOUNCE_BUF_LINES < (size_t)lcd.display_lines;
+    if (early || reason == LCD_FINISH_NO_VSYNC) {
+        lcd.frame_warning.reason = reason;
+        lcd.frame_warning.early = early;
+        lcd.frame_warning.display_lines = lcd.display_lines;
+        lcd.frame_warning.fed = lcd.lines_fed;
+        lcd.frame_warning.scanned = lcd.lines_scanned;
+        lcd.frame_warning.batches = lcd.batches;
+        lcd.frame_warning.eof_count = lcd.bb_eof_count;
     }
     if (lcd.frame_t0_us > 0) {
         lcd.last_frame_us = esp_timer_get_time() - lcd.frame_t0_us;
@@ -240,8 +262,24 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(void) {
 }
 
 void epd_lcd_abort_frame(void) {
-    lcd.finish_reason = 3;
-    lcd_finish_frame_from_isr();
+    lcd_finish_frame_from_isr(LCD_FINISH_ABORT);
+}
+
+void epd_lcd_report_frame_warning(void) {
+    if (lcd.frame_warning.reason == LCD_FINISH_NONE) {
+        return;
+    }
+    const lcd_frame_warning_t warning = lcd.frame_warning;
+    lcd.frame_warning.reason = LCD_FINISH_NONE;
+    if (warning.reason == LCD_FINISH_NO_VSYNC) {
+        ESP_LOGW(TAG, "frame ended without VSYNC (scanned=%u/%d)",
+                 (unsigned)warning.scanned, warning.display_lines);
+    }
+    if (warning.early) {
+        ESP_LOGW(TAG, "frame end early reason=%d fed=%u/%d batches=%u eof=%u",
+                 (int)warning.reason, (unsigned)warning.fed, warning.display_lines,
+                 (unsigned)warning.batches, (unsigned)warning.eof_count);
+    }
 }
 
 static IRAM_ATTR bool fill_bounce_buffer(uint8_t* buffer) {
@@ -427,8 +465,7 @@ __attribute__((optimize("O3"))) IRAM_ATTR static void lcd_isr_vsync(void* args) 
             batches_needed = 1;
         }
         if (lcd.batches + 1 >= (size_t)batches_needed) {
-            lcd.finish_reason = 1;
-            lcd_finish_frame_from_isr();
+            lcd_finish_frame_from_isr(LCD_FINISH_VSYNC);
         } else {
             int ckv_cycles = 0;
             // last batch
@@ -520,10 +557,7 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     // the last lines scan leaves the final gate lines undriven for good.
     if (!lcd.frame_finishing &&
         lcd.lines_scanned >= (size_t)lcd.display_lines + (size_t)lcd.display_lines / 2) {
-        ESP_EARLY_LOGW(TAG, "frame ended without VSYNC (scanned=%u/%d)",
-                       (unsigned)lcd.lines_scanned, lcd.display_lines);
-        lcd.finish_reason = 2;
-        lcd_finish_frame_from_isr();
+        lcd_finish_frame_from_isr(LCD_FINISH_NO_VSYNC);
     }
     return awoken;
 }
@@ -1195,6 +1229,7 @@ void IRAM_ATTR epd_lcd_start_frame() {
     lcd.bb_eof_count = 0;
     lcd.lines_fed = 0;
     lcd.lines_scanned = 0;
+    lcd.frame_warning.reason = LCD_FINISH_NONE;
     lcd.frame_finishing = false;
     lcd.eof_last_us = 0;
     lcd.eof_dt_min_us = 0;
