@@ -201,7 +201,7 @@ static jmp_buf done;
 typedef struct { int x, y, count, error; } sample_t;
 static sample_t samples[32];
 static int sample_count, step, ticks, enters, exits, touch_calls, keys[3], events[16];
-static int menus, highlights, restores, fulls, mode, tick_consumed[32];
+static int menus, highlights, restores, fulls, mode, tick_consumed[32], manual_refresh_calls;
 static int long_keys;
 static uint8_t idle_minutes;
 static int idle_locks, before_locks, lock_feedback_calls, lock_badges, wake_clean_requests;
@@ -501,6 +501,7 @@ static app_redraw_t gesture(app_ctx_t*c,const ui_gesture_event_t*e) {
     return response;
 }
 static bool page_modal_visible(app_ctx_t *ctx) { (void)ctx; return true; }
+static app_redraw_t defer_manual_refresh(app_ctx_t *ctx) {(void)ctx;++manual_refresh_calls;return APP_REDRAW_NONE;}
 static app_redraw_t key(app_ctx_t*c,int k) {keys[k]++;if(home_on_key)c->request_return=true;return APP_REDRAW_NONE;}
 static app_redraw_t tick(app_ctx_t*c) {
     ticks++;tick_consumed[step]=c->consumed;
@@ -1489,6 +1490,16 @@ int main(void) {
     key_actions[UI_KEY_2]=APP_READER_KEY_REFRESH;
     add(0,0,0,0);add(240,1500,1,0);add(0,0,0,0);run();
     assert(fulls==2&&!keys[UI_KEY_2]);
+    reset();first.owns_keys=true;time_step=100000;manual_refresh_calls=0;
+    first.on_manual_refresh=defer_manual_refresh;up_key_action=APP_READER_KEY_REFRESH;up_key_steps[3]=true;
+    for(unsigned i=0;i<7;++i)add(0,0,0,0);
+    run();assert(manual_refresh_calls==1&&fulls==1);
+    reset();enable_main_tabs();first.owns_keys=true;manual_refresh_calls=0;
+    first.on_manual_refresh=defer_manual_refresh;
+    touch_sampler_test_enable(true);
+    touch_sampler_test_push(100,240,1500,1);touch_sampler_test_push(600,0,0,0);
+    add(0,0,0,0);run();touch_sampler_test_enable(false);
+    assert(manual_refresh_calls==1&&fulls==1);
     reset();enable_main_tabs();start_second=true;second.owns_keys=true;time_step=300000;
     key_hold_action=APP_READER_KEY_HOME;
     add(0,0,0,0);add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(0,0,0,0);run();

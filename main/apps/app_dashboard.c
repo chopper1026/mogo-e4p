@@ -132,7 +132,8 @@ static bool continue_card_pressed(unsigned slot) { return s_press_pending && s_p
 static EpdRect control_feedback_area(EpdRect control) {
     return (EpdRect){32,control.y+80,186,250};
 }
-static bool s_home_force_full_once;
+static bool s_home_force_full_once, s_manual_refresh_pending;
+static char s_pending_open_path[BOOK_STORE_PATH_MAX];
 static uint32_t s_cached_progress_revision=UINT32_MAX;
 static home_book_t *book_at(int index);
 enum { MINI_IDLE, MINI_SELECT, MINI_CLOSE, MINI_WAIT, MINI_OPEN, MINI_SETTLE };
@@ -625,6 +626,8 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
 }
 static void refresh_excerpt(void) {book_excerpt_load(featured()->path,s_excerpt);}
 static void on_enter(app_ctx_t *ctx) {
+    s_manual_refresh_pending = false;
+    s_pending_open_path[0] = 0;
     app_weather_init();app_home_components_init(app_weather_view()->enabled);
     (void)app_reading_journal_poll();
     s_streak_pending=false;
@@ -658,13 +661,61 @@ static void on_enter(app_ctx_t *ctx) {
     rp_boot_mark("excerpt");
 }
 static void on_media_lost(app_ctx_t *ctx) {
+    s_pending_open_path[0] = 0;
     (void)ctx;clear_cover_cache();memset(&s_current,0,sizeof(s_current));memset(s_recent,0,sizeof(s_recent));
     mini_cancel();home_library_media_lost();
     s_books_cache_valid=false;s_excerpt[0]=0;s_avatar_ready=s_avatar_pending=false;
 }
-static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_books_cache_valid=false;s_scan_pending=true;avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
+static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_pending_open_path[0]=0;s_books_cache_valid=false;s_scan_pending=true;avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
+static bool home_book_work_running(void) {
+    return home_library_scan_running() || book_cover_jobs_running();
+}
+static bool home_book_work_busy(void) {
+    return app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY) && home_book_work_running();
+}
+static bool open_home_book(app_ctx_t *ctx, const char *path) {
+    if (!app_book_request_open_from_home(path)) return false;
+    s_manual_refresh_pending = false;
+    mini_cancel();
+    ui_nav_request(ctx, 1);
+    return true;
+}
+static bool request_home_book(app_ctx_t *ctx, const char *path) {
+    if (s_pending_open_path[0]) return true;
+    if (!path[0]) return false;
+    if (!home_book_work_busy()) return open_home_book(ctx, path);
+    const size_t length = strlen(path);
+    if (length >= sizeof(s_pending_open_path)) return false;
+    // 保存点中的书，不借用书匣；取消协作任务后由 tick 等它们归还，手势回调不等待。
+    // Own the tapped path; request cooperative cancellation and let the tick drain workers without blocking input.
+    memcpy(s_pending_open_path, path, length + 1);
+    s_manual_refresh_pending = false;
+    mini_cancel();
+    home_library_pause();
+    if (s_cover_generation) book_cover_jobs_cancel(s_cover_generation);
+    s_cover_generation = 0;
+    s_cover_next = 0;
+    return true;
+}
+static app_redraw_t on_manual_refresh(app_ctx_t *ctx) {
+    (void)ctx;
+    // 目录与共用封面队列只由 UI 投递；在途任务归还后即可安全推屏，不必等整批封面。
+    // Only the UI queues scans and shared cover work; refresh once in-flight work drains, not after the whole deck loads.
+    if (s_pending_open_path[0]) return APP_REDRAW_NONE;
+    s_manual_refresh_pending = home_book_work_busy();
+    return s_manual_refresh_pending ? APP_REDRAW_NONE : APP_REDRAW_FULL;
+}
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if(ctx->consumed||(ctx->touch&&ctx->touch->touched))return APP_REDRAW_NONE;
+    if (s_pending_open_path[0]) {
+        if (home_book_work_running()) return APP_REDRAW_NONE;
+        const bool opening = open_home_book(ctx, s_pending_open_path);
+        s_pending_open_path[0] = 0;
+        return opening ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+    }
+    // 挂起的全刷优先于本轮的后台投递；等待期间主循环仍处理输入与导航。
+    // Drain before submitting more work; the app loop keeps handling input and navigation while waiting.
+    if (s_manual_refresh_pending) return on_manual_refresh(ctx);
     const bool background_ready=ctx->now_ms>=s_background_after_ms &&
         ctx->now_ms-ctx->last_input_ms>=HOME_BACKGROUND_QUIET_MS;
     if(app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion&&ctx->now_ms>=s_mini_due) {
@@ -710,7 +761,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if(b->path[0]&&!b->cover){int slot=b==&s_current?0:(int)(b-s_recent)+1;if(load_cover(b,slot))return redraw_widgets(APP_HOME_WIDGET_READING);if(s_cover_waiting)s_cover_next=0;}
     }
     if(background_ready&&app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion==MINI_IDLE) {
-        if(home_library_needs_generation())home_cover_generation_begin();
+        if(!s_cover_generation||home_library_needs_generation())home_cover_generation_begin();
         if(home_library_poll())return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);
         if(ctx->request_app)return APP_REDRAW_NONE;
     }
@@ -727,7 +778,15 @@ static EpdRect control(int x,int y) {
     return(EpdRect){0};
 }
 static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
-    if(ev->type==UI_GESTURE_PRESS) {s_pressed=control(ev->x0,ev->y0);s_press_pending=s_pressed.width>0;if(s_press_pending){s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;}
+    if (ev->type == UI_GESTURE_PRESS) {
+        s_pressed = control(ev->x0, ev->y0);
+        // 只略过屏幕反馈，松手仍按相同热区开书。
+        // Skip only the display feedback; tapping the same target still opens the book on release.
+        s_press_pending = s_pressed.width > 0 && !s_pending_open_path[0] && !home_book_work_busy();
+        if (!s_press_pending) return APP_REDRAW_NONE;
+        s_area = control_feedback_area(s_pressed);
+        return APP_REDRAW_AREA;
+    }
     bool restore=s_press_pending;
     if(ev->type==UI_GESTURE_MOVE) {if(s_press_pending&&!hit((EpdRect){24,s_pressed.y+72,636,364},ev->x,ev->y)){s_press_pending=false;s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}return APP_REDRAW_NONE;}
     s_press_pending=false;
@@ -749,7 +808,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
     int tab=y>=UI_NAV_TOP?ui_nav_hit(x,y):-1;if(tab>=0){ui_nav_request(ctx,tab);return APP_REDRAW_NONE;}
     if(control(x,y).width) {
         home_book_t *b=featured();
-        if(b->path[0] && app_book_request_open_from_home(b->path)){ui_nav_request(ctx,1);return APP_REDRAW_NONE;}
+        if(request_home_book(ctx,b->path))return APP_REDRAW_NONE;
         if(restore){s_area=control_feedback_area(s_pressed);return APP_REDRAW_AREA;}
         return APP_REDRAW_NONE;
     }
@@ -770,9 +829,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
             if(s_mini_motion==MINI_CLOSE||s_mini_motion==MINI_WAIT)return APP_REDRAW_NONE;
             if(action.action==UI_MINI_SELECT)return mini_select(action.index);
             if(action.action==UI_MINI_SHUFFLE) {s_mini_motion=MINI_CLOSE;s_mini_step=1;return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);}
-            if(action.action==UI_MINI_OPEN && v.count && app_book_request_open_from_home(v.books[v.selected].path)) {
-                mini_cancel();ui_nav_request(ctx,1);return APP_REDRAW_NONE;
-            }
+            if(action.action==UI_MINI_OPEN && v.count) (void)request_home_book(ctx,v.books[v.selected].path);
             return APP_REDRAW_NONE;
         }
         if(app_home_component_at(slot)==APP_HOME_WIDGET_JOURNAL) {
@@ -816,10 +873,18 @@ static app_horizontal_zone_t horizontal_zone(app_ctx_t *ctx, int x, int y) {
 }
 static bool main_page_visible(app_ctx_t *ctx) {(void)ctx;return true;}
 static display_rect_t area_hint(app_ctx_t *ctx) {(void)ctx;return display_rect_from_epd(s_area);}
-static void home_before_lock(app_ctx_t *ctx){(void)ctx;mini_cancel();home_library_pause();app_weather_cancel();(void)app_reading_journal_flush();}
+static void home_before_lock(app_ctx_t *ctx) {
+    (void)ctx;
+    s_manual_refresh_pending = false;
+    s_pending_open_path[0] = 0;
+    mini_cancel();
+    home_library_pause();
+    app_weather_cancel();
+    (void)app_reading_journal_flush();
+}
 static void home_exit(app_ctx_t *ctx){home_before_lock(ctx);home_library_leave();ui_weather_release();book_cover_jobs_cancel(s_cover_generation);s_cover_generation=0;}
 const app_desc_t app_dashboard={
     .title="首页 Home",.detail="继续阅读",.enter_full=false,.owns_keys=true,.menu_handle_enabled=no_menu_handle,
     .horizontal_zone=horizontal_zone,.main_page_visible=main_page_visible,.on_enter=on_enter,.on_exit=home_exit,.on_before_lock=home_before_lock,.on_media_lost=on_media_lost,.on_media_ready=on_media_ready,
-    .render=render,.present=present,.on_tick=on_tick,.on_gesture=on_gesture,.area_hint=area_hint,
+    .render=render,.present=present,.on_manual_refresh=on_manual_refresh,.on_tick=on_tick,.on_gesture=on_gesture,.area_hint=area_hint,
 };

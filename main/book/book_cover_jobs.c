@@ -189,11 +189,18 @@ void book_cover_jobs_cancel(unsigned generation) {
     portEXIT_CRITICAL(&s_lock);
     for(unsigned i=0;i<BOOK_COVER_JOB_SLOTS*2;++i)free(old[i]);
 }
+bool book_cover_jobs_running(void) {
+    portENTER_CRITICAL(&s_lock);
+    const bool running = s_running;
+    portEXIT_CRITICAL(&s_lock);
+    return running;
+}
 bool book_cover_jobs_quiesce(unsigned timeout_ms) {
     book_cover_jobs_cancel(s_generation);
     int64_t deadline=esp_timer_get_time()+(int64_t)timeout_ms*1000;
-    for(;;){portENTER_CRITICAL(&s_lock);bool active=s_running;portEXIT_CRITICAL(&s_lock);
-        if(!active)return true;
-        if(esp_timer_get_time()>=deadline)return false;
-        vTaskDelay(pdMS_TO_TICKS(10));}
+    while (book_cover_jobs_running()) {
+        if (esp_timer_get_time() >= deadline) return false;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return true;
 }

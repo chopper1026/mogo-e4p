@@ -9,6 +9,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 - 修复刷新提前结束、同时 Flash 缓存关闭时可能重启的问题，保留原有欠载恢复。/ Prevent a reboot when a display frame ends early with the flash cache off; existing underrun recovery is unchanged.
 
+- 避免首页迷你书库加载与手动全刷、点书重叠：全刷等在途任务结束；点击最近阅读或迷你书库时，取消后台任务并在收尾后自动开书，不阻塞切页或锁屏。/ Avoid overlapping mini-library loading with manual refresh or opening a book: refresh after in-flight work finishes, or cancel the work and open the tapped book once it stops, without blocking navigation or lock.
+
 ## v1.2.4 · 2026-11-29
 
 - 配置国内备用节点的新固件可在官网连接失败时自动切换主题下载；已安装的背景仍可离线显示。/ Configured builds can fetch signed themes from a backup when the official site is unreachable; installed backgrounds remain available offline.

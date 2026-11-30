@@ -26,6 +26,8 @@ bool book_cover_jobs_submit(unsigned generation,unsigned slot,const book_cover_j
 /// 0 pending,1 transfers pixels,-1 failed; missing artwork renders its glyphs only on the UI thread.
 int book_cover_jobs_take(unsigned generation,unsigned slot,book_cover_result_t *result);
 void book_cover_jobs_cancel(unsigned generation);
+/// 查询后台任务是否尚未归还，不丢弃队列和结果。/ Check whether the worker is still active without discarding its queue or results.
+bool book_cover_jobs_running(void);
 /// 仅卸载/睡眠前收齐文件句柄，导航不等待。/ Join handles only before unmount/sleep; navigation never waits.
 bool book_cover_jobs_quiesce(unsigned timeout_ms);
 

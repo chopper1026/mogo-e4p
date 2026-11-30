@@ -365,7 +365,7 @@ static app_redraw_t dispatch_global_key(app_ctx_t *ctx, const app_desc_t *curren
             if (current != app_at(0)) ui_nav_request(ctx, 0);
             return APP_REDRAW_NONE;
         case APP_READER_KEY_REFRESH:
-            return APP_REDRAW_FULL;
+            return current->on_manual_refresh ? current->on_manual_refresh(ctx) : APP_REDRAW_FULL;
         case APP_READER_KEY_FRONTLIGHT:
             if (frontlight_ready()) {
                 const bool on = !app_settings_frontlight_on();

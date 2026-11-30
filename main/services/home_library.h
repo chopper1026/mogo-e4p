@@ -28,6 +28,8 @@ void home_library_media_lost(void);
 void home_library_invalidate(void);
 /// UI任务只提交或接收后台扫描，绘制不调用。/ The UI task submits or collects background scans; never called by painting.
 bool home_library_poll(void);
+/// 仅查询在途扫描，不等待、不启动或取消任务。/ Check an in-flight scan without waiting, starting or cancelling work.
+bool home_library_scan_running(void);
 home_library_view_t home_library_view(void);
 bool home_library_recent(bool recent);
 void home_library_shuffle(void);

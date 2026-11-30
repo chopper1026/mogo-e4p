@@ -320,6 +320,8 @@ static bool poll_scan(void) {
     return repaint;
 }
 
+bool home_library_scan_running(void) { return atomic_load(&s_running); }
+
 bool home_library_poll(void) {
     if (!s_active) return false;
     if (s_work != LIBRARY_NONE || s_job) {

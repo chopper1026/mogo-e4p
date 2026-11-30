@@ -145,12 +145,12 @@ static void cached_files(void){
  missing_files=1u<<id;home_library_leave();home_library_enter();assert(home_library_view().covers[2].pixels&&complete_work());assert(!home_library_view().covers[2].pixels);missing_files=0;load_all();
 }
 int main(void){
- seed();assert(!home_library_poll()&&!scans);
+ seed();assert(!home_library_poll()&&!scans&&!home_library_scan_running());
  home_library_enter();probe_pending=true;assert(!home_library_poll()&&!scans&&!task);probe_pending=false;
- assert(!home_library_poll()&&task&&home_library_view().loading&&!home_library_view().count);
- home_library_leave();assert(!home_library_poll()&&!home_library_quiesce(0));
+ assert(!home_library_poll()&&task&&home_library_scan_running()&&home_library_view().loading&&!home_library_view().count);
+ home_library_leave();assert(!home_library_poll()&&!home_library_quiesce(0)&&home_library_scan_running());
  home_library_enter();assert(!home_library_poll()&&task&&!scans);
- run_worker();assert(!home_library_poll()&&!scans&&!home_library_view().count);
+ run_worker();assert(!home_library_scan_running()&&!home_library_poll()&&!scans&&!home_library_view().count);
  assert(complete_work());assert(home_library_view().count==5&&home_library_needs_generation()&&metadata_reads==9);
  home_library_select(3);char focus[288];strcpy(focus,home_library_view().books[3].path);home_library_select(99);assert(home_library_view().selected==3);
  generation();queue_pending=true;assert(!home_library_poll());queue_pending=false;

@@ -35,7 +35,10 @@ bool app_navigation_main_page_ready(app_ctx_t* ctx, const app_desc_t* app) {
 }
 
 app_redraw_t app_navigation_main_key_action(app_ctx_t *ctx,const app_desc_t *current,int key,bool held) {
-    if(held)return key==UI_KEY_2?APP_REDRAW_FULL:APP_REDRAW_NONE;
+    if (held) {
+        if (key != UI_KEY_2) return APP_REDRAW_NONE;
+        return current->on_manual_refresh ? current->on_manual_refresh(ctx) : APP_REDRAW_FULL;
+    }
     app_redraw_t redraw=APP_REDRAW_NONE;
     if(current->on_main_key && current->on_main_key(ctx,key,&redraw))return redraw;
     int tab=app_index_of(current);

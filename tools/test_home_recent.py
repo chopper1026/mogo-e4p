@@ -42,6 +42,8 @@ static home_book_t s_current, s_recent[6];
 static bool s_books_cache_valid,s_cached_sd_present,s_cached_sd_mounted,s_scan_pending,s_home_force_full_once;
 static unsigned s_cached_store_revision,s_cover_generation;
 static char s_cached_books_dir[128],s_cached_last_path[BOOK_STORE_PATH_MAX];
+static bool s_manual_refresh_pending;
+static char s_pending_open_path[BOOK_STORE_PATH_MAX];
 static bool s_clock_pending,s_press_pending;
 static bool s_streak_pending,s_weather_tomorrow[2];
 static unsigned s_widget_dirty;
@@ -91,12 +93,14 @@ UNIT += function("remember_scan_state") + "\n" + function("refresh_excerpt") + "
 UNIT += r'''
 int main(void){
     app_ctx_t ctx={0};
+    s_manual_refresh_pending=true;strcpy(s_pending_open_path,"/sdcard/books/prior.epub");
     strcpy(latest,"/sdcard/books/old.epub");on_enter(&ctx);
     assert(scans==1&&probes==1&&!strcmp(s_current.path,latest));
     strcpy(latest,"/sdcard/books/new.epub");on_enter(&ctx);
     assert(scans==2&&probes==1&&!s_scan_pending&&!strcmp(s_current.path,latest));
     quote="new excerpt";
     on_enter(&ctx);
+    assert(!s_manual_refresh_pending&&!s_pending_open_path[0]);
     assert(scans==2&&refreshes==1&&probes==1);
     assert(excerpt_loads==3&&!strcmp(s_excerpt,quote));
     latest[0]=0;on_enter(&ctx);

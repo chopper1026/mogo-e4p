@@ -57,6 +57,16 @@ typedef struct {bool mounted;} board_sd_info_t;
 typedef enum {UI_AVATAR_PENDING, UI_AVATAR_READY, UI_AVATAR_FAILED} ui_avatar_state_t;
 static home_book_t s_current,s_recent[6];
 static bool s_clock_pending,s_press_pending,s_home_force_full_once,s_scan_pending;
+static bool s_manual_refresh_pending,scan_running,cover_running,s_books_cache_valid;
+static char s_pending_open_path[288],requested_open_path[288];
+static unsigned scan_pauses,cover_cancels;
+bool home_library_scan_running(void){return scan_running;}
+bool book_cover_jobs_running(void){return cover_running;}
+void home_library_pause(void){++scan_pauses;}
+void home_library_leave(void){}
+void home_library_media_lost(void){}
+void home_library_invalidate(void){}
+static bool app_reading_journal_flush(void){return true;}
 static bool s_streak_pending;
 static bool s_avatar_pending,s_avatar_ready,s_cover_waiting;
 static char s_avatar_path[288],s_excerpt[128];
@@ -167,6 +177,10 @@ static enum EpdDrawError update_display_full(void *hl){(void)hl;++fulls;return d
 static enum EpdDrawError update_display_fast_page(void *hl){(void)hl;++pages;return draw_result;}
 static int board_sd_get_info(board_sd_info_t *info){info->mounted=true;return 0;}
 static unsigned book_cover_jobs_begin(void){return 1;}
+static void book_cover_jobs_cancel(unsigned generation){if(generation)++cover_cancels;}
+static void clear_cover_cache(void){}
+static void ui_header_bg_sync(void){}
+static void ui_weather_release(void){}
 static void scan_books(void){++scan_calls;}
 static void restore_cover_cache(void){}
 static void remember_scan_state(const board_sd_info_t *info){(void)info;}
@@ -181,7 +195,10 @@ static bool load_cover(home_book_t *book,int slot){
 }
 static int ui_nav_hit(int x,int y){return y>=1112?x/171:-1;}
 static void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;nav=tab;}
-static bool app_book_request_open_from_home(const char *path){assert(path[0]);++open_calls;return !fail_open;}
+static bool app_book_request_open_from_home(const char *path){
+    assert(path[0]);++open_calls;
+    snprintf(requested_open_path,sizeof(requested_open_path),"%s",path);return !fail_open;
+}
 '''
 unit += r'''
 #include "weather_service.h"
@@ -191,6 +208,7 @@ static const app_weather_view_t *app_weather_view_stub(void){return &weather_vie
 static int64_t app_weather_now_stub(void){return 1793579400;}
 #define app_weather_now app_weather_now_stub
 static bool poll_changed;
+void app_weather_cancel(void){}
 static bool app_weather_poll_stub(bool automatic){assert(automatic==app_home_has_widget(APP_HOME_WIDGET_WEATHER));return poll_changed;}
 #define app_weather_poll app_weather_poll_stub
 static void app_components_open(app_ctx_t *ctx,bool city){(void)ctx;library_city=city;++library_calls;}
@@ -223,7 +241,8 @@ unit += "\n" + function("ui_contrast_gray", ROOT / "main/ui/ui_kit.c")
 unit += "\n" + function("ui_inset_rect", ROOT / "main/ui/ui_kit.c")
 unit += doubles() + ui_doubles()
 for name in ("home_cover_generation_begin", "mini_frame", "mini_cancel", "home_region", "reading_cover_rect", "continue_card_rect", "continue_card_hit_rect", "continue_card_pressed",
-             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "on_tick",
+             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "home_book_work_running", "home_book_work_busy", "open_home_book", "request_home_book",
+             "on_manual_refresh", "on_tick", "home_before_lock", "home_exit", "on_media_lost", "on_media_ready",
              "hit", "control", "horizontal_zone", "on_gesture", "main_page_visible"):
     unit += "\n" + function(name, HOME)
 unit += r'''
@@ -373,7 +392,95 @@ static void mini_interaction(void){
  mini_view=(home_library_view_t){.books=mini_books,.notice=""};mini_hit=(ui_mini_hit_t){0};s_clock_minute=-2;s_cover_next=0;open_calls=0;nav=-1;
  puts("PASS: mini fan taps/swipes, original three equal positions and 40ms schedule, direct retargeting, held-touch pause, failed-output retry, close-scan-open shuffle, mode-save rollback, real open origin, empty targets and no service poll without widget");
 }
+static void mini_manual_refresh(void){
+    app_ctx_t ctx={.fb=framebuffer,.now_ms=5000};touch_t touch={0};ctx.touch=&touch;
+    slots[0]=APP_HOME_WIDGET_READING;slots[1]=APP_HOME_WIDGET_MINI_LIBRARY;
+    s_cover_next=1;s_clock_minute=minute;s_mini_motion=MINI_WAIT;s_mini_due=0;
+    unsigned polls=mini_polls,generations=mini_generations;
+    int fulls_before=fulls,cover_calls_before=cover_calls;
+    scan_running=cover_running=true;
+    assert(on_manual_refresh(&ctx)==APP_REDRAW_NONE&&s_manual_refresh_pending);
+    assert(on_manual_refresh(&ctx)==APP_REDRAW_NONE);
+    assert(on_tick(&ctx)==APP_REDRAW_NONE&&mini_polls==polls&&fulls==fulls_before);
+    scan_running=false;
+    assert(on_tick(&ctx)==APP_REDRAW_NONE&&mini_polls==polls);
+    cover_running=false;touch.touched=true;
+    assert(on_tick(&ctx)==APP_REDRAW_NONE&&s_manual_refresh_pending);
+    touch.touched=false;
+    app_redraw_t redraw=on_tick(&ctx);
+    assert(redraw==APP_REDRAW_FULL&&!s_manual_refresh_pending&&mini_polls==polls);
+    assert(present(&ctx,redraw)&&fulls==fulls_before+1&&cover_calls==cover_calls_before);
+    assert(on_tick(&ctx)!=APP_REDRAW_FULL&&mini_polls==polls+1&&mini_generations==generations);
+    assert(on_manual_refresh(&ctx)==APP_REDRAW_FULL&&!s_manual_refresh_pending);
+    scan_running=true;
+    assert(on_manual_refresh(&ctx)==APP_REDRAW_NONE);
+    home_before_lock(&ctx);assert(!s_manual_refresh_pending);
+    scan_running=false;assert(on_tick(&ctx)!=APP_REDRAW_FULL);
+    slots[1]=APP_HOME_WIDGET_EMPTY;cover_running=true;
+    assert(on_manual_refresh(&ctx)==APP_REDRAW_FULL&&!s_manual_refresh_pending);
+    cover_running=false;
+    puts("Home manual refresh: scan and cover drain, coalescing, input, lock and widget-off paths");
+}
+static void open_during_mini_loading(void){
+    app_ctx_t ctx={.fb=framebuffer,.now_ms=5000};touch_t touch={0};ctx.touch=&touch;
+    const char *picked="/sdcard/books/picked.epub";
+    for(unsigned slot=0;slot<2;++slot)for(unsigned work=1;work<=3;++work){
+        slots[slot]=APP_HOME_WIDGET_READING;slots[1-slot]=APP_HOME_WIDGET_MINI_LIBRARY;
+        strcpy(s_current.path,picked);s_cover_generation=1;
+        scan_running=(work&1)!=0;cover_running=(work&2)!=0;
+        const int opens=open_calls,pushes=draws;
+        const unsigned polls=mini_polls,pauses=scan_pauses,cancels=cover_cancels;
+        nav=-1;
+        EpdRect r=home_region(slot);
+        ui_gesture_event_t ev={UI_GESTURE_PRESS,72,r.y+200,72,r.y+200};
+        assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&!s_press_pending&&draws==pushes);
+        assert(on_manual_refresh(&ctx)==APP_REDRAW_NONE&&s_manual_refresh_pending);
+        ev.type=UI_GESTURE_TAP;
+        assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&nav==-1&&open_calls==opens);
+        assert(!strcmp(s_pending_open_path,picked)&&!s_manual_refresh_pending);
+        assert(scan_pauses==pauses+1&&cover_cancels==cancels+1&&!s_cover_generation);
+        strcpy(s_current.path,"/sdcard/books/other.epub");
+        assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&scan_pauses==pauses+1);
+        assert(on_tick(&ctx)==APP_REDRAW_NONE&&nav==-1&&mini_polls==polls);
+        if(work==3){scan_running=false;assert(on_tick(&ctx)==APP_REDRAW_NONE&&nav==-1);}
+        scan_running=cover_running=false;
+        assert(on_manual_refresh(&ctx)==APP_REDRAW_NONE&&!s_manual_refresh_pending);
+        assert(on_tick(&ctx)==APP_REDRAW_NONE&&nav==1&&open_calls==opens+1);
+        assert(!strcmp(requested_open_path,picked)&&!s_pending_open_path[0]&&draws==pushes&&mini_polls==polls);
+    }
+    // A tap on a loaded mini cover uses the same handoff. / 点开已加载迷你封面也走同一交还路径。
+    slots[0]=APP_HOME_WIDGET_READING;slots[1]=APP_HOME_WIDGET_MINI_LIBRARY;nav=-1;
+    mini_view.count=1;strcpy(mini_books[0].path,picked);
+    mini_hit=(ui_mini_hit_t){UI_MINI_OPEN,0};
+    ui_gesture_event_t ev={UI_GESTURE_TAP,342,850,342,850};
+    scan_running=true;
+    int opens=open_calls;
+    assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&nav==-1&&s_pending_open_path[0]);
+    scan_running=false;
+    assert(on_tick(&ctx)==APP_REDRAW_NONE&&nav==1&&open_calls==opens+1);
+    assert(!strcmp(requested_open_path,picked));
+    mini_view.count=0;mini_hit=(ui_mini_hit_t){0};
+
+    // Leaving, locking and media changes discard the deferred path. / 离页、锁屏和介质变化丢弃待开路径。
+    void (*const boundaries[])(app_ctx_t *)={home_exit,home_before_lock,on_media_lost,on_media_ready};
+    opens=open_calls;
+    for(unsigned i=0;i<sizeof(boundaries)/sizeof(boundaries[0]);++i){
+        scan_running=true;nav=-1;
+        assert(request_home_book(&ctx,picked)&&s_pending_open_path[0]);
+        boundaries[i](&ctx);
+        scan_running=false;
+        assert(!s_pending_open_path[0]&&nav==-1&&open_calls==opens);
+    }
+    s_scan_pending=false;scan_running=true;fail_open=true;nav=-1;
+    assert(request_home_book(&ctx,picked));scan_running=false;
+    assert(on_tick(&ctx)==APP_REDRAW_PAGE&&nav==-1&&open_calls==opens+1&&!s_pending_open_path[0]);
+    fail_open=false;s_cover_next=1;s_clock_minute=minute;s_streak_pending=false;
+    const unsigned generations=mini_generations;
+    (void)on_tick(&ctx);assert(mini_generations==generations+1);
+    puts("Home open while mini loads: skip press, cancel and drain both workers, exact path once, discard on exit/lock/media, recover from rejected open");
+}
 int main(void){
+    mini_manual_refresh();
     mini_interaction();
     app_ctx_t ctx={.fb=framebuffer,.now_ms=2000};touch_t touch={0};ctx.touch=&touch;
     cover_feedback(&ctx);
@@ -522,6 +629,7 @@ int main(void){
             assert(weather_requests==count&&redraw_widgets(APP_HOME_WIDGET_WEATHER)==APP_REDRAW_NONE&&!s_widget_dirty);
         }
     }
+    open_during_mini_loading();
     puts("PASS: 13 unique Home layouts, both weather/reading/journal slots, journal art-only taps/detail entry/date polling, nav starts at1112, settings entries, isolated regions/header/nav, minute retry and resume-cover/full-refresh policy");
 }
 '''

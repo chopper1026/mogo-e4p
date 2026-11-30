@@ -62,8 +62,10 @@ static bool book_auto_cover_render(const char*p,const char*t,const char*a,unsign
 static void run(void){worker_context=1;if(!setjmp(done))task_fn(NULL);worker_context=0;}
 int main(void){
  unsigned generation=book_cover_jobs_begin();book_cover_result_t result={0};
- book_cover_job_t q=request("A");assert(book_cover_jobs_submit(generation,0,&q));
+ book_cover_job_t q=request("A");assert(!book_cover_jobs_running());
+ assert(book_cover_jobs_submit(generation,0,&q)&&book_cover_jobs_running());
  assert(!decodes&&!reads&&book_cover_jobs_take(generation,0,&result)==0);run();
+ assert(!book_cover_jobs_running());
  assert(book_cover_jobs_take(generation,0,&result)==1&&result.pixels[0]=='A'&&!result.fast);free(result.pixels);
  assert(book_cover_jobs_take(generation,0,&result)==-1);
  q=request("B");assert(!book_cover_jobs_submit(generation,0,&q));

@@ -168,6 +168,9 @@ struct app_desc_s {
     /// 可选：消费电源键短按；返回 NONE 时沿用锁屏，DONE 表示已消费但无需刷新。
     /// Optional: consume a short power press; NONE keeps locking, DONE consumes without redraw.
     app_redraw_t (*on_power_short)(app_ctx_t* ctx);
+    /// 可选：处理按键手动全刷；返回 NONE 可由页面稍后提交，不影响进页或系统恢复推屏。
+    /// Optional: handle a key-requested full refresh; NONE lets the page defer it without changing entry or system recovery draws.
+    app_redraw_t (*on_manual_refresh)(app_ctx_t* ctx);
     /// 纯绘制，不做 I2C 写、蜂鸣这类副作用，整屏强刷才能安全复用它。
     /// / Paint only. No I2C writes or buzzer. KEY2 full redraw reuses this.
     void (*render)(app_ctx_t* ctx, uint8_t* fb);

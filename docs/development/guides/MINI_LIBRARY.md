@@ -21,6 +21,12 @@ Sources reuse shelf traversal, supported formats, hidden records and history bac
 首页首帧直接使用内存书匣；没有快照时先显示占位。自动刷新在首页完整呈现且输入安静 1.5 秒后调度，「换一批」仍立即响应。只改阅读进度时读取历史并更新最近阅读与进度，不重扫目录或更换随机批次。目录扫描和封面文件校验由单个可取消后台任务完成；只读入选书目的逐书元数据缓存，不访问主书架的整表缓存。离页不等待，旧任务的结果不回填；重挂、USB 或睡眠交还前仍须等句柄关闭。
 Home first paints its RAM deck or a placeholder. Automatic refresh waits for a completed Home frame and 1.5 seconds of quiet input; manual redeals still respond immediately. Progress-only changes read history and update recency/progress without traversing directories or redealing. One cancellable worker owns traversal and cover-file checks, reading per-book metadata only for selected entries, not the shelf catalog cache. Navigation does not join the worker or adopt stale results. Remount, USB and sleep handoffs still require closed handles.
 
+按键请求首页手动全刷时，若书目或共用封面后台任务尚在运行，合并为一次待处理全刷；在途任务结束后先全刷，再继续投递封面，不等所有封面加载完，也不阻塞导航或锁屏。离页或锁屏清掉待刷请求。进页及系统恢复推屏不受此限制。
+When a key requests a full Home refresh while the catalog scan or shared cover worker is running, coalesce the request into one pending refresh. Refresh once in-flight work drains, before scheduling more covers, without waiting for the entire deck or blocking navigation or lock. Leave or lock clears the request. Entry and system recovery draws are unchanged.
+
+后台书目或封面任务在途时，最近阅读卡片只省略按压推屏，松手仍可选书。最近阅读和迷你书库打开图书都保留点中的路径，取消在途扫描及封面任务，等它们退出后自动开书，不等待整批加载。离页、锁屏或介质变化取消待开请求；任务空闲时保留正常反馈和直接开书。
+While a catalog or cover job is in flight, Recent Reading skips only the pressed-frame update; releasing still selects the book. Both Home book entry points keep the tapped path, cancel the scan and cover work, and open the book when the workers exit rather than waiting for the whole deck to load. Leaving Home, locking, or a media change cancels the request. Idle taps retain normal feedback and immediate opening.
+
 随机批次和各模式的当前选择在同一次运行的切页、阅读返回和模式切换之间保留；源更新只替换失效项、补齐空位及更新元数据。重启后重新抽取，不把随机批次写入NVS。组件布局和模式使用现有 `read_pico/home_regions` 一次事务保存，并随设置备份恢复。
 Keep the random batch and focus across navigation, reading returns and mode switches during one run. Reconcile source changes in place, replacing only missing members. Reboot resamples without persisting a batch. Layout and mode share one atomic `read_pico/home_regions` transaction and participate in settings backups.
 
