@@ -112,7 +112,7 @@ unit += re.search(r'static const app_reader_slot_item_t s_chrome_item_order\[\] 
 unit += '#define READER_CHROME_ITEM_ROWS 10\n'
 unit += '\n'.join(re.findall(r'^#define UI_LOCK_(?:WIDTH|HEIGHT) .*', (ROOT / 'main/ui/ui_kit.h').read_text(), re.M)) + '\n'
 unit += '\n'.join(re.findall(r'^#define UI_BAR_(?:TOP|H|MARGIN) .*', (ROOT / 'main/ui/ui_kit.h').read_text(), re.M)) + '\n'
-unit += '\n'.join(re.findall(r'^#define READER_FOOTER_PROGRESS_SPACE .*', page, re.M)) + '\n'
+unit += '\n'.join(re.findall(r'^#define READER_(?:FOOTER|EDGE)_PROGRESS_SPACE .*', page, re.M)) + '\n'
 for name in ('reader_footer_height', 'reader_area', 'body_rect_for_tracking', 'progress_rect'):
     unit += function(name, book) + '\n'
 unit += r'''
@@ -295,13 +295,12 @@ int main(void){
   s_margin[0]=18;s_margin[1]=30;s_margin[2]=12;s_margin[3]=24;
   EpdRect body=body_rect_for_tracking(0),area=reader_area(),footer_rect=progress_rect();
   int expected_top=(status?80:0)+(s_chrome_visible[0]?header:0);
-  int expected_bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?UI_BAR_MARGIN+footer-(progress?0:19):0);
+  int expected_bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?UI_BAR_MARGIN+footer-(progress?0:19):12);
   assert(area.y==expected_top&&area.y+area.height==expected_bottom);
   assert(body.x==18&&body.width==READER_WIDTH-48&&body.y==expected_top+9+12);
   assert(body.y+body.height+24+9==expected_bottom);
-  assert(footer_rect.height==(s_chrome_visible[1]?footer-(progress?0:19):0));
-  if(s_chrome_visible[1])assert(expected_bottom==footer_rect.y);
-  else assert(expected_bottom==UI_LOCK_HEIGHT);
+  assert(footer_rect.height==(s_chrome_visible[1]?footer-(progress?0:19):12));
+  assert(expected_bottom==footer_rect.y);
  }
  // Hidden-bar height/progress changes persist without needless layout or anchor updates.
  s_chrome_visible[0]=s_chrome_visible[1]=false;save_ok=true;build_failures=0;
@@ -385,6 +384,7 @@ layout_unit += r'''
 #define UI_BAR_H 96
 #define UI_BAR_MARGIN 24
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 static bool statusbar=true,s_reader_progress_bar=true;
 static int s_chrome_height[2]={80,57},s_margin[MARGIN_COUNT]={36,36,0,0};

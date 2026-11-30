@@ -236,7 +236,7 @@ int main(void){
  for(int footer=0;footer<2;++footer){
   s_chrome_visible[1]=footer;
   assert(paint_reading(&ctx,MODE_GL16)==APP_REDRAW_AREA);
-  assert(s_reader_footer_pending==(bool)footer);
+  assert(s_reader_footer_pending);
  }
  s_chrome_visible[1]=true;
  s_view=SHELF;++minute;assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));

@@ -63,6 +63,8 @@ v48–v55 validate data and WiFi capacity before writing; later I/O can still fa
 
 按键「返回」使用新动作编号 10；旧试验编号 7 仍保留不用。包含新绑定的配置备份须由支持该动作的固件恢复。/ One-level Back uses new action ID 10; retired ID 7 remains reserved. Backups containing this binding require compatible firmware.
 
+九宫格「打开目录」「切换书签」使用动作编号 13、14，仅在 `read_pico/rd_tap_grid` 的动作位用 `D`、`E` 表示；既有数字编码、备份尾块结构及实体按键编号不变。原「添加书签」绑定保留并自动变为切换。旧备份可恢复；包含新动作的备份须由支持它们的固件恢复。/ Grid-only Open Contents and Toggle Bookmark use IDs 13 and 14 (`D` and `E` in the NVS tap string). Legacy digits, the backup tail layout and physical key IDs are unchanged. Existing Add Bookmark bindings become Toggle Bookmark without migration. Legacy backups still restore; backups containing the new actions require compatible firmware.
+
 ## 容量怎么判断 / Interpreting Capacity
 
 32 KiB NVS 有 8 页，每页 126 个 32 字节条目；IDF v6.1 留 1 页用于回收，空分区的 `available_entries` 上限是 **882**，不是 `free_entries` 的 1008。命名空间、WiFi/蓝牙、校准和启动记录也占用这些条目。更新已有标量不会永久增加键数，但替换时仍需写入余量；字符串还受页内连续空间限制。不能用备份文件大小或 TF 剩余空间判断能否恢复。

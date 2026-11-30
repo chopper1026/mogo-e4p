@@ -54,7 +54,7 @@ static void invalidate_prep(void){++invalidated;}
 static void save_progress(void){++saved;}
 static void set_reader_view(int next){view=next;}
 static size_t current_toc_position(void){return toc_position;}
-static bool bookmark_toggle(void){++bookmarked;return true;}
+static bool bookmark_toggle_current(void){++bookmarked;return true;}
 static int app_settings_book_line_spacing(void){return 135;}
 static bool reader_chapter_jump_available(int index){return index?can_next_chapter:can_prev_chapter;}
 static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
@@ -62,7 +62,7 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
  ++chapter_jumps;last_jump_dir=dir;return APP_REDRAW_PAGE;
 }
 '''
-for name in ('tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rect', 'reader_sheet_back_rect'):
+for name in ('tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc'):
     unit += function(name, BOOK) + '\n'
 action = function('reader_panel_action', BOOK)
 a = action.index('    if (s_reader_panel == READER_PANEL_TOOLS) {')

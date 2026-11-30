@@ -163,7 +163,7 @@ static void xSemaphoreTake(void *done,int timeout){(void)done;(void)timeout;}
 static void consume_prep_symbols(void){xSemaphoreTake(s_prep_done,0);}
 static void guard_draw_result(void *hl,int error){(void)hl;assert(error==EPD_DRAW_SUCCESS||error==EPD_DRAW_ERROR);}
 static EpdRect reader_area(void){return (EpdRect){36,176,612,856};}
-static EpdRect progress_rect(void){return s_chrome_visible[1]?(EpdRect){36,1040,612,42}:(EpdRect){0};}
+static EpdRect progress_rect(void){return s_chrome_visible[1]?(EpdRect){36,1040,612,42}:(EpdRect){36,READER_HEIGHT-12,612,12};}
 static unsigned percent(unsigned page){return page;}
 static bool test_hide_images,test_load_failed,s_input_settle;
 static int test_types[2][2],test_push_error,test_effect;
@@ -365,7 +365,7 @@ int main(void){
  assert(trace_area[1].y==progress_rect().y&&!s_reader_turn_pending);
  for(int footer=0;footer<2;++footer){
    s_chrome_visible[1]=footer;s_reader_turn_pending=true;s_reader_cleanup=true;
-   s_reader_footer_pending=footer;trace_count=0;
+   s_reader_footer_pending=true;trace_count=0;
    assert(present(&ctx,APP_REDRAW_AREA)&&trace_count==1&&route==LOCAL_FULL&&pushed_mode==MODE_GC16&&trace_wave[0]==E0470_FULL_WAVEFORM);
    s_reader_turn_pending=true;trace_count=0;
    assert(present(&ctx,APP_REDRAW_FULL)&&trace_count==1&&route==FULL);
@@ -386,12 +386,12 @@ int main(void){
  // 快水波仅接管实际动画输出；页脚显隐与推屏失败均恢复主页节拍，优先级分支不改节拍。
  // Fast ripple restores main pacing with either footer visibility and on failure; priority branches never change it.
  for(int footer=0;footer<2;++footer)for(int error=0;error<2;++error){
-   s_chrome_visible[1]=footer;s_reader_footer_pending=footer;s_water_turn_pending=true;
+   s_chrome_visible[1]=footer;s_reader_footer_pending=true;s_water_turn_pending=true;
    test_push_error=error;test_tick_us=footer?19000:12000;int prior=test_tick_us,sets=test_tick_sets;
    trace_count=0;assert(present(&ctx,APP_REDRAW_AREA));
    assert(trace_route[0]==WATER&&test_tick_sets==sets+2);
-   assert(trace_count==(footer&&!error?2u:1u));
-   if(footer&&!error)assert(trace_route[1]==AREA&&trace_mode[1]==MODE_DU&&trace_wave[1]==E0470_FOLLOW_WAVEFORM);
+   assert(trace_count==(!error?2u:1u));
+   if(!error)assert(trace_route[1]==AREA&&trace_mode[1]==MODE_DU&&trace_wave[1]==E0470_FOLLOW_WAVEFORM&&trace_area[1].y==progress_rect().y);
    assert(test_tick_us==prior&&!s_water_turn_pending);
  }
  test_push_error=0;test_tick_us=12000;s_chrome_visible[1]=true;
@@ -437,14 +437,12 @@ int main(void){
    else if(to)assert(trace_mode[0]==MODE_GC16&&trace_wave[0]==E0470_FULL_WAVEFORM);
    else assert(trace_wave[0]==E0470_WAVEFORM&&trace_route[0]==AREA);
    assert(!s_reader_turn_pending&&s_reader_text_frame==(hidden||to==0));
-   // 仅可见页脚随正文输出；插图保留 GL16，普通文字使用短 DU。
-   // Only visible footers follow the body; illustrations retain GL16 and text uses short DU.
-   assert(trace_count==(footer?2u:1u));
-   if(footer){
-     assert(trace_route[1]==(to&&!hidden?DIFF:AREA));
-     assert(trace_mode[1]==(to&&!hidden?MODE_GL16:MODE_DU));
-     assert(trace_wave[1]==(to&&!hidden?E0470_WAVEFORM:E0470_FOLLOW_WAVEFORM));
-   }
+   // 页脚或屏底细线随正文输出；插图保留 GL16，普通文字用短 DU。
+   // Refresh the footer or bottom line after the body; illustrations retain GL16 and text uses short DU.
+   assert(trace_count==2&&trace_area[1].y==progress_rect().y&&trace_area[1].height==progress_rect().height);
+   assert(trace_route[1]==(to&&!hidden?DIFF:AREA));
+   assert(trace_mode[1]==(to&&!hidden?MODE_GL16:MODE_DU));
+   assert(trace_wave[1]==(to&&!hidden?E0470_WAVEFORM:E0470_FOLLOW_WAVEFORM));
  }
  test_hide_images=false;
  for(int cleanup=0;cleanup<2;++cleanup)for(int dir=-1;dir<=1;dir+=2)for(int effect=0;effect<2;++effect)for(int footer=0;footer<2;++footer){
@@ -471,8 +469,8 @@ int main(void){
    assert(s_chapter==(unsigned)new&&s_reader_turn_pending==(from==0&&to==0));
    trace_count=0;present(&ctx,redraw);
    assert((trace_wave[0]!=E0470_TEXTTURN_WAVEFORM&&trace_wave[0]!=E0470_SOFT_TEXTTURN_WAVEFORM)||(from==0&&to==0));
-   assert(trace_count==(footer?2u:1u));
-   if(footer)assert(trace_route[1]==DIFF&&trace_mode[1]==MODE_GL16&&trace_wave[1]==E0470_WAVEFORM);
+   assert(trace_count==2&&trace_area[1].y==progress_rect().y);
+   assert(trace_route[1]==DIFF&&trace_mode[1]==MODE_GL16&&trace_wave[1]==E0470_WAVEFORM);
  }
  s_chrome_visible[1]=false;
  // 失败推屏、面板及离开阅读会失效旧基准；下一次正常绘制后恢复。

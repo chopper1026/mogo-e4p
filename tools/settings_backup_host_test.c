@@ -1281,11 +1281,12 @@ static void assert_tap(app_reader_tap_mode_t mode,const uint8_t actions[9]) {
 static void test_tap_grid(void) {
     uint8_t actions[9];
     const uint8_t order[]={APP_READER_KEY_PREV,APP_READER_KEY_NEXT,APP_READER_KEY_TOOLS,
-        APP_READER_KEY_HOME,APP_READER_KEY_REFRESH,APP_READER_KEY_FRONTLIGHT,APP_READER_KEY_NONE};
+        APP_READER_KEY_HOME,APP_READER_KEY_REFRESH,APP_READER_KEY_FRONTLIGHT,APP_READER_KEY_NONE,
+        APP_READER_KEY_OPEN_TOC,APP_READER_KEY_TOGGLE_BOOKMARK};
     durable_tap[0]=0;loaded_vertical=1;app_settings_init();assert_tap(APP_READER_TAP_VERTICAL,s_reader_tap_defaults);
     loaded_vertical=0;app_settings_init();assert_tap(APP_READER_TAP_HORIZONTAL,s_reader_tap_defaults);
-    for(unsigned mode=0;mode<3;++mode)for(unsigned shift=0;shift<7;++shift){
-        for(unsigned i=0;i<9;++i)actions[i]=order[(i+shift)%7];
+    for(unsigned mode=0;mode<3;++mode)for(unsigned shift=0;shift<9;++shift){
+        for(unsigned i=0;i<9;++i)actions[i]=order[(i+shift)%9];
         assert(app_settings_set_reader_tap_config((app_reader_tap_mode_t)mode,actions));
         assert_tap((app_reader_tap_mode_t)mode,actions);
         s_reader_tap_mode=APP_READER_TAP_HORIZONTAL;memset(s_reader_tap_actions,0,9);app_settings_init();
@@ -1294,6 +1295,9 @@ static void test_tap_grid(void) {
     assert(app_settings_reader_tap_action(9)==APP_READER_KEY_NONE);
     assert(app_settings_reader_tap_action(~0u)==APP_READER_KEY_NONE);
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_GRID,actions));
+    assert(strchr(durable_tap, 'D') && strchr(durable_tap, 'E'));
+    assert(!app_settings_set_key_binding(0,APP_KEY_SINGLE,APP_READER_KEY_OPEN_TOC));
+    assert(!app_settings_set_key_binding(0,APP_KEY_SINGLE,APP_READER_KEY_TOGGLE_BOOKMARK));
     int commits=commit_count;char saved[11];memcpy(saved,durable_tap,11);
     assert(!app_settings_set_reader_tap_config((app_reader_tap_mode_t)-1,actions));
     assert(!app_settings_set_reader_tap_config((app_reader_tap_mode_t)3,actions));
@@ -1356,12 +1360,12 @@ static void test_tap_grid(void) {
         assert(app_settings_backup_restore()==ESP_OK);assert_tap((app_reader_tap_mode_t)oldmode,s_reader_tap_defaults);
         app_settings_init();assert_tap((app_reader_tap_mode_t)oldmode,s_reader_tap_defaults);
     }
-    const char *bad_values[]={"2","9000000000","2000700000","2000900000","2000/00000"};
+    const char *bad_values[]={"2","9000000000","2000700000","2000900000","2000A00000","2000F00000","2000/00000"};
     for(unsigned i=0;i<sizeof(bad_values)/sizeof(*bad_values);++i){
         strlcpy(durable_tap,bad_values[i],11);loaded_vertical=1;app_settings_init();assert_tap(APP_READER_TAP_VERTICAL,s_reader_tap_defaults);
     }
     durable_tap[0]=0;loaded_vertical=0;app_settings_init();
-    puts("PASS: nine tap cells/eight actions/three modes, reboot, atomic open/write/commit/flash faults, v39 roundtrip, invalid/checksum/truncated tails and v38 migration");
+    puts("PASS: nine tap cells/nine actions/three modes, reboot, atomic open/write/commit/flash faults, v39 roundtrip, invalid/checksum/truncated tails and v38 migration");
 }
 
 static void test_reading_guides(void) {

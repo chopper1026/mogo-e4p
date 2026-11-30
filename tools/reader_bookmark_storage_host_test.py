@@ -14,7 +14,14 @@ unit = r'''
 static struct { struct { char path[288]; uint32_t file_size; } book;
                 struct { unsigned page,chapter; } position; } s_reader_session;
 static char s_reader_notice[128];static int64_t s_reader_notice_until;
-static unsigned book_layout_page_start_offset(unsigned page){return page;}
+static reader_bookmarks_unbounded_t *s_reader_bookmarks;
+static uint8_t *s_bookmark_selection_bits;
+static size_t s_bookmark_selection_bytes;
+static bool s_bookmark_edit;
+static int s_bookmark_page;
+static size_t page_stride=1;
+static size_t book_layout_page_count(void){return 100;}
+static size_t book_layout_page_start_offset(size_t page){return page*page_stride;}
 static int64_t esp_timer_get_time(void){return 0;}
 static void copy_text(char *out,size_t n,const char *s){snprintf(out,n,"%s",s);}
 esp_err_t nvs_erase_key(nvs_handle_t h,const char *key){
@@ -26,9 +33,15 @@ static bool fail_growth;
 static void *try_growth(void *p,size_t n){return fail_growth?NULL:realloc(p,n);}
 #define realloc try_growth
 '''
+source = BOOK.read_text()
+span_end = source.index('} bookmark_page_span_t;') + len('} bookmark_page_span_t;')
+unit += source[source.rindex('typedef struct {', 0, span_end):span_end] + '\n'
 for name in ('bookmark_key', 'bookmark_alloc', 'bookmark_from_legacy', 'bookmark_from_v2',
              'bookmark_read_handle', 'bookmark_card_book', 'bookmark_legacy_erase', 'bookmark_load',
-             'bookmark_save_current', 'bookmark_remove_current', 'bookmark_save_failed', 'bookmark_toggle'):
+             'bookmark_save_current', 'bookmark_remove_current', 'bookmark_snapshot_replace', 'bookmark_snapshot_load',
+             'bookmark_page_span', 'bookmark_in_span', 'bookmark_page_marked', 'bookmark_is_current', 'bookmark_selection_clear',
+             'bookmark_selection_prepare', 'bookmark_selected_at', 'bookmark_selected_set', 'bookmark_selected_count',
+             'bookmark_compact', 'bookmark_delete_selected', 'bookmark_save_failed', 'bookmark_toggle_current'):
     unit += function(name, BOOK) + '\n'
 unit += r'''
 typedef struct { const char *path; off_t size; mode_t mode; } card_file_t;
@@ -67,19 +80,62 @@ int main(void){
     reader_bookmarks_unbounded_t *m=NULL;
     assert(bookmark_load(&m)==ESP_OK && m->count==1 && m->entries[0].byte_off==31);free(m);
     assert(access(BOOKMARK_ROOT,F_OK)!=0 && find_record(2,key));
-    assert(bookmark_toggle() && !find_record(2,key));assert(!bookmark_load(&m)&&m->count==2);free(m);
+    bookmark_snapshot_load();
+    assert(bookmark_page_marked(31)&&!bookmark_is_current());
+    assert(bookmark_toggle_current()&&bookmark_is_current()&&!s_reader_notice[0]&&!find_record(2,key));
+    assert(!bookmark_load(&m)&&m->count==2);free(m);
     slot_path_t file;assert(record_path(BOOKMARK_ROOT,path,"",file));
     FILE *f=fopen(file,"wb");assert(f && fputc(3,f)!=EOF && !fclose(f));assert(!put(2,key,NVS_TYPE_BLOB,&old,sizeof(old)));
-    assert(bookmark_load(&m)==ESP_ERR_INVALID_STATE && !m && !bookmark_toggle());
+    assert(bookmark_load(&m)==ESP_ERR_INVALID_STATE && !m && !bookmark_toggle_current());
     struct stat st;assert(!stat(file,&st) && st.st_size==1 && find_record(2,key));assert(!unlink(file));
     assert(!rmdir(BOOKMARK_ROOT) && !rmdir(BOOKMARK_PARENT));
-    s_reader_session.position.page=31;assert(bookmark_toggle() && !find_record(2,key));
+    s_reader_session.position.page=31;assert(bookmark_toggle_current() && !find_record(2,key));
     assert(access(BOOKMARK_PARENT,F_OK)!=0);
+    bookmark_snapshot_replace(NULL);
+    assert(!bookmark_is_current());
     strcpy(s_reader_session.book.path,"/flash/books/internal.txt");
-    for(unsigned i=0;i<73;++i){s_reader_session.position.page=i;assert(bookmark_toggle());}
+    s_reader_notice[0]=0;
+    for(unsigned i=0;i<73;++i){s_reader_session.position.page=i;assert(bookmark_toggle_current());}
+    s_reader_session.position.page=73;
+    assert(!bookmark_is_current());
+    assert(bookmark_toggle_current()&&bookmark_is_current()&&!s_reader_notice[0]);
+    assert(!bookmark_load(&m)&&m->count==74&&m->entries[73].byte_off==73);free(m);
+    assert(bookmark_toggle_current()&&!bookmark_is_current()&&!s_reader_notice[0]);
+    assert(!bookmark_load(&m)&&m->count==73&&m->entries[72].byte_off==72);free(m);
+    bookmark_snapshot_replace(NULL);
+    assert(!bookmark_page_marked(72));
+    bookmark_snapshot_load();
+    assert(bookmark_page_marked(72));
+    s_reader_session.position.page=73;
+    assert(bookmark_toggle_current());
+    s_reader_session.position.chapter=1;
+    assert(!bookmark_page_marked(72));
+    s_reader_session.position.page=72;
+    assert(bookmark_toggle_current());
+    s_reader_session.position.chapter=0;
+    page_stride=2;
+    assert(bookmark_page_marked(36)&&!bookmark_page_marked(72));
+    s_reader_session.position.page=36;
+    assert(bookmark_toggle_current()&&!bookmark_is_current()&&!s_reader_notice[0]);
+    assert(bookmark_page_marked(35));
+    bookmark_snapshot_load();
+    assert(!bookmark_is_current()&&s_reader_bookmarks->count==73);
+    s_reader_session.position.chapter=1;
+    assert(bookmark_is_current());
+    assert(bookmark_toggle_current()&&!bookmark_is_current());
+    s_reader_session.position.chapter=0;
+    page_stride=1;
+    assert(!bookmark_page_marked(72)&&!bookmark_page_marked(73)&&bookmark_page_marked(71));
+    s_reader_session.position.page=72;
+    assert(bookmark_toggle_current()&&bookmark_is_current());
     fail_growth=true;s_reader_session.position.page=80;s_reader_notice[0]=0;
-    assert(!bookmark_toggle() && !strcmp(s_reader_notice,"书签保存失败"));
+    assert(!bookmark_toggle_current() && !strcmp(s_reader_notice,"书签保存失败"));
+    assert(!bookmark_is_current()&&bookmark_page_marked(72));
     assert(!bookmark_load(&m) && m->count==73 && m->entries[72].byte_off==72);free(m);
+    assert(bookmark_selection_prepare(73));
+    bookmark_selected_set(72,true);
+    assert(bookmark_delete_selected()&&!bookmark_page_marked(72)&&bookmark_page_marked(71));
+    bookmark_snapshot_replace(NULL);
 
     // 批量迁移旧 TF 卡书签：仅迁移本卡大小匹配的记录，保留异卡、改大小、损坏侧车、内置书与写卡失败项。
     // Batch-migrate legacy TF bookmarks only for matching books on the mounted card; preserve other cards,
@@ -137,10 +193,23 @@ int main(void){
     assert(bookmark_load(&m)==ESP_OK && m->count==1 && m->entries[0].chapter==1 && m->entries[0].byte_off==44); free(m);
     strcpy(s_reader_session.book.path,p_v2); s_reader_session.book.file_size=202;
     assert(bookmark_load(&m)==ESP_OK && m->count==2 && m->entries[1].byte_off==88); free(m);
+    s_reader_session.position.chapter=2; s_reader_session.position.page=88;
+    s_reader_notice[0]=0;
+    bookmark_snapshot_load();
+    assert(bookmark_is_current());
+    fail_promotion=".tmp";
+    assert(!bookmark_toggle_current() && bookmark_is_current());
+    assert(!strcmp(s_reader_notice,"书签保存失败"));
+    fail_promotion=NULL;
+    assert(!bookmark_load(&m) && m->count==2);free(m);
+    s_reader_notice[0]=0;
+    assert(bookmark_toggle_current() && !bookmark_is_current() && !s_reader_notice[0]);
+    assert(!bookmark_load(&m) && m->count==1 && m->entries[0].byte_off==10);free(m);
+    bookmark_snapshot_replace(NULL);
     strcpy(s_reader_session.book.path,p_already); s_reader_session.book.file_size=404;
     assert(bookmark_load(&m)==ESP_OK && m->count==1 && m->entries[0].byte_off==999); free(m);
     assert(bookmark_migrate_card_nvs()==0);
-    puts("reader: passive legacy reads, migration on edit, proactive NVS migration, last deletion, unreadable sidecar and 73 internal bookmarks passed");
+    puts("reader: passive legacy reads, migration on edit, proactive NVS migration, page toggling across reflow, failed deletion, unreadable sidecar and 73 internal bookmarks passed");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='mogo-bookmarks-') as tmp:

@@ -25,8 +25,8 @@ def unit():
    ui_reader_turn_settings_draw(fb,mode,true);
    char path[1024];snprintf(path,sizeof(path),"%s/turn-mode-%u-%u.raw",argv[1],mode,font_scale);save(path,fb);
   }
-  static const char *const names[]={"上一页","下一页","工具栏","返回主页","手动全刷","前光开关","不操作"};
-  static const char *const labels[]={"上一页","下一页","下一页","上一页","工具栏","下一页","前光开关","手动全刷","不操作"};
+  static const char *const names[]={"上一页","下一页","工具栏","打开目录","切换书签","返回主页","手动全刷","前光开关","不操作"};
+  static const char *const labels[]={"上一页","下一页","下一页","打开目录","工具栏","切换书签","前光开关","手动全刷","不操作"};
   preview_mode=2;background(fb);s_reader_panel=READER_PANEL_REFRESH_SETTINGS;s_reader_settings_group=UI_READER_SETTINGS_INPUT;draw_reader_panel(fb);
   char settings_path[1024];snprintf(settings_path,sizeof(settings_path),"%s/settings-grid-%u.raw",argv[1],font_scale);save(settings_path,fb);
   EpdRect cells[9];for(unsigned i=0;i<9;++i)cells[i]=book_reader_grid_cell((EpdRect){36,96,612,1104},i);
@@ -57,7 +57,7 @@ def run(output):
         draw.text((x, 22), title, font=font, fill='#222222')
         canvas.paste(Image.open(output/(name+'.png')).resize((342,608)), (x,68))
     canvas.save(output/'tap-grid-overview.png')
-    print('PASS: 36 native renders, actual UI fonts at 100/150/200%, all seven action labels, transparent grid and three tap modes')
+    print('PASS: 36 native renders, actual UI fonts at 100/150/200%, all nine action labels, transparent grid and three tap modes')
 
 
 if __name__ == '__main__':

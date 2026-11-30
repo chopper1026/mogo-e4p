@@ -484,6 +484,7 @@ static char test_wrapped[512];
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 #define UI_BAR_TOP 1096
 #define UI_BAR_H 96
 #define UI_BAR_MARGIN 24
@@ -904,11 +905,11 @@ int main(void) {
         s_chrome_height[0]=h;s_chrome_height[1]=f;test_reader_statusbar=status;
         s_chrome_visible[0]=visible&1;s_chrome_visible[1]=visible&2;
         EpdRect area=reader_area(),body=body_rect(),footer=progress_rect();
-        int bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?24+f:0);
+        int bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?24+f:12);
         assert(area.y==(status?80:0)+(s_chrome_visible[0]?h:0));
         assert(body.height>600&&body.y==area.y+9);
         assert(area.y+area.height==bottom&&body.y+body.height+9==bottom);
-        assert(footer.height==(s_chrome_visible[1]?f:0));
+        assert(footer.height==(s_chrome_visible[1]?f:12));
       }
     s_chrome_visible[0]=s_chrome_visible[1]=true;
     s_chrome_height[0]=80;s_chrome_height[1]=57;test_reader_statusbar=true;

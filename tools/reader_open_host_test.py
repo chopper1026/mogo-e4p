@@ -74,6 +74,10 @@ static reader_orientation_t s_orientation;
 static int64_t s_orientation_retry_ms,s_progress_frame_ms;
 static display_orientation_t display_orientation = DISPLAY_ORIENTATION_PORTRAIT;
 static unsigned image_bleed_width;
+static bool bookmark_snapshot;
+static void bookmark_snapshot_replace(void *marks){assert(!marks);bookmark_snapshot=false;}
+static void bookmark_snapshot_load(void){assert(!bookmark_snapshot&&s_reader_session.book.path[0]);bookmark_snapshot=true;}
+
 static const char *background_path = "";
 void display_orientation_set(display_orientation_t value){display_orientation=value;}
 void book_layout_set_image_bleed_width(int width){assert(width>=0);image_bleed_width=(unsigned)width;}
@@ -343,7 +347,7 @@ int main(void){
         assert(!open_checked(&ctx,a));assert(!reader_session_has_source(&s_reader_session)&&!s_text&&!watch_count);
         assert(source_closes==1&&s_view==SHELF);report("chapter-error");free_book();free_book();assert(source_closes==1);
     }
-    for(int cycle=0;cycle<100;++cycle){reset();hide_images=true;assert(open_checked(&ctx,a));assert(!s_reader_image_refresh_pending);free_book();free_book();assert(!s_text&&!watch_count&&!reader_session_has_source(&s_reader_session));}
+    for(int cycle=0;cycle<100;++cycle){reset();hide_images=true;assert(open_checked(&ctx,a));assert(!s_reader_image_refresh_pending&&bookmark_snapshot);free_book();free_book();assert(!bookmark_snapshot);assert(!s_text&&!watch_count&&!reader_session_has_source(&s_reader_session));}
     for(int background=0;background<2;++background){
         reset();assert(open_checked(&ctx,a));background_path=background?"/sdcard/paper.png":"";
         display_orientation=DISPLAY_ORIENTATION_RIGHT;

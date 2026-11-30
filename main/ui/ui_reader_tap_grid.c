@@ -8,7 +8,9 @@ EpdRect ui_reader_tap_cancel_rect(void) { return (EpdRect){20, 18, 108, 64}; }
 EpdRect ui_reader_tap_save_rect(void) { return (EpdRect){556, 18, 108, 64}; }
 EpdRect ui_reader_tap_picker_back_rect(void) { return (EpdRect){36, 522, 112, 68}; }
 EpdRect ui_reader_tap_option_rect(unsigned option) {
-    return option < UI_READER_TAP_ACTION_COUNT ? (EpdRect){36+(int)(option%2)*312, 646+(int)(option/2)*126, 300, 108} : (EpdRect){0};
+    if (option >= UI_READER_TAP_ACTION_COUNT) return (EpdRect){0};
+    const int width = option == UI_READER_TAP_ACTION_COUNT - 1 ? 612 : 300;
+    return (EpdRect){36 + (int)(option % 2) * 312, 626 + (int)(option / 2) * 114, width, 98};
 }
 
 void ui_reader_tap_grid_draw(uint8_t *fb, const EpdRect cells[9], const char *const labels[9], int selected, const char *error) {

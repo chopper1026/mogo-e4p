@@ -387,7 +387,9 @@ static uint8_t reader_action_migrate(uint8_t action) {
     return action == APP_READER_KEY_LEGACY_FULLSCREEN ? APP_READER_KEY_TOOLS : action;
 }
 bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
-    return ((action >= APP_READER_KEY_PREV && action <= APP_READER_KEY_NONE) || action == APP_READER_KEY_FRONTLIGHT) &&
+    return ((action >= APP_READER_KEY_PREV && action <= APP_READER_KEY_NONE) ||
+            action == APP_READER_KEY_FRONTLIGHT || action == APP_READER_KEY_OPEN_TOC ||
+            action == APP_READER_KEY_TOGGLE_BOOKMARK) &&
         action != APP_READER_KEY_LEGACY_FULLSCREEN;
 }
 static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
@@ -405,9 +407,15 @@ static bool reader_tap_stored_valid(unsigned mode, const uint8_t *actions) {
             !app_settings_reader_tap_action_valid((app_reader_key_action_t)actions[i])) return false;
     return true;
 }
+// 旧编号保持原数字编码；新编号仍各占一个字符。/ Keep legacy digits unchanged and each new ID one character wide.
+static const char s_reader_tap_codes[] = "0123456789ABCDE";
+static uint8_t reader_tap_decode(char code) {
+    const char *found = strchr(s_reader_tap_codes, code);
+    return found && *found ? (uint8_t)(found - s_reader_tap_codes) : UINT8_MAX;
+}
 static void reader_tap_encode(char out[11], unsigned mode, const uint8_t *actions) {
     out[0] = (char)('0' + mode);
-    for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i) out[i + 1] = (char)('0' + actions[i]);
+    for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i) out[i + 1] = s_reader_tap_codes[actions[i]];
     out[10] = 0;
 }
 
@@ -789,24 +797,24 @@ void app_settings_init(void) {
     for (unsigned i = 0; i < 3; ++i) {
         uint8_t value;
         if (nvs_get_u8(h, s_reader_key_names[i], &value) == ESP_OK &&
-            value < APP_READER_KEY_COUNT && value != APP_READER_KEY_LEGACY_BACK)
+            value < APP_READER_KEY_BINDING_COUNT && value != APP_READER_KEY_LEGACY_BACK)
             s_reader_keys[i] = reader_action_migrate(value);
     }
     uint8_t hold_action = APP_READER_KEY_HOME;
     s_reader_hold_action = nvs_get_u8(h, NVS_KEY_HOLD_ACTION, &hold_action) == ESP_OK &&
-            hold_action < APP_READER_KEY_COUNT && hold_action != APP_READER_KEY_LEGACY_BACK
+            hold_action < APP_READER_KEY_BINDING_COUNT && hold_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(hold_action) : APP_READER_KEY_HOME;
     uint8_t double_action = APP_READER_KEY_NONE;
     s_reader_double_action = nvs_get_u8(h, NVS_KEY_DOUBLE_ACTION, &double_action) == ESP_OK &&
-            double_action < APP_READER_KEY_COUNT && double_action != APP_READER_KEY_LEGACY_BACK
+            double_action < APP_READER_KEY_BINDING_COUNT && double_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(double_action) : APP_READER_KEY_NONE;
     uint8_t up_action = APP_READER_KEY_NONE;
     s_reader_up_action = nvs_get_u8(h, NVS_KEY_UP_ACTION, &up_action) == ESP_OK &&
-            up_action < APP_READER_KEY_COUNT && up_action != APP_READER_KEY_LEGACY_BACK
+            up_action < APP_READER_KEY_BINDING_COUNT && up_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(up_action) : APP_READER_KEY_NONE;
     for (unsigned i = 0; i < EXTRA_KEYS; ++i) {
         uint8_t value;
-        s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK && value < APP_READER_KEY_COUNT &&
+        s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK && value < APP_READER_KEY_BINDING_COUNT &&
             value != APP_READER_KEY_LEGACY_BACK && value != APP_READER_KEY_LEGACY_FULLSCREEN ? value : APP_READER_KEY_NONE;
     }
     uint8_t touch_disabled = 0;
@@ -855,7 +863,7 @@ void app_settings_init(void) {
     if (nvs_get_str(h, NVS_KEY_TAP_CONFIG, tap_config, &tap_size) == ESP_OK &&
         tap_size == sizeof(tap_config) && tap_config[10] == 0 && strlen(tap_config) == 10) {
         uint8_t actions[APP_READER_TAP_CELLS];
-        for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i) actions[i] = (uint8_t)(tap_config[i + 1] - '0');
+        for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i) actions[i] = reader_tap_decode(tap_config[i + 1]);
         unsigned mode = (unsigned)(tap_config[0] - '0');
         if (reader_tap_stored_valid(mode, actions)) {
             s_reader_tap_mode = (app_reader_tap_mode_t)mode;
@@ -1665,7 +1673,7 @@ app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t
     return slot < 12 ? *binding_value(slot) : APP_READER_KEY_NONE;
 }
 static bool binding_allowed(unsigned slot, app_reader_key_action_t action) {
-    if (slot >= 12 || (unsigned)action >= APP_READER_KEY_COUNT || action == APP_READER_KEY_LEGACY_FULLSCREEN ||
+    if (slot >= 12 || (unsigned)action >= APP_READER_KEY_BINDING_COUNT || action == APP_READER_KEY_LEGACY_FULLSCREEN ||
         action == APP_READER_KEY_LEGACY_BACK) return false;
     if (!s_reader_touch_disabled || action == APP_READER_KEY_TOUCH) return true;
     for (unsigned i = 0; i < 12; ++i) if (i != slot && *binding_value(i) == APP_READER_KEY_TOUCH) return true;
@@ -2137,7 +2145,7 @@ static uint32_t backup_keys_checksum(const settings_backup_keys_t *keys) {
 static bool backup_keys_valid(const settings_backup_keys_t *keys) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)keys->checksum[i] << (8 * i);
-    for (unsigned i = 0; i < 3; ++i) if (keys->actions[i] >= APP_READER_KEY_COUNT) return false;
+    for (unsigned i = 0; i < 3; ++i) if (keys->actions[i] >= APP_READER_KEY_BINDING_COUNT) return false;
     return stored == backup_keys_checksum(keys);
 }
 
@@ -2148,7 +2156,7 @@ static uint32_t backup_hold_checksum(const settings_backup_hold_t *hold) {
 static bool backup_hold_valid(const settings_backup_hold_t *hold) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)hold->checksum[i] << (8 * i);
-    return hold->action < APP_READER_KEY_COUNT && stored == backup_hold_checksum(hold);
+    return hold->action < APP_READER_KEY_BINDING_COUNT && stored == backup_hold_checksum(hold);
 }
 // v12 追加独立校验的微调块，保留旧字段偏移与旧备份读取。/ V12 appends a sealed adjustment block, preserving legacy fields and readers.
 typedef struct { uint8_t encoded, checksum[4]; } settings_backup_indent_adjust_t;
@@ -2215,7 +2223,7 @@ static uint32_t backup_double_checksum(const settings_backup_double_t *dbl) {
 static bool backup_double_valid(const settings_backup_double_t *dbl) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)dbl->checksum[i] << (8 * i);
-    return dbl->action < APP_READER_KEY_COUNT && stored == backup_double_checksum(dbl);
+    return dbl->action < APP_READER_KEY_BINDING_COUNT && stored == backup_double_checksum(dbl);
 }
 // v25 追加音量键翻页；旧备份回落关闭。
 // V25 appends the volume-key turn switch; older backups fall back to off.
@@ -2335,7 +2343,7 @@ static uint32_t backup_up_checksum(const settings_backup_up_t *up) {
 static bool backup_up_valid(const settings_backup_up_t *up) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)up->checksum[i] << (8 * i);
-    return up->action < APP_READER_KEY_COUNT && stored == backup_up_checksum(up);
+    return up->action < APP_READER_KEY_BINDING_COUNT && stored == backup_up_checksum(up);
 }
 // v27 追加书内字体、竖排正文与完整关机方式；旧备份回落开启、横排与扩展位。
 // V27 appends embedded book fonts, vertical body text and the full shutdown style;
@@ -3263,7 +3271,7 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t extra[EXTRA_KEYS] = EXTRA_DEFAULTS;
     for (unsigned i = 0; ok && version >= 54 && i < EXTRA_KEYS; ++i) {
         uint8_t pair[2];
-        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && pair[0] < APP_READER_KEY_COUNT &&
+        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && pair[0] < APP_READER_KEY_BINDING_COUNT &&
             pair[0] != APP_READER_KEY_LEGACY_FULLSCREEN && pair[0] != APP_READER_KEY_LEGACY_BACK;
         if (ok) extra[i] = pair[0];
     }

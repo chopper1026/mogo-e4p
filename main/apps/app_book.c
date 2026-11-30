@@ -109,10 +109,10 @@
  * User revision: adopt PR9's book_layout unchanged; callers only adapt bitmap caching and context lifetimes.
  * Authorized keyboard revision: titles and search share T9/QWERTY, bilingual offline phrase candidates; body layout stays intact.
  * 用户修订：输入不重画题头、封面或正文，只刷新输入变化区域，退出后释放查字缓存。
- * 用户2026-11-14修订：页眉页脚已有独立显隐，取消重复的全屏模式；状态栏、页眉、页脚分别决定正文边界，隐藏页脚也隐藏进度。
- * User revision 2026-11-14: independent status/header/footer visibility replaces full screen; hidden bars release body space and hiding the footer also hides its progress.
- * 用户2026-11-14续定：正文上下与可见信息栏保留9px基础间距；隐藏后与屏幕边缘保留9px，用户上下边距另加。
- * User follow-up 2026-11-14: retain a 9px text gap from visible bars or screen edges when hidden, plus user top/bottom margins.
+ * 状态栏、页眉、页脚独立显隐，不恢复全屏模式。关闭页脚时恢复屏底 3px 细线，不显示页脚文字，也不受栏内进度条开关影响。
+ * Status, header and footer visibility remain independent, without a full-screen mode. Hiding the footer shows a 3px bottom line with no footer text, regardless of the in-footer progress switch.
+ * 正文与可见栏位、屏幕边缘或细线预留带保留 9px 基础间距，用户边距另加。
+ * Keep a 9px base gap from visible bars, the screen edge, or the bottom progress strip, plus user margins.
  * 翻页收起工具栏与滑块，不改变显隐；重排以已选目标页的文字位置为锚，不跳过未读文字。
  * Turns dismiss tools/sliders without changing visibility; reflow anchors the selected destination so unread text is not skipped.
  * 用户修订：字重用横向减/加胶囊，每次微调1/16像素覆盖率；保持字形比例/字宽，不加载额外整份字库。
@@ -604,6 +604,7 @@ static bool s_recent_days_valid;
 static const char s_landscape_turn_notice[] = "横屏阅读\n仅支持普通翻页";
 static char s_reader_notice[128];
 static int64_t s_reader_notice_until;
+static reader_bookmarks_unbounded_t *s_reader_bookmarks;
 static int s_bookmark_page;
 static reader_panel_t s_bookmark_parent;
 static bool s_bookmark_edit, s_bookmark_delete_confirm, s_bookmark_delete_error;
@@ -657,6 +658,7 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx);
 static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t action);
 static const app_reader_key_action_t s_tap_order[UI_READER_TAP_ACTION_COUNT] = {
     APP_READER_KEY_PREV, APP_READER_KEY_NEXT, APP_READER_KEY_TOOLS,
+    APP_READER_KEY_OPEN_TOC, APP_READER_KEY_TOGGLE_BOOKMARK,
     APP_READER_KEY_HOME, APP_READER_KEY_REFRESH, APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_NONE,
 };
 #define s_toolbar (s_reader_panel != READER_PANEL_NONE)
@@ -733,6 +735,7 @@ static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_BAR_HEIGHT)
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 // 隐藏页脚进度条只回收条形预留；独立隐藏页眉/页脚时回收整个信息栏。
 // Hiding only the footer progress bar reclaims its strip; hiding a chrome bar reclaims its full band.
 static int reader_footer_height(void) {
@@ -744,13 +747,15 @@ static int reader_footer_height(void) {
 static EpdRect reader_area(void) {
     const int top = (app_settings_reader_statusbar() ? 80 : 0) +
         (s_chrome_visible[0] ? s_chrome_height[0] : 0);
-    const int bottom = READER_HEIGHT - (s_chrome_visible[1] ? UI_BAR_MARGIN + reader_footer_height() : 0);
+    const int bottom = READER_HEIGHT - (s_chrome_visible[1] ? UI_BAR_MARGIN + reader_footer_height() : READER_EDGE_PROGRESS_SPACE);
     return (EpdRect){0, top, READER_WIDTH, bottom - top};
 }
 // 状态栏只影响排版；无页眉时九格轻点可穿过它，滑动与编辑器仍用原阅读区域。
 // With no header, grid taps extend through the status bar; layout, swipes and the editor keep their original bounds.
 static EpdRect reader_grid_tap_area(void) {
     EpdRect area = reader_area();
+    // 裸露的细线没有按钮，屏底仍归九宫格末行。/ The bare progress line has no controls; the bottom edge still maps to the last grid row.
+    if (!s_chrome_visible[1]) area.height += READER_EDGE_PROGRESS_SPACE;
     if (!s_chrome_visible[0]) {
         area.height += area.y;
         area.y = 0;
@@ -795,6 +800,8 @@ static int reader_margin_value(int level) {
     return BOOK_MARGIN_MIN + level * BOOK_MARGIN_STEP;
 }
 static EpdRect progress_rect(void) {
+    if (!s_chrome_visible[1])
+        return (EpdRect){36, READER_HEIGHT - READER_EDGE_PROGRESS_SPACE, READER_WIDTH - 72, READER_EDGE_PROGRESS_SPACE};
     // 固定底边与左右边距，增高时向正文方向扩展；进度条和文字随上沿移动。
     // Keep the bottom and side insets fixed; growth expands toward the body, moving the bar and text with its top.
     const int height = reader_footer_height();
@@ -2214,15 +2221,43 @@ static void bookmark_selected_set(size_t index, bool selected) {
         s_bookmark_selection_bits[index / 8u] |= mask;
     } else s_bookmark_selection_bits[index / 8u] &= (uint8_t)~mask;
 }
-static bool bookmark_is_current(void) {
+// 正文和预绘补画只查询开书时的快照；写入成功后才替换，不在绘制中读卡或 NVS。
+// Body and prefetched chrome read the open book's snapshot; replace it only after successful writes, never read TF/NVS from the painter.
+static void bookmark_snapshot_replace(reader_bookmarks_unbounded_t *marks) {
+    free(s_reader_bookmarks);
+    s_reader_bookmarks = marks;
+}
+static void bookmark_snapshot_load(void) {
     reader_bookmarks_unbounded_t *marks = NULL;
-    if (bookmark_load(&marks) != ESP_OK) return false;
-    size_t offset = book_layout_page_start_offset(s_reader_session.position.page);
-    bool found = false;
-    for (size_t i = 0; i < marks->count; ++i)
-        if (marks->entries[i].chapter == s_reader_session.position.chapter && marks->entries[i].byte_off == offset) { found = true; break; }
-    free(marks);
-    return found;
+    (void)bookmark_load(&marks);
+    bookmark_snapshot_replace(marks);
+}
+typedef struct {
+    size_t start, end;
+    bool last;
+} bookmark_page_span_t;
+
+static bookmark_page_span_t bookmark_page_span(size_t page, size_t pages) {
+    return (bookmark_page_span_t){book_layout_page_start_offset(page),
+                                  book_layout_page_start_offset(page + 1), page + 1 == pages};
+}
+// 书签跟随字节锚点而不是页号；重排后仍落在包含该位置的页上。
+// Match the page containing the byte anchor, not the old page number, after reflow.
+static bool bookmark_in_span(const reader_bookmark_entry_t *mark, bookmark_page_span_t span) {
+    return mark->chapter == s_reader_session.position.chapter && mark->byte_off >= span.start &&
+        (mark->byte_off < span.end || (span.last && mark->byte_off == span.end));
+}
+static bool bookmark_page_marked(size_t page) {
+    if (!s_reader_bookmarks || !s_reader_bookmarks->count) return false;
+    const size_t pages = book_layout_page_count();
+    if (page >= pages) return false;
+    const bookmark_page_span_t span = bookmark_page_span(page, pages);
+    for (size_t i = 0; i < s_reader_bookmarks->count; ++i)
+        if (bookmark_in_span(&s_reader_bookmarks->entries[i], span)) return true;
+    return false;
+}
+static bool bookmark_is_current(void) {
+    return bookmark_page_marked(s_reader_session.position.page);
 }
 static size_t bookmark_count(void) {
     reader_bookmarks_unbounded_t *marks = NULL;
@@ -2265,11 +2300,11 @@ static bool bookmark_delete_selected(void) {
     if (bookmark_load(&marks) != ESP_OK) return false;
     bookmark_compact(marks);
     esp_err_t err = marks->count ? bookmark_save_current(marks) : bookmark_remove_current();
-    free(marks);
-    if (err != ESP_OK) return false;
+    if (err != ESP_OK) { free(marks); return false; }
+    bookmark_snapshot_replace(marks);
     bookmark_selection_clear();
     s_bookmark_page = 0;
-    s_bookmark_edit = bookmark_count() != 0;
+    s_bookmark_edit = marks->count != 0;
     return true;
 }
 static bool bookmark_save_failed(void) {
@@ -2277,8 +2312,11 @@ static bool bookmark_save_failed(void) {
     s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
     return false;
 }
-static bool bookmark_toggle(void) {
-    if (!s_reader_session.book.path[0]) return false;
+static bool bookmark_toggle_current(void) {
+    const size_t page = s_reader_session.position.page;
+    const size_t pages = book_layout_page_count();
+    if (!s_reader_session.book.path[0] || page >= pages) return false;
+    const bookmark_page_span_t span = bookmark_page_span(page, pages);
     reader_bookmarks_unbounded_t *marks = NULL;
     esp_err_t loaded = bookmark_load(&marks);
     if (loaded == ESP_ERR_NOT_FOUND) {
@@ -2289,15 +2327,14 @@ static bool bookmark_toggle(void) {
         }
     }
     if (!marks) return bookmark_save_failed();
-    uint32_t offset = (uint32_t)book_layout_page_start_offset(s_reader_session.position.page);
-    size_t found = marks->count;
-    for (size_t i = 0; i < marks->count; ++i)
-        if (marks->entries[i].chapter == s_reader_session.position.chapter && marks->entries[i].byte_off == offset) { found = i; break; }
-    bool remove = found < marks->count;
-    if (remove) {
-        memmove(&marks->entries[found], &marks->entries[found + 1],
-                (marks->count - found - 1u) * sizeof(marks->entries[0]));
-        --marks->count;
+    // 重排可把多个锚点合到同一页；取消时清除该页全部锚点，保留其他页和章节。
+    // Reflow may merge anchors onto one page; clear all anchors on that page only.
+    uint32_t keep = 0;
+    for (uint32_t i = 0; i < marks->count; ++i) {
+        if (!bookmark_in_span(&marks->entries[i], span)) marks->entries[keep++] = marks->entries[i];
+    }
+    if (keep != marks->count) {
+        marks->count = keep;
     } else {
         uint32_t next_count = marks->count + 1u;
         size_t bytes = 0;
@@ -2307,16 +2344,13 @@ static bool bookmark_toggle(void) {
         marks = grown;
         time_t now = time(NULL);
         marks->entries[marks->count++] = (reader_bookmark_entry_t){
-            .chapter = (uint16_t)s_reader_session.position.chapter, .byte_off = offset,
+            .chapter = (uint16_t)s_reader_session.position.chapter, .byte_off = (uint32_t)span.start,
             .saved_s = now >= 1704067200 ? (uint32_t)now : 0,
         };
     }
     esp_err_t err = marks->count ? bookmark_save_current(marks) : bookmark_remove_current();
-    free(marks);
-    if (err == ESP_OK) {
-        copy_text(s_reader_notice, sizeof(s_reader_notice), remove ? "书签已移除" : "书签已添加");
-        s_reader_notice_until = esp_timer_get_time() / 1000 + 1600;
-    } else return bookmark_save_failed();
+    if (err != ESP_OK) { free(marks); return bookmark_save_failed(); }
+    bookmark_snapshot_replace(marks);
     return true;
 }
 
@@ -2741,6 +2775,8 @@ static const char *reader_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_LEGACY_BACK] = "不操作",
         [APP_READER_KEY_FRONTLIGHT] = "前光开关",
         [APP_READER_KEY_TOUCH] = "触摸开关",
+        [APP_READER_KEY_OPEN_TOC] = "打开目录",
+        [APP_READER_KEY_TOGGLE_BOOKMARK] = "切换书签",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -3919,6 +3955,26 @@ static void draw_reader_images(uint8_t *fb, size_t page, EpdRect body) {
 // 页脚整行固定一种字体：有卡上字体时跟随阅读字体，否则用内建补充位图。
 // 页脚字体面与量宽/绘制已随三段槽位迁入 main/book/reader_chrome.c。
 // The footer face with its metrics and painting moved to main/book/reader_chrome.c with the slots.
+static void draw_reader_bookmark_mark(uint8_t *fb, size_t page, EpdRect body) {
+    if (!bookmark_page_marked(page)) return;
+    const int y = reader_area().y + 2;
+    int height = 20;
+    // 优先放右侧留白；边距很窄时缩进顶部空隙，不覆盖正文或改变分页。
+    // Prefer the right gutter; with tight margins, fit into the top gap without covering text or reflowing.
+    if (READER_WIDTH - body.x - body.width < 20 && body.y - y < height) height = body.y - y;
+    if (height < 4) return;
+    const int width = height * 7 / 10;
+    const int x = READER_WIDTH - 4 - width;
+    const int notch = height / 3;
+    ui_fill_rect_fast((EpdRect){x, y, width, height - notch}, UI_GRAY_BLACK, fb);
+    for (int row = 0; row < notch; ++row) {
+        const int arm = 1 + (width - 2) * (notch - row - 1) / (2 * notch);
+        const int py = y + height - notch + row;
+        ui_fill_rect_fast((EpdRect){x, py, arm, 1}, UI_GRAY_BLACK, fb);
+        ui_fill_rect_fast((EpdRect){x + width - arm, py, arm, 1}, UI_GRAY_BLACK, fb);
+    }
+}
+
 // 只补画外框：进来的帧缓冲里已经有正文（整页重绘是 draw_reader 先清再画，预绘命中是整帧拷来的）。
 // 这里再清一次会把刚画好的正文整块擦掉，页面上就只剩页眉、页脚和状态栏。
 // Chrome only: the incoming frame already holds the body (draw_reader clears and paints it first;
@@ -3948,8 +4004,9 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
     }
     ui_reader_background_paint(fb, (EpdRect){0,0,READER_WIDTH,READER_HEIGHT}, true);
     draw_reader_images(fb, page, body);
+    draw_reader_bookmark_mark(fb, page, body);
+    EpdRect track = progress_rect();
     if (s_chrome_visible[1]) {
-        EpdRect track = progress_rect();
         // 显示时文字顶为带顶+27；隐藏后带顶下移19px，文字顶仍保持原位置。
         // Text starts 27px below the shown band; hiding moves the band down 19px and keeps the text fixed.
         if (s_reader_progress_bar) {
@@ -3965,6 +4022,11 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
         reader_chrome_data(&data);
         const int text_top = track.y + 27 - (s_reader_progress_bar ? 0 : READER_FOOTER_PROGRESS_SPACE);
         reader_chrome_draw_footer_row(fb, &data, text_top, 28, track.x, track.x + track.width);
+    } else {
+        EpdRect bar = {track.x, track.y + 3, track.width, 3};
+        ui_fill_round_rect(fb, bar, 1, 0x90);
+        bar.width = bar.width * (int)percent(page) / 100;
+        if (bar.width) ui_fill_round_rect(fb, bar, 1, UI_GRAY_BLACK);
     }
     draw_reader_panel(fb);
     if (s_dictionary_notice_until) ui_reader_dictionary_notice(fb);
@@ -4485,7 +4547,7 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
     unlock_draw();
     ESP_LOGI(TAG, "paint cached=%d ms=%lld", cached, (esp_timer_get_time() - started) / 1000);
     s_area = reader_area();
-    s_reader_footer_pending = s_chrome_visible[1];
+    s_reader_footer_pending = true;
     s_mode = mode;
     return APP_REDRAW_AREA;
 }
@@ -4549,6 +4611,7 @@ static void reader_bind_chapter(void) {
 }
 static void free_book(void) {
     const bool had_book = s_reader_session.book.path[0] != 0;
+    bookmark_snapshot_replace(NULL);
     book_ticket_set_live(NULL);
     dictionary_cancel();
     (void)book_excerpt_flush(s_reader_session.book.path);
@@ -5125,6 +5188,7 @@ static bool open_book_impl(app_ctx_t *ctx, const char *path, uint32_t size) {
         return false;
     }
     if (result == READER_OPEN_CONTENT_FAILED) return false;
+    bookmark_snapshot_load();
     book_excerpt_begin(s_reader_session.book.path);
     s_view = READING;
     s_reader_entry_full = true;
@@ -6961,6 +7025,17 @@ static app_redraw_t reader_turn_settings_action(app_ctx_t *ctx, uint16_t x, uint
     return APP_REDRAW_PAGE;
 }
 
+static app_redraw_t reader_open_toc(app_ctx_t *ctx) {
+    save_progress();
+    set_reader_view(TOC);
+    s_message[0] = 0;
+    s_toc_jump_open = s_toc_jump_drag = false;
+    s_reader_panel = READER_PANEL_NONE;
+    size_t toc = current_toc_position();
+    ctx->leaf = toc == SIZE_MAX ? 0 : (int)(toc / BOOK_TOC_ROWS);
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     // 注释弹层没有按钮：点任意处收起，回到刚才那一页。
     // The note sheet has no buttons: any tap dismisses it and returns to the same page.
@@ -6976,15 +7051,9 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         for (int i = 0; i < BOOK_TOOL_COUNT; ++i) if (ui_rect_hit(tool_rect(i), x, y)) {
             invalidate_prep();
             if (i == 0) {
-                save_progress();
-                set_reader_view(TOC);
-                s_message[0] = 0;
-                s_toc_jump_open = s_toc_jump_drag = false;
-                s_reader_panel = READER_PANEL_NONE;
-                size_t toc = current_toc_position();
-                ctx->leaf = toc == SIZE_MAX ? 0 : (int)(toc / BOOK_TOC_ROWS);
+                return reader_open_toc(ctx);
             } else if (i == 1) {
-                (void)bookmark_toggle();
+                (void)bookmark_toggle_current();
             } else if (i == 2) {
                 s_line_spacing = app_settings_book_line_spacing();
                 s_reader_slider = -1;
@@ -7659,6 +7728,18 @@ static void play_notepad_title_ink(app_ctx_t *ctx, int row) {
     display_present_end(held);
 }
 
+static app_redraw_t reader_grid_dispatch(app_ctx_t *ctx, app_reader_key_action_t action) {
+    if (action != APP_READER_KEY_OPEN_TOC && action != APP_READER_KEY_TOGGLE_BOOKMARK)
+        return reader_key_action(ctx, action);
+    if (!app_book_reader_body_visible()) return APP_REDRAW_NONE;
+    if (action == APP_READER_KEY_OPEN_TOC) {
+        invalidate_prep();
+        return reader_open_toc(ctx);
+    }
+    (void)bookmark_toggle_current();
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     if (s_view == BULK) return bulk_action(ctx, x, y);
     if (s_view == IMPORT) {
@@ -7799,7 +7880,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         if (tap_x < 0 || tap_y < 0) return APP_REDRAW_NONE;
         if (grid_tap) {
             int cell = book_reader_grid_hit(tap_area, tap_x, tap_y);
-            return cell < 0 ? APP_REDRAW_NONE : reader_key_action(ctx, app_settings_reader_tap_action((unsigned)cell));
+            return cell < 0 ? APP_REDRAW_NONE : reader_grid_dispatch(ctx, app_settings_reader_tap_action((unsigned)cell));
         }
         int target = book_reader_tap_direction(tap_area, tap_x, y,
                                               app_settings_reader_vertical_turn(),

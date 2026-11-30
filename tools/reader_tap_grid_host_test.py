@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""中文：真实九格几何、编辑事务与正文七动作回归。/ Real grid geometry, editing transactions and seven body actions."""
+"""中文：真实九格几何、编辑事务与正文九动作回归。/ Real grid geometry, editing transactions and nine body actions."""
 from pathlib import Path
 import re
 import subprocess
@@ -40,6 +40,7 @@ static bool status_bar, s_chrome_visible[2], s_reader_progress_bar=true;
 static int screen_height=1216, s_chrome_height[2]={80,100};
 #define READER_HEIGHT screen_height
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 #ifndef UI_BAR_MARGIN
 #define UI_BAR_MARGIN 20
 #endif
@@ -55,7 +56,7 @@ static EpdRect body_rect(void){return current_body;}
 
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static EpdRect reader_sheet_back_rect(int top){return (EpdRect){36,top+20,64,64};}
-static unsigned invalidates,saves,turns,homes,refreshes,lights,panel_calls,links;
+static unsigned invalidates,saves,turns,homes,refreshes,lights,panel_calls,links,toc_opens,bookmark_toggles;
 static bool fail_save,shake,light_on,light_ready=true,image_slots,rtl;
 static int last_direction,link_at=-1;
 static app_reader_tap_mode_t configured_mode;
@@ -78,6 +79,9 @@ static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;++turns;la
 static app_redraw_t reader_return(app_ctx_t *ctx){(void)ctx;++homes;return APP_REDRAW_PAGE;}
 // 全局返回不应从九宫格触发。/ A tap-grid action must not dispatch global Back.
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;assert(0);return (app_back_result_t){APP_REDRAW_NONE,false};}
+static app_redraw_t reader_open_toc(app_ctx_t *ctx){(void)ctx;++toc_opens;return APP_REDRAW_PAGE;}
+static bool already_bookmarked;
+static bool bookmark_toggle_current(void){++bookmark_toggles;already_bookmarked=!already_bookmarked;return true;}
 static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;++refreshes;return APP_REDRAW_FULL;}
 static bool frontlight_ready(void){return light_ready;}
 bool app_settings_frontlight_on(void){return light_on;}
@@ -104,7 +108,7 @@ for name in ('ui_reader_tap_cancel_rect','ui_reader_tap_save_rect','ui_reader_ta
     unit += function(name,UI)+'\n'
 for name in ('ui_reader_turn_mode_rect','ui_reader_turn_shake_rect'):
     unit += function(name,ROOT/'main/ui/ui_reader_settings.c')+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_swipe_direction'):
+for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_direction'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
@@ -176,7 +180,7 @@ static void test_reader_edges(app_ctx_t *ctx){
   const int ys[]={0,area.y-1,area.y,area.y+area.height-1,area.y+area.height,height-1};
   for(unsigned i=0;i<sizeof(ys)/sizeof(*ys);++i){
    if(ys[i]<0||ys[i]>=height)continue;
-   bool accepts=(!s_chrome_visible[0] || ys[i]>=area.y) && ys[i]<area.y+area.height;
+   bool accepts=(!s_chrome_visible[0] || ys[i]>=area.y) && (!s_chrome_visible[1] || ys[i]<area.y+area.height);
    s_reader_panel=READER_PANEL_NONE;turns=0;
    assert((reading_tap(ctx,body.x+3,ys[i])==APP_REDRAW_PAGE)==accepts && turns==(unsigned)accepts);++checks;
   }
@@ -229,14 +233,20 @@ int main(void){
  configured_mode=APP_READER_TAP_GRID;
  for(unsigned cell=0;cell<9;++cell)for(unsigned option=0;option<UI_READER_TAP_ACTION_COUNT;++option){
   s_reader_panel=READER_PANEL_NONE;s_reader_tools_toggle=false;configured[cell]=s_tap_order[option];
-  turns=homes=refreshes=lights=0;light_on=false;
+  turns=homes=refreshes=lights=toc_opens=bookmark_toggles=0;light_on=false;
   EpdRect r=book_reader_grid_cell(current_body,cell);app_redraw_t result=reading_tap(&ctx,r.x+r.width/2,r.y+r.height/2);
   assert(turns==(option<2));if(option<2)assert(last_direction==(option==0?-1:1));
-  assert(homes==(option==3)&&refreshes==(option==4)&&lights==(option==5));
+  assert(toc_opens==(option==3)&&bookmark_toggles==(option==4));
+  assert(homes==(option==5)&&refreshes==(option==6)&&lights==(option==7));
   if(option==2)assert(s_reader_panel==READER_PANEL_TOOLS&&s_reader_tools_toggle);
-  if(option==4)assert(result==APP_REDRAW_FULL);
-  if(option>=5)assert(result==APP_REDRAW_NONE);
+  assert(result==(option==6?APP_REDRAW_FULL:option>=7?APP_REDRAW_NONE:APP_REDRAW_PAGE));
  }
+ s_reader_panel=READER_PANEL_NONE;configured[0]=APP_READER_KEY_TOGGLE_BOOKMARK;
+ already_bookmarked=false;bookmark_toggles=0;
+ assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&bookmark_toggles==1&&already_bookmarked);
+ assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&bookmark_toggles==2&&!already_bookmarked);
+ s_reader_panel=READER_PANEL_TOOLS;
+ assert(reader_grid_dispatch(&ctx,APP_READER_KEY_TOGGLE_BOOKMARK)==APP_REDRAW_NONE&&bookmark_toggles==2);
  s_reader_panel=READER_PANEL_NONE;turns=0;configured[0]=APP_READER_KEY_PREV;rtl=true;
  assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&last_direction==-1); // Explicit actions do not mirror for vertical text.
  image_slots=true;assert(reading_tap(&ctx,0,200)==APP_REDRAW_PAGE&&last_direction==-1); // 左右留白归边缘格，插图页同样适用。/ Side margins map to edge cells on image pages too.
@@ -244,7 +254,7 @@ int main(void){
  link_at=0;turns=0;assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&links==1&&!turns);link_at=-1;
  enter(&ctx);turns=0;assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&s_tap_picker&&!turns);
  test_reader_edges(&ctx);
- puts("PASS: exhaustive grid boundaries/rotation/margins, 63 draft edits and real body dispatches, gaps, Back/Cancel, failed saves, mode switches, footnotes and panel isolation");
+ puts("PASS: exhaustive grid boundaries/rotation/margins, 81 draft edits and real body dispatches, gaps, Back/Cancel, failed saves, mode switches, footnotes and panel isolation");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='reader-tap-grid-') as directory:

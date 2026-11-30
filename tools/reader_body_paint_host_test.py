@@ -48,6 +48,7 @@ enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT, EPD_DRAW_ALIGN_CENTER, EPD_DRAW_ALIGN_RI
 #define UI_BAR_H 96
 #define UI_BAR_TOP (UI_LOCK_HEIGHT - 24 - UI_BAR_H)
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 #define CHROME_SLOT_GAP 24
 #define CHROME_ICON_W 42
 #define CHROME_SLOT_TEXT_MAX 64
@@ -92,6 +93,8 @@ static unsigned app_settings_book_title_size(void){return APP_BOOK_TITLE_SIZE_DE
 static EpdRect reader_heading_band(int top){return (EpdRect){36,top,612,294};}
 static void draw_reader_title_style(uint8_t *fb,EpdRect band,int style,int size,const char *label,const char *title){(void)fb;(void)band;(void)style;(void)size;(void)label;(void)title;++chrome_calls;}
 static void draw_reader_images(uint8_t *fb,size_t page,EpdRect body){(void)fb;(void)page;(void)body;}
+static size_t marked_page=SIZE_MAX;
+static bool bookmark_page_marked(size_t page){return page==marked_page;}
 static void draw_reader_panel(uint8_t *fb){(void)fb;++chrome_calls;}
 static void ui_reader_background_paint(uint8_t *fb,EpdRect r,bool top){(void)fb;(void)r;(void)top;}
 static void ui_fill_rect_fast(EpdRect r,uint8_t gray,uint8_t *fb){
@@ -182,6 +185,7 @@ for name in ('clamp_radius', 'ui_fill_round_rect_raw', 'ui_fill_round_rect'):
     unit += function(name, KIT) + '\n'
 for name in ('reader_footer_height', 'reader_area', 'body_rect_for_tracking', 'body_rect', 'progress_rect'):
     unit += function(name, BOOK) + '\n'
+unit += function('draw_reader_bookmark_mark', BOOK) + '\n'
 unit += function('draw_reader_outer', BOOK) + '\n'
 unit += function('draw_reader', BOOK) + '\n'
 unit += r'''
@@ -266,21 +270,27 @@ int main(void){
     assert(ink_bytes(fb,(size_t)(with_progress.y+with_progress.height)*row_bytes,
                        (size_t)(without_progress.y+without_progress.height)*row_bytes)==19*row_bytes);free(fb);
     puts("PASS: footer bar is 6px at all heights; hidden progress preserves footer text and all 19 reclaimed body rows");
-    // 整栏隐藏时连进度条也不画，扩大的正文像素完整保留。
-    // Hiding the entire footer suppresses text and progress without touching reclaimed body pixels.
+    // The bare three-row strip is independent of the in-footer setting; it must not touch body ink.
     s_chrome_visible[1]=false;
-    for(int progress=0;progress<2;++progress)for(int height=57;height<=121;height+=8){
+    for(int progress=0;progress<2;++progress)for(int height=57;height<=121;height+=8)
+    for(size_t page=0;page<=10;page+=5){
         s_reader_progress_bar=progress;s_chrome_height[1]=height;
         fb=white_frame();footer_builtin_draws=footer_card_draws=0;
-        draw_reader_outer(fb,5);
+        draw_reader_outer(fb,page);
         assert(!footer_builtin_draws&&!footer_card_draws);
-        assert(ink_bytes(fb,0,(size_t)UI_LOCK_HEIGHT*row_bytes)==0);
-        book_layout_draw_page(fb,5,body_rect(),s_px);
-        draw_reader_outer(fb,5);
-        assert(ink_bytes(fb,(size_t)(1192-height)*row_bytes,1192u*row_bytes)==height*row_bytes);
+        const int strip_y=UI_LOCK_HEIGHT-9;
+        assert(ink_bytes(fb,0,(size_t)strip_y*row_bytes)==0);
+        for(int y=strip_y;y<strip_y+3;++y)
+            assert(ink_bytes(fb,(size_t)y*row_bytes,(size_t)(y+1)*row_bytes)==306);
+        assert(ink_bytes(fb,(size_t)(strip_y+3)*row_bytes,(size_t)UI_LOCK_HEIGHT*row_bytes)==0);
+        assert(fb[(size_t)(strip_y+1)*row_bytes+100]==(page?0x00:0x99));
+        assert(fb[(size_t)(strip_y+1)*row_bytes+250]==(page==10?0x00:0x99));
+        book_layout_draw_page(fb,page,body_rect(),s_px);
+        draw_reader_outer(fb,page);
+        assert(body_ink(fb)==body_rect().height*row_bytes);
         free(fb);
     }
-    puts("PASS: hidden footer suppresses text and progress and preserves its entire reclaimed body band");
+    puts("PASS: hidden footer draws only the three-row progress line at 0/50/100%, independent of the in-footer setting");
     // 填满正文排版带后仍留有9行白，预绘补画外框也必须保留这些边界。
     // Even a fully painted text band leaves nine white rows; prefetched chrome preserves them.
     for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)
@@ -297,12 +307,43 @@ int main(void){
             assert(ink_bytes(fb,(size_t)(body.y+body.height)*row_bytes,
                                (size_t)(area.y+area.height)*row_bytes)==0);
             assert(body_ink(fb)==body.height*row_bytes);
-            if(!s_chrome_visible[1])assert(body.y+body.height==UI_LOCK_HEIGHT-9);
+            if(!s_chrome_visible[1])assert(body.y+body.height==UI_LOCK_HEIGHT-12-9);
             if(!status&&!s_chrome_visible[0])assert(body.y==9);
             free(fb);
         }
     }
     puts("PASS: ordinary and prefetched draws preserve 9px white gaps for every bar/status/progress combination");
+    // The indicator is exact black with no backing box; mark only the requested page, never paint over body text.
+    marked_page=3;
+    for(int margin=0;margin<=24;margin+=24)for(int prefetched=0;prefetched<2;++prefetched){
+        s_margin[MARGIN_RIGHT]=margin;
+        uint8_t *plain=white_frame();
+        draw_reader(plain,4);
+        fb=white_frame();
+        EpdRect area=reader_area(),body=body_rect();
+        if(prefetched){book_layout_draw_page(fb,3,body,s_px);draw_reader_outer(fb,3);}
+        else draw_reader(fb,3);
+        const int h=margin?20:7,w=h*7/10,x=READER_WIDTH-4-w,y=area.y+2;
+        assert((margin&&x>=body.x+body.width)||(!margin&&y+h==body.y));
+        for(int iy=0;iy<UI_LOCK_HEIGHT;++iy)for(int ix=0;ix<UI_LOCK_WIDTH;++ix){
+            size_t byte=(size_t)iy*row_bytes+ix/2;
+            unsigned shift=(ix%2)*4;
+            uint8_t pixel=(fb[byte]>>shift)&15,before=(plain[byte]>>shift)&15;
+            // The footer progress track legitimately differs between these two pages.
+            if(iy>=area.y+area.height) continue;
+            if(ix>=x&&ix<x+w&&iy>=y&&iy<y+h){
+                // This fixture fills whole body rows, so the right gutter is tested against a blank body below.
+                if(iy<body.y) assert(pixel==0||pixel==15);
+            } else assert(pixel==before);
+        }
+        memset(fb,255,(size_t)UI_LOCK_HEIGHT*row_bytes);
+        draw_reader_bookmark_mark(fb,3,body);
+        assert(((fb[(size_t)y*row_bytes+x/2]>>((x%2)*4))&15)==0);
+        int center=x+w/2;
+        assert(((fb[(size_t)(y+h-1)*row_bytes+center/2]>>((center%2)*4))&15)==15);
+        free(plain);free(fb);
+    }
+    puts("PASS: pure black bookmark has a notched tail, stays out of the body, and follows the requested page on direct and prefetched paints");
     return 0;
 }
 '''

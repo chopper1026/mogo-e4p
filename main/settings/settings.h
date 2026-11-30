@@ -339,6 +339,9 @@ typedef enum {
     APP_READER_KEY_BACK, ///< 返回当前画面的上一级 / Unwind one visible layer
     APP_READER_KEY_PREV_CHAPTER, ///< 上一章 / Previous chapter
     APP_READER_KEY_NEXT_CHAPTER, ///< 下一章 / Next chapter
+    APP_READER_KEY_BINDING_COUNT, ///< 实体按键的动作上限，不含九宫格专用项。/ Physical-key action limit, excluding grid-only actions.
+    APP_READER_KEY_OPEN_TOC = APP_READER_KEY_BINDING_COUNT, ///< 打开目录 / Open the table of contents
+    APP_READER_KEY_TOGGLE_BOOKMARK, ///< 仅九宫格：添加或取消当前页书签（编号 14）。/ Tap-grid only: toggle current-page bookmark (ID 14).
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 
@@ -422,8 +425,8 @@ bool app_settings_set_reader_chrome_heights(uint8_t header, uint8_t footer);
 bool app_settings_reader_chrome_visible(unsigned bar);
 /// 同时保存两条显隐状态；保存失败不改变内存。/ Save both visibility states; failed writes leave memory unchanged.
 bool app_settings_set_reader_chrome_visibility(bool header, bool footer);
-/// 页脚内进度条，默认显示；关闭后回收预留带并重排，隐藏页脚时整栏一起隐藏。
-/// Footer progress, shown by default; disabling it reclaims its band and reflows, while hiding the footer hides the entire bar.
+/// 页脚内进度条，默认显示；关闭后回收预留带并重排。不控制隐藏页脚后的屏底细线。
+/// In-footer progress, shown by default; disabling it reclaims its band and reflows. Does not control the bottom line shown with the footer hidden.
 bool app_settings_reader_progress_bar(void);
 /// 保存失败返回 false，保持原显示状态。/ Failed persistence returns false and keeps visibility unchanged.
 bool app_settings_set_reader_progress_bar(bool on);

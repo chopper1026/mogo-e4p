@@ -113,6 +113,7 @@ layout += r'''
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_BAR_HEIGHT)
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 enum {READING,SHELF,TOC};
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS};
@@ -123,6 +124,7 @@ typedef enum {UI_GESTURE_TAP, UI_GESTURE_SWIPE_L} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type; uint16_t x0, y0, x, y;} ui_gesture_event_t;
 typedef struct {EpdRect area, checkbox, confirm;} ui_reader_notice_confirm_layout_t;
 static char s_reader_notice[128];
+static void bookmark_snapshot_replace(void *marks){assert(!marks); }
 static int64_t s_reader_notice_until, s_stats_activity_ms;
 static bool s_landscape_notice_open, s_landscape_notice_mute;
 static bool landscape_notice_muted, landscape_notice_save_fail;
@@ -222,7 +224,8 @@ int main(void){
    assert(landscape?(s_landscape_notice_open&&!s_landscape_notice_mute&&!s_reader_notice[0]):(!s_landscape_notice_open&&!s_reader_notice[0]));
    assert(!locks&&reader_page_offset(s_reader_session.position.page)==anchor);
    size_t page=s_reader_session.position.page;assert(book_layout_page_start_offset(page)<=anchor&&book_layout_page_start_offset(page+1)>anchor);
-   in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());if(!full)in_screen(progress_rect());in_screen(reader_tools_area());
+   in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());in_screen(progress_rect());
+   if(full)assert(progress_rect().y==READER_HEIGHT-12&&progress_rect().height==12);in_screen(reader_tools_area());
    if(next){int before=rendered,saves_before=saves;on_system_overlay_opts(&ctx,false);assert(direction==0&&rendered==before+1&&saves==saves_before&&s_orientation.locked==next&&s_orientation.automatic&&!s_landscape_notice_open);
     assert(reader_orientation_sync()&&direction==next&&reader_page_offset(s_reader_session.position.page)==anchor);
     assert(!s_landscape_notice_open&&!s_reader_notice[0]);}
