@@ -105,6 +105,14 @@ void ui_header_bg_composite_packed_fade(
     uint8_t *region_bits
 );
 
+/// 同一合成器的面板入口；以逻辑坐标裁剪，对物理线性 4bpp 缓冲按旋转原位合成，偶像素在低半字节。
+/// The same compositor for EPD buffers: clips in logical coordinates, rotates in place, and packs even pixels in the low nibble.
+void ui_header_bg_composite_epd_fade(
+    uint8_t *fb, int physical_width, int physical_height, enum EpdRotation rotation, const uint8_t *bg_packed,
+    EpdRect area, const ui_header_bg_protect_t *protect, int fade_bottom_y, int fade_px,
+    uint8_t *work_a, uint8_t *work_b, uint8_t *region_bits
+);
+
 #ifdef __cplusplus
 }
 #endif

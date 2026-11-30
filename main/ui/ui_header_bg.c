@@ -33,81 +33,52 @@ static inline uint8_t packed_get(const uint8_t *buf, int stride, int x, int y) {
     return (x & 1) ? (uint8_t)(b & 0x0Fu) : (uint8_t)(b >> 4);
 }
 
-static inline void packed_set(uint8_t *buf, int stride, int x, int y, uint8_t nib) {
-    uint8_t *p = &buf[y * stride + (x >> 1)];
-    if (x & 1) *p = (uint8_t)((*p & 0xF0u) | (nib & 0x0Fu));
-    else *p = (uint8_t)((*p & 0x0Fu) | ((nib & 0x0Fu) << 4));
+// 护圈的输入只有 0/255；逐行取相邻值的 OR 等价于半径 1 的二值膨胀。
+// Halo inputs are 0/255; OR over neighbors is equivalent to radius-one binary dilation.
+static void dilate_h(const uint8_t *src, uint8_t *dst, int w, int h) {
+    for (int y = 0; y < h; ++y, src += w, dst += w) {
+        if (w == 1) {
+            dst[0] = src[0];
+            continue;
+        }
+        dst[0] = src[0] | src[1];
+        for (int x = 1; x < w - 1; ++x) dst[x] = src[x - 1] | src[x] | src[x + 1];
+        dst[w - 1] = src[w - 2] | src[w - 1];
+    }
 }
 
-static void dilate_h(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *srow = src + y * w;
-        uint8_t *drow = dst + y * w;
-        int active = 0;
-        int init_end = radius < w ? radius : w - 1;
-        for (int x = 0; x <= init_end; ++x) {
-            if (srow[x]) ++active;
-        }
+static const uint8_t blank_mask_row[UI_HEADER_BG_WIDTH] = {0};
+
+static void dilate_v(const uint8_t *src, uint8_t *dst, int w, int h) {
+    for (int y = 0; y < h; ++y, src += w, dst += w) {
+        const uint8_t *above = y > 0 ? src - w : blank_mask_row;
+        const uint8_t *below = y + 1 < h ? src + w : blank_mask_row;
+        for (int x = 0; x < w; ++x) dst[x] = above[x] | src[x] | below[x];
+    }
+}
+
+static void box_blur_h(const uint8_t *src, uint8_t *dst, int w, int h) {
+    for (int y = 0; y < h; ++y, src += w, dst += w) {
+        int sum = src[0];
+        if (w > 1) sum += src[1];
+        if (w > 2) sum += src[2];
         for (int x = 0; x < w; ++x) {
-            drow[x] = active > 0 ? 255u : 0u;
-            int out_x = x - radius;
-            if (out_x >= 0 && srow[out_x]) --active;
-            int in_x = x + radius + 1;
-            if (in_x < w && srow[in_x]) ++active;
+            dst[x] = (uint8_t)((sum + 2) / 5);
+            if (x >= 2) sum -= src[x - 2];
+            if (x + 3 < w) sum += src[x + 3];
         }
     }
 }
 
-static void dilate_v(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
-    for (int x = 0; x < w; ++x) {
-        int active = 0;
-        int init_end = radius < h ? radius : h - 1;
-        for (int y = 0; y <= init_end; ++y) {
-            if (src[y * w + x]) ++active;
-        }
-        for (int y = 0; y < h; ++y) {
-            dst[y * w + x] = active > 0 ? 255u : 0u;
-            int out_y = y - radius;
-            if (out_y >= 0 && src[out_y * w + x]) --active;
-            int in_y = y + radius + 1;
-            if (in_y < h && src[in_y * w + x]) ++active;
-        }
-    }
-}
-
-static void box_blur_h(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
-    const int div = 2 * radius + 1;
-    const int half = radius;
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *srow = src + y * w;
-        uint8_t *drow = dst + y * w;
-        int sum = 0;
-        int init_end = radius < w ? radius : w - 1;
-        for (int x = 0; x <= init_end; ++x) sum += srow[x];
-        for (int x = 0; x < w; ++x) {
-            drow[x] = (uint8_t)((sum + half) / div);
-            int out_x = x - radius;
-            if (out_x >= 0) sum -= srow[out_x];
-            int in_x = x + radius + 1;
-            if (in_x < w) sum += srow[in_x];
-        }
-    }
-}
-
-static void box_blur_v(const uint8_t *src, uint8_t *dst, int w, int h, int radius) {
-    const int div = 2 * radius + 1;
-    const int half = radius;
-    for (int x = 0; x < w; ++x) {
-        int sum = 0;
-        int init_end = radius < h ? radius : h - 1;
-        for (int y = 0; y <= init_end; ++y) sum += src[y * w + x];
-        for (int y = 0; y < h; ++y) {
-            dst[y * w + x] = (uint8_t)((sum + half) / div);
-            int out_y = y - radius;
-            if (out_y >= 0) sum -= src[out_y * w + x];
-            int in_y = y + radius + 1;
-            if (in_y < h) sum += src[in_y * w + x];
-        }
+static void box_blur_v(const uint8_t *src, uint8_t *dst, int w, int h) {
+    // 逐行访问 PSRAM，裁剪区域外仍按零样本参与原来的五点平均。
+    // Walk PSRAM by row; samples outside the crop remain zero in the original five-tap average.
+    for (int y = 0; y < h; ++y, src += w, dst += w) {
+        const uint8_t *a = y >= 2 ? src - 2 * w : blank_mask_row;
+        const uint8_t *b = y >= 1 ? src - w : blank_mask_row;
+        const uint8_t *d = y + 1 < h ? src + w : blank_mask_row;
+        const uint8_t *e = y + 2 < h ? src + 2 * w : blank_mask_row;
+        for (int x = 0; x < w; ++x) dst[x] = (uint8_t)((a[x] + b[x] + src[x] + d[x] + e[x] + 2) / 5);
     }
 }
 
@@ -165,25 +136,34 @@ static void mark_extra_protection(uint8_t *seed, int x0, int y0, int w, int h,
 
 static void compute_halo(uint8_t *work_a, uint8_t *work_b, uint8_t *region_bits, int w, int h) {
     // 1. 3x3 膨胀得到贴边护圈 region 并记录到位图。/ 3x3 dilation for tight foreground guard region.
-    dilate_h(work_a, work_b, w, h, 1);
-    dilate_v(work_b, work_a, w, h, 1);
+    dilate_h(work_a, work_b, w, h);
+    dilate_v(work_b, work_a, w, h);
 
     size_t count = (size_t)w * (size_t)h;
-    memset(region_bits, 0, (count + 7u) / 8u);
-    for (size_t i = 0; i < count; ++i) {
-        if (work_a[i]) region_bits[i >> 3] |= (uint8_t)(1u << (i & 7u));
+    // 每组直接写一次，尾组不越过工作缓冲。/ Write each mask byte once without reading beyond the final group.
+    size_t i = 0;
+    for (; i + 8 <= count; i += 8) {
+        const uint8_t *p = work_a + i;
+        region_bits[i >> 3] = (uint8_t)((p[0] & 1u) | ((p[1] & 1u) << 1) |
+            ((p[2] & 1u) << 2) | ((p[3] & 1u) << 3) | ((p[4] & 1u) << 4) |
+            ((p[5] & 1u) << 5) | ((p[6] & 1u) << 6) | (p[7] & 128u));
+    }
+    if (i < count) {
+        uint8_t tail = 0;
+        for (size_t j = i; j < count; ++j) tail |= (uint8_t)((work_a[j] & 1u) << (j - i));
+        region_bits[i >> 3] = tail;
     }
 
     // 2. 适度外扩 1px + 两次盒式模糊（r=2,2，总护边半径约 6px）：保证深色底图上前景字依然清晰，
     // 同时避免旧版 12px 宽白雾把文字旁边的细笔（如 100% 旁的蜻蜓、进度条旁的荷叶）冲淡抹白。
     // Modest 1px extra dilation + two separable box blurs (r=2,2; ~6px total radius): keeps foreground text
     // sharp over dark scenes without the old 12px white fog washing out nearby fine ink details.
-    dilate_h(work_a, work_b, w, h, 1);
-    dilate_v(work_b, work_a, w, h, 1);
-    box_blur_h(work_a, work_b, w, h, 2);
-    box_blur_v(work_b, work_a, w, h, 2);
-    box_blur_h(work_a, work_b, w, h, 2);
-    box_blur_v(work_b, work_a, w, h, 2);
+    dilate_h(work_a, work_b, w, h);
+    dilate_v(work_b, work_a, w, h);
+    box_blur_h(work_a, work_b, w, h);
+    box_blur_v(work_b, work_a, w, h);
+    box_blur_h(work_a, work_b, w, h);
+    box_blur_v(work_b, work_a, w, h);
 }
 
 void ui_header_bg_pack_gray8(const uint8_t *gray, int width, int height, uint8_t *packed) {
@@ -241,31 +221,29 @@ static inline uint8_t apply_fade_nib(uint8_t bg_nib, uint16_t strength, int px, 
     return (uint8_t)(15u - faded_ink);
 }
 
-void ui_header_bg_composite_packed_fade(
-    uint8_t *fg_packed,
-    int width,
-    int height,
-    const uint8_t *bg_packed,
-    EpdRect area,
-    const ui_header_bg_protect_t *protect,
-    int fade_bottom_y,
-    int fade_px,
-    uint8_t *work_a,
-    uint8_t *work_b,
-    uint8_t *region_bits
-) {
-    if (!fg_packed || !bg_packed || !work_a || !work_b || !region_bits || width <= 0 || height <= 0) return;
+typedef struct {
+    int origin, dx, dy;
+    unsigned nibble_xor;
+} header_fb_layout_t;
+
+static void composite_fade(uint8_t *fb, int width, int height, header_fb_layout_t layout,
+                           const uint8_t *bg_packed, EpdRect area, const ui_header_bg_protect_t *protect,
+                           int fade_bottom_y, int fade_px,
+                           uint8_t *work_a, uint8_t *work_b, uint8_t *region_bits) {
+    if (!fb || !bg_packed || !work_a || !work_b || !region_bits || width <= 0 || height <= 0) return;
     int limit_w = width < UI_HEADER_BG_WIDTH ? width : UI_HEADER_BG_WIDTH;
     int limit_h = height < UI_HEADER_BG_ACTIVE_HEIGHT ? height : UI_HEADER_BG_ACTIVE_HEIGHT;
     if (fade_bottom_y > 0 && fade_bottom_y < limit_h) limit_h = fade_bottom_y;
     int x0, y0, w, h;
     if (!clip_area(area, limit_w, limit_h, &x0, &y0, &w, &h)) return;
 
-    int fg_stride = (width + 1) / 2;
+    const int origin = layout.origin + x0 * layout.dx + y0 * layout.dy;
     for (int y = 0; y < h; ++y) {
         uint8_t *row = work_a + y * w;
-        for (int x = 0; x < w; ++x) {
-            row[x] = packed_get(fg_packed, fg_stride, x0 + x, y0 + y) < 15u ? 255u : 0u;
+        int pixel = origin + y * layout.dy;
+        for (int x = 0; x < w; ++x, pixel += layout.dx) {
+            unsigned shift = (((unsigned)pixel & 1u) ^ layout.nibble_xor) * 4u;
+            row[x] = ((fb[pixel >> 1] >> shift) & 15u) == 15u ? 0u : 255u;
         }
     }
     mark_extra_protection(work_a, x0, y0, w, h, protect);
@@ -275,18 +253,67 @@ void ui_header_bg_composite_packed_fade(
         int py = y0 + y;
         uint16_t strength = row_fade_strength(py, fade_bottom_y, fade_px);
         if (strength == 0u) continue;
-        size_t row_idx = (size_t)y * (size_t)w;
-        for (int x = 0; x < w; ++x) {
-            size_t idx = row_idx + (size_t)x;
+        const uint8_t *bg_row = bg_packed + py * PACKED_ROW_BYTES;
+        uint8_t fade[4][16];
+        if (strength < 256u) {
+            for (int phase = 0; phase < 4; ++phase)
+                for (unsigned nib = 0; nib < 16; ++nib)
+                    fade[phase][nib] = apply_fade_nib((uint8_t)nib, strength, phase, py);
+        }
+        size_t idx = (size_t)y * (size_t)w;
+        int pixel = origin + y * layout.dy;
+        for (int px = x0; px < x0 + w; ++px, ++idx, pixel += layout.dx) {
             if (region_bits[idx >> 3] & (uint8_t)(1u << (idx & 7u))) continue;
-            uint8_t bg = apply_fade_nib(packed_get(bg_packed, PACKED_ROW_BYTES, x0 + x, py), strength, x0 + x, py);
-            if (bg >= 15u) continue;
-            uint8_t feather = work_a[idx];
-            uint8_t prot = (uint8_t)(15u - (((unsigned)(15u - bg) * (unsigned)(255u - feather) + 127u) / 255u));
-            uint8_t fg = packed_get(fg_packed, fg_stride, x0 + x, py);
-            if (prot < fg) packed_set(fg_packed, fg_stride, x0 + x, py, prot);
+            uint8_t bg = packed_get(bg_row, PACKED_ROW_BYTES, px, 0);
+            if (strength < 256u) bg = fade[px & 3][bg];
+            if (bg == 15u) continue;
+            unsigned ink = ((15u - bg) * (255u - work_a[idx]) + 127u) / 255u;
+            // 护圈包含全部非白前景，剩余像素原为 15，清位即得到 15 - ink。
+            // All nonwhite foreground is guarded, so clearing bits on paper white yields 15 - ink.
+            unsigned shift = (((unsigned)pixel & 1u) ^ layout.nibble_xor) * 4u;
+            fb[pixel >> 1] &= (uint8_t)~(ink << shift);
         }
     }
+}
+
+void ui_header_bg_composite_packed_fade(
+    uint8_t *fg_packed, int width, int height, const uint8_t *bg_packed,
+    EpdRect area, const ui_header_bg_protect_t *protect, int fade_bottom_y, int fade_px,
+    uint8_t *work_a, uint8_t *work_b, uint8_t *region_bits
+) {
+    header_fb_layout_t layout = {.dx = 1, .dy = width + (width & 1), .nibble_xor = 1};
+    composite_fade(fg_packed, width, height, layout, bg_packed, area, protect,
+                   fade_bottom_y, fade_px, work_a, work_b, region_bits);
+}
+
+void ui_header_bg_composite_epd_fade(
+    uint8_t *fb, int pw, int ph, enum EpdRotation rotation, const uint8_t *bg_packed,
+    EpdRect area, const ui_header_bg_protect_t *protect, int fade_bottom_y, int fade_px,
+    uint8_t *work_a, uint8_t *work_b, uint8_t *region_bits
+) {
+    if (pw <= 0 || ph <= 0 || (pw & 1)) return;
+    // 面板每字节先低后高；只在区域入口解析旋转，不逐像素查询面板。
+    // EPD packs even pixels in the low nibble; resolve rotation once for the whole region.
+    header_fb_layout_t layout = {.dx = 1, .dy = pw};
+    int width = pw, height = ph;
+    switch (rotation) {
+        case EPD_ROT_PORTRAIT:
+            layout = (header_fb_layout_t){.origin = pw - 1, .dx = pw, .dy = -1};
+            width = ph; height = pw;
+            break;
+        case EPD_ROT_INVERTED_LANDSCAPE:
+            layout = (header_fb_layout_t){.origin = pw * ph - 1, .dx = -1, .dy = -pw};
+            break;
+        case EPD_ROT_INVERTED_PORTRAIT:
+            layout = (header_fb_layout_t){.origin = pw * (ph - 1), .dx = -pw, .dy = 1};
+            width = ph; height = pw;
+            break;
+        case EPD_ROT_LANDSCAPE:
+        default:
+            break;
+    }
+    composite_fade(fb, width, height, layout, bg_packed, area, protect,
+                   fade_bottom_y, fade_px, work_a, work_b, region_bits);
 }
 
 void ui_header_bg_composite_packed(
@@ -424,37 +451,8 @@ bool ui_header_bg_poll(void) {
 void ui_header_bg_apply_fade(uint8_t *fb, EpdRect area, const ui_header_bg_protect_t *protect,
                              int fade_bottom_y, int fade_px) {
     if (!fb || !ui_header_bg_active()) return;
-    int limit_h = UI_HEADER_BG_ACTIVE_HEIGHT;
-    if (fade_bottom_y > 0 && fade_bottom_y < limit_h) limit_h = fade_bottom_y;
-    int x0, y0, w, h;
-    if (!clip_area(area, UI_HEADER_BG_WIDTH, limit_h, &x0, &y0, &w, &h)) return;
-
-    for (int y = 0; y < h; ++y) {
-        int py = y0 + y;
-        uint8_t *row = s_work_a + y * w;
-        for (int x = 0; x < w; ++x) {
-            row[x] = ui_read_pixel(fb, x0 + x, py) < 15u ? 255u : 0u;
-        }
-    }
-    mark_extra_protection(s_work_a, x0, y0, w, h, protect);
-    compute_halo(s_work_a, s_work_b, s_region_bits, w, h);
-
-    for (int y = 0; y < h; ++y) {
-        int py = y0 + y;
-        uint16_t strength = row_fade_strength(py, fade_bottom_y, fade_px);
-        if (strength == 0u) continue;
-        size_t row_idx = (size_t)y * (size_t)w;
-        for (int x = 0; x < w; ++x) {
-            size_t idx = row_idx + (size_t)x;
-            if (s_region_bits[idx >> 3] & (uint8_t)(1u << (idx & 7u))) continue;
-            uint8_t bg = apply_fade_nib(packed_get(s_pixels, PACKED_ROW_BYTES, x0 + x, py), strength, x0 + x, py);
-            if (bg >= 15u) continue;
-            uint8_t feather = s_work_a[idx];
-            uint8_t prot = (uint8_t)(15u - (((unsigned)(15u - bg) * (unsigned)(255u - feather) + 127u) / 255u));
-            uint8_t fg = ui_read_pixel(fb, x0 + x, py);
-            if (prot < fg) epd_draw_pixel(x0 + x, py, (uint8_t)(prot * 17u), fb);
-        }
-    }
+    ui_header_bg_composite_epd_fade(fb, epd_width(), epd_height(), epd_get_rotation(), s_pixels, area, protect,
+                                    fade_bottom_y, fade_px, s_work_a, s_work_b, s_region_bits);
 }
 
 void ui_header_bg_apply(uint8_t *fb, EpdRect area, const ui_header_bg_protect_t *protect) {

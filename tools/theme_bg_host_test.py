@@ -283,6 +283,92 @@ static void test_header_compositor(void) {
     free(fg); free(bg); free(work_a); free(work_b); free(bits);
 }
 
+static size_t physical_pixel(int x, int y, int pw, int ph, enum EpdRotation rotation) {
+    switch (rotation) {
+        case EPD_ROT_PORTRAIT: return (size_t)x * pw + pw - 1 - y;
+        case EPD_ROT_INVERTED_LANDSCAPE: return (size_t)(ph - 1 - y) * pw + pw - 1 - x;
+        case EPD_ROT_INVERTED_PORTRAIT: return (size_t)(ph - 1 - x) * pw + y;
+        default: return (size_t)y * pw + x;
+    }
+}
+
+static uint64_t raster_hash(const uint8_t *bytes, size_t size) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < size; ++i) hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
+    return hash;
+}
+
+static void test_header_pixel_equivalence(void) {
+    enum { W = UI_HEADER_BG_WIDTH, H = UI_HEADER_BG_HEIGHT, STRIDE = W / 2 };
+    // 样本覆盖整页、首页局刷、非对齐裁剪和极小护圈；参考摘要取自优化前的逐像素合成器。
+    // Cover full pages, Home partial redraws, unaligned clipping and tiny halos; hashes come from the old pixel compositor.
+    static const struct {
+        EpdRect area;
+        int bottom, fade;
+        bool protect;
+        uint64_t reference;
+    } cases[] = {
+        {{0, 0, W, H},    200, 80, true,  UINT64_C(0xbd1dc55f45a778cd)},
+        {{0, 0, W, 168},  168, 80, true,  UINT64_C(0xf68dbf8430bd0e9c)},
+        {{0, 0, W, 176},  176, 40, false, UINT64_C(0x600438adecb3c010)},
+        {{0, 0, W, H},    200, 40, false, UINT64_C(0x38e6e407517e1e51)},
+        {{0, 0, W, 160},  160, 40, false, UINT64_C(0x086ad930c734c501)},
+        {{401, 37, 201, 110}, 200, 80, true, UINT64_C(0x64421e3c535595de)},
+        {{-3, -4, 154, 51}, 0, 0, false, UINT64_C(0xef1323f3ac205152)},
+        {{W - 5, 158, 11, 53}, 176, 40, false, UINT64_C(0xff5eb060e421c16e)},
+        {{21, 22, 1, 1}, 0, 0, false, UINT64_C(0x5115ab8c995352a0)},
+        {{42, 9, 1, 101}, 0, 0, false, UINT64_C(0xc71cb7efe6df4802)},
+        {{15, 4, 203, 1}, 0, 0, false, UINT64_C(0x1562f95eee06557a)},
+        {{W, 0, 1, 10}, 0, 0, false, UINT64_C(0xd451488db207a7d2)},
+    };
+    const size_t bytes = (size_t)STRIDE * H;
+    const size_t work = (size_t)W * UI_HEADER_BG_ACTIVE_HEIGHT;
+    uint8_t *original = malloc(bytes), *expected = malloc(bytes), *physical = malloc(bytes);
+    uint8_t *bg = malloc(bytes), *a = malloc(work), *b = malloc(work), *bits = malloc((work + 7) / 8);
+    assert(original && expected && physical && bg && a && b && bits);
+    memset(original, 0xff, bytes);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            packed_set(bg, STRIDE, x, y, (x * 13 + y * 7 + ((x ^ (y * 3)) >> 3)) & 15);
+            if ((x % 73 < 6 && y % 31 < 11) || (x * 17 + y * 5) % 317 == 0)
+                packed_set(original, STRIDE, x, y, (x + y) % 15);
+        }
+    }
+    const ui_header_bg_protect_t protect = {
+        .has_circle = true, .circle_cx = 616, .circle_cy = 100, .circle_r = 30,
+        .rect_count = 3, .rects = {{-7, 11, 24, 33}, {379, 99, 61, 52}, {492, 139, 23, 28}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const ui_header_bg_protect_t *extra = cases[i].protect ? &protect : NULL;
+        memcpy(expected, original, bytes);
+        ui_header_bg_composite_packed_fade(expected, W, H, bg, cases[i].area, extra,
+                                           cases[i].bottom, cases[i].fade, a, b, bits);
+        assert(raster_hash(expected, bytes) == cases[i].reference);
+        for (int r = EPD_ROT_LANDSCAPE; r <= EPD_ROT_INVERTED_PORTRAIT; ++r) {
+            enum EpdRotation rotation = (enum EpdRotation)r;
+            int pw = (r & 1) ? H : W, ph = (r & 1) ? W : H;
+            memset(physical, 0xff, bytes);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    size_t px = physical_pixel(x, y, pw, ph, rotation);
+                    unsigned ink = 15u - packed_get(original, STRIDE, x, y);
+                    physical[px / 2] &= (uint8_t)~(ink << ((px & 1u) * 4));
+                }
+            }
+            ui_header_bg_composite_epd_fade(physical, pw, ph, rotation, bg, cases[i].area, extra,
+                                            cases[i].bottom, cases[i].fade, a, b, bits);
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    size_t px = physical_pixel(x, y, pw, ph, rotation);
+                    unsigned nib = (physical[px / 2] >> ((px & 1u) * 4)) & 15u;
+                    assert(nib == packed_get(expected, STRIDE, x, y));
+                }
+            }
+        }
+    }
+    free(original); free(expected); free(physical); free(bg); free(a); free(b); free(bits);
+}
+
 static void test_header_tone_packing(void) {
     const int W = 8, H = 8, stride = W / 2;
     uint8_t gray[64];
@@ -332,7 +418,8 @@ int main(void) {
     test_model_and_manifest();
     test_header_compositor();
     test_header_tone_packing();
-    puts("theme_bg: PASS (24 solar terms calendar, model/manifest/PNG validation, tone packing, halo compositor)");
+    test_header_pixel_equivalence();
+    puts("theme_bg: PASS (24 solar terms calendar, model/manifest/PNG validation, tone packing, bit-exact halo and EPD rotations)");
     return 0;
 }
 '''
@@ -342,8 +429,10 @@ with tempfile.TemporaryDirectory(prefix="theme-bg-test-") as directory:
     src = tmp / "test.c"
     bin_path = tmp / "test"
     src.write_text(UNIT)
-    # Minimal stub epdiy.h for EpdRect in host-only build
-    (tmp / "epdiy.h").write_text("#pragma once\ntypedef struct { int x, y, width, height; } EpdRect;\n")
+    # 复用实际旋转枚举，宿主只替换几何类型。/ Reuse the real rotation enum; only stub the geometry type.
+    epdiy = (ROOT / "components/epdiy/src/epdiy.h").read_text()
+    rotation = epdiy[epdiy.index("enum EpdRotation {"):].split("};", 1)[0] + "};"
+    (tmp / "epdiy.h").write_text("#pragma once\ntypedef struct { int x, y, width, height; } EpdRect;\n" + rotation + "\n")
     cjson_obj = tmp / "cJSON.o"
     subprocess.run([
         "cc", "-std=c11", "-Wno-deprecated-declarations", "-fsanitize=address,undefined",
