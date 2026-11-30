@@ -38,8 +38,12 @@ def fixtures():
                 start += take
             raw.extend(row)
         assert start == end
-    # These digests pin the original artwork, independent of the new encoders/decoders.
-    assert hashlib.sha256(raw).hexdigest() == '07333fcbb11107413b5d5dd86d968cdd87cb0b6eaa241f77e5d050a0f832bdff'
+    # 分别锁定 1.2.4 的 51 个掩模与新增的阅读同步掩模，避免顺手更新既有图标摘要。
+    # Pin the 51 published masks and the new reading-sync mask separately to catch unrelated pixel changes.
+    mask_bytes = 72 * 36
+    assert len(raw) == 52 * mask_bytes
+    assert hashlib.sha256(raw[:-mask_bytes]).hexdigest() == '2659b226c7b217955403cf98f49c9d948420c299f01ba38c83dd4c2240fb0d11'
+    assert hashlib.sha256(raw[-mask_bytes:]).hexdigest() == '93506991fc7cd83a12e2bfbdf8492ec04876fa9bebc22a54f40586f4360ca84f'
     result = array('reference_icons', 'uint8_t', raw)
     digits = ROOT / 'main/assets/calendar_digits.h'
     widths, offsets, data = [values(digits, n) for n in (
