@@ -71,6 +71,7 @@ enum {SHELF,READING,READER_PANEL_NONE=0};
 static pending_progress_t *s_pending;
 static reader_session_t s_reader_session;
 static reader_orientation_t s_orientation;
+static display_orientation_t s_reader_locked_orientation;
 static int64_t s_orientation_retry_ms,s_progress_frame_ms;
 static display_orientation_t display_orientation = DISPLAY_ORIENTATION_PORTRAIT;
 static unsigned image_bleed_width;

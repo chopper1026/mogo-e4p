@@ -144,6 +144,7 @@ static ui_reader_notice_confirm_layout_t ui_reader_notice_confirm_layout(const c
 static void copy_text(char *out, size_t size, const char *text){snprintf(out,size,"%s",text);}
 static reader_session_t s_reader_session;
 static reader_orientation_t s_orientation;
+static display_orientation_t s_reader_locked_orientation;
 static display_orientation_t direction;
 display_orientation_t display_orientation_get(void){return direction;}
 void display_orientation_set(display_orientation_t next){direction=next;}
@@ -190,11 +191,12 @@ static reader_dims_ctx_t s_reader_dims_ctx;
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
 static void book_ticket_set_live(const void *live){(void)live;}
 static void app_font_activate_system(void){}
+static void app_font_activate_reading(void){}
 '''
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
 for name in ("reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_page_offset",
-             "free_book", "reader_reflow_build", "reader_orientation_apply_opts", "reader_orientation_apply",
+             "free_book", "reader_open_replace", "reader_reflow_build", "reader_orientation_apply_opts", "reader_orientation_apply",
              "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
              "reader_orientation_portrait_opts", "reader_orientation_portrait",
              "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled",
@@ -202,13 +204,15 @@ for name in ("reader_footer_height", "reader_area", "body_rect_for_tracking", "b
     layout += function(name, BOOK) + "\n"
 layout += r'''
 static char text[24001];
-static void open_book(void){
- assert(reader_session_open(&s_reader_session,"orientation.txt")==ESP_OK);
+static void open_book_path(const char *path){
+ reader_open_replace();
+ assert(reader_session_open(&s_reader_session,path)==ESP_OK);
  html_text_t chapter={.utf8=strdup(text),.len=strlen(text)};
  assert(reader_session_build_layout(&s_reader_session,&chapter,body_rect(),s_px));
  reader_session_adopt_chapter(&s_reader_session,&chapter);reader_bind_chapter();s_view=READING;s_reader_panel=READER_PANEL_NONE;
  s_reader_session.position.page=2;s_jump_offset=SIZE_MAX;fail_mask=build_attempt=0;
 }
+static void open_book(void){open_book_path("orientation.txt");}
 static void in_screen(EpdRect r){assert(r.x>=0&&r.y>=0&&r.width>0&&r.height>0&&r.x+r.width<=READER_WIDTH&&r.y+r.height<=READER_HEIGHT);}
 int main(void){
  memset(text,'a',sizeof(text)-1);uint8_t fb=0;app_ctx_t ctx={.acc=&fb,.fb=&fb};open_book();
@@ -276,10 +280,31 @@ int main(void){
  fail_mask=1;build_attempt=0;on_system_overlay(&ctx);assert(direction==0&&s_view==SHELF&&!s_text&&!s_orientation.automatic);
  open_book();s_orientation.automatic=true;fail_mask=3;build_attempt=0;
  assert(reader_orientation_apply(DISPLAY_ORIENTATION_RIGHT));assert(direction==0&&s_view==SHELF&&!s_text&&!s_reader_session.layout_owned&&!s_orientation.automatic);
- fail_mask=0;open_book();assert(reader_orientation_apply(DISPLAY_ORIENTATION_LEFT));s_orientation.automatic=true;
+ fail_mask=0;open_book();s_orientation.automatic=true;
+ assert(reader_orientation_apply(DISPLAY_ORIENTATION_LEFT));s_orientation.locked=DISPLAY_ORIENTATION_LEFT;
  free_book();assert(direction==0&&!s_text&&!s_reader_session.layout_owned&&!s_orientation.automatic&&!s_orientation_retry_ms&&!locks&&!s_reader_notice[0]&&!s_landscape_notice_open);
+ // 关闭后仍记住上次手动锁定的方向，而非退出前未锁定的自动方向。/ Remember the last explicit lock, not the last automatic direction before exit.
+ s_view=SHELF;assert(!reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_PORTRAIT);
+ open_book();
+ size_t reopen_anchor=reader_page_offset(s_reader_session.position.page);
+ assert(reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_RIGHT&&!rotation_enabled(&ctx)&&!s_landscape_notice_open);
+ assert(reader_page_offset(s_reader_session.position.page)==reopen_anchor);
+ // 新的手动锁定也用于下一本书；锁回正常竖屏会覆盖之前的方向。/ A new lock also applies to another book; locking portrait replaces the previous direction.
+ const display_orientation_t locks_to_try[]={DISPLAY_ORIENTATION_INVERTED,DISPLAY_ORIENTATION_LEFT,DISPLAY_ORIENTATION_PORTRAIT};
+ for (size_t i=0;i<sizeof(locks_to_try)/sizeof(*locks_to_try);++i){
+  on_rotation_toggle(&ctx);assert(rotation_enabled(&ctx));
+  display_orientation_t next=locks_to_try[i];
+  assert(reader_orientation_apply(next));s_orientation.locked=next;
+  if (s_landscape_notice_open) assert(reader_landscape_notice_gesture(&ctx,&ok_tap)==APP_REDRAW_PAGE);
+  on_rotation_toggle(&ctx);assert(!rotation_enabled(&ctx));
+  free_book();s_view=SHELF;assert(!reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_PORTRAIT);
+  open_book_path("other.txt");
+  assert(reader_orientation_sync()==(next!=DISPLAY_ORIENTATION_PORTRAIT));
+  assert(direction==next&&!rotation_enabled(&ctx)&&!s_landscape_notice_open);
+ }
+ free_book();
  assert(invalidates>10&&releases>10&&prepared>10&&saves>10);
- puts("PASS: real reader/session/paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock, interactive landscape notice/mute, rollback, double failure and close cleanup");
+ puts("PASS: real reader/session/paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, interactive landscape notice/mute, rollback, double failure and close cleanup");
 }
 '''
 

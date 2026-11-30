@@ -489,6 +489,8 @@ static struct {
 static bool s_indent_feedback_pending;
 static void reader_indent_hold_cancel(void);
 static reader_orientation_t s_orientation;
+// 记住本次开机内最近一次手动锁定；自动转向不覆盖它。/ Remember the last explicit lock until restart; automatic turns do not replace it.
+static display_orientation_t s_reader_locked_orientation = DISPLAY_ORIENTATION_PORTRAIT;
 static int64_t s_orientation_retry_ms;
 static bool reader_orientation_apply(display_orientation_t orientation);
 static bool reader_orientation_sync(void);
@@ -4655,7 +4657,7 @@ static void free_book(void) {
     s_jump_offset = SIZE_MAX;
     reader_session_close(&s_reader_session);
     display_orientation_set(DISPLAY_ORIENTATION_PORTRAIT);
-    s_orientation = (reader_orientation_t){0};
+    s_orientation = (reader_orientation_t){.locked = s_reader_locked_orientation};
     s_orientation_retry_ms = 0;
     book_layout_set_image_bleed_width(app_settings_book_background_path()[0] ? 0 : UI_LOCK_WIDTH);
     app_font_activate_system();
@@ -6342,7 +6344,7 @@ static bool reader_orientation_portrait(void) {
     return reader_orientation_portrait_opts(true);
 }
 static bool reader_orientation_sync(void) {
-    if (s_view != READING || (s_reader_panel != READER_PANEL_NONE && s_reader_panel != READER_PANEL_TOOLS))
+    if (s_view != READING || !s_text || (s_reader_panel != READER_PANEL_NONE && s_reader_panel != READER_PANEL_TOOLS))
         return reader_orientation_portrait();
     const display_orientation_t next = s_orientation.locked;
     bool changed = reader_orientation_apply(next);
@@ -6359,6 +6361,7 @@ static void on_rotation_toggle(app_ctx_t *ctx) {
     if (!rotation_available(ctx)) return;
     s_orientation.automatic = !s_orientation.automatic;
     s_orientation.locked = display_orientation_get();
+    if (!s_orientation.automatic) s_reader_locked_orientation = s_orientation.locked;
     reader_orientation_cancel(&s_orientation);
     s_shake_gate = (book_shake_gate_t){0};
 }

@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复阅读页锁定横屏后，退出再开书却回到竖屏的问题；书架和首页仍保持竖屏。/ Keep the locked reading orientation when reopening a book; Shelf and Home stay in portrait.
 - 加快首页、书架、文件和设置页的主题背景合成，保持原有清晰度、灰阶、淡出和文字护边。/ Reduce theme background rendering work on Home, Shelf, Files and Settings without changing detail, grayscale, fades or text halos.
 
 - CloudZao 领码请求发送实际硬件板型，兼容新版首次绑定和已有机主换固件的领码接口。/ CloudZao pairing sends the actual board type for first-time pairing and firmware switches by existing owners.
