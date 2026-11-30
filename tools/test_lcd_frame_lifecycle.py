@@ -35,7 +35,7 @@ typedef struct {
 } RenderContext_t;
 static RenderContext_t *active;
 static frame_done_func_t done_cb;
-static int notifications, joins, phases, mode, failure;
+static int notifications, joins, phases, warnings, mode, failure;
 static void epd_lcd_frame_done_cb(frame_done_func_t cb, void *ctx) {
  done_cb=cb; if (ctx) active=ctx;
 }
@@ -63,8 +63,15 @@ static void xSemaphoreTake(int sem, int timeout) {
   assert(done_cb); done_cb(active);
  } else { joins++; }
 }
+// 必须在 DMA 完成回调和两个供数任务均退出后报告告警。
+// Report warnings only after DMA completion and both feeder tasks have joined.
+static void epd_lcd_report_frame_warning(void) {
+ assert(mode && active->frame_ended && !done_cb && joins==NUM_RENDER_THREADS);
+ assert(warnings+1==phases);
+ warnings++;
+}
 static void lq_reset(LineQueue_t *q) {
- assert(joins==2); q->current=q->last=0;
+ assert(joins==NUM_RENDER_THREADS && warnings==phases); q->current=q->last=0;
 }
 static void vTaskDelay(int ticks) {(void)ticks;}
 '''
@@ -73,9 +80,9 @@ int main(void) {
  for (failure=0; failure<3; failure++) {
   RenderContext_t ctx={.lines_total=688,.cycle_frames=36,.frame_done=10,
    .feed_done_smphr={11,12},.feed_tasks={0,1}};
-  notifications=joins=phases=0;
+  notifications=joins=phases=warnings=0;
   lcd_do_update(&ctx);
-  assert(mode==0 && !done_cb);
+  assert(mode==0 && !done_cb && warnings==phases);
   if (failure) {
    assert(ctx.error & EPD_DRAW_EMPTY_LINE_QUEUE);
    assert(phases==1 && notifications==2 && joins==2);
@@ -90,7 +97,7 @@ int main(void) {
  for(failure=0;failure<=1;++failure) { tick.error=0; lcd_do_update(&tick); assert(!mode); }
  failure=0; tick.error=0; tick.mode=0; lcd_do_update(&tick);
  tick.mode=MODE_DIRECT_MODE_PINS; tick.cycle_frames=2; lcd_do_update(&tick);
- assert(!mode && direct_edges==4 && normal_edges==4);
+ assert(!mode && direct_edges==4 && normal_edges==4 && warnings==phases);
  puts("LCD lifecycle PASS: incomplete scan, underrun, join-before-reset, normal phases");
 }
 '''

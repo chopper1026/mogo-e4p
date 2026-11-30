@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 补齐本地阅读同步进度提示中的繁体「驟」字。/ Restore the missing Traditional Chinese glyph 驟 in local reading sync progress prompts.
+
 ## v1.2.5 · 2026-11-30
 
 - 开机后若检测到机内阅读存储无法挂载且可以重建，自动弹出「确认重建 / 取消」；不会自动格式化，取消后本次开机不再提示。「保存与恢复」仍保留手动入口，不动正常机内卷或 TF 文件。/ Startup offers Confirm rebuild or Cancel for eligible internal storage failures, without automatic formatting or repeat prompts this boot. The manual entry remains; mountable volumes and TF files are unaffected.
