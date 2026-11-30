@@ -5,11 +5,13 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+## v1.2.5 · 2026-11-30
+
 - 开机后若检测到机内阅读存储无法挂载且可以重建，自动弹出「确认重建 / 取消」；不会自动格式化，取消后本次开机不再提示。「保存与恢复」仍保留手动入口，不动正常机内卷或 TF 文件。/ Startup offers Confirm rebuild or Cancel for eligible internal storage failures, without automatic formatting or repeat prompts this boot. The manual entry remains; mountable volumes and TF files are unaffected.
 - 修复阅读页锁定横屏后，退出再开书却回到竖屏的问题；书架和首页仍保持竖屏。/ Keep the locked reading orientation when reopening a book; Shelf and Home stay in portrait.
 - 加快首页、书架、文件和设置页的主题背景合成，保持原有清晰度、灰阶、淡出和文字护边。/ Reduce theme background rendering work on Home, Shelf, Files and Settings without changing detail, grayscale, fades or text halos.
 
-- CloudZao 领码请求发送实际硬件板型，兼容新版首次绑定和已有机主换固件的领码接口。/ CloudZao pairing sends the actual board type for first-time pairing and firmware switches by existing owners.
+- 更新 CloudZao 绑定码接口，领码时发送实际硬件板型；重新绑定后可从 CloudZao 社区推送壁纸。/ Update CloudZao pairing to send the actual board type. Pair again to send wallpapers from the CloudZao community.
 - 关闭阅读页脚后，屏幕底部保留 3px 的全书进度细线，不显示页脚文字。/ With the reader footer off, a 3px whole-book progress line stays visible at the bottom, without footer text.
 - 书架、文件和设置页的主题背景淡出由 20px 加长到 40px，首页不变。/ Extend the theme background fade from 20px to 40px on Shelf, Files and Settings. Home is unchanged.
 - 九宫格翻页可为任一格设置「打开目录」或「切换书签」；同一格点一下添加，再点一下取消。正文右上角的实心黑色书签随之出现或消失，不弹出成功提示。/ Assign Open Contents or Toggle Bookmark to any reader tap zone. Tap the same zone to add or remove the bookmark; the solid black mark appears or disappears in the upper right without a confirmation.
