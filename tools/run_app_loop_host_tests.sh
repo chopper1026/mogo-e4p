@@ -6,7 +6,7 @@ trap 'rm -rf "$out"' EXIT
 # Compile the real loop with touch diagnostics enabled to cover its wrapper and shared body.
 sed 's/#define CONFIG_TOUCH_DIAG 0/#define CONFIG_TOUCH_DIAG 1/' tools/app_loop_stubs/sdkconfig.h > "$out/sdkconfig.h"
 cc -std=c11 -Wall -Wextra -Werror -fsyntax-only \
-  -I"$out" -Itools/app_loop_stubs -Imain -Imain/boot -Imain/diagnostics -Imain/display -Imain/lock -Imain/ota -Imain/power -Imain/services -Imain/settings -Imain/time -Icomponents/ble_page_turner/include -Icomponents/board_support/include -Imain/app -Imain/ui -Itools/ui_gesture_stubs \
+  -I"$out" -Itools/app_loop_stubs -Imain -Imain/boot -Imain/diagnostics -Imain/display -Imain/lock -Imain/ota -Imain/power -Imain/services -Imain/settings -Imain/time -Icomponents/ble_page_turner/include -Icomponents/board_support/include -Imain/app -Imain/ui -Imain/book -Itools/ui_gesture_stubs \
   main/app/app_loop.c
 rm "$out/sdkconfig.h"
 python3 tools/power_dialog_host_test.py --input-c "$out/power.c"

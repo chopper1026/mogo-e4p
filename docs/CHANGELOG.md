@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 开机后若检测到机内阅读存储无法挂载且可以重建，自动弹出「确认重建 / 取消」；不会自动格式化，取消后本次开机不再提示。「保存与恢复」仍保留手动入口，不动正常机内卷或 TF 文件。/ Startup offers Confirm rebuild or Cancel for eligible internal storage failures, without automatic formatting or repeat prompts this boot. The manual entry remains; mountable volumes and TF files are unaffected.
 - 修复阅读页锁定横屏后，退出再开书却回到竖屏的问题；书架和首页仍保持竖屏。/ Keep the locked reading orientation when reopening a book; Shelf and Home stay in portrait.
 - 加快首页、书架、文件和设置页的主题背景合成，保持原有清晰度、灰阶、淡出和文字护边。/ Reduce theme background rendering work on Home, Shelf, Files and Settings without changing detail, grayscale, fades or text halos.
 

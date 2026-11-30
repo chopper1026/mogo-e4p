@@ -84,10 +84,13 @@ The exit callback saves when returning to Home, while the reader saves directly 
 
 单个已存 WiFi 的应用凭据为 99 字节（单块 6 条目），多网络沿用旧版 794 字节表（单块 27 条目），TF 备份不随设备编码变化。 / Single-network credentials cost six NVS entries instead of the full table’s 27 when stored in one chunk.
 
-## 手动重建机内阅读存储 / Manual internal reading-storage recovery
+## 机内阅读存储重建 / Internal reading-storage recovery
 
-「设置 → 升级和恢复 → 保存与恢复」只在机内存储挂载失败时提供「重新检查机内存储」，无需 TF 卡。完整空卷优先走安全初始化；重试后仍无法挂载，才可进入「重建机内阅读存储」。取消、离页或锁屏不会执行；仅在确认页长按「长按确认重建」才执行一次。继续前应先保留旧备份；如需调查或挽救旧数据，**取消，不要格式化**。
-Only an unavailable internal volume exposes Recheck on the Backup and restore page. A verified blank volume is initialized normally. After an unsuccessful retry, a separate warning and deliberate long press are required. Leaving the warning or locking cancels it. No TF card is required. Cancel if existing data or forensic evidence is needed.
+开机解锁后，在首个空闲主页面检查 Flash 的 `storage` 分区；正常可挂载的卷不提示。只有产品布局匹配、整个逻辑卷可读、非空且仍无法挂载时，才自动弹出「确认重建 / 取消」。检查不格式化；全空卷沿用正常初始化流程，布局不符或读错不提示重建。取消即回到原页面，本次开机不重复弹出；阅读、传输或其他独占流程期间不弹。
+After boot/unlock, check Flash `storage` at the first idle root. Offer Confirm rebuild or Cancel only for a nonblank, fully readable but unmountable volume on the verified layout. The check never formats; verified blanks follow normal initialization, and layout or read errors do not prompt. Cancel returns to the origin without another offer this boot. Reading, transfer and exclusive flows take precedence.
+
+「设置 → 升级和恢复 → 保存与恢复」始终显示「重建机内阅读存储」，不需要 TF 卡，也不需要先手动复检。点入口只显示警告；再点「确认重建」才执行一次，无需长按。取消、离页或锁屏不会执行。继续前应先保留旧备份；如需调查或挽救旧数据，**取消，不要格式化**。
+Backup and restore always shows Rebuild reading storage. No TF card or manual recheck is required. The first tap opens the warning; tapping Confirm rebuild runs the operation once. Canceling, leaving the page or locking cancels it. Cancel if existing data or forensic evidence is needed.
 
 重建会丢失机内书籍、手账、分类及机内保存的每书进度（包括 TF 书籍的进度），不删除 TF 文件、设备设置、WiFi 或 VCOM。仅允许已核对的 S31 产品分区布局，电量可读且至少 20%，无传输或 OTA、文件任务已交还。持供电保护及挂载锁复检，若卷恢复可挂载则不格式化；全卷读错即停。仅对 `storage` 尝试一次建卷，不回退到原始擦除。必须重新挂载、写入、同步、关闭、读回并移除校验文件才报告重建成功；失败保留日志，不自动重试，不承诺修复硬件。
 Rebuilding discards internal books, journal, folders and progress (including TF-book progress), not TF files, NVS or panel calibration. The exact S31 layout, at least 20% known battery, idle transfers/OTA and quiesced file jobs are required. Under power and mount locks, preserve a now-mountable or unreadable volume. Rebuild only `storage` once, with no raw erase. Report success only after remount and a synced, reopened, verified and removed probe file. No automatic retry or hardware repair is promised.

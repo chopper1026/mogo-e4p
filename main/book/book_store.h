@@ -47,20 +47,21 @@ esp_err_t book_store_prepare_data(void);
 /// 仅书库、手账、配置导出及已确认且校验通过的恢复使用；仅初始化确认全空的机内逻辑卷，不访问 TF 卡。
 /// Library, journal, export and confirmed validated restore only. May initialize a verified erased internal volume; never accesses SD.
 esp_err_t book_store_prepare_or_init_blank(void);
-/// 手动检查/重建结果；只有 UNMOUNTABLE 才允许展示确认入口。/ Only UNMOUNTABLE may offer destructive confirmation.
+/// 手动检查/重建结果；可挂载的卷不会被重建。/ Manual check/rebuild results; mountable volumes are never rebuilt.
 typedef enum {
     BOOK_RECOVERY_READY,       ///< 可用，不需重建 / Already mountable
-    BOOK_RECOVERY_UNMOUNTABLE, ///< 文件系统无法识别 / Filesystem unavailable
+    BOOK_RECOVERY_UNMOUNTABLE, ///< 非空且完整可读，但无法挂载 / Nonblank and readable, but cannot mount
     BOOK_RECOVERY_VERIFIED,    ///< 已重新挂载并验证读写 / Remounted and read/write verified
     BOOK_RECOVERY_BUSY,        ///< 写入保护未就绪 / Flash guard unavailable
     BOOK_RECOVERY_LAYOUT,      ///< 分区布局不符 / Unexpected partition layout
     BOOK_RECOVERY_IO,          ///< 检查或重建失败 / Inspection or rebuild failed
     BOOK_RECOVERY_VERIFY,      ///< 重新挂载或读写校验失败 / Remount or file verification failed
+    BOOK_RECOVERY_BLANK,       ///< 检查确认全空，不需提示重建 / Verified blank; no rebuild prompt
 } book_recovery_result_t;
 typedef enum {
-    BOOK_RECOVERY_CHECK,     ///< 只尝试挂载 / Mount only
+    BOOK_RECOVERY_CHECK,     ///< 挂载或检查卷，不建卷 / Mount or inspect, never format
     BOOK_RECOVERY_RECHECK,   ///< 复检，只可初始化全空卷 / Retry; initialize only verified blank media
-    BOOK_RECOVERY_REBUILD,   ///< 长按确认，已交还文件任务 / Confirmed by hold, workers quiesced
+    BOOK_RECOVERY_REBUILD,   ///< 已在独立确认页确认，文件任务已交还 / Confirmed on a separate screen, workers quiesced
 } book_recovery_action_t;
 /// 维护页专用；先验证产品布局，不能替代普通数据访问。/ Maintenance page only; verify product layout before I/O.
 book_recovery_result_t book_store_recover(book_recovery_action_t action);

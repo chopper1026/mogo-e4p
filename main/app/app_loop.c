@@ -53,9 +53,7 @@
 #endif
 #include "app_lifecycle.h"
 #include "cloudzao_service.h"
-#ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
 #include "book_store.h"
-#endif
 #include "memory_manager.h"
 #include "platform/s31_input.h"
 #include "app_input.h"
@@ -751,6 +749,8 @@ void app_loop_run(const app_loop_config_t* config) {
     int64_t last_media_poll_ms = 0;
     int64_t last_network_poll_ms = 0;
     int64_t last_weather_poll_ms = 0;
+    bool storage_check_pending = true;
+    int64_t next_storage_check_ms = 0;
     int64_t last_input_ms = esp_timer_get_time() / 1000;
     uint32_t last_ble_input = ble_pt_input_serial();
     unsigned idle_minutes = app_settings_auto_lock_minutes();
@@ -1451,6 +1451,24 @@ void app_loop_run(const app_loop_config_t* config) {
             ctx.request_return = false;
             ctx.request_app = NULL;
             ctx.request_menu = false;
+        }
+        // 仅在可交互的空闲主页自动检查；格式化必须由设置确认框另行授权。
+        // Check only on an idle interactive root; formatting requires separate consent in Settings.
+        if (storage_check_pending && ctx.now_ms >= next_storage_check_ms &&
+            shortcuts_uncovered && !just_transitioned && !ctx.consumed && !touch.touched &&
+            !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
+            key_hold.key < 0 && !key_hold.pending.active && !up_key.down && !up_key.pending.active &&
+            ctx.now_ms - last_input_ms >= 350 && global_keys_allowed(&ctx, current) &&
+            !transfer_busy && !pico_online_busy() && app_navigation_main_page_ready(&ctx, current)) {
+            const book_recovery_result_t health = book_store_recover(BOOK_RECOVERY_CHECK);
+            storage_check_pending = health == BOOK_RECOVERY_BUSY;
+            next_storage_check_ms = esp_timer_get_time() / 1000 + 500;
+            if (health == BOOK_RECOVERY_UNMOUNTABLE) {
+                const bool in_settings = current == &app_device_settings;
+                app_device_settings_offer_storage_rebuild(in_settings);
+                if (in_settings) present_page(&ctx, current, &gesture, APP_REDRAW_PAGE);
+                else ctx.request_app = &app_device_settings;
+            }
         }
         if (pico_ota_auto_pending() && !power_dialog_open && !menu_open && !quick_input_owned &&
             !app_quick_layer_is_open() && !touch.touched && !ui_click_feedback_active() &&

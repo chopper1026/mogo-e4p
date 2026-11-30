@@ -205,6 +205,7 @@ static void test_manual_recovery(void) {
     assert(book_store_recover(BOOK_RECOVERY_CHECK)==BOOK_RECOVERY_UNMOUNTABLE && formats==before && !partial_mounts);
     assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_UNMOUNTABLE && formats==before);
     wl_read_failure=true;
+    assert(book_store_recover(BOOK_RECOVERY_CHECK)==BOOK_RECOVERY_IO && formats==before && !partial_mounts);
     assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_IO && formats==before);
     assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_IO && formats==before && !partial_mounts);
     wl_read_failure=false; mount_error=ESP_OK;
@@ -224,6 +225,7 @@ static void test_manual_recovery(void) {
     assert(book_store_revision()==revision+1 && !guarded && !partial_mounts);
     assert(book_store_recover(BOOK_RECOVERY_REBUILD)==BOOK_RECOVERY_READY && formats==before);
     s_wl=WL_INVALID_HANDLE; mount_error=ESP_FAIL; blank=true;
+    assert(book_store_recover(BOOK_RECOVERY_CHECK)==BOOK_RECOVERY_BLANK && formats==before && !partial_mounts);
     assert(book_store_recover(BOOK_RECOVERY_RECHECK)==BOOK_RECOVERY_READY && formats==++before && !rmdir(dir));
     puts("manual recovery: layout, retry, read failure, healthy race, format/remount/verification failures and success passed");
 }

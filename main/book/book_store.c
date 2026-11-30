@@ -9,12 +9,15 @@
  * 必须读完整个逻辑卷并确认全为擦除态。自动路径遇到已有数据或读错时禁止格式化；其余数据入口只挂载已有卷。
  * Frozen: library setup, journal loading, backup export, validated confirmed restore or a manual recheck may initialize
  * a fully verified erased internal volume. Never automatically format nonblank or unreadable media; never format SD.
- * 决策变更：迁移后可能留下非空但无法挂载的卷。唯一手动例外是用户长按确认后，在匹配的产品布局上
- * 加锁复检、完整读通仍不能挂载的 storage；不得重建可挂载卷、回退到原始擦除或改写其他分区。
- * Decision change: migrated nonblank volumes may be unmountable. Only explicit long-press recovery may rebuild
- * a fully readable, still unmountable storage on the verified product layout, never raw erase or another partition.
+ * 决策变更：迁移后可能留下非空但无法挂载的卷。用户要求入口常驻，独立确认页点按确认即可，不再要求长按。
+ * 手动重建仍限于匹配产品布局、加锁复检并完整读通后仍不可挂载的 storage；不重建可挂载卷、不原始擦除、不改其他分区。
+ * Decision change: migration may leave nonblank, unmountable volumes. Keep recovery visible and require a tap on
+ * the separate confirmation page instead of a hold. Under lock, rebuild only fully readable, still unmountable
+ * storage on the verified product layout; never rebuild mountable volumes, raw erase, or touch other partitions.
  * 决策变更：整擦后手账及配置备份也必须可用，不能依赖先扫描书架。
  * Decision change: after a chip erase, journaling and backup must work without a prior shelf scan.
+ * 用户修订：启动后可自动检查并提示确认；检查阶段不得格式化，不把全空卷或读错当成可重建故障。
+ * User revision: a post-boot check may offer confirmation. It must not format or treat blank/unreadable media as eligible.
  * 冻结：有卡但挂载失效时不把上传静默切换到内置存储；拔卡不复用旧容量。
  * Frozen: present but invalid media must not silently redirect uploads to flash; never reuse removed-card capacity.
  * 冻结：用户确认后仅删已挂载根内的直接普通书籍；文件与进度部分失败必须返回，不通知 UI 版本。
@@ -313,11 +316,11 @@ book_recovery_result_t book_store_recover(book_recovery_action_t action) {
     if (handle == WL_INVALID_HANDLE) goto done;
     stage = "inspect";
     bool blank = false;
-    bool eligible = err == ESP_FAIL && (action == BOOK_RECOVERY_CHECK || recovery_inspect(handle, &blank));
+    bool eligible = err == ESP_FAIL && recovery_inspect(handle, &blank);
     if (release_failed_mount(handle) != ESP_OK) { stage = "release"; goto done; }
     if (!eligible) goto done;
     if (action == BOOK_RECOVERY_CHECK || (action == BOOK_RECOVERY_RECHECK && !blank)) {
-        result = BOOK_RECOVERY_UNMOUNTABLE;
+        result = blank ? BOOK_RECOVERY_BLANK : BOOK_RECOVERY_UNMOUNTABLE;
         goto done;
     }
 
@@ -350,7 +353,7 @@ book_recovery_result_t book_store_recover(book_recovery_action_t action) {
     book_store_notify_changed();
     result = action == BOOK_RECOVERY_REBUILD ? BOOK_RECOVERY_VERIFIED : BOOK_RECOVERY_READY;
 done:
-    if (result != BOOK_RECOVERY_READY) ESP_LOGW(TAG, "storage recovery: %s result=%d", stage, (int)result);
+    if (result != BOOK_RECOVERY_READY && result != BOOK_RECOVERY_BLANK) ESP_LOGW(TAG, "storage recovery: %s result=%d", stage, (int)result);
     pthread_mutex_unlock(&mount_lock);
     epd_flash_end();
     return result;

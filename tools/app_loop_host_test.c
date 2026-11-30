@@ -12,6 +12,7 @@
 #include "ui_power_dialog.h"
 #include "ui_quick_menu.h"
 #include "boot_state.h"
+#include "book_store.h"
 #include "memory_manager.h"
 uint8_t app_settings_system_contrast(void) {return 100;}
 void pico_boot_ready(void) {}
@@ -46,6 +47,9 @@ static app_redraw_t transfer_return_tick(app_ctx_t*);
 static app_redraw_t auto_update_return_tick(app_ctx_t*);
 static bool auto_update_pending, auto_update_return;
 static unsigned auto_update_offers, auto_update_acks;
+static unsigned storage_checks, storage_offers;
+static bool storage_busy_once;
+static book_recovery_result_t storage_health;
 static bool screen_disabled;
 static bool screen_policy(app_ctx_t *);
 
@@ -522,6 +526,10 @@ static app_redraw_t queue_touch_lift(app_ctx_t *c) {
     }
     return APP_REDRAW_NONE;
 }
+static app_redraw_t storage_test_navigation(app_ctx_t *c) {
+    if (step == 1) c->request_app = &second;
+    return APP_REDRAW_NONE;
+}
 static app_redraw_t consume_power(app_ctx_t*c) {(void)c;lock_due=false;return APP_REDRAW_DONE;}
 static unsigned weather_background_polls, weather_background_cancels;
 static bool weather_widget_enabled, weather_background_pending;
@@ -552,6 +560,7 @@ static void reset(void) {
     reader_resume_path[0]=0;
     reader_returns=0;reader_return_path[0]=0;
     auto_update_pending=auto_update_return=false;auto_update_offers=auto_update_acks=0;
+    storage_checks=storage_offers=0;storage_busy_once=false;storage_health=BOOK_RECOVERY_READY;
     transfer_returns=false;
     haptic_pulses=haptic_stops=0;
     fl_ready=fl_on=false;fl_bri=40;fl_cct=50;fl_applies=fl_control_draws=fl_sweep_draws=fl_drag_pushes=fl_white_pushes=fl_gray_pushes=fl_key_gl=quick_gl_height=0;
@@ -946,6 +955,34 @@ int main(void) {
     reset();enable_main_tabs();auto_update_pending=true;request_on_tick=true;
     add(0,0,0,0);run();assert(!auto_update_offers&&auto_update_pending);
     puts("PASS: automatic OTA offer restores reading once with current bar settings and never overrides touch or an existing route");
+    // 无格式化探测与一次性提示使用真实主循环；返回后本次开机不会再弹。
+    // Use the real loop for non-formatting detection and one offer; no repeat after returning in the same boot.
+    for (int i=0;i<4;++i) {
+        reset(); enable_main_tabs(); time_step=1000000;
+        storage_health=(book_recovery_result_t[]){BOOK_RECOVERY_READY, BOOK_RECOVERY_BLANK,
+            BOOK_RECOVERY_LAYOUT, BOOK_RECOVERY_IO}[i];
+        for (int f=0;f<4;++f) add(0,0,0,0);
+        run(); assert(storage_checks==1 && !storage_offers);
+    }
+    reset(); enable_main_tabs(); time_step=1000000;
+    storage_busy_once=true; storage_health=BOOK_RECOVERY_UNMOUNTABLE; auto_update_return=true;
+    for (int i=0;i<7;++i) add(0,0,0,0);
+    run(); assert(storage_checks==2 && storage_offers==1 && exits>=1);
+    reset(); start_book=reader_body=true; time_step=1000000; storage_health=BOOK_RECOVERY_UNMOUNTABLE;
+    for (int i=0;i<4;++i) add(0,0,0,0);
+    run(); assert(!storage_checks && !storage_offers);
+    reset(); enable_main_tabs(); time_step=1000000; storage_health=BOOK_RECOVERY_UNMOUNTABLE;
+    for (int i=0;i<4;++i) add(200,400,1,0);
+    run(); assert(!storage_checks && !storage_offers);
+    reset(); enable_main_tabs(); time_step=1000000; storage_health=BOOK_RECOVERY_UNMOUNTABLE;
+    transfer_status.state=WIFI_TRANSFER_STARTING;
+    for (int i=0;i<4;++i) add(0,0,0,0);
+    run(); assert(!storage_checks && !storage_offers);
+    reset(); enable_main_tabs(); time_step=1000000; storage_health=BOOK_RECOVERY_UNMOUNTABLE;
+    second.main_page_visible=NULL; first.on_tick=storage_test_navigation;
+    for (int i=0;i<4;++i) add(0,0,0,0);
+    run(); assert(!storage_checks && !storage_offers && exits==1);
+    puts("PASS: automatic storage detection waits for an idle root, retries busy, and offers only once for an eligible volume");
 #ifdef POWER_KEY_SAMPLER_USB_TEST
     // USB独占期间暂停，退出后恢复；设备独占页保持直读归属。/ Pause for USB ownership, resume afterwards, and leave exclusive pages in control.
     reset();battery_test=true;first.on_tick=key_sampling_tick;
@@ -1610,6 +1647,15 @@ void pico_ota_auto_cancel(void) {}
 bool pico_ota_auto_pending(void) { return auto_update_pending; }
 void pico_ota_auto_acknowledge(void) { auto_update_pending=false; ++auto_update_acks; }
 bool app_device_settings_offer_update(bool already_in_settings) { (void)already_in_settings; ++auto_update_offers; return true; }
+book_recovery_result_t book_store_recover(book_recovery_action_t action) {
+    assert(action==BOOK_RECOVERY_CHECK);
+    ++storage_checks;
+    return storage_busy_once && storage_checks==1 ? BOOK_RECOVERY_BUSY : storage_health;
+}
+void app_device_settings_offer_storage_rebuild(bool already_in_settings) {
+    assert(!already_in_settings);
+    ++storage_offers;
+}
 
 // 开机分段计时只写崩溃日志，替身忽略；本页不验证它。/ Boot-phase marks only feed the crash log; the shim ignores them.
 void rp_boot_mark(const char *name) { (void)name; }

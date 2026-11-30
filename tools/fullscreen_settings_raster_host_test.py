@@ -26,9 +26,10 @@ static unsigned app_settings_gesture_width(void){return preset;}
                  'setting_toggle', 'gesture_width_rect', 'draw_gestures'):
         code += function(name, PAGE) + '\n'
     code += enum_block(PAGE, 'SETTINGS_MAIN', 'settings_page_t')
+    code += enum_block(PAGE, 'RECOVERY_IDLE', 'recovery_view_t')
     code += '''static settings_page_t s_page;
-enum { RECOVERY_HIDDEN, RECOVERY_RETRY, RECOVERY_OFFER, RECOVERY_CONFIRM, RECOVERY_PENDING };
-static int s_recovery;
+static recovery_view_t s_recovery;
+static bool s_recovery_automatic, s_recovery_return;
 static bool s_config_confirm,s_config_restore_pending,s_boot_pending,s_local_pending,s_upgrade_restart,s_upgrade_confirm;
 static bool s_batt_calibration_confirm,s_reading_bg_confirm,s_network_shortcut_back;
 static int64_t s_config_ignore_through_ms;
@@ -39,7 +40,7 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     (void)ctx; assert(!home && !s_config_confirm); s_page=SETTINGS_MAIN; return APP_REDRAW_PAGE;
 }
 '''
-    for name in ('config_inputs_blocked', 'settings_edge_back'):
+    for name in ('config_inputs_blocked', 'recovery_dismiss', 'settings_edge_back'):
         code += function(name, PAGE) + '\n'
     code += '''int main(int argc,char **argv){
     assert(argc==2 && ttf_font_open_builtin()==ESP_OK);
@@ -53,6 +54,9 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     ctx.now_ms=11;
     app_back_result_t back=settings_edge_back(&ctx);
     assert(back.accepted && back.redraw==APP_REDRAW_PAGE && !s_config_confirm && !s_notice[0] && s_page==SETTINGS_CONFIG);
+    s_recovery=RECOVERY_CONFIRM;
+    back=settings_edge_back(&ctx);
+    assert(back.accepted && back.redraw==APP_REDRAW_PAGE && s_recovery==RECOVERY_IDLE && s_page==SETTINGS_CONFIG);
     assert(settings_edge_back(&ctx).accepted && s_page==SETTINGS_MAIN && !settings_edge_back(&ctx).accepted);
     uint8_t *fb=malloc(684*1216/2); assert(fb); char path[1024];
     for(int scale=100;scale<=200;scale+=10)for(int state=0;state<=3;++state){

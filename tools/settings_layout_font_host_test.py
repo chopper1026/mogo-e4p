@@ -93,7 +93,7 @@ static char s_quick_notice[96];
 static void reading_bg_scan(void){}
 static void ui_lock_style_open(const uint8_t *fb){(void)fb;}
 static char s_font_sync_path[192],s_notice[96];
-static void recovery_check(bool retry){assert(!retry);s_notice[0]=0;}
+static void recovery_check(void){s_notice[0]=0;}
 static int font_scans,profile_edits,wifi_requests;
 static bool home_full;
 static void ttf_font_scan(void){++font_scans;}

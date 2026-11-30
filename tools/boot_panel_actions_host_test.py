@@ -80,7 +80,7 @@ static int s_page, upgrade_opens;
 static void upgrade_open(void) { ++upgrade_opens; s_page = SETTINGS_UPGRADE; }
 static bool s_config_confirm;
 static char s_notice[96];
-static void recovery_check(bool retry){assert(!retry);s_notice[0]=0;}
+static void recovery_check(void){s_notice[0]=0;}
 static app_redraw_t tap(int y) {
     int row;
 ''' + gesture + r'''
