@@ -5,6 +5,9 @@
 esp_err_t network_service_start_local_wifi(const wifi_transfer_cfg_t *cfg, uint32_t *session_id);
 esp_err_t network_service_scan_wifi(wifi_transfer_network_t out[WIFI_TRANSFER_SCAN_MAX], size_t *count);
 
+/// 同步发现不能停止或切换现有承载。/ Sync discovery must not displace an existing bearer.
+esp_err_t network_service_scan_sync_hotspots(wifi_transfer_network_t out[WIFI_TRANSFER_SCAN_MAX], size_t *count);
+
 /// 仅在没有业务借用时停服。/ Stop only when no business lease borrows the radio.
 bool network_service_stop_local_wifi(void);
 

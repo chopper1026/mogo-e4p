@@ -67,6 +67,10 @@
 #include "cloudzao_service.h"
 #include "system_log.h"
 #include "app_transfer_mode.h"
+#ifdef CONFIG_MOGO_READING_SYNC
+#include "reading_sync_ui.h"
+#endif
+
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
 #include "assets/cloudzao_download_qr.h"
 #include "assets/cloudzao_mark.h"
@@ -95,6 +99,7 @@ typedef enum {
     TRANSFER_ENTRY_WIFI_UPLOAD,
     TRANSFER_ENTRY_HOTSPOT,
     TRANSFER_ENTRY_USB,
+    TRANSFER_ENTRY_SYNC,
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     TRANSFER_ENTRY_CLOUDZAO,
 #endif
@@ -192,6 +197,7 @@ void app_transfer_request_wifi_setup(void) {
     s_entry_requested = TRANSFER_ENTRY_WIFI_SETUP;
 }
 
+void app_transfer_request_reading_sync(void) { s_entry_requested=TRANSFER_ENTRY_SYNC; }
 void app_transfer_request_wifi_upload(void) {
     s_entry_requested = TRANSFER_ENTRY_WIFI_UPLOAD;
 }
@@ -215,7 +221,7 @@ static void prepare_qr(void) {
         : ui_wifi_qr_prepare(s_status.ssid, WIFI_TRANSFER_PASSWORD);
 }
 
-typedef enum { TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD,
+typedef enum { TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD, TRANSFER_SYNC,
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     TRANSFER_CLOUDZAO,
 #endif
@@ -1906,6 +1912,9 @@ static EpdRect control_rect(int id) {
 }
 
 static void render(app_ctx_t* ctx, uint8_t* fb) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view==TRANSFER_SYNC){reading_sync_ui_draw(fb);return;}
+#endif
     (void)ctx;
     if (s_usb_entry) {
         ui_clear_page(fb);
@@ -2044,6 +2053,9 @@ static void on_enter(app_ctx_t* ctx) {
     s_status.mode = s_mode;
     s_poll_ms = 0;
     s_free = 0;
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_entry==TRANSFER_ENTRY_SYNC){s_view=TRANSFER_SYNC;reading_sync_ui_enter();return;}
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_entry == TRANSFER_ENTRY_CLOUDZAO) {
         s_view = TRANSFER_CLOUDZAO;
@@ -2120,6 +2132,9 @@ static bool stop_wifi_for_provisioning(void) {
 // 必须先等待 HTTP 退出，再清除旧根；不会让在途请求写到另一存储。
 // Join HTTP before clearing the old root; in-flight requests never move to another storage.
 static void transfer_on_media_lost(app_ctx_t* ctx) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view==TRANSFER_SYNC){reading_sync_ui_stop();return;}
+#endif
     (void)ctx;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
@@ -2148,6 +2163,9 @@ static void transfer_on_media_lost(app_ctx_t* ctx) {
 }
 
 static void transfer_on_exit(app_ctx_t* ctx) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view==TRANSFER_SYNC)reading_sync_ui_stop();
+#endif
     (void)ctx;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     cloud_leave();
@@ -2178,6 +2196,9 @@ static void transfer_on_exit(app_ctx_t* ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t* ctx) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view==TRANSFER_SYNC)return reading_sync_ui_tick();
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
         if (s_cloud_notice == CLOUD_NOTICE_FIRST_READ) return APP_REDRAW_NONE;
@@ -2418,6 +2439,9 @@ static app_back_result_t stop_usb_for_navigation(app_ctx_t *ctx, bool home) {
 }
 
 static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view==TRANSFER_SYNC)return reading_sync_ui_tap(ctx,ev);
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) return cloud_gesture(ctx, ev);
 #endif
@@ -2472,6 +2496,16 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
 }
 
 static app_back_result_t transfer_navigate(app_ctx_t *ctx, bool home) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view == TRANSFER_SYNC) {
+        if (home) {
+            reading_sync_ui_stop();
+            ui_nav_request(ctx, 0);
+            return (app_back_result_t){APP_REDRAW_NONE, true};
+        }
+        return reading_sync_ui_back(ctx, false);
+    }
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
         if (s_cloud_notice == CLOUD_NOTICE_FIRST_READ) return (app_back_result_t){APP_REDRAW_NONE, false};
@@ -2504,6 +2538,9 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     return transfer_navigate(ctx, key == UI_KEY_2).redraw;
 }
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view == TRANSFER_SYNC && reading_sync_ui_present(ctx, redraw)) return true;
+#endif
     if (redraw != APP_REDRAW_AREA) return false;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
@@ -2527,6 +2564,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
 }
 
 static app_back_result_t transfer_edge_back(app_ctx_t *ctx) {
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view == TRANSFER_SYNC) return reading_sync_ui_back(ctx, true);
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO && s_cloud_notice == CLOUD_NOTICE_HIDDEN && !s_cloud_history_confirm &&
         (s_cloud_status.busy || s_cloud_history.busy || s_cloud_bind_status.busy || s_cloud_poll_running)) return (app_back_result_t){APP_REDRAW_NONE, false};
@@ -2536,7 +2576,11 @@ static app_back_result_t transfer_edge_back(app_ctx_t *ctx) {
     return transfer_navigate(ctx, false);
 }
 static app_horizontal_zone_t transfer_zone(app_ctx_t *ctx, int x, int y) {
-    (void)ctx; (void)x;
+    (void)ctx;
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view == TRANSFER_SYNC) return reading_sync_ui_zone(x, y);
+#endif
+    (void)x;
     if (s_usb_entry || y >= UI_NAV_TOP) return APP_HORIZONTAL_BLOCK;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) return s_cloud_notice == CLOUD_NOTICE_HIDDEN && !s_cloud_history_confirm ?
@@ -2549,6 +2593,9 @@ static app_horizontal_zone_t transfer_zone(app_ctx_t *ctx, int x, int y) {
 }
 static app_redraw_t transfer_step_tab(app_ctx_t *ctx, int delta) {
     (void)ctx;
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (s_view == TRANSFER_SYNC) return reading_sync_ui_step_tab(delta);
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
         int tab = (int)s_cloud_panel + delta;
@@ -2573,13 +2620,20 @@ static bool transfer_modal(app_ctx_t *ctx) {
 #endif
     (void)ctx;return s_setup_wifi;
 }
+static void transfer_before_lock(app_ctx_t *ctx) {
+    (void)ctx;
+#ifdef CONFIG_MOGO_READING_SYNC
+    if(s_view==TRANSFER_SYNC)reading_sync_ui_stop();
+#endif
+#ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
+    cloud_before_lock(ctx);
+#endif
+}
 const app_desc_t app_transfer = {
     .edge_back = transfer_edge_back,
     .horizontal_zone = transfer_zone, .step_tab = transfer_step_tab,
     .modal_input_owned=transfer_modal,
-#ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-    .on_before_lock = cloud_before_lock,
-#endif
+    .on_before_lock = transfer_before_lock,
     .on_media_lost = transfer_on_media_lost,
     .title = "传书 Transfer", .detail = "热点或已有 WiFi，浏览器上传", .enter_full = false,
     .on_enter = on_enter, .on_exit = transfer_on_exit, .render = render, .present = present,

@@ -4,16 +4,16 @@
  *
  * 中文：TF 卡文件入口、目录浏览及 USB/Wi-Fi 传输入口。
  * English: SD file entry, directory browser and USB/Wi-Fi transfer routes.
- * 用户修订：文件管理直接显示 WiFi、热点、USB；有接入 ID 时并排显示 CloudZao。
- * User revision: show direct WiFi, hotspot and USB routes, alongside CloudZao when an integration ID is configured.
+ * 用户修订：文件管理上行显示 WiFi、热点、USB（有接入 ID 时含 CloudZao）圆角传文件卡片，下方独立显示阅读同步通栏卡片。
+ * User revision: show WiFi, hotspot, USB (and CloudZao when configured) in framed file-transfer cards above a standalone reading-sync banner card.
  * 用户授权新输入法：文件改名使用共用九宫格/全键盘及常亮光标；离页释放候选。
  * Authorized keyboard revision: rename uses shared T9/QWERTY and a steady caret; exit frees candidates.
  * 用户修订：输入只刷新变化区域，布局切换局部灰阶，避免打字累计整屏清残影。
  * User revision: input refreshes changed regions; layout switches use local grayscale, without accumulating whole-page cleanup.
  * 用户修订：存储卡未挂载时点信息区手动重挂；保留格式化二次确认。
  * User revision: tap the storage information to remount; retain two-tap format confirmation.
- * 用户修订：去掉文件大标题与外框，根目录六行；传输入口使用图标和文字。
- * User revision: remove the large title and frames, show six root rows and icon-labelled transfer routes.
+ * 用户修订：去掉文件大标题，根目录五行舒展排列；传文件卡片与阅读同步分层呈现。
+ * User revision: omit the large title, show five spacious root rows and separate file-transfer cards from the reading-sync entry.
  */
 #include "../ui/ui_locale.h"
 #include "storage_jobs.h"
@@ -133,11 +133,11 @@ static const char *folder_root(int folder) {
     return s_dir;
 }
 static int visible_rows(void) { return s_view == FILE_VIEW_MOVE ? 7 : FILE_ROWS; }
-static int root_rows(void) { return 6; }
-// 绘制、分页和触摸使用同一行几何；移动页保留七行与原操作栏。
-// Share row geometry across drawing and hits; retain seven rows and the move toolbar.
+static int root_rows(void) { return 5; }
+// 绘制、分页和触摸使用同一行几何；根目录五行舒展排布，移动页保留七行与原操作栏。
+// Share row geometry across drawing and hits; use five spacious root rows and retain seven move rows with the move toolbar.
 static EpdRect file_row_rect(int row) {
-    if (s_folder < 0) return (EpdRect){36, 488 + row * 84, 612, 84};
+    if (s_folder < 0) return (EpdRect){36, 528 + row * 92, 612, 92};
     if (s_view == FILE_VIEW_MOVE) return (EpdRect){36, 214 + row * 88, 612, 88};
     return (EpdRect){36, 215 + row * 86, 612, 86};
 }
@@ -190,9 +190,15 @@ static int home_transfer_count(void) {
 }
 
 static EpdRect home_transfer_rect(int index) {
-    const int width = 612 / home_transfer_count();
-    return (EpdRect){36 + index * width, 274, width, 132};
+    const int count = home_transfer_count();
+    const int gap = 12;
+    const int width = (612 - gap * (count - 1)) / count;
+    return (EpdRect){36 + index * (width + gap), 248, width, 116};
 }
+
+#ifdef CONFIG_MOGO_READING_SYNC
+static EpdRect home_sync_rect(void) { return (EpdRect){36, 376, 612, 86}; }
+#endif
 
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
 static void draw_cloudzao_logo(uint8_t *fb, int cx, int cy) {
@@ -208,9 +214,9 @@ static void draw_cloudzao_logo(uint8_t *fb, int cx, int cy) {
 }
 #endif
 
-// 无边框存储信息区，包含容量条；绘制与命中共用。
-// Unframed storage information including its capacity bar, shared by rendering and hits.
-static EpdRect storage_card_rect(void) { return (EpdRect){36, 87, 612, 126}; }
+// 无边框存储信息区，包含容量条，完整落在 200px 题头背景渐变带内；绘制与命中共用。
+// Unframed storage information and capacity bar inside the 200px header band, shared by rendering and hits.
+static EpdRect storage_card_rect(void) { return (EpdRect){36, 84, 612, 118}; }
 
 // 需要格式化：卡在、没挂上、而且不是超时。超时是接触或供电问题，格式化解决不了，那种情况下
 // 说"格式化可能可以解决"会把用户带偏。
@@ -754,7 +760,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         }
     } else {
         EpdRect storage = storage_card_rect();
-        ui_text_box(fb, (EpdRect){storage.x, storage.y + 10, 250, 40}, 21, "存储卡", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){storage.x, storage.y + 6, 250, 38}, 21, "存储卡", EPD_DRAW_ALIGN_LEFT, false);
         char total[32], usage[80];
         if (s_sd.mounted) {
             storage_usage(&s_sd,total,sizeof(total),usage,sizeof(usage));
@@ -771,18 +777,18 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             snprintf(usage, sizeof(usage),
                      s_scan_pending ? ui_tr("正在尝试挂载…") : ui_tr("请检查 TF 卡，点击重新挂载"));
         }
-        ui_text_box(fb, (EpdRect){348, storage.y + 10, 300, 40}, 20, total, EPD_DRAW_ALIGN_RIGHT, false);
-        ui_text_box(fb, (EpdRect){storage.x, storage.y + 55, storage.width, 38}, 16, usage, EPD_DRAW_ALIGN_LEFT, false);
-        EpdRect capacity = {storage.x, storage.y + 107, storage.width, 6};
+        ui_text_box(fb, (EpdRect){348, storage.y + 6, 300, 38}, 20, total, EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text_box(fb, (EpdRect){storage.x, storage.y + 48, storage.width, 34}, 16, usage, EPD_DRAW_ALIGN_LEFT, false);
+        EpdRect capacity = {storage.x, storage.y + 94, storage.width, 6};
         ui_fill_rect_fast(capacity, 0xd0, fb);
         if (storage_space_valid(&s_sd)) {
             capacity.width = (int)((s_sd.filesystem_bytes - s_sd.free_bytes) * storage.width / s_sd.filesystem_bytes);
             if (capacity.width > 0) ui_fill_rect_fast(capacity, UI_GRAY_BLACK, fb);
         }
-        ui_text_box(fb, (EpdRect){36, 229, 612, 40}, 18, "传输文件", EPD_DRAW_ALIGN_LEFT, false);
         if (ui_header_bg_active())
             ui_header_bg_apply_fade(fb, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_HEADER_BG_HEIGHT}, NULL,
                                     UI_HEADER_BG_HEIGHT, UI_HEADER_BG_FADE_OTHER_PX);
+        ui_text_box(fb, (EpdRect){36, 210, 612, 32}, 18, "传输文件", EPD_DRAW_ALIGN_LEFT, false);
         static const char *const methods[] = {"WiFi传输", "热点传输", "USB传输",
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
             "CloudZao",
@@ -794,29 +800,44 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
 #endif
         };
         static const ui_icon_t icons[] = {UI_ICON_WIFI, UI_ICON_RADIO_TOWER, UI_ICON_USB};
-        const int count = home_transfer_count(), inner = home_transfer_rect(0).width - 12;
-        int method_px = ui_text_effective_px(21), detail_px = ui_text_effective_px(16);
+        const int count = home_transfer_count(), inner = home_transfer_rect(0).width - 14;
+        int method_px = ui_text_effective_px(20), detail_px = ui_text_effective_px(15);
         for (int i = 0; i < count; ++i) {
-            method_px = ui_text_fit_px(method_px, inner, 38, methods[i]);
-            detail_px = ui_text_fit_px(detail_px, inner, 32, details[i]);
+            method_px = ui_text_fit_px(method_px, inner, 28, methods[i]);
+            detail_px = ui_text_fit_px(detail_px, inner, 24, details[i]);
         }
         for (int i = 0; i < count; ++i) {
             EpdRect card = home_transfer_rect(i);
             const int cx = card.x + card.width / 2;
+            ui_draw_round_rect(fb, card, 16, UI_GRAY_LIGHT);
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-            if (i == 3) draw_cloudzao_logo(fb, cx, card.y + 28);
+            if (i == 3) draw_cloudzao_logo(fb, cx, card.y + 29);
             else
 #endif
-                ui_draw_icon(fb, cx, card.y + 28, 40, icons[i], UI_GRAY_BLACK);
-            ui_text_fixed_vc(fb, cx, card.y + 73, method_px, methods[i], EPD_DRAW_ALIGN_CENTER, false);
-            ui_text_fixed_vc(fb, cx, card.y + 111, detail_px, details[i], EPD_DRAW_ALIGN_CENTER, false);
+                ui_draw_icon(fb, cx, card.y + 29, 36, icons[i], UI_GRAY_BLACK);
+            ui_text_fixed_vc(fb, cx, card.y + 67, method_px, methods[i], EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_fixed_vc(fb, cx, card.y + 96, detail_px, details[i], EPD_DRAW_ALIGN_CENTER, false);
         }
-        ui_fill_rect_fast((EpdRect){36, 422, 612, 2}, 0xc0, fb);
+#ifdef CONFIG_MOGO_READING_SYNC
+        {
+            EpdRect sync = home_sync_rect();
+            file_card_border(fb, sync, 18);
+            ui_draw_icon(fb, sync.x + 42, sync.y + sync.height / 2,
+                         38, UI_ICON_FOLDER_SYNC, UI_GRAY_BLACK);
+            ui_text_box(fb, (EpdRect){sync.x + 80, sync.y + 11, 482, 34}, 22,
+                        "阅读同步", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_box(fb, (EpdRect){sync.x + 80, sync.y + 47, 482, 28}, 16,
+                        "双机同步共有书籍的阅读进度", EPD_DRAW_ALIGN_LEFT, false);
+            ui_draw_icon(fb, sync.x + sync.width - 26, sync.y + sync.height / 2,
+                         26, UI_ICON_CHEVRON_RIGHT, 0x50);
+        }
+#endif
+        ui_fill_rect_fast((EpdRect){36, 476, 612, 2}, 0xc0, fb);
         char summary[48]; snprintf(summary, sizeof(summary), ui_tr("根目录 · %d 项"), s_count);
-        ui_text_box(fb, (EpdRect){36, 440, 440, 40}, 20, summary, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){500, 440, 148, 40}, 16, "名称 ↑", EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text_box(fb, (EpdRect){36, 486, 440, 36}, 20, summary, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){500, 486, 148, 36}, 16, "名称 ↑", EPD_DRAW_ALIGN_RIGHT, false);
         int first = s_page * root_rows();
-        if (!s_count) ui_text_box(fb, (EpdRect){36, 583, 612, 48}, 20,
+        if (!s_count) ui_text_box(fb, (EpdRect){36, 620, 612, 48}, 20,
             s_message[0] ? s_message : s_sd.mounted ? "根目录为空" : "TF 卡未挂载", EPD_DRAW_ALIGN_CENTER, false);
         for (int row = 0; row < root_rows(); ++row) {
             int index = first + row;
@@ -1178,6 +1199,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         ctx->request_app = &app_transfer;
         return APP_REDRAW_NONE;
     }
+#ifdef CONFIG_MOGO_READING_SYNC
+    if (!long_press && ui_rect_hit(home_sync_rect(), ev->x0, ev->y0) &&
+        ui_rect_hit(home_sync_rect(), ev->x, ev->y)) {
+        extern const app_desc_t app_transfer;
+        app_transfer_request_reading_sync();
+        ctx->request_app = &app_transfer;
+        return APP_REDRAW_NONE;
+    }
+#endif
     {
         int index = file_row_index(ev->x0, ev->y0);
         if (index >= 0) {

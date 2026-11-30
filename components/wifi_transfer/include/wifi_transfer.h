@@ -21,6 +21,9 @@ struct restore_nvs;
 #include "wifi_transfer_network.h"
 
 #define WIFI_TRANSFER_PASSWORD "mogo1234"
+#define WIFI_TRANSFER_SYNC_SSID_PREFIX "mogo-sync-"
+/// 判断是否为免输码阅读同步热点名称。/ Recognize code-free reading-sync hotspot names.
+bool wifi_transfer_is_sync_ssid(const char *ssid);
 #define WIFI_TRANSFER_URL "http://192.168.4.1"
 
 typedef enum {
@@ -48,7 +51,9 @@ typedef struct {
 
 typedef struct {
     wifi_transfer_mode_t mode; ///< 网络模式，默认热点 / Network mode, default AP
-    bool network_only; ///< 仅连接已有 WiFi，不启动上传服务或访问存储 / Connect saved WiFi without upload server or storage
+    bool sync_only; ///< 专用本地同步，不开放网页或外网借用。/ Local sync session, no web server.
+    char peer_ssid[33]; ///< 仅临时加入阅读同步热点，不保存。/ Join a temporary reading-sync AP without persisting it.
+    bool network_only; ///< 仅联网，不启动上传服务或访问存储 / Network only; never expose upload or storage
     bool use_selected_wifi; ///< 手动直连最近选定网络；默认先扫描。/ Manually connect to the explicitly selected profile; otherwise scan first.
     uint32_t session_id; ///< 本地页面会话标识，跨恢复保留；零表示无页面所有者。/ Local owner ID, preserved on restore; zero means no page owner.
     const char *locale; ///< 静态语言标签 / Static UI language tag
@@ -80,6 +85,7 @@ typedef struct {
     char wifi_ssid[33]; ///< STA 目标或热点配置的网络名称，不含密码 / STA target or AP provisioning SSID, never a password
     bool wifi_configured; ///< 存在有效凭据 / Valid credentials saved
     bool network_ready; ///< 已取得可用网络地址 / Usable network address acquired
+    bool sync_only; ///< 专用本地同步，不开放网页或外网借用。/ Local sync session, no web server.
     bool network_only; ///< 当前或最近一次会话仅联网、不提供文件服务 / Current or last session has no file server
     unsigned sta_count; ///< 连接数 / Station count
     char ssid[33]; ///< 热点名称 / AP name

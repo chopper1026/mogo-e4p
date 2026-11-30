@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 新增局域网阅读同步：加入方点设备名或同步热点，创建方确认即可，无需输入配对码。只同步共有书籍的较远阅读位置，不传书或书签；双方确认收尾后才关热点并统一显示结果，不逐本刷屏。/ Tap a reader or sync hotspot, then approve on the host without entering a code. Only the furthest position for identical books is synced. Files and bookmarks stay local; results appear together after both sides confirm completion.
+
 - 修复刷新提前结束、同时 Flash 缓存关闭时可能重启的问题，保留原有欠载恢复。/ Prevent a reboot when a display frame ends early with the flash cache off; existing underrun recovery is unchanged.
 
 ## v1.2.4 · 2026-11-29

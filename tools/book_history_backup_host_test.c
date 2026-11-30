@@ -223,12 +223,17 @@ int main(void) {
     assert(book_bookmark_store_check_move(path,other,17)==ESP_ERR_INVALID_STATE);
     assert(!book_bookmark_store_save(card) && !book_bookmark_store_relocate(path,other,17));
     assert(book_bookmark_store_load(path,17,&got)==ESP_ERR_NOT_FOUND);
+    // 旧测试版代次文件不影响本机备份恢复，正常提交后不再生成。
+    // Retired test-firmware epoch files do not block restore or get recreated on commit.
+    FILE *marker=fopen("progress/rs-epoch","wb"); assert(marker && !fclose(marker));
+    marker=fopen(BOOKMARK_ROOT "/rs-epoch","wb"); assert(marker && !fclose(marker));
     active=0; rewind(f); fail_promotion=".restore";
     uint32_t before=521; assert(!put(0,"seq",NVS_TYPE_U32,&before,sizeof(before)));
     assert(restore_live(f)!=ESP_OK); fail_promotion=NULL;
     assert(!memcmp(find_record(0,"seq")->data,&before,sizeof(before)) && !find_record(2,key));
     assert(!book_bookmark_store_load(other,17,&got) && got->entries[5999].byte_off==88); free(got);
     rewind(f); assert(!restore_live(f));
+    assert(access("progress/rs-epoch",F_OK) && access(BOOKMARK_ROOT "/rs-epoch",F_OK));
     rewind(f); fail_history_allocation=bytes; assert(read_stream(f,RESTORE_NVS,NULL)==ESP_OK); fail_history_allocation=0; fclose(f);
     assert(find_record(2,key) && find_record(2,key)->len==internal_bytes);
     assert(!book_bookmark_store_load(path,17,&got) && got->count==6000 && got->entries[5999].byte_off==77); free(got);

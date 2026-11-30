@@ -285,6 +285,10 @@ static esp_err_t clean(const char* root) {
             name(file, root, i, ext[j]);
             if (discard(file) != ESP_OK) return ESP_FAIL;
         }
+    // 允许清理旧测试固件留下的代次文件。/ Allow cleanup of the retired test-firmware epoch file.
+    filename_t epoch;
+    snprintf(epoch, sizeof(epoch), "%s/rs-epoch", root);
+    if (discard(epoch) != ESP_OK) return ESP_FAIL;
     return rmdir(root) ? ESP_FAIL : ESP_OK;
 }
 esp_err_t progress_stage_begin(void) {

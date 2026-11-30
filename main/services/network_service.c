@@ -119,6 +119,7 @@ static bool saved_wifi(void) {
 static esp_err_t start_wifi_for_lease(network_lease_t *lease, memory_peak_token_t admitted) {
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
+    if (status.sync_only) return ESP_ERR_INVALID_STATE;
     if (status.mode == WIFI_TRANSFER_MODE_STA &&
         (status.network_ready || status.state == WIFI_TRANSFER_STARTING)) {
         lease->owns_wifi = false;
@@ -159,7 +160,9 @@ static esp_err_t acquire_bearer(network_bearer_t bearer, network_use_t use, netw
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true))
         return MEMORY_PEAK_BUSY;
-    if (s_radios_paused) {
+    wifi_transfer_status_t foreground = {0};
+    wifi_transfer_get_status(&foreground);
+    if (s_radios_paused || foreground.sync_only) {
         atomic_store(&s_cellular_control, false);
         return MEMORY_PEAK_BUSY;
     }
@@ -425,7 +428,7 @@ void network_service_get_status(network_status_t *out) {
     memcpy(out->cellular_detail, cellular.detail, sizeof(out->cellular_detail));
     out->cellular_detail[sizeof(out->cellular_detail) - 1] = '\0';
     out->wifi_enabled = wifi.state != WIFI_TRANSFER_STOPPED;
-    out->wifi_ready = wifi.mode == WIFI_TRANSFER_MODE_STA && wifi.network_ready;
+    out->wifi_ready = !wifi.sync_only && wifi.mode == WIFI_TRANSFER_MODE_STA && wifi.network_ready;
     out->route = s_route;
     out->auto_priority = s_priority;
     out->active_bearer = resolve_ready_bearer(out);
@@ -533,7 +536,7 @@ esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
 }
 
 static esp_err_t local_wifi(const wifi_transfer_cfg_t *cfg, wifi_transfer_network_t *out, size_t *count,
-                            uint32_t *session_id) {
+                            uint32_t *session_id, bool preserve_bearer) {
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_cellular_control, &idle, true)) return MEMORY_PEAK_BUSY;
     memory_peak_token_t peak = 0;
@@ -546,6 +549,8 @@ static esp_err_t local_wifi(const wifi_transfer_cfg_t *cfg, wifi_transfer_networ
         cellular_service_status_t cellular;
         cellular_service_get_status(&cellular);
         bool cellular_stopped = false, wifi_stopped = false;
+        // 同步只能复用已就绪的 STA 或自建会话，不抢占现有承载。/ Sync borrows a ready STA or starts its own session; never displace a running bearer.
+        if (err == ESP_OK && preserve_bearer && (wifi.owns_radio || cellular.running || cellular.enabled)) err = ESP_ERR_INVALID_STATE;
         if (err == ESP_OK && wifi.owns_radio) {
             wifi_stopped = wifi_transfer_try_stop_if_idle();
             if (!wifi_stopped) err = ESP_ERR_INVALID_STATE;
@@ -625,11 +630,15 @@ void network_service_drop_owned_wifi(uint32_t session_id, bool media_lost) {
 
 esp_err_t network_service_start_local_wifi(const wifi_transfer_cfg_t *cfg, uint32_t *session_id) {
     if (session_id) *session_id = 0;
-    return cfg ? local_wifi(cfg, NULL, NULL, session_id) : ESP_ERR_INVALID_ARG;
+    return cfg ? local_wifi(cfg, NULL, NULL, session_id, cfg->sync_only) : ESP_ERR_INVALID_ARG;
 }
 
 esp_err_t network_service_scan_wifi(wifi_transfer_network_t out[WIFI_TRANSFER_SCAN_MAX], size_t *count) {
-    return out && count ? local_wifi(NULL, out, count, NULL) : ESP_ERR_INVALID_ARG;
+    return out && count ? local_wifi(NULL, out, count, NULL, false) : ESP_ERR_INVALID_ARG;
+}
+
+esp_err_t network_service_scan_sync_hotspots(wifi_transfer_network_t out[WIFI_TRANSFER_SCAN_MAX], size_t *count) {
+    return out && count ? local_wifi(NULL, out, count, NULL, true) : ESP_ERR_INVALID_ARG;
 }
 
 esp_err_t network_service_set_route(network_route_t route, network_auto_priority_t priority) {
@@ -683,7 +692,7 @@ esp_err_t network_service_borrow_ready_wifi(network_lease_t *lease) {
     wifi_transfer_get_status(&wifi);
     esp_err_t error = ESP_ERR_INVALID_STATE;
     if (!s_radios_paused && !atomic_load(&s_cellular_leases) && wifi.network_ready &&
-        wifi.network_only && wifi.mode == WIFI_TRANSFER_MODE_STA && select_bearer_netif(NETWORK_BEARER_WIFI)) {
+        !wifi.sync_only && wifi.network_only && wifi.mode == WIFI_TRANSFER_MODE_STA && select_bearer_netif(NETWORK_BEARER_WIFI)) {
         *lease = (network_lease_t){.bearer = NETWORK_BEARER_WIFI, .use = NETWORK_USE_CLOUDZAO, .active = true};
         atomic_fetch_add(&s_wifi_leases, 1);
         error = ESP_OK;

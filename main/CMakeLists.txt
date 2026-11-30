@@ -5,6 +5,8 @@ if(NOT IDF_TARGET STREQUAL "esp32s31")
 endif()
 
 set(main_requires
+    protocomm
+    protobuf-c
     http_parser
     board_support
     frontlight
@@ -58,6 +60,13 @@ set(main_requires
 set(cellular_sources
     "services/cellular/cellular_service.cc"
     "services/cellular/uart_eth_modem.cc")
+if(CONFIG_MOGO_READING_SYNC)
+    set(read_sync_sources
+        "apps/reading_sync_ui.c"
+        "services/read_sync.c"
+        "services/read_sync_secure.c"
+        "services/read_sync_exchange.c")
+endif()
 if(CONFIG_MOGO_CLOUDZAO_TRANSFER)
     set(cloudzao_sources "services/cloudzao_receive.c" "services/cloudzao_wire.c" "services/cloudzao_service.c"
         "services/cloudzao_history.c" "services/cloudzao_partner.c")
@@ -216,6 +225,7 @@ idf_component_register(
         "book/book_progress.c"
         "book/book_progress_store.c"
         "book/book_path_state.c"
+        ${read_sync_sources}
         "book/book_bookmark_store.c"
         "book/book_category_ops.c"
         "book/book_folder_plan.c"

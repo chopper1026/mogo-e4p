@@ -249,11 +249,15 @@ int main(void) {
     assert(book_store_roots_degraded());
     assert(book_store_upload_root(&upload) == ESP_OK && !upload.is_flash);
     assert(!formats); blank=true; fail_after_wl=true;
+    assert(book_store_existing_roots(roots,&n)!=ESP_OK && !formats && !book_store_flash_ready());
     assert(book_store_roots(roots, &n) == ESP_OK && n == 2);
     assert(formats==1); mount_error=0;
     assert(!book_store_roots_degraded());
     assert(!roots[0].is_flash && roots[1].is_flash && book_store_flash_ready());
     legacy_dir = true;
+    mkdir_error=EACCES;
+    assert(book_store_existing_roots(roots,&n)==ESP_OK && n==3 && formats==1);
+    mkdir_error=0;
     assert(book_store_roots(roots, &n) == ESP_OK && n == 3);
     assert(!strcmp(roots[0].path, "/sdcard/book") && !strcmp(roots[1].path, "/sdcard/books") && roots[2].is_flash);
     legacy_dir = false;

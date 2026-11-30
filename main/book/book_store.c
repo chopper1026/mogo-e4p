@@ -146,6 +146,36 @@ esp_err_t book_store_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX], int* n) {
     return *n > 0 ? ESP_OK : err;
 }
 
+static esp_err_t append_existing_root(book_store_root_t* roots, int* n, const char* path, bool flash) {
+    struct stat st;
+    if (stat(path, &st)) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    if (!S_ISDIR(st.st_mode) || strlen(path) >= sizeof(roots[0].path)) return ESP_ERR_INVALID_STATE;
+    strcpy(roots[*n].path, path);
+    roots[(*n)++].is_flash = flash;
+    return ESP_OK;
+}
+
+esp_err_t book_store_existing_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX], int* n) {
+    if (!out || !n) return ESP_ERR_INVALID_ARG;
+    *n = 0;
+    board_sd_info_t sd = {0};
+    board_sd_get_info(&sd);
+    if (sd.present && !sd.mounted) return ESP_ERR_INVALID_STATE;
+    if (!book_store_flash_ready()) {
+        if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
+        esp_err_t e = book_store_prepare_data();
+        epd_flash_end();
+        if (e != ESP_OK) return e;
+    }
+    esp_err_t e = ESP_OK;
+    if (sd.present && sd.mounted) {
+        const char* path = app_settings_books_dir();
+        if (!strcmp(path, "/sdcard/books")) e = append_existing_root(out, n, "/sdcard/book", false);
+        if (e == ESP_OK) e = append_existing_root(out, n, path, false);
+    }
+    return e == ESP_OK ? append_existing_root(out, n, "/flash/books", true) : e;
+}
+
 esp_err_t book_store_upload_root(book_store_root_t* out) {
     if (out == NULL) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof(*out));

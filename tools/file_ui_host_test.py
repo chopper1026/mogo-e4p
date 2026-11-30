@@ -26,7 +26,7 @@ def unit(cloudzao_configured=False):
     code = code.replace("static unsigned app_settings_system_font_size(void){return 120;}",
                         "static unsigned font_percent=120;\nstatic unsigned app_settings_system_font_size(void){return font_percent;}")
     code += "\n#undef ui_text_fixed_vc\n"
-    code += ('#define CONFIG_MOGO_CLOUDZAO_TRANSFER 1\n'
+    code += ('#define CONFIG_MOGO_READING_SYNC 1\n#define CONFIG_MOGO_CLOUDZAO_TRANSFER 1\n'
              f'#define CLOUDZAO_FIXTURE_CONFIGURED {int(cloudzao_configured)}\n'
              '#include "assets/cloudzao_badge.h"\n')
     for name in ("ui_draw_control_frame",
@@ -89,7 +89,7 @@ static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const void *protect
     code += host.function("draw_cloudzao_logo", FILES) + "\n"
     for name in ("copy_utf8", "folder_root", "visible_rows", "root_rows", "file_row_rect", "file_row_index",
                  "file_pager_pages", "draw_file_pager", "file_pager_paint", "file_pager_event",
-                 "home_transfer_count", "home_transfer_rect", "storage_card_rect", "sd_needs_format", "file_icon", "file_detail",
+                 "home_transfer_count", "home_transfer_rect", "home_sync_rect", "storage_card_rect", "sd_needs_format", "file_icon", "file_detail",
                  "file_rule", "file_card_border", "fit_name", "file_list_name", "draw_file_row",
                  "render_actions", "storage_space_valid", "storage_amount", "storage_usage", "render"):
         code += host.function(name, FILES) + "\n"
@@ -100,8 +100,9 @@ const app_desc_t app_transfer={0};
 static void app_transfer_request_wifi_upload(void){route=0;}
 static void app_transfer_request_hotspot_start(void){route=1;}
 static void app_transfer_request_usb_start(void){route=2;}
+static void app_transfer_request_reading_sync(void){route=3;}
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-static void app_transfer_request_cloudzao(void){route=3;}
+static void app_transfer_request_cloudzao(void){route=4;}
 #endif
 static void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;nav=tab;}
 static int scanned_folder; static char scanned_path[288];

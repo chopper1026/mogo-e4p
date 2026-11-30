@@ -92,7 +92,7 @@ int main(int argc,char **argv){
     for(font_percent=100;font_percent<=200;font_percent+=10){
         group_y=0;fixture(true);render(&ctx,fb);
         for(int i=0;i<2;++i){
-            int cy=i?385:347;check_line(cy,true);render(&ctx,fb);assert(group_n==4);
+            int cy=i?344:315;check_line(cy,true);render(&ctx,fb);assert(group_n==home_transfer_count());
         }
         if(font_percent%50==0){snprintf(path,sizeof(path),"%s/files-en-%u.raw",argv[1],font_percent);save(path,fb);}
         ui_clear_page(fb);check_line(120,true);

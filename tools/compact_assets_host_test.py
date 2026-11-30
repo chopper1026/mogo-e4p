@@ -39,7 +39,7 @@ def fixtures():
             raw.extend(row)
         assert start == end
     # These digests pin the original artwork, independent of the new encoders/decoders.
-    assert hashlib.sha256(raw).hexdigest() == '2659b226c7b217955403cf98f49c9d948420c299f01ba38c83dd4c2240fb0d11'
+    assert hashlib.sha256(raw).hexdigest() == '07333fcbb11107413b5d5dd86d968cdd87cb0b6eaa241f77e5d050a0f832bdff'
     result = array('reference_icons', 'uint8_t', raw)
     digits = ROOT / 'main/assets/calendar_digits.h'
     widths, offsets, data = [values(digits, n) for n in (

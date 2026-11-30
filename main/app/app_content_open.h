@@ -34,3 +34,6 @@ app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_
 /// 模式/对比度变化时释放旧格式封面；绘制前由主循环一次调用。/ Drop obsolete cover formats once on mode/contrast changes, before drawing.
 void app_book_cover_mode_changed(void);
 void app_home_cover_mode_changed(void);
+
+/// 同步前提交仍待保存的阅读位置。/ Flush pending resume points before sync.
+bool app_book_flush_for_sync(void);

@@ -239,7 +239,8 @@ static esp_err_t clean_directory(const char *root) {
         struct dirent *e = readdir(dir);
         if (!e) { if (errno) err = ESP_FAIL; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (!slot_name(e->d_name, ".bin") && !slot_name(e->d_name, ".bin.bak") && !slot_name(e->d_name, ".bin.tmp")) { err = ESP_ERR_INVALID_STATE; break; }
+        // 允许清理旧测试固件留下的代次文件。/ Allow cleanup of the retired test-firmware epoch file.
+        if (strcmp(e->d_name, "rs-epoch") && !slot_name(e->d_name, ".bin") && !slot_name(e->d_name, ".bin.bak") && !slot_name(e->d_name, ".bin.tmp")) { err = ESP_ERR_INVALID_STATE; break; }
         slot_path_t file;
         snprintf(file, sizeof(file), "%s/%.24s", root, e->d_name);
         if ((err = remove_if_present(file)) != ESP_OK) break;

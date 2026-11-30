@@ -82,3 +82,8 @@ esp_err_t book_progress_migrate(size_t limit, size_t *moved);
 esp_err_t book_progress_copy_path(const char *old, const char *next, bool copy);
 /// 文件管理改名后先复制再更新 last，成功后才遗忘旧路径。/ After a file rename, copy and rebase last before forgetting the source.
 esp_err_t book_progress_move_path(const char *old, const char *next);
+
+/// 只推进续读位置，保留本机字号与最近顺序。/ Advance resume only, preserving local type size and recency.
+esp_err_t book_progress_import(const char *path,const book_progress_t *p);
+/// 区分存储失败与未读。/ Distinguish storage failure from missing history.
+esp_err_t book_progress_sync_read(const char *path,uint32_t size,book_progress_t *out);

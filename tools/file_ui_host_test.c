@@ -31,25 +31,25 @@ static app_redraw_t gesture(app_ctx_t *ctx,int type,int x,int y) {
 }
 static void interaction(app_ctx_t *ctx) {
     fixture(true);
-    assert(root_rows()==6 && file_pager_pages()==2);
-    for (int row=0;row<6;++row) {
+    assert(root_rows()==5 && file_pager_pages()==2);
+    for (int row=0;row<5;++row) {
         EpdRect r=file_row_rect(row);
-        assert(r.y==488+row*84 && r.height==84 && r.x==36 && r.width==612);
-        assert(file_row_index(36,r.y)==row && file_row_index(647,r.y+83)==row);
+        assert(r.y==528+row*92 && r.height==92 && r.x==36 && r.width==612);
+        assert(file_row_index(36,r.y)==row && file_row_index(647,r.y+91)==row);
         assert(file_row_index(35,r.y)<0 && file_row_index(648,r.y)<0);
     }
-    assert(file_row_index(100,487)<0 && file_row_index(100,992)<0);
-    assert(gesture(ctx,UI_GESTURE_TAP,120,991)==APP_REDRAW_PAGE && opened==1);
-    assert(!strcmp(s_selected.name,s_files[5].name));
-    gesture(ctx,UI_GESTURE_LONG_PRESS,120,950);
-    assert(s_view==FILE_VIEW_ACTIONS && !strcmp(s_selected.name,s_files[5].name));
-    gesture(ctx,UI_GESTURE_TAP,120,950); assert(action_calls==1);
-    s_view=FILE_VIEW_RENAME;gesture(ctx,UI_GESTURE_TAP,120,950);assert(rename_calls==1);
+    assert(file_row_index(100,527)<0 && file_row_index(100,988)<0);
+    assert(gesture(ctx,UI_GESTURE_TAP,120,987)==APP_REDRAW_PAGE && opened==1);
+    assert(!strcmp(s_selected.name,s_files[4].name));
+    gesture(ctx,UI_GESTURE_LONG_PRESS,120,940);
+    assert(s_view==FILE_VIEW_ACTIONS && !strcmp(s_selected.name,s_files[4].name));
+    gesture(ctx,UI_GESTURE_TAP,120,940); assert(action_calls==1);
+    s_view=FILE_VIEW_RENAME;gesture(ctx,UI_GESTURE_TAP,120,940);assert(rename_calls==1);
     s_view=FILE_VIEW_LIST;
     gesture(ctx,UI_GESTURE_SWIPE_L,300,800);assert(s_page==1);
-    gesture(ctx,UI_GESTURE_TAP,120,490);assert(opened==2 && !strcmp(s_selected.name,s_files[6].name));
-    assert(file_row_index(100,656)<0);
-    gesture(ctx,UI_GESTURE_LONG_PRESS,120,574);
+    gesture(ctx,UI_GESTURE_TAP,120,530);assert(opened==2 && !strcmp(s_selected.name,s_files[5].name));
+    assert(file_row_index(100,804)<0);
+    gesture(ctx,UI_GESTURE_LONG_PRESS,120,720);
     assert(s_view==FILE_VIEW_ACTIONS && !strcmp(s_selected.name,s_files[7].name));
     fixture(true);
     if (CLOUDZAO_FIXTURE_CONFIGURED) {
@@ -57,7 +57,7 @@ static void interaction(app_ctx_t *ctx) {
         render(ctx,ctx->fb);
         const EpdRect cloud=home_transfer_rect(3);
         const int left=cloud.x+cloud.width/2-CLOUDZAO_BADGE_SIZE/2;
-        const int top=cloud.y+28-CLOUDZAO_BADGE_SIZE/2;
+        const int top=cloud.y+29-CLOUDZAO_BADGE_SIZE/2;
         unsigned shades=0;
         for(int y=top;y<top+CLOUDZAO_BADGE_SIZE;++y)
             for(int x=left;x<left+CLOUDZAO_BADGE_SIZE;++x)
@@ -65,18 +65,36 @@ static void interaction(app_ctx_t *ctx) {
         assert(shades==0xffffu);
     } else {
         assert(home_transfer_count()==3);
+        render(ctx,ctx->fb);
     }
     for(int i=0;i<home_transfer_count();++i) {
         route=-1;ctx->request_app=NULL;
         EpdRect r=home_transfer_rect(i);
-        gesture(ctx,UI_GESTURE_TAP,r.x+r.width/2,302);assert(route==i && ctx->request_app==&app_transfer);
+        const int expected = i==3 ? 4 : i;
+        gesture(ctx,UI_GESTURE_TAP,r.x+r.width/2,r.y+32);assert(route==expected && ctx->request_app==&app_transfer);
         route=-1;ctx->request_app=NULL;
-        gesture(ctx,UI_GESTURE_LONG_PRESS,r.x+20,347);assert(route==-1 && s_view==FILE_VIEW_LIST);
-        ui_gesture_event_t outside={.type=UI_GESTURE_TAP,.x0=r.x+r.width-1,.y0=302,.x=r.x+r.width,.y=302};
+        gesture(ctx,UI_GESTURE_LONG_PRESS,r.x+20,r.y+60);assert(route==-1 && s_view==FILE_VIEW_LIST);
+        ui_gesture_event_t outside={.type=UI_GESTURE_TAP,.x0=r.x+r.width-1,.y0=r.y+32,.x=r.x+r.width,.y=r.y+32};
         on_gesture(ctx,&outside);assert(route==-1 && ctx->request_app==NULL);
     }
-    gesture(ctx,UI_GESTURE_TAP,590,249);assert(route==-1 && ctx->request_app==NULL);
-    const int gaps[]={214,249,273,406,422,460,487,992,1005};
+    {
+        EpdRect sync=home_sync_rect();
+        unsigned dark=0;
+        for(int y=sync.y+18;y<sync.y+68;++y)
+            for(int x=sync.x+20;x<sync.x+68;++x)
+                dark+=ui_read_pixel(ctx->fb,x,y)<4;
+        assert(dark>80);
+        route=-1;ctx->request_app=NULL;
+        gesture(ctx,UI_GESTURE_TAP,sync.x+sync.width/2,sync.y+sync.height/2);
+        assert(route==3 && ctx->request_app==&app_transfer);
+        route=-1;ctx->request_app=NULL;
+        gesture(ctx,UI_GESTURE_LONG_PRESS,sync.x+40,sync.y+40);
+        assert(route==-1 && s_view==FILE_VIEW_LIST);
+        ui_gesture_event_t outside={.type=UI_GESTURE_TAP,.x0=sync.x+sync.width-1,.y0=sync.y+40,.x=sync.x+sync.width,.y=sync.y+40};
+        on_gesture(ctx,&outside);assert(route==-1 && ctx->request_app==NULL);
+    }
+    gesture(ctx,UI_GESTURE_TAP,590,226);assert(route==-1 && ctx->request_app==NULL);
+    const int gaps[]={203,226,247,365,375,463,476,504,527,989,1005};
     for(unsigned i=0;i<sizeof(gaps)/sizeof(gaps[0]);++i) {
         int before=opened;route=-1;
         gesture(ctx,UI_GESTURE_TAP,100,gaps[i]);
@@ -86,10 +104,10 @@ static void interaction(app_ctx_t *ctx) {
     gesture(ctx,UI_GESTURE_LONG_PRESS,100,117);assert(!remounts);
     gesture(ctx,UI_GESTURE_TAP,storage.x,storage.y);assert(remounts==1 && s_scan_pending);
     s_sd.needs_format=true;s_scan_pending=false;
-    gesture(ctx,UI_GESTURE_TAP,100,200);assert(s_sd_format_confirm && !formats);
-    gesture(ctx,UI_GESTURE_TAP,100,249);assert(!s_sd_format_confirm && !formats);
-    gesture(ctx,UI_GESTURE_TAP,647,212);gesture(ctx,UI_GESTURE_TAP,100,117);assert(formats==1);
-    fixture(true);gesture(ctx,UI_GESTURE_TAP,100,530);
+    gesture(ctx,UI_GESTURE_TAP,100,190);assert(s_sd_format_confirm && !formats);
+    gesture(ctx,UI_GESTURE_TAP,100,226);assert(!s_sd_format_confirm && !formats);
+    gesture(ctx,UI_GESTURE_TAP,647,197);gesture(ctx,UI_GESTURE_TAP,100,117);assert(formats==1);
+    fixture(true);gesture(ctx,UI_GESTURE_TAP,100,560);
     assert(scans==1 && s_folder==3 && !strcmp(s_dir,"/sdcard/books"));
     fixture(false);
     for(int row=0;row<9;++row) {

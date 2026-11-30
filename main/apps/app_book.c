@@ -1612,6 +1612,10 @@ static void retry_progress(void) {
     for (pending_progress_t* item = s_pending; item; item = item->next) if (item->dirty) s_save_failed = true;
 }
 
+bool app_book_flush_for_sync(void) {
+    pending_drop_invalidated(); retry_progress(); return !s_save_failed;
+}
+
 /* ---- 管理详情 / Management details ---- */
 static int layout_name(uint8_t* fb, const char* name, int y, bool draw) {
     const char* at = name;

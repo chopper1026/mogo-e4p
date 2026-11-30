@@ -24,8 +24,8 @@ typedef void esp_netif_t;
 enum { WIFI_TRANSFER_STOPPED, WIFI_TRANSFER_STARTING, WIFI_TRANSFER_READY,
        WIFI_TRANSFER_UPLOADING, WIFI_TRANSFER_ERROR };
 enum { WIFI_TRANSFER_MODE_AP, WIFI_TRANSFER_MODE_STA };
-typedef struct { unsigned session_id; int state, mode; bool network_ready, network_only, owns_radio; } wifi_transfer_status_t;
-typedef struct { unsigned session_id; int mode; bool network_only; } wifi_transfer_cfg_t;
+typedef struct { unsigned session_id; int state, mode; bool network_ready, network_only, owns_radio, sync_only; } wifi_transfer_status_t;
+typedef struct { unsigned session_id; int mode; bool network_only, sync_only; } wifi_transfer_cfg_t;
 typedef struct { int placeholder; } wifi_transfer_network_t;
 #define WIFI_TRANSFER_SCAN_MAX 8
 static _Atomic network_route_t s_route;
@@ -304,6 +304,10 @@ static void cloudzao_borrows_only_connected_sta(void) {
     wifi.mode = WIFI_TRANSFER_MODE_STA;
     assert(network_service_borrow_ready_wifi(&lease) == ESP_ERR_INVALID_STATE && !lease.active);
     wifi.network_only = true;
+    wifi.sync_only = true;
+    assert(network_service_borrow_ready_wifi(&lease) != ESP_OK && !lease.active);
+    assert(network_service_acquire(NETWORK_USE_WEATHER_MANUAL,&lease) != ESP_OK && !lease.active);
+    wifi.sync_only = false;
     atomic_store(&s_cellular_leases, 1);
     assert(network_service_borrow_ready_wifi(&lease) == ESP_ERR_INVALID_STATE && !lease.active);
     atomic_store(&s_cellular_leases, 0);
@@ -392,6 +396,11 @@ int main(void) {
     assert(network_service_scan_wifi(found, &count) == MEMORY_PEAK_CONFLICT);
     assert(cellular.enabled && !cell_stops && !wifi_starts && !wifi_scans);
     ble_conflict = ESP_OK;
+    assert(network_service_scan_sync_hotspots(found, &count) != ESP_OK && !wifi_scans && !cell_stops);
+    bool was_running = cellular.running;
+    cellular.running = false;
+    assert(cellular.enabled && network_service_scan_sync_hotspots(found, &count) != ESP_OK && !cell_stops);
+    cellular.running = was_running;
     assert(network_service_scan_wifi(found, &count) == ESP_OK && count == 1);
     assert(cellular.enabled && cell_stops == 1 && cell_starts == 1);
     fail_wifi = true;
@@ -410,12 +419,15 @@ int main(void) {
     reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
     cellular.enabled = false;
     wifi = (wifi_transfer_status_t){.owns_radio=true,.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_only=true};
+    assert(network_service_scan_sync_hotspots(found, &count) != ESP_OK && !wifi_stops && !wifi_scans);
     assert(network_service_scan_wifi(found, &count) == ESP_OK && wifi.network_ready && wifi.network_only);
     wifi_start_error = ESP_ERR_NO_MEM;
     assert(network_service_start_local_wifi(&local, NULL) == ESP_ERR_NO_MEM);
     assert(wifi.network_ready && wifi.network_only && wifi_stops == 2);
 
     reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = cellular.running = false;
+    assert(network_service_scan_sync_hotspots(found, &count) == ESP_OK && count == 1 && !wifi_stops && !cell_stops);
     network_lease_t borrower;
     assert(network_service_acquire(NETWORK_USE_WEATHER, &lease) == ESP_OK && lease.owns_wifi);
     assert(network_service_acquire(NETWORK_USE_TIME, &borrower) == ESP_OK && !borrower.owns_wifi);
@@ -888,7 +900,7 @@ def main(cases=CASES, extra=""):
                      "network_service_wait_ready", "network_service_wait_ready_cancelable",
                      "network_service_release", "remember_rollback",
                      "restore_cellular_after_wifi_error", "network_service_set_enabled",
-                     "local_wifi", "network_service_start_local_wifi", "network_service_scan_wifi",
+                     "local_wifi", "network_service_start_local_wifi", "network_service_scan_wifi", "network_service_scan_sync_hotspots",
                      "network_service_stop_owned_wifi", "network_service_set_route"):
             unit += function(name, SOURCE) + "\n"
         source, binary = work / "test.c", work / "test"

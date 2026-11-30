@@ -65,3 +65,23 @@ NT26 每帧发送前先清除旧 ACK，再启用 SRDY 上升沿中断；发送�
 NT26 接收回调只有在事件成功入队后才把 DMA 缓冲所有权交给主任务；队列满时直接在 ISR 归还该缓冲，不分配内存。描述符错误导致暂停时，在任务上下文确认 CPU 持有的缓冲全部归还后恢复 DMA；中断中不执行重挂和 FIFO 清理。模组启动的对象、事件组或任务分配失败时安全返回，停止时由唯一所有者清理资源。
 
 移动网络设置随后台状态变化自动更新，区分正在连接、未检测到 SIM 卡、注册被拒、连接失败和已连接；信号未知不显示为零。只有 UART 数据握手完成并取得本接口 IP 地址后才判定已连接，单纯注册到运营商不代表天气或 OTA 已可用。未插卡或注册失败时保留 AT 查询通道，不启动 DHCP，也不把失败改回连接中；修正卡状态后可关闭再开启移动网络重试。自动联网模式在终止错误后尝试另一种可用承载，强制 Wi-Fi 或 4G 时保留用户选择并报错。
+
+## 阅读记录同步 / Reader-to-reader sync
+
+「文件 → 阅读同步」使用专用前台会话。已有 WiFi 下，两端须在同一子网；加入方点选发现列表里的设备名和 IP（广播不可用时可手填创建方 IP）。设备热点模式只列出 `mogo-sync-XXXX`，不混入传书热点；点选后直连该热点网关，无需再选 IP。不联网、不使用 4G 或开放传书网页。返回、锁屏或失卡会取消，可重新发起。
+
+On an existing WiFi subnet, tap the device name and IP; manual IP entry is a fallback if broadcast discovery fails. Hotspot mode lists `mogo-sync-XXXX` instead of file-transfer hotspots and connects directly to the selected gateway. Sync uses no internet service, cellular link or transfer website. Back, locking or removing the card cancels the session.
+
+免输码协议使用 `MOGO-RS2` 发现和握手。广播应答只含设备名，不含书单；TCP 使用临时 P-256 ECDH、HKDF-SHA-256 与 AES-GCM 加密。创建方看到加入设备的名称与 IP，明确同意后才交换书籍标识和进度。名称和 IP 不是身份凭据，不能防主动冒充或中间人，只在可信 WiFi 或设备热点使用。两端都需支持免输码版，不回退到旧配对码版。
+
+`MOGO-RS2` replies advertise the device name, not books. TCP uses ephemeral P-256 ECDH, HKDF-SHA-256 and AES-GCM. Book identifiers and progress are exchanged only after the host approves the joiner's request. Names and IPs do not authenticate peers against impersonation or an active network intermediary; use only trusted WiFi or a device hotspot. Both readers need the code-free protocol; there is no fallback to the old PIN protocol.
+
+双方先按文件大小筛选，再按完整原文件的 SHA-256 匹配；同一内容可异名，未读副本也可接收进度。只交换内容标识、大小和阅读位置（章节、字节偏移、进度百分比）；取较远位置，不传书签、路径、书籍本身、字体、最近阅读顺序或设置。只同步进度的协议与早期含书签的测试版不兼容，两台设备需使用兼容的固件。
+
+Readers first filter by size, then match SHA-256 of the complete original file, even for renamed or unread copies. Only content identifiers, sizes, and reading positions (chapter, byte offset and percentage) are exchanged. The furthest position wins. Bookmarks, paths, book files, fonts, recency and settings stay local. Both readers must use compatible firmware; the progress-only protocol rejects older bookmark-sync test builds.
+
+确认后，两端先推送一次同步中页面再开始交换；期间不逐本刷新，结束后统一显示完成、更新和跳过的数量。/ After confirmation, each reader presents the syncing screen before exchanging records. Per-book updates do not refresh the display; final counts appear together at the end.
+
+热点搜索与创建均不抢占已启用的 WiFi 或蜂窝承载。本机已提交的进度即使中途失败也计入本机更新。收到最后一本的回执后，由加入方发起会话结束确认；创建方收到加入方的 TCP 写端关闭后才报告成功并停热点，异常时有界退出。此收尾协议要求两端均更新，不兼容早期免输码测试版；版本不符时不交换进度。
+
+Hotspot discovery and creation do not displace active radios. Progress already written counts as local updates even if a session fails. The joiner initiates session finalization after receiving the last book acknowledgement. The host waits for the joiner's TCP write shutdown before reporting success and stopping the hotspot; on failure it exits within a bounded wait. Both readers need the updated protocol; early code-free builds are rejected before progress is exchanged.

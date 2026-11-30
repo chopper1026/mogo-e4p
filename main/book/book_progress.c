@@ -278,6 +278,16 @@ static esp_err_t read_owned(nvs_handle_t h, const char* path, uint8_t* data, siz
     esp_err_t fat = progress_store_get(path, data, len);
     return fat == ESP_ERR_NOT_FOUND ? e : fat;
 }
+esp_err_t book_progress_sync_read(const char *path,uint32_t size,book_progress_t *out) {
+    if (!path_valid(path) || !out) return ESP_ERR_INVALID_ARG;
+    esp_err_t e=book_store_prepare_data(); if(e!=ESP_OK)return e;
+    nvs_handle_t h=0;e=nvs_open(NS,NVS_READONLY,&h);
+    if(e==ESP_ERR_NVS_NOT_FOUND)h=0;else if(e!=ESP_OK)return e;
+    uint8_t data[RECORD_CAP];size_t len;e=read_owned(h,path,data,&len);if(h)nvs_close(h);
+    if(e!=ESP_OK)return e;
+    if(!decode(data,out))return ESP_ERR_INVALID_STATE;
+    return out->file_size==size?ESP_OK:ESP_ERR_NOT_FOUND;
+}
 esp_err_t book_progress_copy_path(const char* old, const char* next, bool copy) {
     if (!path_valid(old) || !path_valid(next)) return ESP_ERR_INVALID_ARG;
     char a[11], b[11];
@@ -339,7 +349,7 @@ esp_err_t book_progress_move_path(const char* old, const char* next) {
     if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
     return e == ESP_OK ? book_progress_forget(old) : e;
 }
-static esp_err_t save_guarded(const char* path, const book_progress_t* progress) {
+static esp_err_t save_guarded(const char* path, const book_progress_t* progress, bool reading) {
     if (!path_valid(path) || progress == NULL || progress->px < BOOK_READER_PX_MIN ||
         progress->px > BOOK_READER_PX_MAX || progress->pct > 100)
         return ESP_ERR_INVALID_ARG;
@@ -362,15 +372,27 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress)
     bool had;
     err = owners(h, key, path, &had);
     uint32_t sequence = 0;
-    if (err == ESP_OK) {
+    if (!reading && err == ESP_OK) {
+        uint8_t raw[RECORD_CAP]; size_t len;
+        err = read_owned(h, path, raw, &len);
+        if (err == ESP_ERR_NOT_FOUND) err = ESP_OK;
+        else if (err == ESP_OK) {
+            book_progress_t old;
+            if (!decode(raw, &old)) err = ESP_ERR_INVALID_STATE;
+            else if (old.file_size == progress->file_size) {
+                if (old.chapter > progress->chapter || (old.chapter == progress->chapter && old.byte_off >= progress->byte_off)) {
+                    nvs_close(h); return ESP_OK;
+                }
+                sequence = old.last_open_s; data[14] = old.px;
+            }
+        }
+    } else if (err == ESP_OK) {
         err = nvs_get_u32(h, "seq", &sequence);
         if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        if (err == ESP_OK && sequence == UINT32_MAX) err = ESP_ERR_INVALID_STATE;
+        if (err == ESP_OK) err = nvs_set_u32(h, "seq", ++sequence);
+        if (err == ESP_OK) err = nvs_commit(h);
     }
-    if (err == ESP_OK && sequence == UINT32_MAX) err = ESP_ERR_INVALID_STATE;
-    // 先提交序号预留，再写进度；失败可留空洞，但重启后不能倒序。
-    // Commit the sequence reservation before progress; failures may leave gaps, never reverse order after restart.
-    if (err == ESP_OK) err = nvs_set_u32(h, "seq", ++sequence);
-    if (err == ESP_OK) err = nvs_commit(h);
     put32(data + 16, sequence);
     if (err == ESP_OK) err = progress_store_put(path,data,HEADER_SIZE + path_len);
     if (err == ESP_OK && had) err = erase_legacy(h,key);
@@ -380,10 +402,15 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress)
 }
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
-    esp_err_t e=save_guarded(path, progress);
+    esp_err_t e=save_guarded(path, progress, true);
     epd_flash_end(); return e;
 }
 
+
+esp_err_t book_progress_import(const char *path,const book_progress_t *p) {
+    if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
+    esp_err_t e=save_guarded(path,p,false); epd_flash_end(); return e;
+}
 
 static esp_err_t clear_guarded(const char* path) {
     if (!path_valid(path)) return ESP_ERR_INVALID_ARG;

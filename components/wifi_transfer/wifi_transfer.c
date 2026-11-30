@@ -938,6 +938,7 @@ static esp_err_t sync_time_impl(uint32_t *utc_seconds) {
     *utc_seconds = 0;
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
+    if (status.sync_only) return ESP_ERR_INVALID_STATE;
     transfer_time_route_t route = time_route(s_wifi,
         status.mode == WIFI_TRANSFER_MODE_STA, status.network_ready,
         !s_http && !s_netif && status.state == WIFI_TRANSFER_STOPPED);
@@ -1036,7 +1037,7 @@ time_cleanup:
 static esp_err_t sync_time_online_impl(uint32_t *utc_seconds) {
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
-    if (!s_wifi || status.mode != WIFI_TRANSFER_MODE_STA || !status.network_ready ||
+    if (!s_wifi || status.sync_only || status.mode != WIFI_TRANSFER_MODE_STA || !status.network_ready ||
         status.state == WIFI_TRANSFER_UPLOADING) return ESP_ERR_INVALID_STATE;
     // 复用在线链路时同样先关省电，避免单次 NTP 回复被吞。
     // Disable power save on a reused link as well so the single NTP reply is not dropped.
@@ -2573,7 +2574,7 @@ bool wifi_transfer_pause_for_sleep(void) {
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
     if (!status.owns_radio) return true;
-    if (status.state == WIFI_TRANSFER_UPLOADING) return false;
+    if (status.sync_only || status.state == WIFI_TRANSFER_UPLOADING) return false;
     wifi_transfer_cfg_t saved = s_cfg;
     if (saved.root_dir) {
         strlcpy(s_sleep_root, saved.root_dir, sizeof(s_sleep_root));
@@ -2635,6 +2636,7 @@ void wifi_transfer_stop(void) {
     portENTER_CRITICAL(&s_lock);
     s_status.state = WIFI_TRANSFER_STOPPED; s_status.sta_count = 0;
     s_status.owns_radio = false;
+    s_status.sync_only = false;
     s_status.network_ready = false; s_status.url[0] = 0;
     s_upload_active = false;
     memset(&s_connection, 0, sizeof(s_connection));
@@ -2660,8 +2662,18 @@ stop_failed:
     memory_peak_finish(association);
 }
 
+bool wifi_transfer_is_sync_ssid(const char *ssid) {
+    const size_t prefix = sizeof(WIFI_TRANSFER_SYNC_SSID_PREFIX) - 1;
+    return ssid && strnlen(ssid, 33) == prefix + 4 &&
+           !strncmp(ssid, WIFI_TRANSFER_SYNC_SSID_PREFIX, prefix) &&
+           strspn(ssid + prefix, "0123456789ABCDEF") == 4;
+}
+
 esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_peak_token_t admitted) {
-    if (!cfg || (cfg->network_only && cfg->mode != WIFI_TRANSFER_MODE_STA) ||
+    if (!cfg || (cfg->network_only && !cfg->sync_only && cfg->mode != WIFI_TRANSFER_MODE_STA) ||
+        (cfg->sync_only && !cfg->network_only) ||
+        (cfg->peer_ssid[0] && (!cfg->sync_only || cfg->mode != WIFI_TRANSFER_MODE_STA ||
+                               !wifi_transfer_is_sync_ssid(cfg->peer_ssid))) ||
         (!cfg->network_only && (!cfg->root_dir || !cfg->free_bytes_cb)) ||
         (cfg->root_dir && strlen(cfg->root_dir) >= sizeof(s_root)) ||
         (cfg->mode != WIFI_TRANSFER_MODE_AP && cfg->mode != WIFI_TRANSFER_MODE_STA)) return ESP_ERR_INVALID_ARG;
@@ -2693,6 +2705,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     memset(&s_status, 0, sizeof(s_status)); s_status.state = WIFI_TRANSFER_STARTING;
     s_stopping = s_upload_active = false;
     s_status.mode = cfg->mode;
+    s_status.sync_only = cfg->sync_only;
     s_status.network_only = cfg->network_only;
     s_status.session_id = cfg->session_id;
     s_status.owns_radio = true;
@@ -2701,6 +2714,10 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     transfer_profiles_t profiles;
     wifi_config_t wifi = {0};
     esp_err_t err = load_profiles(&profiles);
+    if (cfg->peer_ssid[0]) {
+        profiles=(transfer_profiles_t){.version=2,.count=1,.items={{.version=1,.password=WIFI_TRANSFER_PASSWORD}}};
+        strcpy(profiles.items[0].ssid,cfg->peer_ssid); err=ESP_OK;
+    }
     if (cfg->mode == WIFI_TRANSFER_MODE_STA) {
         if (err != ESP_OK) goto fail;
         if (!profiles.count) { err = ESP_ERR_NOT_FOUND; goto fail; }
@@ -2732,7 +2749,9 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     if (cfg->mode == WIFI_TRANSFER_MODE_AP) {
         uint8_t mac[6];
         err = esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP); if (err != ESP_OK) goto fail;
-        snprintf((char *)wifi.ap.ssid, sizeof(wifi.ap.ssid), "mogo-%02X%02X", mac[4], mac[5]);
+        snprintf((char *)wifi.ap.ssid, sizeof(wifi.ap.ssid),
+                 cfg->sync_only ? WIFI_TRANSFER_SYNC_SSID_PREFIX "%02X%02X" : "mogo-%02X%02X",
+                 mac[4], mac[5]);
         strcpy((char *)wifi.ap.password, WIFI_TRANSFER_PASSWORD);
         wifi.ap.ssid_len = strlen((char *)wifi.ap.ssid);
         wifi.ap.max_connection = 4; wifi.ap.authmode = WIFI_AUTH_WPA2_PSK;
@@ -2843,7 +2862,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         ESP_LOGI("transfer", "ap ready url=%s", WIFI_TRANSFER_URL);
     } else {
         const transfer_credentials_t *selected = NULL;
-        err = configure_station(&profiles, cfg->use_selected_wifi, &selected);
+        err = configure_station(&profiles, cfg->use_selected_wifi || cfg->peer_ssid[0], &selected);
         if (err != ESP_OK) goto fail;
         publish_credentials(selected);
         clear_secret(&profiles, sizeof(profiles));

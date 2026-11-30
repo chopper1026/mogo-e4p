@@ -19,3 +19,6 @@ void app_transfer_request_cloudzao(void);
 void app_transfer_open_setup_wifi(app_ctx_t *ctx);
 /// 只消费本次引导配网确认的成功事件，取消不算成功。/ Consume only a confirmed setup connection, not a cancelled return.
 bool app_transfer_take_setup_wifi_success(void);
+
+/// 打开本地双机同步。/ Open local reader-to-reader sync.
+void app_transfer_request_reading_sync(void);

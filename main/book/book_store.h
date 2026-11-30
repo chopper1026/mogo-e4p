@@ -29,6 +29,8 @@ typedef struct {
 /// 返回可用目录，SD 在前；至少一个可用即成功。仅在确认逻辑卷全空时允许首次格式化。
 /// Return usable roots, SD first; succeeds if any is usable. May initialize only a verified blank internal volume.
 esp_err_t book_store_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX], int* n);
+/// 同步只枚举已有目录：不建目录、不初始化空卷，不修改书架扫描状态。/ Sync lists existing roots without creating directories, initializing volumes or changing shelf scan state.
+esp_err_t book_store_existing_roots(book_store_root_t out[BOOK_STORE_ROOT_MAX], int* n);
 /// 最近一次 roots 扫描有来源失败；未插 SD 不算失败，成功返回也可能为 true。
 /// Whether the last roots scan lost a source; absent SD is not failure, and a successful call may still be degraded.
 bool book_store_roots_degraded(void);

@@ -115,6 +115,13 @@ int main(void){
     assert(book_progress_load_handle((uintptr_t)progress_handle, sd, p.file_size, &q) && q.last_open_s == 1);
     nvs_close(progress_handle);
     assert(book_progress_load_handle(0, sd, p.file_size, &q));
+    // 导入不冒充本机阅读，保留字号与最近序号，也不改最后打开路径。/ Import preserves local styling, recency and last path.
+    book_progress_t remote=p; remote.chapter++; remote.byte_off=0; remote.px=32;
+    assert(!book_progress_import(sd,&remote) && !book_progress_sync_read(sd,p.file_size,&q));
+    assert(q.chapter==remote.chapter && q.px==p.px && q.last_open_s==1 && sequence==1 && !has_last);
+    assert(!book_progress_import(sd,&p) && !book_progress_sync_read(sd,p.file_size,&q) && q.chapter==remote.chapter);
+    assert(!book_progress_import(flash,&remote) && !book_progress_sync_read(flash,p.file_size,&q));
+    assert(q.px==32 && !q.last_open_s && sequence==1 && !has_last && !book_progress_clear(flash));
     p.last_open_s=0;assert(book_progress_save(sd,&p)==ESP_OK);
     assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==2);
     to_legacy(sd);

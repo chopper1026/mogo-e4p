@@ -1,4 +1,8 @@
 menu "Built-in components"
+    config MOGO_READING_SYNC
+        bool "Local reader-to-reader progress sync"
+        depends on ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2
+        default y
     config PICO_COMPONENT_API_ORIGIN
         string "HTTPS platform origin for built-in components (no trailing slash)"
         default "https://mogo.mantake.shop"

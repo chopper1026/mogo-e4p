@@ -108,6 +108,7 @@ ICONS = (
     "search",            # 书架搜索 / shelf search
     "undo-2",            # 撤销归类 / undo classification
     "mogo-cellular-signal", # 移动网络·四根圆角信号柱 / cellular, four rounded bars
+    "folder-sync",       # 文件与阅读同步·本地阅读进度同步 / files & reading sync, local progress sync
 )
 
 _NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
@@ -535,13 +536,38 @@ def pack_4bpp(image: Image.Image) -> list[int]:
     return [(values[i] << 4) | values[i + 1] for i in range(0, len(values), 2)]
 
 
+def _pack_rle_row(row: list[int]) -> bytes:
+    """按行打包 1–128 字节字面量或重复段，不跨行。/ Pack 1–128 literals or repeats per command, without crossing a row."""
+    packed = bytearray()
+    position = 0
+    while position < len(row):
+        count = 1
+        while position + count < len(row) and row[position + count] == row[position] and count < 128:
+            count += 1
+        if count >= 3:
+            packed.extend((0x80 | (count - 1), row[position]))
+            position += count
+            continue
+        start = position
+        position += count
+        while position < len(row) and position - start < 128:
+            count = 1
+            while position + count < len(row) and row[position + count] == row[position] and count < 128:
+                count += 1
+            if count >= 3:
+                break
+            position += min(count, 128 - (position - start))
+        packed.append(position - start - 1)
+        packed.extend(row[start:position])
+    return bytes(packed)
+
+
 def pack_rows(mask: list[int]) -> bytes:
     # 每条命令不跨行，固件双线性取样只保留两行。/ Row-local commands need only two sampling rows.
-    from compress_builtin_images import pack_weather_row
     stride = MASK_SIZE // 2
     if len(mask) != MASK_SIZE * stride:
         raise ValueError("Unexpected icon mask size")
-    return b"".join(pack_weather_row(mask[i:i + stride]) for i in range(0, len(mask), stride))
+    return b"".join(_pack_rle_row(mask[i:i + stride]) for i in range(0, len(mask), stride))
 
 
 # ---------------------------------------------------------------- 输出 / Emitting
