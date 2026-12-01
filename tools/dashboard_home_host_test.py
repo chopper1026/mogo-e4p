@@ -59,11 +59,12 @@ static home_book_t s_current,s_recent[6];
 static bool s_clock_pending,s_press_pending,s_home_force_full_once,s_scan_pending;
 static bool s_manual_refresh_pending,scan_running,cover_running,s_books_cache_valid;
 static char s_pending_open_path[288],requested_open_path[288];
-static unsigned scan_pauses,cover_cancels;
+static unsigned scan_pauses,cover_cancels,scan_quiesces,cover_quiesces;
 bool home_library_scan_running(void){return scan_running;}
 bool book_cover_jobs_running(void){return cover_running;}
 void home_library_pause(void){++scan_pauses;}
 void home_library_leave(void){}
+bool home_library_quiesce(unsigned timeout_ms){assert(timeout_ms==250);++scan_quiesces;return true;}
 void home_library_media_lost(void){}
 void home_library_invalidate(void){}
 static bool app_reading_journal_flush(void){return true;}
@@ -180,6 +181,7 @@ static enum EpdDrawError update_display_fast_page(void *hl){(void)hl;++pages;ret
 static int board_sd_get_info(board_sd_info_t *info){info->mounted=true;return 0;}
 static unsigned book_cover_jobs_begin(void){return 1;}
 static void book_cover_jobs_cancel(unsigned generation){if(generation)++cover_cancels;}
+static bool book_cover_jobs_quiesce(unsigned timeout_ms){assert(timeout_ms==250);++cover_quiesces;return true;}
 static void clear_cover_cache(void){}
 static void ui_header_bg_sync(void){}
 static void ui_weather_release(void){}
@@ -243,7 +245,7 @@ unit += "\n" + function("ui_contrast_gray", ROOT / "main/ui/ui_kit.c")
 unit += "\n" + function("ui_inset_rect", ROOT / "main/ui/ui_kit.c")
 unit += doubles() + ui_doubles()
 for name in ("home_cover_generation_begin", "mini_frame", "mini_cancel", "home_region", "reading_cover_rect", "continue_card_rect", "continue_card_hit_rect", "continue_card_pressed",
-             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "home_book_work_running", "home_book_work_busy", "open_home_book", "request_home_book",
+             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "home_book_work_running", "home_book_work_busy", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "open_home_book", "request_home_book",
              "on_manual_refresh", "on_tick", "home_before_lock", "home_exit", "on_media_lost", "on_media_ready",
              "hit", "control", "horizontal_zone", "on_gesture", "main_page_visible"):
     unit += "\n" + function(name, HOME)
@@ -484,6 +486,46 @@ static void open_during_mini_loading(void){
     (void)on_tick(&ctx);assert(mini_generations==generations+1);
     puts("Home open while mini loads: skip press, cancel and drain both workers, exact path once, discard on exit/lock/media, recover from rejected open");
 }
+static void home_flash_concurrency_guard(void){
+    app_ctx_t ctx={.fb=framebuffer,.now_ms=8000,.last_input_ms=0};touch_t touch={0};ctx.touch=&touch;
+    slots[0]=APP_HOME_WIDGET_READING;slots[1]=APP_HOME_WIDGET_MINI_LIBRARY;
+    strcpy(s_current.path,"/sdcard/books/reading.epub");s_current.cover=NULL;
+    s_cover_next=0;s_cover_waiting=false;s_mini_after_ms=0;s_background_after_ms=0;
+    s_clock_minute=minute;s_streak_pending=false;s_widget_dirty=0;s_avatar_pending=false;
+    header_bg_poll_flag=true;minute=s_clock_minute+1;
+    // 1. 续读封面刚投递并等待时，同轮不能启动迷你书库、顶栏背景或时钟推屏。
+    // When resume cover submission is waiting, the same tick must not launch mini-library, header bg or clock draws.
+    wait_cover=true;unsigned polls=mini_polls;int covers_before=cover_calls;
+    assert(on_tick(&ctx)==APP_REDRAW_NONE&&s_cover_next==0&&s_cover_waiting);
+    assert(cover_calls==covers_before+1&&mini_polls==polls&&header_bg_poll_flag&&!s_clock_pending);
+    // 2. home_books 或 covers 在途期间，一切异步推屏（含续读封面、头像、顶栏背景、时钟、手账、天气、动画）均暂缓，且不吞标志。
+    // While home_books or covers runs, defer all async redraws without consuming poll flags.
+    wait_cover=false;s_avatar_pending=true;journal_changed=true;
+    for(unsigned work=1;work<=2;++work){
+        scan_running=(work==1);cover_running=(work==2);
+        const int c_before=cover_calls;const unsigned p_before=mini_polls;
+        assert(on_tick(&ctx)==APP_REDRAW_NONE);
+        assert(cover_calls==c_before&&mini_polls==p_before&&header_bg_poll_flag&&s_avatar_pending&&!s_clock_pending);
+    }
+    // 3. 后台任务运行中点击/滑动组件，状态保留脏区但延后推屏，任务退出后由 tick 立即补刷。
+    // Widget taps during background work mark dirty and defer present until workers drain.
+    slots[0]=APP_HOME_WIDGET_WEATHER;slots[1]=APP_HOME_WIDGET_MINI_LIBRARY;
+    scan_running=true;cover_running=false;s_widget_dirty=0;s_weather_tomorrow[0]=false;
+    ui_gesture_event_t ev={UI_GESTURE_TAP,596,home_region(0).y+42,0,0};
+    assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&s_weather_tomorrow[0]&&s_widget_dirty==1u);
+    assert(on_tick(&ctx)==APP_REDRAW_NONE);
+    scan_running=false;
+    journal_changed=false;s_avatar_pending=false;s_streak_pending=false;header_bg_poll_flag=false;minute=s_clock_minute;
+    assert(on_tick(&ctx)==APP_REDRAW_AREA&&s_area.y==home_region(0).y);
+    assert(present(&ctx,APP_REDRAW_AREA)&&!s_widget_dirty);
+    // 4. 离页限时等待 home_books 与 covers 退出并清除等待标记。
+    // home_exit quiesces both workers with bounded timeout and clears s_cover_waiting.
+    const unsigned sq=scan_quiesces,cq=cover_quiesces;
+    s_cover_waiting=true;s_cover_generation=1;
+    home_exit(&ctx);
+    assert(scan_quiesces==sq+1&&cover_quiesces==cq+1&&!s_cover_waiting);
+    puts("PASS: Home async redraws and widget taps serialize with home_books/covers, and home_exit quiesces both workers");
+}
 int main(void){
     mini_manual_refresh();
     mini_interaction();
@@ -636,6 +678,7 @@ int main(void){
         }
     }
     open_during_mini_loading();
+    home_flash_concurrency_guard();
     puts("PASS: 13 unique Home layouts, both weather/reading/journal slots, journal art-only taps/detail entry/date polling, nav starts at1112, settings entries, isolated regions/header/nav, minute retry and resume-cover/full-refresh policy");
 }
 '''

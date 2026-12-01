@@ -71,7 +71,7 @@ unit += doubles()
 unit += r'''
 static ui_mini_hit_t ui_mini_library_hit(EpdRect r,const home_library_view_t *v,int x,int y){(void)r;(void)v;(void)x;(void)y;return(ui_mini_hit_t){0};}
 '''
-unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','redraw_widgets','mini_select','home_book_work_running','home_book_work_busy','open_home_book','request_home_book','hit','control','on_gesture'])
+unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','home_book_work_running','home_book_work_busy','redraw_widgets','mini_select','open_home_book','request_home_book','hit','control','on_gesture'])
 settings=(root/'main/settings/settings.h').read_text();a=settings.index('typedef enum {\n    APP_READER_KEY_PREV');b=settings.index('} app_reader_key_action_t;',a)+len('} app_reader_key_action_t;');unit+=settings[a:b]
 unit+=r'''
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS};
@@ -105,6 +105,7 @@ static unsigned char app_settings_frontlight_cct(void){return 50;}
 static int frontlight_apply(bool on,unsigned char brightness,unsigned char cct){
  (void)brightness;(void)cct;s_fl_on=on;++s_fl_applies;return 0;
 }
+static bool app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return true;}
 '''
 unit+='\n'.join(function(n,book) for n in ['reader_return','toggle_reader_tools_panel','reader_key_action','reader_key_label'])
 unit+=r'''

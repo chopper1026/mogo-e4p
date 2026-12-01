@@ -69,6 +69,7 @@
 #include "settings.h"
 #include "home_components.h"
 #include "home_library.h"
+#include "home_library_jobs.h"
 #include "ui_mini_library.h"
 #include "ttf_font.h"
 #include "ui_gesture.h"
@@ -154,6 +155,7 @@ static ui_mini_library_frame_t mini_frame(void) {
 }
 static void mini_cancel(void) {s_mini_motion=MINI_IDLE;s_mini_step=0;}
 static void home_cover_generation_begin(void);
+static bool home_book_work_running(void);
 
 static bool is_book(const char *name) {
     if (!name[0] || name[0] == '.' || !strncmp(name, "._", 2)) return false;
@@ -517,7 +519,9 @@ static app_redraw_t redraw_widgets(app_home_widget_t widget) {
         else s_area.height=region.y+region.height-s_area.y;
         s_widget_dirty|=1u<<slot;
     }
-    return s_widget_dirty?APP_REDRAW_AREA:APP_REDRAW_NONE;
+    // 后台书目或封面任务在途时保留脏区、暂缓推屏，待其退出后由 tick 补刷。
+    // Keep the dirty slot and defer presenting while catalog or cover workers run so tick paints after they drain.
+    return s_widget_dirty && !home_book_work_running() ? APP_REDRAW_AREA : APP_REDRAW_NONE;
 }
 static app_redraw_t mini_select(unsigned index) {
     home_library_view_t v=home_library_view();
@@ -647,7 +651,7 @@ static void on_enter(app_ctx_t *ctx) {
     (void)ctx;s_clock_pending=false;s_press_pending=false;
     s_home_force_full_once=app_settings_home_full_refresh();avatar_prepare_state();
     ui_header_bg_sync();
-    s_cover_next=0;
+    s_cover_next=0;s_cover_waiting=false;
     // 续读组件未启用时，不让它的书源和书摘读取挡住首页首帧。
     // An unused resume widget must not block the first Home frame on sources or excerpts.
     if(!app_home_has_widget(APP_HOME_WIDGET_READING)) {
@@ -730,12 +734,15 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     // 挂起的全刷优先于本轮的后台投递；等待期间主循环仍处理输入与导航。
     // Drain before submitting more work; the app loop keeps handling input and navigation while waiting.
     if (s_manual_refresh_pending) return on_manual_refresh(ctx);
+    // 后台书目扫描或封面任务可能读取内部 Flash（NVS / /flash），运行期间暂缓首页异步推屏与新投递，避免关缓存打断 EPD 扫描。
+    // Background catalog scans and cover workers may read internal flash (NVS / /flash); defer async redraws and new jobs until they exit so cache-off reads never collide with EPD scans.
+    if (home_book_work_running()) return APP_REDRAW_NONE;
     const bool background_ready=ctx->now_ms>=s_background_after_ms &&
         ctx->now_ms-ctx->last_input_ms>=HOME_BACKGROUND_QUIET_MS;
     if(app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion&&ctx->now_ms>=s_mini_due) {
         if(s_mini_motion!=MINI_WAIT)return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);
         if(home_library_poll()) {s_mini_motion=MINI_OPEN;s_mini_step=1;return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);}
-        if(ctx->request_app)return APP_REDRAW_NONE;
+        if(ctx->request_app || home_book_work_running())return APP_REDRAW_NONE;
     }
     bool journal_changed=app_reading_journal_poll();
     if(app_home_streak_visible()) {
@@ -772,13 +779,19 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if(s_cover_next==0&&app_home_has_widget(APP_HOME_WIDGET_READING)){
         s_cover_next=1;home_book_t *b=featured();
-        if(b->path[0]&&!b->cover){int slot=b==&s_current?0:(int)(b-s_recent)+1;if(load_cover(b,slot))return redraw_widgets(APP_HOME_WIDGET_READING);if(s_cover_waiting)s_cover_next=0;}
+        if(b->path[0]&&!b->cover){
+            int slot=b==&s_current?0:(int)(b-s_recent)+1;
+            if(load_cover(b,slot))return redraw_widgets(APP_HOME_WIDGET_READING);
+            // 续读封面在途时同轮不再启动迷你书库扫描或触发其他异步推屏。
+            // While the resume cover job is in flight, do not launch mini-library scans or other async redraws in the same tick.
+            if(s_cover_waiting){s_cover_next=0;return APP_REDRAW_NONE;}
+        }
     }
     const bool mini_ready=ctx->now_ms>=s_mini_after_ms && ctx->now_ms-ctx->last_input_ms>=HOME_MINI_QUIET_MS;
     if(mini_ready&&app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY)&&s_mini_motion==MINI_IDLE) {
         if(!s_cover_generation||home_library_needs_generation())home_cover_generation_begin();
         if(home_library_poll())return redraw_widgets(APP_HOME_WIDGET_MINI_LIBRARY);
-        if(ctx->request_app)return APP_REDRAW_NONE;
+        if(ctx->request_app || home_book_work_running())return APP_REDRAW_NONE;
     }
     if(ui_header_bg_poll()) return APP_REDRAW_PAGE;
     if(ui_nav_clock_minute()!=s_clock_minute) {
@@ -797,7 +810,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
         s_pressed = control(ev->x0, ev->y0);
         // 只略过屏幕反馈，松手仍按相同热区开书。
         // Skip only the display feedback; tapping the same target still opens the book on release.
-        s_press_pending = s_pressed.width > 0 && !s_pending_open_path[0] && !home_book_work_busy();
+        s_press_pending = s_pressed.width > 0 && !s_pending_open_path[0] && !home_book_work_running();
         if (!s_press_pending) return APP_REDRAW_NONE;
         s_area = control_feedback_area(s_pressed);
         return APP_REDRAW_AREA;
@@ -862,7 +875,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
         if(action==UI_WEATHER_CITY){app_components_open(ctx,true);return APP_REDRAW_NONE;}
         if(action==UI_WEATHER_TODAY||action==UI_WEATHER_TOMORROW) {
             s_weather_tomorrow[slot]=action==UI_WEATHER_TOMORROW;
-            s_area=region;s_widget_dirty=1u<<slot;return APP_REDRAW_AREA;
+            s_area=region;s_widget_dirty=1u<<slot;
+            return home_book_work_running() ? APP_REDRAW_NONE : APP_REDRAW_AREA;
         }
         if(action==UI_WEATHER_REFRESH) {
             (void)app_weather_request(APP_WEATHER_FETCH,NULL);
@@ -897,7 +911,18 @@ static void home_before_lock(app_ctx_t *ctx) {
     app_weather_cancel();
     (void)app_reading_journal_flush();
 }
-static void home_exit(app_ctx_t *ctx){home_before_lock(ctx);home_library_leave();ui_weather_release();book_cover_jobs_cancel(s_cover_generation);s_cover_generation=0;}
+static void home_exit(app_ctx_t *ctx){
+    home_before_lock(ctx);
+    home_library_leave();
+    // 离页前限时等待已取消的后台任务退出当前 Flash/NVS 读取，避免撞上切页扫描。
+    // Briefly drain cancelled background workers before exit so residual flash/NVS reads never collide with the transition scan.
+    (void)home_library_quiesce(250);
+    ui_weather_release();
+    book_cover_jobs_cancel(s_cover_generation);
+    (void)book_cover_jobs_quiesce(250);
+    s_cover_generation=0;
+    s_cover_waiting=false;
+}
 const app_desc_t app_dashboard={
     .title="首页 Home",.detail="继续阅读",.enter_full=false,.owns_keys=true,.menu_handle_enabled=no_menu_handle,
     .horizontal_zone=horizontal_zone,.main_page_visible=main_page_visible,.on_enter=on_enter,.on_exit=home_exit,.on_before_lock=home_before_lock,.on_media_lost=on_media_lost,.on_media_ready=on_media_ready,

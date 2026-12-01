@@ -8142,6 +8142,9 @@ static void book_on_exit(app_ctx_t* ctx) {
     s_shake_touch_ms = 0;
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     book_shelf_covers_cancel(&s_shelf_covers);
+    // 离页限时等待书架封面后台任务退出，防止残留的 /flash 封面读与目标页首刷并发关缓存。
+    // Briefly quiesce shelf cover jobs on exit so residual /flash reads never overlap the next page's scan.
+    (void)book_cover_jobs_quiesce(250);
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
     s_shelf_page_pending = false;

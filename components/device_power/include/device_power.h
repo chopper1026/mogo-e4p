@@ -214,6 +214,12 @@ void device_power_batt_calibration_lock(bool locked);
 /// Calibration logging defaults off; format 3 samples, window statistics and checkpoints asynchronously reach serial/TF.
 void device_power_set_batt_log(bool enabled);
 
+typedef bool (*device_power_flash_begin_fn)(void);
+typedef void (*device_power_flash_end_fn)(void);
+/// 注册后台 NVS 检查点使用的 Flash/显示互斥钩子，避免后台任务在 EPD 扫描期间关缓存访问 Flash。
+/// Register a flash/display exclusion hook for background NVS checkpoints so background tasks never disable cache during an EPD scan.
+void device_power_set_flash_guard(device_power_flash_begin_fn begin, device_power_flash_end_fn end);
+
 typedef enum {
     DEVICE_POWER_BATT_LOG_LOCK = 1u << 7,         ///< 锁屏等待开始 / Locked wait begins
     DEVICE_POWER_BATT_LOG_WAKE = 1u << 8,         ///< 锁屏等待结束 / Locked wait ends

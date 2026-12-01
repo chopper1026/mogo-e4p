@@ -44,7 +44,7 @@ static unsigned s_cached_store_revision,s_cover_generation;
 static char s_cached_books_dir[128],s_cached_last_path[BOOK_STORE_PATH_MAX];
 static bool s_manual_refresh_pending;
 static char s_pending_open_path[BOOK_STORE_PATH_MAX];
-static bool s_clock_pending,s_press_pending;
+static bool s_clock_pending,s_press_pending,s_cover_waiting;
 static int64_t s_mini_after_ms;
 static bool s_streak_pending,s_weather_tomorrow[2];
 static unsigned s_widget_dirty;

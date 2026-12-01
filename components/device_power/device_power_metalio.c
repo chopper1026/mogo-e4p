@@ -915,23 +915,55 @@ static void batt_log_undervoltage(int64_t now, uint16_t mv, bool have_i, int16_t
     if (pending) batt_log_notify();
 }
 
+static device_power_flash_begin_fn s_batt_flash_begin;
+static device_power_flash_end_fn s_batt_flash_end;
+
+void device_power_set_flash_guard(device_power_flash_begin_fn begin, device_power_flash_end_fn end) {
+    portENTER_CRITICAL(&s_batt_log_mux);
+    s_batt_flash_begin = begin;
+    s_batt_flash_end = end;
+    portEXIT_CRITICAL(&s_batt_log_mux);
+}
+
+static bool batt_log_flash_begin(device_power_flash_end_fn *end_out) {
+    device_power_flash_begin_fn begin;
+    device_power_flash_end_fn end;
+    portENTER_CRITICAL(&s_batt_log_mux);
+    begin = s_batt_flash_begin;
+    end = s_batt_flash_end;
+    portEXIT_CRITICAL(&s_batt_log_mux);
+    if (begin && !begin()) return false;
+    *end_out = begin ? end : NULL;
+    return true;
+}
+
 static bool batt_log_checkpoint_load(batt_log_checkpoint_t *checkpoint) {
+    device_power_flash_end_fn flash_end = NULL;
+    if (!batt_log_flash_begin(&flash_end)) return false;
     nvs_handle_t nvs;
-    if (nvs_open("battlog", NVS_READONLY, &nvs) != ESP_OK) return false;
-    size_t size = sizeof(*checkpoint);
-    const bool ok = nvs_get_blob(nvs, "checkpoint", checkpoint, &size) == ESP_OK &&
-                    size == sizeof(*checkpoint) && batt_log_checkpoint_valid(checkpoint);
-    nvs_close(nvs);
+    bool ok = false;
+    if (nvs_open("battlog", NVS_READONLY, &nvs) == ESP_OK) {
+        size_t size = sizeof(*checkpoint);
+        ok = nvs_get_blob(nvs, "checkpoint", checkpoint, &size) == ESP_OK &&
+             size == sizeof(*checkpoint) && batt_log_checkpoint_valid(checkpoint);
+        nvs_close(nvs);
+    }
+    if (flash_end) flash_end();
     return ok;
 }
 
 static bool batt_log_checkpoint_save(const batt_log_checkpoint_t *checkpoint) {
     if (!batt_log_checkpoint_valid(checkpoint)) return false;
+    device_power_flash_end_fn flash_end = NULL;
+    if (!batt_log_flash_begin(&flash_end)) return false;
     nvs_handle_t nvs;
-    if (nvs_open("battlog", NVS_READWRITE, &nvs) != ESP_OK) return false;
-    const bool ok = nvs_set_blob(nvs, "checkpoint", checkpoint, sizeof(*checkpoint)) == ESP_OK &&
-                    nvs_commit(nvs) == ESP_OK;
-    nvs_close(nvs);
+    bool ok = false;
+    if (nvs_open("battlog", NVS_READWRITE, &nvs) == ESP_OK) {
+        ok = nvs_set_blob(nvs, "checkpoint", checkpoint, sizeof(*checkpoint)) == ESP_OK &&
+             nvs_commit(nvs) == ESP_OK;
+        nvs_close(nvs);
+    }
+    if (flash_end) flash_end();
     return ok;
 }
 

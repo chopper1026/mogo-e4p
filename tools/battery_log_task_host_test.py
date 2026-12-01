@@ -64,6 +64,14 @@ static unsigned written_count;
 #define NVS_READWRITE 1
 typedef int nvs_handle_t;
 static int nvs_fault;
+typedef bool (*device_power_flash_begin_fn)(void);
+typedef void (*device_power_flash_end_fn)(void);
+static device_power_flash_begin_fn s_batt_flash_begin;
+static device_power_flash_end_fn s_batt_flash_end;
+static unsigned flash_begins, flash_ends;
+static bool flash_allow = true;
+static bool test_flash_begin(void) { ++flash_begins; return flash_allow; }
+static void test_flash_end(void) { ++flash_ends; }
 static size_t stored_size=sizeof(batt_log_checkpoint_t);
 static unsigned nvs_opens,nvs_closes;
 static batt_log_checkpoint_t stored_checkpoint={.version=BATT_LOG_CHECKPOINT_VERSION,.active=1,.chain=99,
@@ -137,6 +145,7 @@ static bool test_append(batt_log_file_t *file,const char *path,const char *backu
 for name in ("batt_log_wall", "batt_log_notify", "batt_log_io_mutex",
              "device_power_batt_log_storage", "device_power_set_batt_log",
              "device_power_batt_log_event", "device_power_batt_log_flush", "batt_log_session_metadata",
+             "device_power_set_flash_guard", "batt_log_flash_begin",
              "batt_log_checkpoint_load", "batt_log_checkpoint_save", "batt_log_undervoltage"):
     UNIT += function(name, BACKEND) + "\n"
 UNIT += "#define batt_log_append test_append\n" + function("batt_log_task", BACKEND)
@@ -153,6 +162,15 @@ int main(void) {
     nvs_fault=0;assert(batt_log_checkpoint_save(&cp));
     cp.active=2;unsigned opens=nvs_opens;assert(!batt_log_checkpoint_save(&cp) && opens==nvs_opens);
     cp.active=1;assert(nvs_closes<nvs_opens);
+    device_power_set_flash_guard(test_flash_begin, test_flash_end);
+    flash_begins=flash_ends=0;flash_allow=true;
+    assert(batt_log_checkpoint_load(&out) && flash_begins==1 && flash_ends==1);
+    assert(batt_log_checkpoint_save(&cp) && flash_begins==2 && flash_ends==2);
+    flash_allow=false;opens=nvs_opens;
+    assert(!batt_log_checkpoint_load(&out) && !batt_log_checkpoint_save(&cp));
+    assert(nvs_opens==opens && flash_begins==4 && flash_ends==2);
+    flash_allow=true;
+    device_power_set_flash_guard(NULL, NULL);
     pthread_t task;s_batt_log_task=(void *)1;
     assert(!pthread_create(&task,NULL,worker,NULL));
     device_power_set_batt_log(true);

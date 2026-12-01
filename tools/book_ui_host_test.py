@@ -561,6 +561,7 @@ static bool shelf_collection_sync(bool complete){(void)complete;return true;}
 static void scan_shelf(app_ctx_t *ctx);
 static void rescan_shelf(app_ctx_t *ctx){scan_shelf(ctx);}
 static bool legacy_category_recover(void){return true;}
+static bool book_cover_jobs_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 """
 unit += "static bool reader_orientation_portrait(void){return false;}\nstatic bool reader_orientation_sync(void){return false;}\n"
 unit += function("set_reader_view") + "\n"
