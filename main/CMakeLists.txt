@@ -38,6 +38,7 @@ set(main_requires
     nvs_flash
     esp_hw_support
     esp_rom
+    esp_pm
     esp_driver_gpio
     esp_driver_usb_serial_jtag
     esp_driver_jpeg
@@ -98,6 +99,7 @@ idf_component_register(
         "display/display_normalize.c"
         "power/cache_wake_restore.c"
         "power/s31_sleep_compat.c"
+        "power/power_policy.c"
         "services/storage_jobs.c"
         "services/memory_manager.c"
         "services/memory_inventory.c"

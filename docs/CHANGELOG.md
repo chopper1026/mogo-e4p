@@ -3,6 +3,16 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## v1.1.3 本地耗电优化 / Local power tuning · 2026-12-01
+
+- 新增 S31 运行时降频：活动时 320 MHz，页面静止约 0.9 秒后降到 80 MHz 并把空闲轮询放宽到 20 ms；面板扫描与推屏期间由显示出口锁回最高主频。不启用 IDF 自动浅睡。
+- 蓝牙翻页器自动重连改为 4/8/16/32/60 秒指数退避，链路建立或主动重连后清零，避免翻页器关机或离开范围时持续扫描。
+- 细节、边界与回退见 [S31 耗电优化](development/guides/POWER.md)。
+
+- S31 runtime frequency scaling: 320 MHz while active, 80 MHz after about 0.9 s of quiet with a 20 ms idle poll; every panel output regains max frequency through the display render lock. Automatic light sleep stays off.
+- BLE page-turner auto-reconnect now backs off 4/8/16/32/60 s, reset by a real link or an explicit reconnect, so a powered-off or out-of-range remote no longer keeps scanning.
+- Details, boundaries and rollback: [S31 power tuning](development/guides/POWER.md).
+
 ## v1.1.3 · 2026-11-17
 
 - 新增内存管理。

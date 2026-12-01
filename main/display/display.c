@@ -38,6 +38,7 @@
 #include "display_memory.h"
 #include "board_hardware.h"
 #include "ota_online.h"
+#include "power_policy.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -868,11 +869,16 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
 // Lock order is display/OTA -> power -> I2C; groups retain independent idle deadlines and shut down at their outermost end.
 bool display_present_begin(void) {
     bool held = pico_online_display_begin();
+    // 推屏锁先于供电会话：面板扫描的供数任务对行时序敏感，降频会欠载多列。
+    // Take the render lock before the power session: the line feeder is timing sensitive and
+    // would underrun at the idle frequency.
+    app_power_policy_render_begin();
     epd_power_session_begin();
     return held;
 }
 void display_present_end(bool held) {
     epd_power_session_end();
+    app_power_policy_render_end();
     pico_online_display_end(held);
 }
 

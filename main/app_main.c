@@ -64,6 +64,7 @@
 #include "network_service.h"
 #include "memory_manager.h"
 #include "app_lifecycle.h"
+#include "power_policy.h"
 
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
@@ -202,6 +203,11 @@ void app_main(void) {
                  (unsigned)fl_bri, (unsigned)fl_cct);
     }
     rp_boot_mark("hw");
+    // 硬件就绪后再启用运行时降频：之后的渲染/推屏由显示出口的推屏锁回到最高主频，
+    // 开机首帧与界面装配仍按满频完成。
+    // Enable runtime frequency scaling once the hardware is up; rendering and panel output
+    // regain the max frequency through the display render lock, and boot stays at full speed.
+    app_power_policy_init();
     if (hw.pmu_ready) restore_time_from_pmu();
     const bool vcom_ok = resolve_vcom_at_boot();
     rp_boot_mark("vcom");

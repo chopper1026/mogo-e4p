@@ -68,6 +68,7 @@
 #include "ota_online.h"
 #include "display.h"
 #include "display_refresh.h"
+#include "power_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -130,6 +131,12 @@ void touch_diag_block(const char* src, int64_t t0_us) {
 // 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
 // Touch reports far faster than the panel; idle this long per loop.
 #define LOOP_TICK_MS 5
+// 页面静止且没有任何待处理动作时的轮询周期，以及进入该状态所需的静默时长。
+// 只放宽等待、不改变任何事件语义：一有触摸/按键/切页立刻回到 LOOP_TICK_MS 与最高主频。
+// Poll period for a static page with nothing pending, and the quiet time that enables it.
+// Only the wait changes: any touch, key or transition returns to LOOP_TICK_MS and full speed.
+#define LOOP_TICK_IDLE_MS 20
+#define LOOP_QUIET_MS 900
 // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 750
@@ -984,6 +991,13 @@ void app_loop_run(const app_loop_config_t* config) {
                                power_input_owned || quick_input_owned || menu_open, present_page);
 
         ctx.now_ms = esp_timer_get_time() / 1000;
+        // 只有真有输入才升频：本轮后面的解码、排版、菜单反馈与跟随刷新都在这里之后。
+        // 纯空闲轮次留在空闲主频；面板输出另有显示出口的推屏锁，不会在低频上扫面板。
+        // Raise the frequency only for a real input: decoding, layout, menu feedback and live
+        // updates follow this point. A purely idle iteration stays at the idle frequency; panel
+        // output has its own render lock and never scans at the idle frequency.
+        if (touch.touched || err != ESP_OK || pressed || released || ui_click_feedback_active())
+            app_power_policy_active();
 
         // 电源键短按默认锁屏；阅读正文可选择将它用于下一页。
         // A short power press normally locks; the reader body may use it for the next page.
@@ -1194,8 +1208,12 @@ void app_loop_run(const app_loop_config_t* config) {
             prepare_lock(&ctx, current, false);
             extern const app_desc_t app_book;
             main_lock_boundary();
+            // 等按键/拿起期间允许降到空闲主频；唤醒后立刻回到最高主频再继续界面。
+            // Allow the idle frequency while waiting for a key or pickup; regain the max frequency on wake.
+            app_power_policy_idle();
             enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
+            app_power_policy_active();
             discard_lock_input(&ctx, &latest, &was_touched);
             display_request_full_refresh();
             ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1270,6 +1288,21 @@ void app_loop_run(const app_loop_config_t* config) {
 #if CONFIG_READER_PERF
         reader_perf_finish(false);
 #endif
-        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+        // 空闲让步：页面静止且没有任何待处理动作时，把轮询周期放宽并允许降到空闲主频；
+        // 一有触摸/按键/待切页立刻回到 5ms 与最高主频，交互延迟不变。
+        // Idle back-off: with a static page and nothing pending, widen the poll period and let
+        // runtime PM drop the CPU frequency. Any touch, key or pending transition returns to
+        // 5 ms and full speed, so interaction latency is unchanged.
+        uint32_t loop_wait_ms = LOOP_TICK_MS;
+        const bool loop_busy = touch.touched || err != ESP_OK || ui_click_feedback_active() ||
+            ctx.request_app || ctx.request_menu || ctx.request_return ||
+            menu_open || power_dialog_open || app_quick_layer_is_open() || usb_storage_active();
+        if (!loop_busy && ctx.now_ms - last_input_ms >= LOOP_QUIET_MS) {
+            loop_wait_ms = LOOP_TICK_IDLE_MS;
+            app_power_policy_idle();
+        } else {
+            app_power_policy_active();
+        }
+        vTaskDelay(pdMS_TO_TICKS(loop_wait_ms));
     }
 }

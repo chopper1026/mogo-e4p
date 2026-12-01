@@ -19,6 +19,14 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
+# 运行时电源管理：活动时锁 320MHz，安静约 0.9 秒后降到 80MHz；面板扫描与推屏由显示出口
+# 持推屏锁回到最高主频。不启用自动浅睡——锁屏浅睡仍由 main/power/sleep.c 的显式事务负责
+# （关 LCD、停 SD、断轨、降引脚），让 IDF 自动浅睡会绕过那套准备。
+# Runtime PM: 320MHz while active, 80MHz after about 0.9s of quiet; panel scans and
+# presentation regain the max frequency through the display entry points' render lock.
+# Automatic light sleep stays off: the explicit lock-screen transaction in
+# main/power/sleep.c (LCD off, SD parked, rails cut, pins held) still owns it.
+CONFIG_PM_ENABLE=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # 1ms tick：EPD 上电流程里按毫秒轮询 PGOOD，100Hz 的 tick 会把每次等待放大到 10ms
 CONFIG_FREERTOS_HZ=1000
