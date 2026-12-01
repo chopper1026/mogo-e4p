@@ -5,7 +5,7 @@
 #pragma once
 #include "epdiy.h"
 
-#define UI_READER_TAP_ACTION_COUNT 9
+#define UI_READER_TAP_ACTION_COUNT 10
 
 EpdRect ui_reader_tap_cancel_rect(void);
 EpdRect ui_reader_tap_save_rect(void);

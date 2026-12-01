@@ -30,7 +30,7 @@ size_t strlcpy(char *dst, const char *src, size_t cap) {
                             sizeof(settings_backup_up_t) + sizeof(settings_backup_book_fonts_t) + \
                             sizeof(settings_backup_book_vertical_t) + sizeof(settings_backup_shutdown_style_t) + \
                             sizeof(settings_backup_haptic_t) + sizeof(settings_backup_margins_t) + \
-                            sizeof(settings_backup_shake_t) + sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t))
+                            sizeof(settings_backup_shake_t) + sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t))
 static unsigned flash_depth;
 static bool flash_failure;
 bool epd_flash_begin(void) { if (flash_failure) return false; ++flash_depth; return true; }
@@ -560,7 +560,7 @@ static void strip_local_extension_blocks(FILE *f) {
                                    sizeof(settings_backup_book_fonts_t) + sizeof(settings_backup_book_vertical_t) +
                                    sizeof(settings_backup_shutdown_style_t) + sizeof(settings_backup_haptic_t) +
                                    sizeof(settings_backup_margins_t) + sizeof(settings_backup_shake_t) +
-                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t));
+                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t));
     assert(fseek(f, 0, SEEK_END) == 0);
     const long end = ftell(f);
     assert(end >= local_at + local_band);
@@ -615,7 +615,7 @@ static void test_reader_progress_bar(void) {
     assert(app_settings_set_reader_progress_bar(false));
     assert(app_settings_backup_save() == ESP_OK);
     FILE *file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long progress_at = ftell(file);
     settings_backup_progress_bar_t valid;
     assert(fread(&valid, 1, sizeof(valid), file) == sizeof(valid) && fclose(file) == 0);
@@ -706,7 +706,7 @@ static void test_book_styles(void) {
     assert(app_settings_set_book_styles(false));
     assert(app_settings_backup_save() == ESP_OK);
     FILE *file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long styles_at = ftell(file);
     settings_backup_book_styles_t valid;
     assert(fread(&valid, 1, sizeof(valid), file) == sizeof(valid) && !fclose(file));
@@ -796,7 +796,7 @@ static void test_home_regions_backup(void) {
     app_home_components_apply(0x11);
     assert(app_settings_backup_save() == ESP_OK);
     FILE *file = fopen(BACKUP_FILE, "rb");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long regions_at = ftell(file);
     settings_backup_home_regions_t valid;
     assert(fread(&valid, 1, sizeof(valid), file) == sizeof(valid) && fclose(file) == 0);
@@ -982,7 +982,7 @@ static void test_reader_touch_lock(void) {
     assert(!app_settings_reader_touch_disabled());
     assert(app_settings_backup_save() == ESP_OK);
     FILE *file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long at = ftell(file);
     settings_backup_touch_t unsafe = {.on = 1};
     uint32_t hash = backup_progress_bar_checksum(&unsafe);
@@ -1032,7 +1032,7 @@ static void test_reader_touch_lock(void) {
         assert(fwrite(&header, 1, sizeof(header), file) == sizeof(header));
         assert(fwrite(extension, 1, sizeof(extension), file) == sizeof(extension));
         assert(fwrite(&profile, 1, sizeof(profile), file) == sizeof(profile));
-        assert(!fseek(file, -(long)(8 + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
+        assert(!fseek(file, -(long)(8 + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
         long history_at = ftell(file);
         assert(fwrite("RPHIST1", 1, 8, file) == 8 && !fflush(file));
         assert(!ftruncate(fileno(file), history_at + 8) && !fclose(file));
@@ -1086,7 +1086,7 @@ static void test_ticket_background(void) {
     assert(app_settings_set_ticket_background(APP_TICKET_BACKGROUND_COVER));
     assert(app_settings_backup_save() == ESP_OK);
     FILE *file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8+sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8+sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long at = ftell(file);
     settings_backup_ticket_background_t original;
     assert(fread(&original, 1, sizeof(original), file) == sizeof(original) && fclose(file) == 0);
@@ -1241,7 +1241,7 @@ static void test_calendar_style(void) {
     assert(app_settings_set_calendar_style(APP_CALENDAR_MONTH));
     for(unsigned corruption=0;corruption<3;++corruption){
         assert(app_settings_backup_save()==ESP_OK);
-        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
+        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
         long at=ftell(f);settings_backup_calendar_t v;assert(fread(&v,1,sizeof(v),f)==sizeof(v));
         if(corruption==0)v.checksum[0]^=1;
         else {v.on=corruption==1?2:255;uint32_t hash=backup_progress_bar_checksum(&v);for(unsigned i=0;i<4;++i)v.checksum[i]=(uint8_t)(hash>>(8*i));}
@@ -1250,7 +1250,7 @@ static void test_calendar_style(void) {
         assert(app_settings_lock_style()==4&&app_settings_calendar_style()==APP_CALENDAR_MONTH);
     }
     for(unsigned cut=0;cut<sizeof(settings_backup_calendar_t);++cut){
-        assert(app_settings_backup_save()==ESP_OK);FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
+        assert(app_settings_backup_save()==ESP_OK);FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
         assert(!ftruncate(fileno(f),ftell(f)+cut)&&!fclose(f));commits=commit_count;
         assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE&&(unsigned)commit_count==commits);
     }
@@ -1264,7 +1264,7 @@ static void test_calendar_style(void) {
     uint32_t hash=backup_shutdown_checksum(&h,ext[0],ext[1],ext[2]);for(unsigned i=0;i<4;++i)ext[3+i]=(uint8_t)(hash>>(8*i));
     hash=backup_profile_checksum(&h,ext[0],ext[1],ext[2],&profile);for(unsigned i=0;i<4;++i)profile.checksum[i]=(uint8_t)(hash>>(8*i));
     rewind(f);assert(fwrite(&h,1,sizeof(h),f)==sizeof(h)&&fwrite(ext,1,sizeof(ext),f)==sizeof(ext)&&fwrite(&profile,1,sizeof(profile),f)==sizeof(profile));
-    assert(!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
+    assert(!fseek(f,-(long)(8+sizeof(settings_backup_calendar_t)+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
     assert(fwrite("RPHIST1",1,8,f)==8&&!fflush(f)&&!ftruncate(fileno(f),at+8)&&!fclose(f));
     assert(app_settings_set_calendar_style(APP_CALENDAR_MONTH));
     esp_err_t result=app_settings_backup_restore();
@@ -1324,7 +1324,7 @@ static void test_tap_grid(void) {
     // Range checks still reject a correctly re-sealed invalid payload before any NVS/history/WiFi writes.
     for(unsigned fault=0;fault<6;++fault){
         assert(app_settings_backup_save()==ESP_OK);FILE *f=fopen(BACKUP_FILE,"r+b");assert(f);
-        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
+        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
         settings_backup_tap_t tap;assert(fread(&tap,1,sizeof(tap),f)==sizeof(tap));
         if(fault==0)tap.mode=3;
         if(fault==1)tap.actions[0]=APP_READER_KEY_LEGACY_BACK;
@@ -1339,9 +1339,9 @@ static void test_tap_grid(void) {
         assert(commits==commit_count&&imports==wifi_imports&&restores==history_restores);
         assert_tap(APP_READER_TAP_GRID,actions);
     }
-    for(unsigned cut=0;cut<sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t));++cut){
+    for(unsigned cut=0;cut<sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t));++cut){
         assert(app_settings_backup_save()==ESP_OK);FILE *f=fopen(BACKUP_FILE,"r+b");assert(f);
-        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
+        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));
         assert(!ftruncate(fileno(f),ftell(f)+cut)&&!fclose(f));commits=commit_count;
         assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE&&commits==commit_count);
     }
@@ -1354,13 +1354,13 @@ static void test_tap_grid(void) {
         uint32_t hash=backup_shutdown_checksum(&h,ext[0],ext[1],ext[2]);for(unsigned i=0;i<4;++i)ext[3+i]=(uint8_t)(hash>>(8*i));
         hash=backup_profile_checksum(&h,ext[0],ext[1],ext[2],&profile);for(unsigned i=0;i<4;++i)profile.checksum[i]=(uint8_t)(hash>>(8*i));
         rewind(f);assert(fwrite(&h,1,sizeof(h),f)==sizeof(h)&&fwrite(ext,1,7,f)==7&&fwrite(&profile,1,sizeof(profile),f)==sizeof(profile));
-        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
+        assert(!fseek(f,-(long)(8+sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))),SEEK_END));long at=ftell(f);
         assert(fwrite("RPHIST1",1,8,f)==8&&!fflush(f)&&!ftruncate(fileno(f),at+8)&&!fclose(f));
         assert(app_settings_set_reader_tap_config(APP_READER_TAP_GRID,actions));
         assert(app_settings_backup_restore()==ESP_OK);assert_tap((app_reader_tap_mode_t)oldmode,s_reader_tap_defaults);
         app_settings_init();assert_tap((app_reader_tap_mode_t)oldmode,s_reader_tap_defaults);
     }
-    const char *bad_values[]={"2","9000000000","2000700000","2000900000","2000A00000","2000F00000","2000/00000"};
+    const char *bad_values[]={"2","9000000000","2000700000","2000900000","2000A00000","2000G00000","2000/00000"};
     for(unsigned i=0;i<sizeof(bad_values)/sizeof(*bad_values);++i){
         strlcpy(durable_tap,bad_values[i],11);loaded_vertical=1;app_settings_init();assert_tap(APP_READER_TAP_VERTICAL,s_reader_tap_defaults);
     }
@@ -1405,7 +1405,7 @@ static void test_reading_guides(void) {
            app_settings_network_route() == NETWORK_ROUTE_CELLULAR &&
            app_settings_network_auto_priority() == NETWORK_AUTO_CELLULAR_FIRST);
     file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     long network_at = ftell(file);
     settings_backup_network_t valid_network;
     assert(fread(&valid_network, 1, sizeof(valid_network), file) == sizeof(valid_network));
@@ -1417,7 +1417,7 @@ static void test_reading_guides(void) {
     assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == network_commits);
     assert(app_settings_backup_save() == ESP_OK);
     file = fopen(BACKUP_FILE, "r+b");
-    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
+    assert(file && fseek(file, -(long)(8 + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END) == 0);
     network_at = ftell(file);
     assert(ftruncate(fileno(file), network_at + (long)sizeof(settings_backup_network_t) - 1) == 0 && !fclose(file));
     assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == network_commits);
@@ -1433,13 +1433,13 @@ static void test_reading_guides(void) {
     rewind(file);assert(fwrite(&header,1,sizeof(header),file)==sizeof(header) && fwrite(ext,1,7,file)==7 && fwrite(&profile,1,sizeof(profile),file)==sizeof(profile) && !fclose(file));
     file = fopen(BACKUP_FILE, "r+b");
     assert(file && fseek(file, 0, SEEK_END) == 0);
-    long v40_end = ftell(file), v40_network_at = v40_end - 8 - (long)sizeof(settings_backup_network_t) - (long)(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t));
+    long v40_end = ftell(file), v40_network_at = v40_end - 8 - (long)sizeof(settings_backup_network_t) - (long)(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t));
     uint8_t v40_history[8];
-    assert(v40_network_at >= 0 && fseek(file, v40_network_at + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)), SEEK_SET) == 0 &&
+    assert(v40_network_at >= 0 && fseek(file, v40_network_at + sizeof(settings_backup_network_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)), SEEK_SET) == 0 &&
            fread(v40_history, 1, sizeof(v40_history), file) == sizeof(v40_history) &&
            fseek(file, v40_network_at, SEEK_SET) == 0 &&
            fwrite(v40_history, 1, sizeof(v40_history), file) == sizeof(v40_history) &&
-           fflush(file) == 0 && ftruncate(fileno(file), v40_end - (long)sizeof(settings_backup_network_t) - (long)(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))) == 0 &&
+           fflush(file) == 0 && ftruncate(fileno(file), v40_end - (long)sizeof(settings_backup_network_t) - (long)(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))) == 0 &&
            !fclose(file));
     app_settings_set_book_reading_line(3);app_settings_set_book_reading_line_follow_text(true);
     assert(app_settings_backup_restore()==ESP_OK);app_settings_init();
@@ -1515,7 +1515,7 @@ static void test_chrome_visibility(void) {
     for (unsigned fault = 0; fault < 4; ++fault) {
         assert(app_settings_backup_save() == ESP_OK);
         FILE *file = fopen(BACKUP_FILE, "r+b");
-        assert(file && !fseek(file, -(long)(8 + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
+        assert(file && !fseek(file, -(long)(8 + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
         long at = ftell(file);
         settings_backup_chrome_visibility_t visibility;
         assert(fread(&visibility, 1, sizeof(visibility), file) == sizeof(visibility));
@@ -1537,7 +1537,7 @@ static void test_chrome_visibility(void) {
     for (unsigned cut = 0; cut < sizeof(settings_backup_chrome_visibility_t); ++cut) {
         assert(app_settings_backup_save() == ESP_OK);
         FILE *file = fopen(BACKUP_FILE, "r+b");
-        assert(file && !fseek(file, -(long)(8 + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
+        assert(file && !fseek(file, -(long)(8 + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
         assert(!ftruncate(fileno(file), ftell(file) + cut) && !fclose(file));
         int commits = commit_count;
         assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == commits);
@@ -1567,7 +1567,7 @@ static void test_chrome_visibility(void) {
         fwrite(&profile, 1, sizeof(profile), file) == sizeof(profile));
     assert(!fseek(file, -(long)sizeof(history), SEEK_END) &&
         fread(history, 1, sizeof(history), file) == sizeof(history));
-    assert(!fseek(file, -(long)(sizeof(history) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
+    assert(!fseek(file, -(long)(sizeof(history) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))), SEEK_END));
     assert(fwrite(history, 1, sizeof(history), file) == sizeof(history) && !fflush(file));
     assert(!ftruncate(fileno(file), ftell(file)) && !fclose(file));
     app_settings_set_network_route(NETWORK_ROUTE_WIFI);
@@ -1628,12 +1628,12 @@ static void rewrite_reader_legacy_backup(unsigned version, bool full, bool retir
         for(unsigned i=0;i<9;++i)tap.actions[i]=i%2?3:APP_READER_KEY_NEXT;
         hash=backup_tap_checksum(&tap);
         for(unsigned i=0;i<4;++i)tap.checksum[i]=(uint8_t)(hash>>(8*i));
-        const long end_tail=8+(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t))+sizeof(settings_backup_network_t)+sizeof(tap);
+        const long end_tail=8+(sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t))+sizeof(settings_backup_network_t)+sizeof(tap);
         assert(!fseek(file,-end_tail,SEEK_END)&&fwrite(&tap,1,sizeof(tap),file)==sizeof(tap));
     }
     uint8_t history[8];
     assert(!fseek(file, -8, SEEK_END) && fread(history, 1, 8, file) == 8);
-    assert(!fseek(file, -(long)(8 + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)), SEEK_END));
+    assert(!fseek(file, -(long)(8 + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)), SEEK_END));
     assert(fwrite(history, 1, 8, file) == 8 && !fflush(file));
     assert(!ftruncate(fileno(file), ftell(file)));
     assert(!fclose(file));
@@ -1692,16 +1692,30 @@ static void test_unified_reader_migration(void) {
 
 static void test_quick_bar_layout(void) {
     const app_quick_layout_t defaults = APP_QUICK_LAYOUT_DEFAULT;
+    // 10 项（含截屏）完整往返：NVS 重启 + v56 便携备份恢复；v45 旧备份自动补入隐藏截屏项。
     for (unsigned count = 0; count <= APP_QUICK_MAX_VISIBLE; ++count) {
         app_quick_layout_t custom = {.count = count};
         for (unsigned i = 0; i < APP_QUICK_ITEM_COUNT; ++i) custom.order[i] = (i + count) % APP_QUICK_ITEM_COUNT;
         assert(app_settings_set_quick_layout(&custom));
         app_settings_init(); assert(!memcmp(app_settings_quick_layout(), &custom, sizeof(custom)));
-        assert(app_settings_backup_save() == ESP_OK);
+        assert(settings_backup_save_file(true) == ESP_OK);
         assert(app_settings_set_quick_layout(&defaults));
         assert(app_settings_backup_restore() == ESP_OK);
         assert(!memcmp(app_settings_quick_layout(), &custom, sizeof(custom)));
         app_settings_init(); assert(!memcmp(app_settings_quick_layout(), &custom, sizeof(custom)));
+    }
+    // 旧版 10 字符（9 项）NVS 布局升级自动补入隐藏的截屏项。
+    strlcpy(durable_quick, "5012345678", sizeof(durable_quick));
+    app_settings_init();
+    assert(app_settings_quick_layout()->count == 5 && app_settings_quick_layout()->order[9] == APP_QUICK_SCREENSHOT);
+    // v45 旧备份（9 项）往返自动补入隐藏的截屏项。
+    {
+        app_quick_layout_t legacy = {.count = 6, .order = {8, 7, 6, 5, 4, 3, 2, 1, 0, APP_QUICK_SCREENSHOT}};
+        assert(app_settings_set_quick_layout(&legacy));
+        assert(app_settings_backup_save() == ESP_OK);
+        assert(app_settings_set_quick_layout(&defaults));
+        assert(app_settings_backup_restore() == ESP_OK);
+        assert(!memcmp(app_settings_quick_layout(), &legacy, sizeof(legacy)));
     }
     app_quick_layout_t previous = *app_settings_quick_layout(), changed = defaults;
     for (unsigned fault = 0; fault < 4; ++fault) {
@@ -1722,12 +1736,12 @@ static void test_quick_bar_layout(void) {
     }
     for (unsigned fault = 0; fault < 3; ++fault) {
         assert(app_settings_backup_save() == ESP_OK);
-        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_quick_t)+sizeof(settings_backup_off_art_t)),SEEK_END));
-        long at=ftell(f);settings_backup_quick_t quick;
+        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_quick_v45_t)+sizeof(settings_backup_off_art_t)),SEEK_END));
+        long at=ftell(f);settings_backup_quick_v45_t quick;
         assert(fread(&quick,1,sizeof(quick),f)==sizeof(quick));
-        if(fault==0)quick.layout.count=9;
-        if(fault==1)quick.layout.order[1]=quick.layout.order[0];
-        uint32_t hash=backup_quick_checksum(&quick);
+        if(fault==0)quick.count=9;
+        if(fault==1)quick.order[1]=quick.order[0];
+        uint32_t hash=backup_quick_v45_checksum(&quick);
         for(unsigned i=0;i<4;++i)quick.checksum[i]=(uint8_t)(hash>>(8*i));
         if(fault==2)quick.checksum[0]^=1;
         assert(!fseek(f,at,SEEK_SET)&&fwrite(&quick,1,sizeof(quick),f)==sizeof(quick)&&!fclose(f));
@@ -1735,9 +1749,9 @@ static void test_quick_bar_layout(void) {
         assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE);
         assert(commit_count==commits&&wifi_imports==imports&&history_restores==restores);
     }
-    for(unsigned cut=0;cut<sizeof(settings_backup_quick_t);++cut){
+    for(unsigned cut=0;cut<sizeof(settings_backup_quick_v45_t);++cut){
         assert(app_settings_backup_save()==ESP_OK);
-        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_quick_t)+sizeof(settings_backup_off_art_t)),SEEK_END));
+        FILE *f=fopen(BACKUP_FILE,"r+b");assert(f&&!fseek(f,-(long)(8+sizeof(settings_backup_quick_v45_t)+sizeof(settings_backup_off_art_t)),SEEK_END));
         assert(!ftruncate(fileno(f),ftell(f)+cut)&&!fclose(f));
         commits=commit_count;assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE&&commit_count==commits);
     }
@@ -1959,8 +1973,9 @@ static void test_portable_backup(void) {
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_NONE));
     int commits = commit_count;
     unsigned records = history_restores;
+    const long v55_end = journal_offset - (long)sizeof(settings_backup_quick_t);
     FILE *bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && journal_offset > 17 && fseek(bad, journal_offset - 14 - 3, SEEK_SET) == 0);
+    assert(bad && v55_end > 17 && fseek(bad, v55_end - 14 - 3, SEEK_SET) == 0);
     int inverse = fgetc(bad);
     assert(inverse == (uint8_t)~4 && fseek(bad, -1, SEEK_CUR) == 0 && fputc(0,bad) == 0 && fclose(bad) == 0);
     erased_volume = true;
@@ -1968,32 +1983,39 @@ static void test_portable_backup(void) {
     assert(erased_volume);
     erased_volume = false;
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 14 - 3, SEEK_SET) == 0 && fputc(inverse,bad) == inverse && fclose(bad) == 0);
+    assert(bad && fseek(bad, v55_end - 14 - 3, SEEK_SET) == 0 && fputc(inverse,bad) == inverse && fclose(bad) == 0);
     // v53 尾部阅读开关（音量键反向 + 横屏提示静默）取反校验损坏不得触发写入。
     // Corrupted v53 reader-flags tail checksum must reject restore without writing NVS.
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 14 - 1, SEEK_SET) == 0);
+    assert(bad && fseek(bad, v55_end - 14 - 1, SEEK_SET) == 0);
     int flags_inv = fgetc(bad);
     assert(flags_inv == (uint8_t)~3 && fseek(bad, -1, SEEK_CUR) == 0 && fputc(0,bad) == 0 && fclose(bad) == 0);
     assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == commits && records == history_restores);
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && fseek(bad, journal_offset - 14 - 1, SEEK_SET) == 0 && fputc(flags_inv,bad) == flags_inv && fclose(bad) == 0);
-    // v54 末尾按键与 v55 主题背景反码损坏都必须在写入前拒绝。
-    // Reject damaged v54 final key or v55 theme-bg complements before any writes.
+    assert(bad && fseek(bad, v55_end - 14 - 1, SEEK_SET) == 0 && fputc(flags_inv,bad) == flags_inv && fclose(bad) == 0);
+    // v54 末尾按键、v55 主题背景及 v56 10 项快捷栏校验损坏都必须在写入前拒绝。
+    // Reject damaged v54 final key, v55 theme-bg or v56 10-item quick-bar checksum before any writes.
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && !fseek(bad,journal_offset-3,SEEK_SET));
+    assert(bad && !fseek(bad,v55_end-3,SEEK_SET));
     int key_inverse=fgetc(bad); assert(key_inverse==(uint8_t)~APP_READER_KEY_TOUCH);
     assert(!fseek(bad,-1,SEEK_CUR) && fputc(0,bad)==0 && !fclose(bad));
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
     bad = fopen(BACKUP_FILE,"r+b");
-    assert(bad && !fseek(bad,journal_offset-3,SEEK_SET) && fputc(key_inverse,bad)==key_inverse && !fclose(bad));
+    assert(bad && !fseek(bad,v55_end-3,SEEK_SET) && fputc(key_inverse,bad)==key_inverse && !fclose(bad));
     bad = fopen(BACKUP_FILE, "r+b");
-    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET));
+    assert(bad && !fseek(bad,v55_end-1,SEEK_SET));
     int theme_inverse=fgetc(bad); assert(theme_inverse==(uint8_t)~0u);
     assert(!fseek(bad,-1,SEEK_CUR) && fputc(0,bad)==0 && !fclose(bad));
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
     bad = fopen(BACKUP_FILE,"r+b");
-    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET) && fputc(theme_inverse,bad)==theme_inverse && !fclose(bad));
+    assert(bad && !fseek(bad,v55_end-1,SEEK_SET) && fputc(theme_inverse,bad)==theme_inverse && !fclose(bad));
+    bad = fopen(BACKUP_FILE, "r+b");
+    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET));
+    int quick_v56_byte=fgetc(bad);
+    assert(quick_v56_byte>=0 && !fseek(bad,-1,SEEK_CUR) && fputc(quick_v56_byte^1,bad)==(quick_v56_byte^1) && !fclose(bad));
+    assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
+    bad = fopen(BACKUP_FILE,"r+b");
+    assert(bad && !fseek(bad,journal_offset-1,SEEK_SET) && fputc(quick_v56_byte,bad)==quick_v56_byte && !fclose(bad));
     mount_failure = true;
     assert(app_settings_backup_restore() == APP_RESTORE_INTERNAL_VOLUME && commits == commit_count && records == history_restores);
     mount_failure = false;
@@ -2071,7 +2093,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETt",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSETu",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2107,7 +2129,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETt",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSETu",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
     assert(app_settings_set_shutdown_wallpaper(&off));
@@ -2116,6 +2138,29 @@ static void test_cover_wallpaper_backup(void) {
     app_settings_init();
     assert(app_settings_theme_bg_raw() == ((1u << 5) | 15u));
     assert(app_settings_set_theme_bg_raw(0));
+    // 截屏动作在实体键、扩展手势与九宫格中完整往返，且保留旧动作编号兼容。
+    assert(app_settings_set_key_binding(0, APP_KEY_SINGLE, APP_READER_KEY_SCREENSHOT));
+    assert(app_settings_set_key_binding(APP_KEY_UP, APP_KEY_HOLD, APP_READER_KEY_SCREENSHOT));
+    uint8_t shot_tap[APP_READER_TAP_CELLS] = {
+        APP_READER_KEY_SCREENSHOT, APP_READER_KEY_NEXT, APP_READER_KEY_OPEN_TOC,
+        APP_READER_KEY_PREV, APP_READER_KEY_TOOLS, APP_READER_KEY_TOGGLE_BOOKMARK,
+        APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_REFRESH, APP_READER_KEY_NONE};
+    assert(app_settings_set_reader_tap_config(APP_READER_TAP_GRID, shot_tap));
+    assert((app_settings_backup_save)() == ESP_OK);
+    assert(app_settings_set_key_binding(0, APP_KEY_SINGLE, APP_READER_KEY_PREV));
+    assert(app_settings_set_key_binding(APP_KEY_UP, APP_KEY_HOLD, APP_READER_KEY_NONE));
+    assert(app_settings_set_reader_tap_config(APP_READER_TAP_HORIZONTAL, s_reader_tap_defaults));
+    assert(app_settings_backup_restore() == ESP_OK);
+    assert(app_settings_key_binding(0, APP_KEY_SINGLE) == APP_READER_KEY_SCREENSHOT);
+    assert(app_settings_key_binding(APP_KEY_UP, APP_KEY_HOLD) == APP_READER_KEY_SCREENSHOT);
+    assert(app_settings_reader_tap_mode() == APP_READER_TAP_GRID &&
+           app_settings_reader_tap_action(0) == APP_READER_KEY_SCREENSHOT &&
+           app_settings_reader_tap_action(2) == APP_READER_KEY_OPEN_TOC &&
+           app_settings_reader_tap_action(5) == APP_READER_KEY_TOGGLE_BOOKMARK);
+    app_settings_init();
+    assert(app_settings_key_binding(0, APP_KEY_SINGLE) == APP_READER_KEY_SCREENSHOT &&
+           app_settings_key_binding(APP_KEY_UP, APP_KEY_HOLD) == APP_READER_KEY_SCREENSHOT &&
+           app_settings_reader_tap_action(0) == APP_READER_KEY_SCREENSHOT);
     assert(app_settings_lock_style()==APP_LOCK_STYLE_CLOCK && app_settings_lock_cover_crop());
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_SYSTEM && app_settings_shutdown_wallpaper()->cover_crop);
     puts("PASS: v49 cover wallpaper and independent crop options round trip, legacy/prototype defaults and failed commit");
@@ -2641,7 +2686,7 @@ int main(void) {
                                    sizeof(settings_backup_book_fonts_t) + sizeof(settings_backup_book_vertical_t) +
                                    sizeof(settings_backup_shutdown_style_t) + sizeof(settings_backup_haptic_t) +
                                    sizeof(settings_backup_margins_t) + sizeof(settings_backup_shake_t) +
-                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t));
+                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t));
     assert(fseek(saved, 0, SEEK_END) == 0);
     long newest_end = ftell(saved);
     size_t newest_tail = (size_t)(newest_end - local_fields_at - local_band);
@@ -2713,7 +2758,7 @@ int main(void) {
                                   sizeof(settings_backup_book_fonts_t) + sizeof(settings_backup_book_vertical_t) +
                                   sizeof(settings_backup_shutdown_style_t) + sizeof(settings_backup_haptic_t) +
                                   sizeof(settings_backup_margins_t) + sizeof(settings_backup_shake_t) +
-                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t);
+                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t);
     memmove(legacy_bytes + l_band, legacy_bytes + l_band + dropped_blocks,
             legacy_tail - l_band - dropped_blocks);
     legacy_tail -= dropped_blocks;
@@ -3141,7 +3186,7 @@ int main(void) {
     const size_t v27_blocks = sizeof(settings_backup_book_fonts_t) + sizeof(settings_backup_book_vertical_t) +
                               sizeof(settings_backup_shutdown_style_t) + sizeof(settings_backup_haptic_t) +
                               sizeof(settings_backup_margins_t) + sizeof(settings_backup_shake_t) +
-                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t);
+                                  sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t);
     assert(v26_tail > (size_t)v27_at + v27_blocks);
     memmove(v26_bytes + v27_at, v26_bytes + v27_at + v27_blocks, v26_tail - v27_at - v27_blocks);
     v26_tail -= v27_blocks;
@@ -3174,7 +3219,7 @@ int main(void) {
     for(unsigned i=0;i<6;++i)assert(app_settings_set_reader_chrome_item(i/3,i%3,custom_chrome[i]));
     assert(app_settings_backup_save()==ESP_OK);
     saved=fopen(BACKUP_FILE,"r+b");assert(saved);
-    assert(fseek(saved,-(long)(8+sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t)),SEEK_END)==0);
+    assert(fseek(saved,-(long)(8+sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t)),SEEK_END)==0);
     long chrome_at=ftell(saved);settings_backup_chrome_t valid_chrome;
     assert(fread(&valid_chrome,1,sizeof(valid_chrome),saved)==sizeof(valid_chrome));
     assert(backup_chrome_valid(&valid_chrome)&&!memcmp(valid_chrome.items,custom_chrome,6));
@@ -3202,7 +3247,7 @@ int main(void) {
     assert(app_settings_set_reader_chrome_heights(96,73));
     assert(app_settings_backup_save()==ESP_OK);
     saved=fopen(BACKUP_FILE,"r+b");assert(saved);
-    assert(fseek(saved,-(long)(8+sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t)),SEEK_END)==0);
+    assert(fseek(saved,-(long)(8+sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_network_t) + sizeof(settings_backup_tap_t)),SEEK_END)==0);
     long height_at=ftell(saved);settings_backup_chrome_heights_t valid_height;
     assert(fread(&valid_height,1,sizeof(valid_height),saved)==sizeof(valid_height)&&fclose(saved)==0);
     for(unsigned fault=0;fault<3;++fault){
@@ -3294,7 +3339,7 @@ int main(void) {
     assert(!backup_shutdown_style_valid(&bad_shutdown));
     saved=fopen(BACKUP_FILE,"r+b");assert(saved);
     const long shutdown_tail=(long)(sizeof(settings_backup_shutdown_style_t)+sizeof(settings_backup_haptic_t)+
-        sizeof(settings_backup_margins_t)+sizeof(settings_backup_shake_t)+sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t));
+        sizeof(settings_backup_margins_t)+sizeof(settings_backup_shake_t)+sizeof(settings_backup_chrome_t) + sizeof(settings_backup_chrome_heights_t) + (sizeof(settings_backup_chrome_visibility_t) + sizeof(settings_backup_quick_v45_t) + sizeof(settings_backup_off_art_t)) + sizeof(settings_backup_home_regions_t) + sizeof(settings_backup_progress_bar_t) + sizeof(settings_backup_book_styles_t) + sizeof(settings_backup_touch_t) + sizeof(settings_backup_ticket_background_t) + sizeof(settings_backup_calendar_t) + sizeof(settings_backup_tap_t) + sizeof(settings_backup_network_t));
     assert(fseek(saved,-shutdown_tail,SEEK_END)==0);
     assert(fwrite(&bad_shutdown,1,sizeof(bad_shutdown),saved)==sizeof(bad_shutdown)&&fclose(saved)==0);
     int commits_before_bad_shutdown=commit_count;

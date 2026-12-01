@@ -20,6 +20,7 @@ code = r'''
 #include <stdio.h>
 #include <string.h>
 #include "app/app_quick_items.h"
+#include "ui/ui_locale.h"
 typedef struct {int tab;} app_ctx_t;
 typedef struct {int type, x0, y0;} ui_gesture_event_t;
 typedef struct {int x,y,width,height;} EpdRect;
@@ -63,7 +64,7 @@ int main(void){
     assert(!memcmp(&previous,&saved,sizeof(saved))&&strstr(s_quick_notice,"保存失败"));
     save_fails=false;
     while(saved.count)row(0,200);
-    assert(saved.count==0);row(8,200);assert(saved.count==1);
+    assert(saved.count==0);row(9,200);assert(saved.count==1&&saved.order[0]==APP_QUICK_SCREENSHOT);
     tap(300,1038);assert(!memcmp(&saved,&defaults,sizeof(saved)));
     tap(300,1120);assert(ctx.tab==2);
     tap(60,100);assert(s_page==SETTINGS_MAIN);

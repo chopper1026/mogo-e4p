@@ -98,6 +98,7 @@ static esp_err_t app_settings_backup_restore(void) {
     assert(partials > restores && restores == results); ++restores; clock_ms += 2350; return outcome;
 }
 static void ttf_font_scan(void) {}
+static size_t ttf_font_preview_cache_clear(void) {return 0;}
 static void app_font_activate_system(void) {++activated;}
 static void ui_text_set_system_scale(bool sys) {assert(sys);}
 static bool frontlight_ready(void) {return true;}

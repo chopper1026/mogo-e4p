@@ -401,14 +401,16 @@ int main(void){
  // 每个项目都可隐藏，其他八项可跨两排排列；事件始终按项目而非位置触发。
  // Hide each item and rotate the other eight through both rows; events follow item IDs rather than positions.
  const ui_quick_action_t item_actions[APP_QUICK_ITEM_COUNT]={UI_QUICK_WIFI,UI_QUICK_BLUETOOTH,UI_QUICK_FULL,
-     UI_QUICK_NONE,UI_QUICK_CELLULAR,UI_QUICK_ROTATION,UI_QUICK_HAPTICS,UI_QUICK_MEMORY_CLEAN,UI_QUICK_LOCK};
+     UI_QUICK_NONE,UI_QUICK_CELLULAR,UI_QUICK_ROTATION,UI_QUICK_HAPTICS,UI_QUICK_MEMORY_CLEAN,UI_QUICK_LOCK,UI_QUICK_SCREENSHOT};
  for(screen_width=684;screen_width<=1216;screen_width+=532)
  for(unsigned hidden=0;hidden<APP_QUICK_ITEM_COUNT;++hidden)for(unsigned shift=0;shift<8;++shift){
+  unsigned hidden2=(hidden+1)%APP_QUICK_ITEM_COUNT;
   menu=(ui_quick_menu_t){.frontlight=true,.haptics_available=true,.cellular_available=true};
   menu.layout.count=8;unsigned n=0;
-  for(unsigned item=0;item<APP_QUICK_ITEM_COUNT;++item)if(item!=hidden)menu.layout.order[(n++ + shift)%8]=item;
-  menu.layout.order[8]=hidden;open();
-  assert(ui_quick_menu_button_count(&menu)==8&&ui_quick_menu_find_button(&menu,(app_quick_item_t)hidden)==-1);
+  for(unsigned item=0;item<APP_QUICK_ITEM_COUNT;++item)if(item!=hidden&&item!=hidden2)menu.layout.order[(n++ + shift)%8]=item;
+  menu.layout.order[8]=hidden;menu.layout.order[9]=hidden2;open();
+  assert(ui_quick_menu_button_count(&menu)==8&&ui_quick_menu_find_button(&menu,(app_quick_item_t)hidden)==-1&&
+         ui_quick_menu_find_button(&menu,(app_quick_item_t)hidden2)==-1);
   for(int i=0;i<8;++i){
    int x=ui_quick_menu_button_x(&menu,i,screen_width),y=ui_quick_menu_button_y(&menu,i);
    assert(y==UI_QUICK_CIRCLE_Y+(i/4)*UI_QUICK_ROTATION_ROW_STEP);

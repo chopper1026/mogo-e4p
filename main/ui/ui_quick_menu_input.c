@@ -304,6 +304,7 @@ bool ui_quick_menu_feed(ui_quick_menu_t *menu, const app_ctx_t *ctx, bool allowe
                 else if (item == APP_QUICK_FULL) event->action = UI_QUICK_FULL;
                 else if (item == APP_QUICK_MEMORY) event->action = UI_QUICK_MEMORY_CLEAN;
                 else if (item == APP_QUICK_LOCK) event->action = UI_QUICK_LOCK;
+                else if (item == APP_QUICK_SCREENSHOT) event->action = UI_QUICK_SCREENSHOT;
                 else if (item == APP_QUICK_ROTATION) event->action = UI_QUICK_ROTATION;
             } else if (menu->drag != UI_QUICK_CTL_NONE) {
                 event->control = menu->drag;

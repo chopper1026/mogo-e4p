@@ -56,7 +56,7 @@ static EpdRect body_rect(void){return current_body;}
 
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static EpdRect reader_sheet_back_rect(int top){return (EpdRect){36,top+20,64,64};}
-static unsigned invalidates,saves,turns,homes,refreshes,lights,panel_calls,links,toc_opens,bookmark_toggles;
+static unsigned invalidates,saves,turns,homes,refreshes,lights,panel_calls,links,toc_opens,bookmark_toggles,screenshots;
 static bool fail_save,shake,light_on,light_ready=true,image_slots,rtl;
 static int last_direction,link_at=-1;
 static app_reader_tap_mode_t configured_mode;
@@ -83,6 +83,7 @@ static app_redraw_t reader_open_toc(app_ctx_t *ctx){(void)ctx;++toc_opens;return
 static bool already_bookmarked;
 static bool bookmark_toggle_current(void){++bookmark_toggles;already_bookmarked=!already_bookmarked;return true;}
 static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;++refreshes;return APP_REDRAW_FULL;}
+static int app_screenshot_capture(app_ctx_t *ctx){(void)ctx;++screenshots;return 0;}
 static bool frontlight_ready(void){return light_ready;}
 bool app_settings_frontlight_on(void){return light_on;}
 void app_settings_set_frontlight_on(bool on){light_on=on;}
@@ -233,11 +234,11 @@ int main(void){
  configured_mode=APP_READER_TAP_GRID;
  for(unsigned cell=0;cell<9;++cell)for(unsigned option=0;option<UI_READER_TAP_ACTION_COUNT;++option){
   s_reader_panel=READER_PANEL_NONE;s_reader_tools_toggle=false;configured[cell]=s_tap_order[option];
-  turns=homes=refreshes=lights=toc_opens=bookmark_toggles=0;light_on=false;
+  turns=homes=refreshes=lights=toc_opens=bookmark_toggles=screenshots=0;light_on=false;
   EpdRect r=book_reader_grid_cell(current_body,cell);app_redraw_t result=reading_tap(&ctx,r.x+r.width/2,r.y+r.height/2);
   assert(turns==(option<2));if(option<2)assert(last_direction==(option==0?-1:1));
   assert(toc_opens==(option==3)&&bookmark_toggles==(option==4));
-  assert(homes==(option==5)&&refreshes==(option==6)&&lights==(option==7));
+  assert(homes==(option==5)&&refreshes==(option==6)&&lights==(option==7)&&screenshots==(option==8));
   if(option==2)assert(s_reader_panel==READER_PANEL_TOOLS&&s_reader_tools_toggle);
   assert(result==(option==6?APP_REDRAW_FULL:option>=7?APP_REDRAW_NONE:APP_REDRAW_PAGE));
  }

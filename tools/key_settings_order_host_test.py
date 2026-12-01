@@ -69,16 +69,16 @@ int main(void){
    assert(picked==(index==2?APP_READER_KEY_PREV_CHAPTER:APP_READER_KEY_NEXT_CHAPTER));
   }
  }
- // 两栏的全部动作、间隙、全宽末项与返回热区。/ All actions, gutters, full-width final row and Back.
- assert(KEY_ACTION_COUNT==11 && KEY_PICKER_TOP>=UI_LOCK_HEIGHT/2);
+ // 两栏的全部动作、间隙与返回热区。/ All twelve actions, gutters and Back.
+ assert(KEY_ACTION_COUNT==12 && KEY_PICKER_TOP>=UI_LOCK_HEIGHT/2);
  for(int i=0;i<KEY_ACTION_COUNT;++i){
   s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect r=reader_key_action_card(i);
   assert(r.y>reader_sheet_back_rect(KEY_PICKER_TOP).y+64 && r.y+r.height<=1164);
   assert(r.height>=64 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
-  if(i<10 && i%2==0){EpdRect next=reader_key_action_card(i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
+  if(i%2==0 && i+1<KEY_ACTION_COUNT){EpdRect next=reader_key_action_card(i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
    assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
  }
- assert(reader_key_action_card(10).width==612);
+ assert(s_reader_key_order[10]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[11]==APP_READER_KEY_NONE);
  s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect back=reader_sheet_back_rect(KEY_PICKER_TOP);
  assert(hit(&ctx,back.x+1,back.y+1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_KEY_SETTINGS);
  s_reader_panel=READER_PANEL_KEY_PICKER;

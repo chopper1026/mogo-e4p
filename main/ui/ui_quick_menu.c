@@ -96,6 +96,7 @@ static void draw_key(uint8_t *fb,int button,const ui_quick_menu_t *menu,bool act
     else if(frontlight_key) ui_draw_icon(fb,cx,cy,44,UI_ICON_SUN,UI_GRAY_BLACK);
     else if (button == ui_quick_menu_memory_button(menu)) ui_draw_icon(fb,cx,cy,44,UI_ICON_CPU,UI_GRAY_BLACK);
     else if (button == ui_quick_menu_lock_button(menu)) ui_draw_icon(fb,cx,cy,44,UI_ICON_LOCK,UI_GRAY_BLACK);
+    else if (button == ui_quick_menu_screenshot_button(menu)) ui_draw_icon(fb,cx,cy,44,UI_ICON_MOGO_SCREENSHOT,UI_GRAY_BLACK);
     else if (button == ui_quick_menu_haptics_button(menu)) ui_draw_icon(fb,cx,cy,44,UI_ICON_VIBRATE,UI_GRAY_BLACK);
     else if (button == ui_quick_menu_rotation_button(menu)) rotation_icon(fb,cx,cy,menu->rotation_enabled);
     else ui_draw_icon(fb,cx,cy,44,UI_ICON_LOCK,UI_GRAY_BLACK);

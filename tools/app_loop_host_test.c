@@ -4,6 +4,7 @@
  */
 #include "app_loop.h"
 #include "app_edge_feedback.h"
+#include "app_screenshot.h"
 #include "home_components.h"
 #include "platform/s31_input.h"
 #include "ui_gesture.h"
@@ -1758,3 +1759,9 @@ esp_err_t ble_pt_stop_for_sleep(uint32_t timeout) { (void)timeout; return ESP_OK
 
 bool app_device_settings_navigation_busy(void) { return ble_nav_busy; }
 bool app_device_settings_bluetooth_active(void) { return ble_settings_open; }
+static unsigned screenshot_captures, screenshot_toast_ticks, screenshot_toast_dismisses;
+static bool screenshot_toast_on;
+app_screenshot_result_t app_screenshot_capture(app_ctx_t *ctx) { (void)ctx; ++screenshot_captures; screenshot_toast_on = true; return APP_SCREENSHOT_OK; }
+void app_screenshot_toast_tick(app_ctx_t *ctx, const app_desc_t *current) { (void)ctx; (void)current; ++screenshot_toast_ticks; }
+void app_screenshot_toast_dismiss(app_ctx_t *ctx, bool restore_fb, bool refresh) { (void)ctx; (void)restore_fb; (void)refresh; ++screenshot_toast_dismisses; screenshot_toast_on = false; }
+bool app_screenshot_toast_active(void) { return screenshot_toast_on; }

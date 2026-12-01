@@ -1192,20 +1192,20 @@ static void memory_render_content(uint8_t *fb) {
     ui_text_fixed_vc(fb, 342, 1070, 17, status, EPD_DRAW_ALIGN_CENTER, false);
 }
 
-enum { QUICK_SETTINGS_TOP = 300, QUICK_SETTINGS_ROW_H = 76 };
+enum { QUICK_SETTINGS_TOP = 286, QUICK_SETTINGS_ROW_H = 70 };
 static void quick_settings_render(uint8_t *fb) {
     static const char *const labels[APP_QUICK_ITEM_COUNT] = {
-        "WiFi", "蓝牙", "全屏刷新", "前光", "移动网络", "旋转锁定", "触摸震动", "内存清理", "锁屏"};
+        "WiFi", "蓝牙", "全屏刷新", "前光", "移动网络", "旋转锁定", "触摸震动", "内存清理", "锁屏", "截屏"};
     const app_quick_layout_t *layout = app_settings_quick_layout();
     back_header(fb, "快捷栏管理");
     char summary[64];
     snprintf(summary, sizeof(summary), ui_tr("已选 %u / %u · 最多两排，每排四个"), layout->count, APP_QUICK_MAX_VISIBLE);
-    ui_text_fixed(fb, 36, 214, 22, summary, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_fixed(fb, 36, 252, 20, s_quick_notice[0] ? s_quick_notice : "点按名称显示或隐藏，右侧箭头调整位置", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_fixed(fb, 36, 206, 22, summary, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_fixed(fb, 36, 242, 20, s_quick_notice[0] ? s_quick_notice : "点按名称显示或隐藏，右侧箭头调整位置", EPD_DRAW_ALIGN_LEFT, false);
     for (unsigned i = 0; i < APP_QUICK_ITEM_COUNT; ++i) {
         const int cy = QUICK_SETTINGS_TOP + (int)i * QUICK_SETTINGS_ROW_H + QUICK_SETTINGS_ROW_H / 2;
         const bool visible = i < layout->count;
-        settings_card(fb, (EpdRect){36, cy - 34, 612, 68}, 14, visible ? 0xe0 : UI_GRAY_WHITE, 0x90);
+        settings_card(fb, (EpdRect){36, cy - 31, 612, 62}, 14, visible ? 0xe0 : UI_GRAY_WHITE, 0x90);
         ui_draw_round_rect(fb, (EpdRect){62, cy - 14, 28, 28}, 5, UI_GRAY_BLACK);
         if (visible) ui_draw_icon(fb, 76, cy, 24, UI_ICON_CHECK, UI_GRAY_BLACK);
         ui_text_fixed_vc(fb, 112, cy, 26, labels[layout->order[i]], EPD_DRAW_ALIGN_LEFT, false);

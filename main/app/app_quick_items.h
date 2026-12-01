@@ -10,11 +10,11 @@
 typedef enum {
     APP_QUICK_WIFI, APP_QUICK_BLUETOOTH, APP_QUICK_FULL, APP_QUICK_FRONTLIGHT,
     APP_QUICK_CELLULAR, APP_QUICK_ROTATION, APP_QUICK_HAPTICS, APP_QUICK_MEMORY,
-    APP_QUICK_LOCK, APP_QUICK_ITEM_COUNT,
+    APP_QUICK_LOCK, APP_QUICK_SCREENSHOT, APP_QUICK_ITEM_COUNT,
 } app_quick_item_t;
 
 #define APP_QUICK_MAX_VISIBLE 8
-#define APP_QUICK_LAYOUT_DEFAULT {8, {0, 1, 2, 3, 5, 6, 7, 8, 4}}
+#define APP_QUICK_LAYOUT_DEFAULT {8, {0, 1, 2, 3, 5, 6, 7, 8, 4, 9}}
 
 typedef struct {
     uint8_t count; ///< 前 count 项显示，其余隐藏。/ Show the first count items; hide the rest.

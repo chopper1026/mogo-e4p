@@ -115,6 +115,7 @@ typedef enum {
     BLE_PT_ACTION_FRONTLIGHT, ///< 前光开关 / Toggle frontlight
     BLE_PT_ACTION_LOCK,       ///< 锁屏 / Lock screen
     BLE_PT_ACTION_REFRESH,    ///< 手动全刷 / Manual full refresh
+    BLE_PT_ACTION_SCREENSHOT, ///< 截屏 / Screenshot
     BLE_PT_ACTION_COUNT
 } ble_pt_action_t;
 

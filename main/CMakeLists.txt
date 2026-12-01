@@ -157,6 +157,7 @@ idf_component_register(
         "app/app_navigation.c"
         "platform/s31_input.c"
         "app/app_quick_layer.c"
+        "app/app_screenshot.c"
         "app/touch_sampler.c"
         "app/crash_note.c"
         "app/app_registry.c"
@@ -249,6 +250,7 @@ idf_component_register(
         "book/book_metadata.c"
         "book/book_cover.c"
         "image/image_decode.c"
+        "image/image_png_encode.c"
         "image/image_webp.c"
         "image/book_jpeg_hw.c"
         "book/book_cover_jobs.c"
@@ -340,6 +342,7 @@ set_source_files_properties(
     "font/ui_font.c"
     "book/book_layout.c"
     "image/image_decode.c"
+    "image/image_png_encode.c"
     "image/image_webp.c"
     PROPERTIES COMPILE_OPTIONS "-O2"
 )

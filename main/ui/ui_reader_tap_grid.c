@@ -9,7 +9,7 @@ EpdRect ui_reader_tap_save_rect(void) { return (EpdRect){556, 18, 108, 64}; }
 EpdRect ui_reader_tap_picker_back_rect(void) { return (EpdRect){36, 522, 112, 68}; }
 EpdRect ui_reader_tap_option_rect(unsigned option) {
     if (option >= UI_READER_TAP_ACTION_COUNT) return (EpdRect){0};
-    const int width = option == UI_READER_TAP_ACTION_COUNT - 1 ? 612 : 300;
+    const int width = ((UI_READER_TAP_ACTION_COUNT & 1u) && option == UI_READER_TAP_ACTION_COUNT - 1) ? 612 : 300;
     return (EpdRect){36 + (int)(option % 2) * 312, 626 + (int)(option / 2) * 114, width, 98};
 }
 

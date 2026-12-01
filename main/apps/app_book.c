@@ -199,6 +199,7 @@
  * the neighbouring rows/columns, so the full-pixel pass is no longer required.
  */
 #include "../ui/ui_locale.h"
+#include "../app/app_screenshot.h"
 #include "../book/reader_selection.h"
 #include "../book/reader_dictionary.h"
 #include "../ui/ui_reader_dictionary.h"
@@ -665,7 +666,8 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
 static const app_reader_key_action_t s_tap_order[UI_READER_TAP_ACTION_COUNT] = {
     APP_READER_KEY_PREV, APP_READER_KEY_NEXT, APP_READER_KEY_TOOLS,
     APP_READER_KEY_OPEN_TOC, APP_READER_KEY_TOGGLE_BOOKMARK,
-    APP_READER_KEY_HOME, APP_READER_KEY_REFRESH, APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_NONE,
+    APP_READER_KEY_HOME, APP_READER_KEY_REFRESH, APP_READER_KEY_FRONTLIGHT,
+    APP_READER_KEY_SCREENSHOT, APP_READER_KEY_NONE,
 };
 #define s_toolbar (s_reader_panel != READER_PANEL_NONE)
 
@@ -2781,6 +2783,7 @@ static const char *reader_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_TOUCH] = "触摸开关",
         [APP_READER_KEY_OPEN_TOC] = "打开目录",
         [APP_READER_KEY_TOGGLE_BOOKMARK] = "切换书签",
+        [APP_READER_KEY_SCREENSHOT] = "截屏",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -2871,7 +2874,7 @@ static const app_reader_key_action_t s_reader_key_order[] = {
     APP_READER_KEY_BACK, APP_READER_KEY_HOME,
     APP_READER_KEY_TOOLS, APP_READER_KEY_REFRESH,
     APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH,
-    APP_READER_KEY_NONE,
+    APP_READER_KEY_SCREENSHOT, APP_READER_KEY_NONE,
 };
 #define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
 #define KEY_PICKER_TOP (UI_LOCK_HEIGHT / 2)
@@ -2879,11 +2882,11 @@ static const app_reader_key_action_t s_reader_key_order[] = {
 // Share paint and hit bounds; gutters and group spacing are not tap targets.
 static EpdRect reader_key_action_card(int index) {
     const int row = index / 2;
-    const int y = KEY_PICKER_TOP + 100 + row * 72 + (row >= 2 ? 14 : 0) + (row >= 5 ? 12 : 0);
+    const int y = KEY_PICKER_TOP + 100 + row * 72 + (row >= 2 ? 14 : 0);
     const int margin = 36, gap = 16, width = UI_LOCK_WIDTH - 2 * margin;
     const int column = (width - gap) / 2;
-    return (EpdRect){margin + (index % 2) * (column + gap), y,
-                     s_reader_key_order[index] == APP_READER_KEY_NONE ? width : column, 64};
+    const bool full_row = (KEY_ACTION_COUNT & 1) && index == KEY_ACTION_COUNT - 1;
+    return (EpdRect){margin + (index % 2) * (column + gap), y, full_row ? width : column, 64};
 }
 static void draw_key_picker(uint8_t *fb) {
     char title[96];
@@ -8790,6 +8793,10 @@ static void toggle_reader_tools_panel(void) {
 }
 static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t action) {
     if (action == APP_READER_KEY_TOUCH) return reader_toggle_touch(ctx);
+    if (action == APP_READER_KEY_SCREENSHOT) {
+        (void)app_screenshot_capture(ctx);
+        return APP_REDRAW_NONE;
+    }
     if (s_dictionary_selection.active) return dictionary_dismiss();
     switch (action) {
         case APP_READER_KEY_PREV: case APP_READER_KEY_NEXT:
@@ -9040,6 +9047,10 @@ app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_
     ctx->user_activity = true;
     s_stats_activity_ms = ctx->now_ms;
     if (action == APP_READER_KEY_TOUCH) return reader_toggle_touch(ctx);
+    if (action == APP_READER_KEY_SCREENSHOT) {
+        (void)app_screenshot_capture(ctx);
+        return APP_REDRAW_NONE;
+    }
     if (key != APP_KEY_UP && gesture == APP_KEY_SINGLE) return on_key(ctx, key);
     if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
     if (s_landscape_notice_open) return APP_REDRAW_NONE;

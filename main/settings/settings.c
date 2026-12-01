@@ -110,6 +110,7 @@ static bool off_art_decode(const char *encoded, app_shutdown_wallpaper_t *value)
 }
 #define NVS_KEY_SCREEN_OFFSET "screen_offset"
 #define NVS_KEY_QUICK_LAYOUT "quick_layout"
+#define APP_QUICK_V45_ITEMS 9u
 static app_quick_layout_t s_quick_layout = APP_QUICK_LAYOUT_DEFAULT;
 
 static void quick_layout_encode(const app_quick_layout_t *layout, char encoded[APP_QUICK_ITEM_COUNT + 2]) {
@@ -118,9 +119,14 @@ static void quick_layout_encode(const app_quick_layout_t *layout, char encoded[A
     encoded[APP_QUICK_ITEM_COUNT + 1] = 0;
 }
 static bool quick_layout_decode(const char *encoded, app_quick_layout_t *layout) {
-    if (strlen(encoded) != APP_QUICK_ITEM_COUNT + 1) return false;
+    const size_t len = strlen(encoded);
+    if (len != APP_QUICK_ITEM_COUNT + 1 && len != APP_QUICK_V45_ITEMS + 1) return false;
+    const unsigned items = (unsigned)(len - 1);
     app_quick_layout_t candidate = {.count = (uint8_t)(encoded[0] - '0')};
-    for (unsigned i = 0; i < APP_QUICK_ITEM_COUNT; ++i) candidate.order[i] = (uint8_t)(encoded[i + 1] - '0');
+    for (unsigned i = 0; i < items; ++i) candidate.order[i] = (uint8_t)(encoded[i + 1] - '0');
+    // 旧版 9 项布局平滑迁移：在隐藏位末尾补入新增的截屏项。
+    // Migrate legacy 9-item layouts by appending Screenshot as a hidden item.
+    if (items == APP_QUICK_V45_ITEMS) candidate.order[APP_QUICK_V45_ITEMS] = APP_QUICK_SCREENSHOT;
     if (!app_quick_layout_valid(&candidate)) return false;
     *layout = candidate;
     return true;
@@ -386,10 +392,17 @@ static uint8_t s_reader_tap_actions[APP_READER_TAP_CELLS] = {READER_TAP_DEFAULT_
 static uint8_t reader_action_migrate(uint8_t action) {
     return action == APP_READER_KEY_LEGACY_FULLSCREEN ? APP_READER_KEY_TOOLS : action;
 }
+static bool reader_key_stored_valid(uint8_t action) {
+    return action < APP_READER_KEY_BINDING_COUNT || action == APP_READER_KEY_SCREENSHOT;
+}
+static bool reader_key_binding_valid(uint8_t action) {
+    return reader_key_stored_valid(action) && action != APP_READER_KEY_LEGACY_FULLSCREEN &&
+        action != APP_READER_KEY_LEGACY_BACK;
+}
 bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
     return ((action >= APP_READER_KEY_PREV && action <= APP_READER_KEY_NONE) ||
             action == APP_READER_KEY_FRONTLIGHT || action == APP_READER_KEY_OPEN_TOC ||
-            action == APP_READER_KEY_TOGGLE_BOOKMARK) &&
+            action == APP_READER_KEY_TOGGLE_BOOKMARK || action == APP_READER_KEY_SCREENSHOT) &&
         action != APP_READER_KEY_LEGACY_FULLSCREEN;
 }
 static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
@@ -408,7 +421,7 @@ static bool reader_tap_stored_valid(unsigned mode, const uint8_t *actions) {
     return true;
 }
 // 旧编号保持原数字编码；新编号仍各占一个字符。/ Keep legacy digits unchanged and each new ID one character wide.
-static const char s_reader_tap_codes[] = "0123456789ABCDE";
+static const char s_reader_tap_codes[] = "0123456789ABCDEF";
 static uint8_t reader_tap_decode(char code) {
     const char *found = strchr(s_reader_tap_codes, code);
     return found && *found ? (uint8_t)(found - s_reader_tap_codes) : UINT8_MAX;
@@ -603,7 +616,8 @@ void app_settings_init(void) {
     char quick_encoded[APP_QUICK_ITEM_COUNT + 2] = {0};
     size_t quick_size = sizeof(quick_encoded);
     if (nvs_get_str(h, NVS_KEY_QUICK_LAYOUT, quick_encoded, &quick_size) == ESP_OK &&
-        quick_size == sizeof(quick_encoded) && quick_encoded[APP_QUICK_ITEM_COUNT + 1] == 0)
+        (quick_size == APP_QUICK_ITEM_COUNT + 2 || quick_size == APP_QUICK_V45_ITEMS + 2) &&
+        quick_encoded[quick_size - 1] == 0)
         (void)quick_layout_decode(quick_encoded, &s_quick_layout);
     uint8_t raw = APP_SLEEP_DEEP;
     if (nvs_get_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
@@ -797,25 +811,25 @@ void app_settings_init(void) {
     for (unsigned i = 0; i < 3; ++i) {
         uint8_t value;
         if (nvs_get_u8(h, s_reader_key_names[i], &value) == ESP_OK &&
-            value < APP_READER_KEY_BINDING_COUNT && value != APP_READER_KEY_LEGACY_BACK)
+            reader_key_stored_valid(value) && value != APP_READER_KEY_LEGACY_BACK)
             s_reader_keys[i] = reader_action_migrate(value);
     }
     uint8_t hold_action = APP_READER_KEY_HOME;
     s_reader_hold_action = nvs_get_u8(h, NVS_KEY_HOLD_ACTION, &hold_action) == ESP_OK &&
-            hold_action < APP_READER_KEY_BINDING_COUNT && hold_action != APP_READER_KEY_LEGACY_BACK
+            reader_key_stored_valid(hold_action) && hold_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(hold_action) : APP_READER_KEY_HOME;
     uint8_t double_action = APP_READER_KEY_NONE;
     s_reader_double_action = nvs_get_u8(h, NVS_KEY_DOUBLE_ACTION, &double_action) == ESP_OK &&
-            double_action < APP_READER_KEY_BINDING_COUNT && double_action != APP_READER_KEY_LEGACY_BACK
+            reader_key_stored_valid(double_action) && double_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(double_action) : APP_READER_KEY_NONE;
     uint8_t up_action = APP_READER_KEY_NONE;
     s_reader_up_action = nvs_get_u8(h, NVS_KEY_UP_ACTION, &up_action) == ESP_OK &&
-            up_action < APP_READER_KEY_BINDING_COUNT && up_action != APP_READER_KEY_LEGACY_BACK
+            reader_key_stored_valid(up_action) && up_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(up_action) : APP_READER_KEY_NONE;
     for (unsigned i = 0; i < EXTRA_KEYS; ++i) {
         uint8_t value;
-        s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK && value < APP_READER_KEY_BINDING_COUNT &&
-            value != APP_READER_KEY_LEGACY_BACK && value != APP_READER_KEY_LEGACY_FULLSCREEN ? value : APP_READER_KEY_NONE;
+        s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK &&
+            reader_key_binding_valid(value) ? value : APP_READER_KEY_NONE;
     }
     uint8_t touch_disabled = 0;
     s_reader_touch_disabled = nvs_get_u8(h, NVS_KEY_TOUCH_DISABLED, &touch_disabled) == ESP_OK &&
@@ -1673,8 +1687,7 @@ app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t
     return slot < 12 ? *binding_value(slot) : APP_READER_KEY_NONE;
 }
 static bool binding_allowed(unsigned slot, app_reader_key_action_t action) {
-    if (slot >= 12 || (unsigned)action >= APP_READER_KEY_BINDING_COUNT || action == APP_READER_KEY_LEGACY_FULLSCREEN ||
-        action == APP_READER_KEY_LEGACY_BACK) return false;
+    if (slot >= 12 || !reader_key_binding_valid((uint8_t)action)) return false;
     if (!s_reader_touch_disabled || action == APP_READER_KEY_TOUCH) return true;
     for (unsigned i = 0; i < 12; ++i) if (i != slot && *binding_value(i) == APP_READER_KEY_TOUCH) return true;
     return false;
@@ -2120,7 +2133,39 @@ typedef struct {
     uint8_t checksum[4];
 } settings_backup_network_t;
 
-// v45 追加快捷栏排列，旧备份恢复默认排列。/ V45 appends quick-bar ordering; older backups restore the default.
+// v45 固定 9 项快捷栏排列；v56 在文件尾追加完整 10 项排列，保持 v45–v55 历史备份兼容。
+// V45 retains the fixed 9-item quick-bar layout; v56 appends the full 10-item layout so v45-v55 backups stay readable.
+typedef struct { uint8_t count; uint8_t order[APP_QUICK_V45_ITEMS]; uint8_t checksum[4]; } settings_backup_quick_v45_t;
+static uint32_t backup_quick_v45_checksum(const settings_backup_quick_v45_t *quick) {
+    const uint8_t *bytes = (const uint8_t *)quick;
+    uint32_t hash = 2166136261u;
+    for (unsigned i = 0; i < 1u + APP_QUICK_V45_ITEMS; ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+}
+static bool backup_quick_v45_valid(const settings_backup_quick_v45_t *quick, app_quick_layout_t *out) {
+    uint32_t stored = 0;
+    for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)quick->checksum[i] << (8 * i);
+    if (stored != backup_quick_v45_checksum(quick)) return false;
+    app_quick_layout_t candidate = {.count = quick->count};
+    memcpy(candidate.order, quick->order, APP_QUICK_V45_ITEMS);
+    candidate.order[APP_QUICK_V45_ITEMS] = APP_QUICK_SCREENSHOT;
+    if (!app_quick_layout_valid(&candidate)) return false;
+    if (out) *out = candidate;
+    return true;
+}
+static void backup_quick_project_v45(const app_quick_layout_t *layout, settings_backup_quick_v45_t *out) {
+    memset(out, 0, sizeof(*out));
+    unsigned dst = 0, visible = 0;
+    for (unsigned i = 0; i < APP_QUICK_ITEM_COUNT && dst < APP_QUICK_V45_ITEMS; ++i) {
+        if (layout->order[i] < APP_QUICK_V45_ITEMS) {
+            out->order[dst++] = layout->order[i];
+            if (i < layout->count) ++visible;
+        }
+    }
+    out->count = (uint8_t)visible;
+    uint32_t hash = backup_quick_v45_checksum(out);
+    for (unsigned i = 0; i < 4; ++i) out->checksum[i] = (uint8_t)(hash >> (8 * i));
+}
 typedef struct { app_quick_layout_t layout; uint8_t checksum[4]; } settings_backup_quick_t;
 static uint32_t backup_quick_checksum(const settings_backup_quick_t *quick) {
     const uint8_t *bytes = (const uint8_t *)&quick->layout;
@@ -2145,7 +2190,7 @@ static uint32_t backup_keys_checksum(const settings_backup_keys_t *keys) {
 static bool backup_keys_valid(const settings_backup_keys_t *keys) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)keys->checksum[i] << (8 * i);
-    for (unsigned i = 0; i < 3; ++i) if (keys->actions[i] >= APP_READER_KEY_BINDING_COUNT) return false;
+    for (unsigned i = 0; i < 3; ++i) if (!reader_key_stored_valid(keys->actions[i])) return false;
     return stored == backup_keys_checksum(keys);
 }
 
@@ -2156,7 +2201,7 @@ static uint32_t backup_hold_checksum(const settings_backup_hold_t *hold) {
 static bool backup_hold_valid(const settings_backup_hold_t *hold) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)hold->checksum[i] << (8 * i);
-    return hold->action < APP_READER_KEY_BINDING_COUNT && stored == backup_hold_checksum(hold);
+    return reader_key_stored_valid(hold->action) && stored == backup_hold_checksum(hold);
 }
 // v12 追加独立校验的微调块，保留旧字段偏移与旧备份读取。/ V12 appends a sealed adjustment block, preserving legacy fields and readers.
 typedef struct { uint8_t encoded, checksum[4]; } settings_backup_indent_adjust_t;
@@ -2223,7 +2268,7 @@ static uint32_t backup_double_checksum(const settings_backup_double_t *dbl) {
 static bool backup_double_valid(const settings_backup_double_t *dbl) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)dbl->checksum[i] << (8 * i);
-    return dbl->action < APP_READER_KEY_BINDING_COUNT && stored == backup_double_checksum(dbl);
+    return reader_key_stored_valid(dbl->action) && stored == backup_double_checksum(dbl);
 }
 // v25 追加音量键翻页；旧备份回落关闭。
 // V25 appends the volume-key turn switch; older backups fall back to off.
@@ -2343,7 +2388,7 @@ static uint32_t backup_up_checksum(const settings_backup_up_t *up) {
 static bool backup_up_valid(const settings_backup_up_t *up) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)up->checksum[i] << (8 * i);
-    return up->action < APP_READER_KEY_BINDING_COUNT && stored == backup_up_checksum(up);
+    return reader_key_stored_valid(up->action) && stored == backup_up_checksum(up);
 }
 // v27 追加书内字体、竖排正文与完整关机方式；旧备份回落开启、横排与扩展位。
 // V27 appends embedded book fonts, vertical body text and the full shutdown style;
@@ -2441,8 +2486,9 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // o stores only folder preferences; never import legacy assignments into a folder snapshot.
     // r 追加 v53 阅读标志字节（bit0 音量键反向、bit1 静音横屏提示）。
     // r appends v53 reader flags (bit 0 volume reverse, bit 1 mute landscape notice).
-    // t 追加 v55 主题背景模式与自定义节气字节。/ t appends v55 theme background mode and custom solar term.
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : 0;
+    // t 追加 v55 主题背景模式与自定义节气字节；u 追加 v56 完整 10 项快捷栏排列。
+    // t appends v55 theme background mode/term; u appends v56 full 10-item quick-bar ordering.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2638,7 +2684,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETt" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETu" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -2842,10 +2888,9 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     uint32_t visibility_hash = backup_chrome_visibility_checksum(&visibility);
     for (unsigned i = 0; i < 4; ++i) visibility.checksum[i] = (uint8_t)(visibility_hash >> (8 * i));
     if (ok) ok = fwrite(&visibility, 1, sizeof(visibility), file) == sizeof(visibility);
-    settings_backup_quick_t quick = {.layout = s_quick_layout};
-    uint32_t quick_hash = backup_quick_checksum(&quick);
-    for (unsigned i = 0; i < 4; ++i) quick.checksum[i] = (uint8_t)(quick_hash >> (8 * i));
-    if (ok) ok = fwrite(&quick, 1, sizeof(quick), file) == sizeof(quick);
+    settings_backup_quick_v45_t quick_v45;
+    backup_quick_project_v45(&s_quick_layout, &quick_v45);
+    if (ok) ok = fwrite(&quick_v45, 1, sizeof(quick_v45), file) == sizeof(quick_v45);
     settings_backup_off_art_t off_art = {0};
     app_shutdown_wallpaper_t backup_art = s_off_art;
     if (!portable_format) {
@@ -2886,6 +2931,12 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     if (ok && portable_format) {
         uint8_t theme_bg[2] = {s_theme_bg, (uint8_t)~s_theme_bg};
         ok = fwrite(theme_bg, 1, sizeof(theme_bg), file) == sizeof(theme_bg);
+    }
+    if (ok && portable_format) {
+        settings_backup_quick_t quick_v56 = {.layout = s_quick_layout};
+        uint32_t quick_hash = backup_quick_checksum(&quick_v56);
+        for (unsigned i = 0; i < 4; ++i) quick_v56.checksum[i] = (uint8_t)(quick_hash >> (8 * i));
+        ok = fwrite(&quick_v56, 1, sizeof(quick_v56), file) == sizeof(quick_v56);
     }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
@@ -3254,7 +3305,11 @@ esp_err_t app_settings_backup_restore(void) {
     if (ok && version >= 39) ok = fread(&tap, 1, sizeof(tap), file) == sizeof(tap) && backup_tap_valid(&tap);
     if (ok && version >= 42) ok = fread(&network, 1, sizeof(network), file) == sizeof(network) && backup_network_valid(&network);
     if (ok && version >= 43) ok = fread(&visibility, 1, sizeof(visibility), file) == sizeof(visibility) && backup_chrome_visibility_valid(&visibility);
-    if (ok && version >= 45) ok = fread(&quick, 1, sizeof(quick), file) == sizeof(quick) && backup_quick_valid(&quick);
+    if (ok && version >= 45) {
+        settings_backup_quick_v45_t quick_v45 = {0};
+        ok = fread(&quick_v45, 1, sizeof(quick_v45), file) == sizeof(quick_v45) &&
+            backup_quick_v45_valid(&quick_v45, &quick.layout);
+    }
     if (ok && version >= 46) ok = fread(&off_art, 1, sizeof(off_art), file) == sizeof(off_art) &&
         backup_off_art_valid(&off_art, &restored_off_art) &&
         (version >= 49 || (restored_off_art.style != APP_OFF_BOOK_COVER && off_art.encoded[1] >= '0' && off_art.encoded[1] <= '7')) &&
@@ -3271,13 +3326,13 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t extra[EXTRA_KEYS] = EXTRA_DEFAULTS;
     for (unsigned i = 0; ok && version >= 54 && i < EXTRA_KEYS; ++i) {
         uint8_t pair[2];
-        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && pair[0] < APP_READER_KEY_BINDING_COUNT &&
-            pair[0] != APP_READER_KEY_LEGACY_FULLSCREEN && pair[0] != APP_READER_KEY_LEGACY_BACK;
+        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && reader_key_binding_valid(pair[0]);
         if (ok) extra[i] = pair[0];
     }
     uint8_t theme_bg[2] = {0, 0xFF};
     if (ok && version >= 55) ok = fread(theme_bg, 1, 2, file) == 2 && (theme_bg[0] ^ theme_bg[1]) == 255 &&
         (theme_bg[0] >> 5) <= 2u && (theme_bg[0] & 0x1Fu) < 24u;
+    if (ok && version >= 56) ok = fread(&quick, 1, sizeof(quick), file) == sizeof(quick) && backup_quick_valid(&quick);
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {

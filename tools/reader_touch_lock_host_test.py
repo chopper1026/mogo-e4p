@@ -54,6 +54,7 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)
 static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;assert(direction==1||direction==-1);last_turn_dir=direction;++turns;s_reader_panel=READER_PANEL_NONE;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_return(app_ctx_t *ctx){ctx->request_return=true;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_FULL;}
+static int app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return 0;}
 static bool frontlight_ready(void){return false;}
 static bool app_settings_frontlight_on(void){return false;}
 static void app_settings_set_frontlight_on(bool on){(void)on;}

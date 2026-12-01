@@ -97,6 +97,7 @@
 #include "ui_power_dialog.h"
 #include "ui_quick_menu.h"
 #include "app_quick_layer.h"
+#include "app_screenshot.h"
 #include "ui_click_feedback.h"
 #include "usb_storage.h"
 #include "touch_diag.h"
@@ -151,6 +152,7 @@ static const app_desc_t* s_presented_main;
 // 锁屏占用整屏后旧主页面底栏不再是物理基准；解锁第一帧必须完整绘制。
 // A lock screen replaces the old navigation baseline; the first unlocked frame must render complete navigation.
 static void main_lock_boundary(void) {
+    app_screenshot_toast_dismiss(NULL, false, false);
     ui_click_feedback_reset();
     app_quick_layer_reset();
     s_presented_main = NULL;
@@ -173,6 +175,12 @@ static void app_present_impl(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t
 void app_present(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
 #endif
     enum EpdDrawError result = EPD_DRAW_SUCCESS;
+    if (redraw != APP_REDRAW_NONE && app_screenshot_toast_active()) {
+        // 局部刷新前先还原提示条底图并清除，整页/全刷直接丢弃由重绘覆盖。
+        // Restore and clear the toast before partial updates; whole-page redraws simply discard it.
+        const bool partial = redraw == APP_REDRAW_AREA || redraw == APP_REDRAW_DONE;
+        app_screenshot_toast_dismiss(ctx, partial, partial);
+    }
     if (redraw == APP_REDRAW_PAGE && ui_click_feedback_active()) {
         // 切页固定底栏之前先复位真实按压像素，避免按下底色留在新页。
         // Restore physical pressed pixels before freezing navigation, so a pressed tint never carries into the new page.
@@ -288,6 +296,7 @@ static void menu_feedback(app_ctx_t* ctx, const app_desc_t* current,
 
 // 菜单页不是 app，单独画。/ The menu is not an app; present it here.
 static void present_menu(app_ctx_t* ctx, const app_desc_t* current, int leaf, menu_feedback_t* feedback) {
+    app_screenshot_toast_dismiss(ctx, false, false);
     if (current->on_system_overlay) current->on_system_overlay(ctx);
     s_presented_main = NULL;
     feedback->updates = 0;
@@ -339,7 +348,7 @@ static bool root_bar_contact(app_ctx_t *ctx, const app_desc_t *app, ui_gesture_t
 
 static bool global_key_action(app_reader_key_action_t action) {
     return action == APP_READER_KEY_BACK || action == APP_READER_KEY_HOME || action == APP_READER_KEY_REFRESH ||
-           action == APP_READER_KEY_FRONTLIGHT;
+           action == APP_READER_KEY_FRONTLIGHT || action == APP_READER_KEY_SCREENSHOT;
 }
 
 static bool global_keys_allowed(app_ctx_t *ctx, const app_desc_t *current) {
@@ -370,6 +379,9 @@ static app_redraw_t dispatch_global_key(app_ctx_t *ctx, const app_desc_t *curren
                 app_settings_set_frontlight_on(on);
                 (void)frontlight_apply(on, app_settings_frontlight_brightness(), app_settings_frontlight_cct());
             }
+            return APP_REDRAW_NONE;
+        case APP_READER_KEY_SCREENSHOT:
+            (void)app_screenshot_capture(ctx);
             return APP_REDRAW_NONE;
         default:
             return APP_REDRAW_NONE;
@@ -764,6 +776,8 @@ static app_redraw_t ble_dispatch_action(app_ctx_t *ctx, const app_desc_t *curren
             if (current == &app_device_settings && app_device_settings_navigation_busy()) return APP_REDRAW_NONE;
             if (lock_requested) *lock_requested = true;
             return APP_REDRAW_NONE;
+        case BLE_PT_ACTION_SCREENSHOT:
+            return dispatch_global_key(ctx, current, APP_READER_KEY_SCREENSHOT);
         default:
             return APP_REDRAW_NONE;
     }
@@ -1415,6 +1429,9 @@ void app_loop_run(const app_loop_config_t* config) {
         }
         app_quick_layer_sync_status(&ctx, current);
         if (!power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
+            !ctx.request_app && !ctx.request_menu && !ctx.request_return)
+            app_screenshot_toast_tick(&ctx, current);
+        if (!power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
             !ui_click_feedback_active() && !ctx.request_app && !ctx.request_menu && !ctx.request_return)
             mm_tick(ctx.now_ms);
         const bool shortcuts_uncovered = !power_dialog_open && !app_quick_layer_is_open() &&
@@ -1596,6 +1613,7 @@ void app_loop_run(const app_loop_config_t* config) {
         if (!power_dialog_open && (ctx.request_return || ctx.request_app || ctx.request_menu)) {
             if (ui_click_feedback_release(ctx.fb, &click_area))
                 click_present(&ctx, current, click_area);
+            app_screenshot_toast_dismiss(&ctx, false, false);
             app_quick_layer_reset();
             panel_key_cancel(&key_hold);
             up_key_cancel(&up_key);

@@ -5,7 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
-- 蓝牙翻页器支持学习第 3 个按键，且 3 个自定义按键均可独立设置为上一页、下一页、返回、前光开关、锁屏、手动全刷或无操作，修改功能无需重学；旧版已学按键升级后自动保留。/ Bluetooth page turners now support a third learnable button, and all three custom buttons can be assigned independently to Previous page, Next page, Back, Toggle frontlight, Lock screen, Manual full refresh or No action without relearning; legacy learned bindings migrate automatically.
+- 新增截屏功能：支持在按键控制、阅读九宫格、蓝牙翻页器及顶部快捷栏（默认隐藏，可在「设置 → 快捷栏管理」中启用并调整顺序）触发截屏，正向 4-bit 灰度 PNG 原子保存至 TF 卡 `/sdcard/pictures/screenshot/`，不混入图库或壁纸选择器，完成后震动并显示可自动恢复底图的顶部浮层提示；配置备份升级至 v56（兼容旧版备份）。/ Add a screenshot feature assignable in Key Controls, Reader 9-Grid, Bluetooth Page Turner, and the Quick Bar (hidden by default; enable and reorder in Settings → Quick Bar). Upright 4-bit grayscale PNGs are saved atomically to `/sdcard/pictures/screenshot/` without mixing into the image gallery or wallpaper pickers, with haptic feedback and a non-blocking top pill toast that restores its underlay; portable settings backups advance to v56 while preserving legacy restore compatibility.
+- 蓝牙翻页器支持学习第 3 个按键，且 3 个自定义按键均可独立设置为上一页、下一页、返回、前光开关、锁屏、手动全刷、截屏或无操作，修改功能无需重学；旧版已学按键升级后自动保留。/ Bluetooth page turners now support a third learnable button, and all three custom buttons can be assigned independently to Previous page, Next page, Back, Toggle frontlight, Lock screen, Manual full refresh, Screenshot or No action without relearning; legacy learned bindings migrate automatically.
 
 ## v1.2.5 · 2026-11-30
 

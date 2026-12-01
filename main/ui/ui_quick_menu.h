@@ -83,6 +83,7 @@ typedef enum {
     UI_QUICK_ROTATION,
     UI_QUICK_HAPTICS, UI_QUICK_HAPTICS_SETTINGS,
     UI_QUICK_MEMORY_CLEAN, UI_QUICK_MEMORY_SETTINGS,
+    UI_QUICK_SCREENSHOT,
 } ui_quick_action_t;
 
 /// 前光控件；快捷层只产出事件，硬件和设置由主循环执行。
@@ -182,6 +183,7 @@ static inline int ui_quick_menu_cellular_button(const ui_quick_menu_t *menu) { r
 static inline int ui_quick_menu_rotation_button(const ui_quick_menu_t *menu) { return ui_quick_menu_find_button(menu, APP_QUICK_ROTATION); }
 static inline int ui_quick_menu_haptics_button(const ui_quick_menu_t *menu) { return ui_quick_menu_find_button(menu, APP_QUICK_HAPTICS); }
 static inline int ui_quick_menu_memory_button(const ui_quick_menu_t *menu) { return ui_quick_menu_find_button(menu, APP_QUICK_MEMORY); }
+static inline int ui_quick_menu_screenshot_button(const ui_quick_menu_t *menu) { return ui_quick_menu_find_button(menu, APP_QUICK_SCREENSHOT); }
 static inline bool ui_quick_menu_landscape(void) {
     return epd_rotated_display_width() > epd_rotated_display_height();
 }

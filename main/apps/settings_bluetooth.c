@@ -50,6 +50,7 @@ static const ble_pt_action_t s_action_order[] = {
     BLE_PT_ACTION_FRONTLIGHT,
     BLE_PT_ACTION_LOCK,
     BLE_PT_ACTION_REFRESH,
+    BLE_PT_ACTION_SCREENSHOT,
     BLE_PT_ACTION_NONE,
 };
 #define BLE_ACTION_ROWS ((int)(sizeof(s_action_order) / sizeof(s_action_order[0])))
@@ -62,6 +63,7 @@ static const char *ble_action_label(ble_pt_action_t action) {
         case BLE_PT_ACTION_FRONTLIGHT: return "前光开关";
         case BLE_PT_ACTION_LOCK: return "锁屏";
         case BLE_PT_ACTION_REFRESH: return "手动全刷";
+        case BLE_PT_ACTION_SCREENSHOT: return "截屏";
         default: return "无操作";
     }
 }
@@ -285,7 +287,7 @@ static void draw_home(uint8_t *fb) {
                          !s_model.running ? "正在准备蓝牙，请稍候" : "添加设备，开始遥控翻页";
     text(fb, (EpdRect){64, 283, 534, 34}, 21, status, false);
     const char *hint = s_ble_notice[0] ? s_ble_notice : !s_model.enabled ? "打开上方开关即可使用" :
-                       s_model.network_busy ? (s_model.cellular_busy ? "关闭移动网络后再连接" : "结束 WiFi 使用后再连接") : s_model.connected ? "支持翻页、返回、前光、锁屏、全刷" : "请让翻页器进入配对模式";
+                       s_model.network_busy ? (s_model.cellular_busy ? "关闭移动网络后再连接" : "结束 WiFi 使用后再连接") : s_model.connected ? "支持翻页、返回、前光、锁屏、全刷、截屏" : "请让翻页器进入配对模式";
     text(fb, (EpdRect){64, 323, 556, 30}, 19, hint, false);
     if (s_model.connected && available()) button(fb, CONTROL_DISCONNECT, "断开", false, true);
     char label[40]; snprintf(label, sizeof(label), ui_tr("已配对 %u"), s_model.bond_count);
@@ -347,7 +349,7 @@ static void draw_keys(uint8_t *fb) {
         }
     }
     text(fb, (EpdRect){42, l.footer, 600, 36}, 21,
-         s_ble_feedback[0] ? s_ble_feedback : s_ble_learning ? "按键识别后自动保存" : "支持翻页、返回、前光、锁屏、全刷", false);
+         s_ble_feedback[0] ? s_ble_feedback : s_ble_learning ? "按键识别后自动保存" : "支持翻页、返回、前光、锁屏、全刷、截屏", false);
     text(fb, (EpdRect){42, l.footer + 42, 600, 32}, 19,
          s_ble_notice[0] ? s_ble_notice : "修改功能立即生效，已学按键无需重学", false);
 }
@@ -362,7 +364,7 @@ static void draw_action_picker(uint8_t *fb) {
         text(fb, (EpdRect){64, r.y + 22, 480, 52}, 26, ble_action_label(s_action_order[i]), false);
         if (s_action_order[i] == current) ui_draw_icon(fb, 604, r.y + r.height / 2, 26, UI_ICON_CHECK, UI_GRAY_BLACK);
     }
-    text(fb, (EpdRect){42, 908, 600, 36}, 20,
+    text(fb, (EpdRect){42, 212 + BLE_ACTION_ROWS * BLE_ACTION_ROW_H + 24, 600, 36}, 20,
          s_ble_notice[0] ? s_ble_notice : "更改后会立即保存到当前翻页器", false);
 }
 static void draw_scan(uint8_t *fb) {

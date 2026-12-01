@@ -6,6 +6,7 @@
  * English: Top quick layer extracted from the loop, owning previews, local presentation and service actions; the loop retains scheduling and lock gates.
  */
 #include "app_quick_layer.h"
+#include "app_screenshot.h"
 #include "memory_peak.h"
 #include "app_navigation.h"
 #include "app_device_settings_mode.h"
@@ -311,6 +312,7 @@ bool app_quick_layer_feed_frame(app_ctx_t *ctx, const app_desc_t *current, bool 
     if (owned) ctx->consumed = true;
     if (event.action == UI_QUICK_OPEN || event.action == UI_QUICK_CLOSE) {
         if (event.action == UI_QUICK_OPEN) {
+            app_screenshot_toast_dismiss(ctx, false, false);
             // 阅读键可以直接开关前光；开层前读回设置，预览和关层落盘都不会写成旧状态。
             // A reading key can toggle the frontlight directly; reload the settings before opening
             // so neither the preview nor the close-time write resurrects a stale state.
@@ -431,6 +433,16 @@ bool app_quick_layer_feed_frame(app_ctx_t *ctx, const app_desc_t *current, bool 
             app_quick_layer_present(ctx, current, false);
         }
         *lock_requested = true;
+    }
+    else if (event.action == UI_QUICK_SCREENSHOT) {
+        // 先收起快捷层并恢复底页到帧缓冲和屏幕，再截屏，避免把快捷栏本身截入图中。
+        // Close the quick layer and restore the underlay before capturing so the bar is never included.
+        if (s_quick.open) {
+            quick_frontlight_persist();
+            app_quick_layer_reset();
+            app_quick_layer_present(ctx, current, false);
+        }
+        (void)app_screenshot_capture(ctx);
     }
     else if (event.action == UI_QUICK_ROTATION) {
         if (!s_quick.rotation_available || !current->on_rotation_toggle) {

@@ -67,7 +67,7 @@ typedef enum { UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GE
 typedef struct {uint8_t usage,mods;} ble_pt_event_t;
 typedef struct {uint8_t len;uint8_t bytes[16];} ble_pt_frame_t;
 typedef struct {ble_pt_frame_t frame;bool pressed;} ble_pt_raw_t;
-typedef enum {BLE_PT_ACTION_NONE,BLE_PT_ACTION_PREV,BLE_PT_ACTION_NEXT,BLE_PT_ACTION_BACK,BLE_PT_ACTION_FRONTLIGHT,BLE_PT_ACTION_LOCK,BLE_PT_ACTION_REFRESH,BLE_PT_ACTION_COUNT} ble_pt_action_t;
+typedef enum {BLE_PT_ACTION_NONE,BLE_PT_ACTION_PREV,BLE_PT_ACTION_NEXT,BLE_PT_ACTION_BACK,BLE_PT_ACTION_FRONTLIGHT,BLE_PT_ACTION_LOCK,BLE_PT_ACTION_REFRESH,BLE_PT_ACTION_SCREENSHOT,BLE_PT_ACTION_COUNT} ble_pt_action_t;
 static ble_pt_event_t test_remote_keys[4];
 static ble_pt_raw_t test_remote_raw[4];
 static int test_remote_key_count,test_remote_raw_count;
@@ -96,6 +96,7 @@ typedef struct {
 typedef enum {APP_REDRAW_PAGE,APP_REDRAW_AREA,APP_REDRAW_NONE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
+static int app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return 0;}
 typedef struct {ui_gesture_type_t type;int x0,y0;} ui_gesture_event_t;
 static struct {bool active;} s_dictionary_selection;
 static struct {bool open;} s_dictionary_view;

@@ -78,7 +78,7 @@ code+=re.search(r'typedef struct \{.*?\} ui_quick_menu_t;',header,re.S).group(0)
 code+='typedef struct { int row, column, columns, left, width, hit_radius; } ui_quick_button_layout_t;\n'
 for name in ('ui_quick_menu_item_available', 'ui_quick_menu_layout', 'ui_quick_menu_item', 'ui_quick_menu_button_count', 'ui_quick_menu_find_button', 'ui_quick_menu_base_button_count', 'ui_quick_menu_lock_button',
              'ui_quick_menu_cellular_button', 'ui_quick_menu_rotation_button',
-             'ui_quick_menu_haptics_button', 'ui_quick_menu_memory_button', 'ui_quick_menu_landscape', 'ui_quick_menu_button_layout', 'ui_quick_menu_button_x',
+             'ui_quick_menu_haptics_button', 'ui_quick_menu_memory_button', 'ui_quick_menu_screenshot_button', 'ui_quick_menu_landscape', 'ui_quick_menu_button_layout', 'ui_quick_menu_button_x',
              'ui_quick_menu_row_offset', 'ui_quick_menu_button_y', 'ui_quick_menu_height',
              'ui_quick_menu_frontlight_track', 'ui_quick_menu_frontlight_hit'):
     code+=function('main/ui/ui_quick_menu.h',name)
@@ -177,9 +177,13 @@ int main(void){
    uint8_t reference[109*109];
    for(int y=-54;y<=54;++y)for(int x=-54;x<=54;++x)reference[(y+54)*109+x+54]=pixel(frame,cx+x,cy+y);
    for(unsigned slot=0;slot<8;++slot){
-    unsigned hidden=(item+1)%APP_QUICK_ITEM_COUNT;custom.layout.count=8;next=0;unsigned selected=0;
-    for(unsigned other=0;other<APP_QUICK_ITEM_COUNT;++other)if(other!=hidden){if(other==item)selected=next;custom.layout.order[next++]=other;}
-    custom.layout.order[8]=hidden;custom.layout.order[selected]=custom.layout.order[slot];custom.layout.order[slot]=item;
+    unsigned hidden0=(item+1)%APP_QUICK_ITEM_COUNT;
+    unsigned hidden1=(item+2)%APP_QUICK_ITEM_COUNT;
+    custom.layout.count=8;next=0;unsigned selected=0;
+    for(unsigned other=0;other<APP_QUICK_ITEM_COUNT;++other)
+     if(other!=hidden0&&other!=hidden1){if(other==item)selected=next;custom.layout.order[next++]=other;}
+    custom.layout.order[8]=hidden0;custom.layout.order[9]=hidden1;
+    custom.layout.order[selected]=custom.layout.order[slot];custom.layout.order[slot]=item;
     memset(frame,255,BYTES);assert(ui_quick_menu_draw_button(frame,&custom,slot,false,false,&dirty));
     cx=center_x(&custom,slot);cy=ui_quick_menu_button_y(&custom,slot);
     for(int y=-54;y<=54;++y)for(int x=-54;x<=54;++x)assert(reference[(y+54)*109+x+54]==pixel(frame,cx+x,cy+y));

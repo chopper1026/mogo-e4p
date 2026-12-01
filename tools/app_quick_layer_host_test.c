@@ -3,6 +3,7 @@
  * English: Exercise the real quick input and controller across replay coalescing, service actions and display failures.
  */
 #include "app_quick_layer.h"
+#include "app_screenshot.h"
 #include "ui_quick_menu.h"
 #include "display_normalize.h"
 #include "wifi_transfer.h"
@@ -28,7 +29,7 @@ static esp_err_t wifi_start_error;
 static unsigned ble_writes, ble_reconnects, ble_cancels;
 static ui_quick_menu_t shown_menu;
 static bool memory_busy;
-static unsigned memory_requests, memory_accepted, setup_memory;
+static unsigned memory_requests, memory_accepted, setup_memory, screenshot_captures, screenshot_dismisses;
 static uint8_t saved_bri = 40, saved_cct = 50, hw_bri, hw_cct;
 static unsigned settings_writes, applies, rows, pushes, renders, fallback, failures;
 static unsigned wifi_starts, wifi_stops, captures, enters, exits, setup_wifi, setup_bt, setup_network;
@@ -113,6 +114,15 @@ void app_device_settings_request_bluetooth(bool origin) {expect_origin = origin;
 void app_device_settings_request_network(bool origin) {expect_origin = origin; ++setup_network; record(181, origin);}
 void app_device_settings_request_haptics(bool origin) {expect_origin = origin; ++setup_haptics;}
 void app_device_settings_request_memory(bool origin) {expect_origin = origin; ++setup_memory; record(182, origin);}
+app_screenshot_result_t app_screenshot_capture(app_ctx_t *c) {
+    assert(c == &ctx && !app_quick_layer_is_open());
+    ++screenshot_captures;
+    return APP_SCREENSHOT_OK;
+}
+void app_screenshot_toast_dismiss(app_ctx_t *c, bool restore_fb, bool refresh) {
+    (void)c; (void)restore_fb; (void)refresh;
+    ++screenshot_dismisses;
+}
 bool mm_clean_active(void) {return memory_busy;}
 esp_err_t mm_request_clean(mm_clean_reason_t reason, uint32_t *request_id) {
     assert(reason == MM_CLEAN_USER_SHORTCUT && !app_quick_layer_is_open());
@@ -448,7 +458,7 @@ int main(void) {
     assert(shown_rotation_notice && rotate_toggles == old_toggles && app_quick_layer_is_open());
     ctx.now_ms += 2200; app_quick_layer_sync_status(&ctx, current); assert(!shown_rotation_notice);
     saved_quick_layout = (app_quick_layout_t){.count=3,.order={APP_QUICK_LOCK,APP_QUICK_FRONTLIGHT,APP_QUICK_WIFI,
-        APP_QUICK_BLUETOOTH,APP_QUICK_CELLULAR,APP_QUICK_ROTATION,APP_QUICK_HAPTICS,APP_QUICK_MEMORY,APP_QUICK_FULL}};
+        APP_QUICK_BLUETOOTH,APP_QUICK_CELLULAR,APP_QUICK_ROTATION,APP_QUICK_HAPTICS,APP_QUICK_MEMORY,APP_QUICK_FULL,APP_QUICK_SCREENSHOT}};
     open_layer(); assert(ui_quick_menu_button_count(&shown_menu)==3);
     int light_key=ui_quick_menu_find_button(&shown_menu, APP_QUICK_FRONTLIGHT);
     bool old_light=saved_on;
@@ -459,6 +469,16 @@ int main(void) {
     int wx=ui_quick_menu_button_x(&shown_menu,wifi_key,684),wy=ui_quick_menu_button_y(&shown_menu,wifi_key);
     frame(true,true,false,wx,wy,10,false);frame(true,false,false,wx,wy,500,false);
     assert(setup_wifi==old_setup+1&&!app_quick_layer_is_open());release();
+    // 截屏圆钮：先收起快捷层并恢复底页，随后才触发截屏。/ Screenshot button: close and restore underlay before capture.
+    saved_quick_layout = (app_quick_layout_t){.count=4,.order={APP_QUICK_SCREENSHOT,APP_QUICK_LOCK,APP_QUICK_FRONTLIGHT,APP_QUICK_WIFI,
+        APP_QUICK_BLUETOOTH,APP_QUICK_CELLULAR,APP_QUICK_ROTATION,APP_QUICK_HAPTICS,APP_QUICK_MEMORY,APP_QUICK_FULL}};
+    open_layer();
+    int shot_key = ui_quick_menu_find_button(&shown_menu, APP_QUICK_SCREENSHOT);
+    assert(shot_key == 0);
+    unsigned old_shots = screenshot_captures, old_pushes = pushes, old_renders = renders;
+    assert(!tap_xy(ui_quick_menu_button_x(&shown_menu, shot_key, 684), ui_quick_menu_button_y(&shown_menu, shot_key)));
+    assert(!app_quick_layer_is_open() && screenshot_captures == old_shots + 1 &&
+           pushes > old_pushes && renders > old_renders);
     saved_quick_layout=(app_quick_layout_t)APP_QUICK_LAYOUT_DEFAULT;
     puts("PASS: resident rotation notice expires without toggling, custom ordering drives actual light/WiFi-hold actions");
     for (unsigned replay = 0; replay < 2; ++replay) {
