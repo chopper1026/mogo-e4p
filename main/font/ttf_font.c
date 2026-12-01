@@ -119,6 +119,21 @@ typedef struct {
 // Per-face state. The f_ prefix is deliberate: the same-name macros below map the old
 // globals onto the current slot, so a same-named field would be macro-expanded both in
 // `s->name` accesses and inside this struct body.
+// 每槽轻量包围盒缓存：消除二分适配字号和界面重绘时的重复字形打包与读卡。
+// Per-slot glyph bbox cache: eliminates repeated outline packing and SD reads during size fitting and UI repaints.
+#define TTF_BBOX_CACHE_SIZE 128u
+#define TTF_BBOX_CACHE_MASK (TTF_BBOX_CACHE_SIZE - 1u)
+typedef struct {
+    int32_t gid;      ///< 空槽为 -1 / -1 when unused
+    int16_t weight;   ///< 缓存时的字重 / weight when cached
+    int16_t x0;       ///< 字形单位左界 / glyph-unit xMin
+    int16_t y0;       ///< 字形单位底界 / glyph-unit yMin
+    int16_t x1;       ///< 字形单位右界 / glyph-unit xMax
+    int16_t y1;       ///< 字形单位顶界 / glyph-unit yMax
+    uint16_t advance; ///< 字形单位步进 / glyph-unit advanceWidth
+    uint8_t has_box;  ///< 是否存在可见轮廓 / whether outline bbox exists
+} ttf_bbox_entry_t;
+
 typedef struct {
     ttf_font_source_t f_source; ///< 字体字节与整表映射 / Font bytes and complete table maps
     char f_path[TTF_FONT_PATH_MAX];
@@ -158,8 +173,15 @@ typedef struct {
     int f_gvar_axis_count;
     bool f_gvar_ready;
     ttf_glyph_cache_t f_glyphs;
+    ttf_bbox_entry_t f_bbox[TTF_BBOX_CACHE_SIZE];
     bool f_used;           ///< 槽位已被占用 / the slot is in use
 } ttf_slot_t;
+
+static void bbox_cache_reset(ttf_slot_t* s) {
+    for (unsigned i = 0; i < TTF_BBOX_CACHE_SIZE; ++i) {
+        s->f_bbox[i].gid = -1;
+    }
+}
 
 static ttf_slot_t s_slots[TTF_FONT_SLOTS];
 static ttf_slot_t* s_cur = &s_slots[TTF_FONT_SLOT_SYSTEM];
@@ -1311,8 +1333,10 @@ static bool load_variation(const uint8_t* header, size_t header_len) {
     );
     if (gvar_glyph_off == NULL) return false;
     // 短偏移是 16 位字偏移（×2）；子集 TTF 常走短格式，源 VF 是长格式。
+    // 直接顺序大块读入，避免 4 KiB 块缓存逐块 seek 和驱逐后续字形块。
+    // Stream sequentially via raw reads instead of 4 KiB block-cache micro-seeks.
     const size_t off_bytes = (size_t)(num_glyphs + 1) * (gvar_long ? 4u : 2u);
-    if (!file_read_at(gvar_off + 20, gvar_glyph_off, off_bytes)) {
+    if (!io_read_raw(gvar_off + 20, gvar_glyph_off, off_bytes)) {
         heap_caps_free(gvar_glyph_off);
         gvar_glyph_off = NULL;
         return false;
@@ -1395,7 +1419,9 @@ static uint32_t align4(uint32_t v) {
 static bool copy_table(
     uint8_t* dst, uint32_t dst_off, uint32_t file_off, uint32_t length
 ) {
-    return file_read_at(file_off, dst + dst_off, length);
+    // 装载期只抄一次常驻表：直接走顺序大块读，避免拆成上百次 4 KiB 块读并污染块缓存。
+    // Tables copied once at open time use raw sequential reads to avoid 4 KiB seek storms and cache thrashing.
+    return io_read_raw(file_off, dst + dst_off, length);
 }
 
 static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
@@ -1495,12 +1521,29 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
     put_be16(data + 8, 2);
     put_be16(data + 10, 32);
 
+    int copy_order[7];
+    int copy_count = 0;
     for (int i = 0; i < 7; i++) {
         uint8_t* rec = data + 12 + i * 16;
         memcpy(rec, src[i].tag, 4);
         put_be32(rec + 8, dst_off[i]);
         put_be32(rec + 12, src[i].length);
         if (memcmp(src[i].tag, "glyf", 4) == 0) continue;
+        copy_order[copy_count++] = i;
+    }
+    // 按文件偏移升序抄表，确保 FAT/SD 全程前向顺序读，消除来回回退 seek。
+    // Copy tables in ascending file-offset order so SD/FAT stays strictly forward sequential.
+    for (int a = 1; a < copy_count; a++) {
+        int key = copy_order[a];
+        int b = a - 1;
+        while (b >= 0 && src[copy_order[b]].offset > src[key].offset) {
+            copy_order[b + 1] = copy_order[b];
+            --b;
+        }
+        copy_order[b + 1] = key;
+    }
+    for (int k = 0; k < copy_count; k++) {
+        int i = copy_order[k];
         if (!copy_table(data, dst_off[i], src[i].offset, src[i].length)) {
             open_diag_fail(TTF_OPEN_STAGE_COPY_TABLE_IO, errno, src[i].tag, src[i].length);
             heap_caps_free(data);
@@ -1971,6 +2014,7 @@ int ttf_em_height_px(int em_size) {
 
 void ttf_font_cache_clear(void) {
     cache_reset();
+    bbox_cache_reset(s_cur);
     packed_root = -1;
     packed_weight = -1;
     io_reset();
@@ -1998,6 +2042,7 @@ static void abandon_font_source(void) {
 static void unload_here(void) {
     font_ready = false;
     cache_reset();
+    bbox_cache_reset(s_cur);
     io_unmap();
     (void)ttf_block_cache_release(&s_cur->f_blocks);
     abandon_font_source();
@@ -2119,6 +2164,7 @@ static void slot_init(ttf_slot_t* s) {
     s->f_wght_min = TTF_WGHT_MIN;
     s->f_wght_def = TTF_WGHT_DEF;
     s->f_wght_max = TTF_WGHT_MAX;
+    bbox_cache_reset(s);
 }
 
 static bool s_slots_ready;
@@ -2399,6 +2445,15 @@ esp_err_t ttf_font_open(const char* path) {
     return err;
 }
 
+esp_err_t ttf_font_open_stream(const char* path) {
+    ttf_font_slots_init();
+    int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
+    esp_err_t err = open_path_here_opts(path, false, true);
+    s_cur_index = keep;
+    s_cur = &s_slots[keep];
+    return err;
+}
+
 esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
     if (stashed != NULL) *stashed = false;
     ttf_font_slots_init();
@@ -2468,9 +2523,9 @@ void ttf_measure_line(int size, const char* text, int* above, int* below) {
 }
 
 // 只算行高的无光栅化包围盒度量：与 rasterize_glyph 共用同一份打包/重试/笔画扩展口径，
-// 但跳过位图分配、扫描线光栅化与字形缓存写入，避免适配字号时反复刷空缓存。
-// Raster-free vertical box measurement matching rasterize_glyph's pack, retry and stroke-pad math
-// without bitmap allocation, scanline rasterization or cache churn during font-size fitting.
+// 并按槽缓存字形原始包围盒，避免二分适配字号和页面重绘时反复打包与读卡。
+// Raster-free vertical box measurement matching rasterize_glyph's pack, retry and stroke-pad math,
+// with a per-slot raw-bbox cache to avoid repeated outline packing and card reads during size fitting.
 static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* top_out, int* under_out) {
     if (!font_ready) return false;
     const glyph_entry_t* cached = cache_lookup(codepoint, pixel_height);
@@ -2492,21 +2547,71 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
     int width = 0, height = 0;
     int advance = 0, lsb = 0;
     int advance_px = 0;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!pack_glyph_tree(gid)) return false;
-        x0 = y0 = x1 = y1 = 0;
-        stbtt_GetGlyphBitmapBox(&font_info, gid, scale, scale, &x0, &y0, &x1, &y1);
-        width = x1 - x0;
-        height = y1 - y0;
-        if (width < 0) width = 0;
-        if (height < 0) height = 0;
-        stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
-        advance_px = (int)lroundf(advance * scale);
-        if (width || height || advance_px || blank_glyph_cp(codepoint)) break;
-        if (attempt) break;
-        packed_root = -1;
-        packed_weight = -1;
-        io_reset();
+    const int16_t weight_key = (int16_t)(gvar_ready ? current_weight : wght_def);
+    ttf_bbox_entry_t *slot = gid >= 0 ? &s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK] : NULL;
+    if (slot != NULL && slot->gid == gid && slot->weight == weight_key) {
+        if (slot->has_box) {
+            x0 = (int)floorf((float)slot->x0 * scale);
+            y0 = (int)floorf((float)(-slot->y1) * scale);
+            x1 = (int)ceilf((float)slot->x1 * scale);
+            y1 = (int)ceilf((float)(-slot->y0) * scale);
+            width = x1 > x0 ? x1 - x0 : 0;
+            height = y1 > y0 ? y1 - y0 : 0;
+        }
+        advance_px = (int)lroundf((float)slot->advance * scale);
+    } else {
+        int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
+        bool has_box = false;
+        const bool static_header = !gvar_ready || current_weight == wght_def;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            has_box = false;
+            ix0 = iy0 = ix1 = iy1 = 0;
+            x0 = y0 = x1 = y1 = 0;
+            if (static_header && gid >= 0 && gid < num_glyphs) {
+                uint32_t glen = file_glyph_len(gid);
+                if (glen >= 10) {
+                    uint8_t hdr[10];
+                    if (!file_read_at(file_glyf_off + file_glyph_off(gid), hdr, sizeof(hdr))) return false;
+                    ix0 = (int16_t)be16(hdr + 2);
+                    iy0 = (int16_t)be16(hdr + 4);
+                    ix1 = (int16_t)be16(hdr + 6);
+                    iy1 = (int16_t)be16(hdr + 8);
+                    has_box = true;
+                } else if (glen > 0) {
+                    if (!pack_glyph_tree(gid)) return false;
+                    has_box = stbtt_GetGlyphBox(&font_info, gid, &ix0, &iy0, &ix1, &iy1) != 0;
+                }
+            } else {
+                if (!pack_glyph_tree(gid)) return false;
+                has_box = stbtt_GetGlyphBox(&font_info, gid, &ix0, &iy0, &ix1, &iy1) != 0;
+            }
+            if (has_box) {
+                x0 = (int)floorf((float)ix0 * scale);
+                y0 = (int)floorf((float)(-iy1) * scale);
+                x1 = (int)ceilf((float)ix1 * scale);
+                y1 = (int)ceilf((float)(-iy0) * scale);
+            }
+            width = x1 > x0 ? x1 - x0 : 0;
+            height = y1 > y0 ? y1 - y0 : 0;
+            stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
+            advance_px = (int)lroundf(advance * scale);
+            if (width || height || advance_px || blank_glyph_cp(codepoint)) break;
+            if (attempt) break;
+            packed_root = -1;
+            packed_weight = -1;
+            io_reset();
+        }
+        if (!width && !height && !advance_px && !blank_glyph_cp(codepoint)) return false;
+        if (slot != NULL && advance >= 0 && advance <= UINT16_MAX) {
+            slot->gid = gid;
+            slot->weight = weight_key;
+            slot->x0 = (int16_t)ix0;
+            slot->y0 = (int16_t)iy0;
+            slot->x1 = (int16_t)ix1;
+            slot->y1 = (int16_t)iy1;
+            slot->advance = (uint16_t)advance;
+            slot->has_box = has_box ? 1u : 0u;
+        }
     }
     if (!width && !height && !advance_px && !blank_glyph_cp(codepoint)) return false;
     if (width > 1024 || height > 1024 || (size_t)width * (size_t)height > TTF_CACHE_LIMIT / 2) return false;
@@ -2521,6 +2626,24 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
     return true;
 }
 
+static bool measure_needs_warm(int pixel_height, const char* text) {
+    if (glyf_ram != NULL || cff_outline) return false;
+    if (s_draw_runs != NULL) return true;
+    const int16_t weight_key = (int16_t)(gvar_ready ? current_weight : wght_def);
+    const char* cursor = text;
+    while (*cursor != '\0') {
+        uint32_t cp = decode_utf8(&cursor);
+        if (cache_lookup(cp, pixel_height) != NULL) continue;
+        int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
+        if (gid >= 0 && s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK].gid == gid &&
+            s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK].weight == weight_key) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
 void ttf_measure_line_px(
     int pixel_height, const char* text, int* above, int* below
 ) {
@@ -2528,7 +2651,9 @@ void ttf_measure_line_px(
     int max_below = 0;
     if (font_ready && text != NULL) {
         pixel_height = clamp_px(pixel_height);
-        warm_runs(pixel_height, text);
+        if (measure_needs_warm(pixel_height, text)) {
+            warm_runs(pixel_height, text);
+        }
         const char* cursor = text;
         while (*cursor != '\0') {
             run_apply((size_t)(cursor - text));
@@ -3167,4 +3292,126 @@ void ttf_draw_text_px_fitted(uint8_t *fb, int x, int y, int px, const char *text
 int ttf_draw_text_px_vertical(uint8_t *fb, int x, int y, int px, const char *text,
                              int tracking, uint8_t fg, uint8_t bg) {
     return ttf_draw_text_px_vertical_observed(fb, x, y, px, text, tracking, fg, bg, NULL);
+}
+
+bool ttf_font_raster_subset_preview(const uint8_t *sfnt, const uint16_t *gids, size_t count,
+                                    int max_px, int max_width, int max_height,
+                                    uint8_t **out_pixels, uint16_t *out_w, uint16_t *out_h) {
+    if (out_pixels) *out_pixels = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!sfnt || !gids || count == 0 || count > 64 ||
+        max_px <= 0 || max_width <= 0 || max_height <= 0 ||
+        !out_pixels || !out_w || !out_h) {
+        return false;
+    }
+
+    stbtt_fontinfo info = {0};
+    if (!stbtt_InitFont(&info, (unsigned char *)sfnt, 0)) return false;
+
+    int px = clamp_px(max_px);
+    float scale = 0.0f;
+    while (px > 12) {
+        scale = stbtt_ScaleForPixelHeight(&info, (float)px);
+        int width = 0, max_above = 0, max_below = 0;
+        for (size_t i = 0; i < count; ++i) {
+            int adv = 0, lsb = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            stbtt_GetGlyphHMetrics(&info, gids[i], &adv, &lsb);
+            width += (int)lroundf(adv * scale);
+            stbtt_GetGlyphBitmapBox(&info, gids[i], scale, scale, &x0, &y0, &x1, &y1);
+            if (x1 > x0 && y1 > y0) {
+                int above = -y0;
+                int below = y1;
+                if (above > max_above) max_above = above;
+                if (below > max_below) max_below = below;
+            }
+        }
+        if (width <= max_width && max_above + max_below + 2 <= max_height) break;
+        --px;
+    }
+    scale = stbtt_ScaleForPixelHeight(&info, (float)px);
+
+    int pen_x = 0;
+    int min_x = INT_MAX, min_y = INT_MAX, max_x = INT_MIN, max_y = INT_MIN;
+    for (size_t i = 0; i < count; ++i) {
+        int adv = 0, lsb = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        stbtt_GetGlyphHMetrics(&info, gids[i], &adv, &lsb);
+        stbtt_GetGlyphBitmapBox(&info, gids[i], scale, scale, &x0, &y0, &x1, &y1);
+        if (x1 > x0 && y1 > y0) {
+            if (pen_x + x0 < min_x) min_x = pen_x + x0;
+            if (pen_x + x1 > max_x) max_x = pen_x + x1;
+            if (y0 < min_y) min_y = y0;
+            if (y1 > max_y) max_y = y1;
+        }
+        pen_x += (int)lroundf(adv * scale);
+    }
+    if (max_x <= min_x || max_y <= min_y) return false;
+    int bmp_w = max_x - min_x;
+    int bmp_h = max_y - min_y;
+    if (bmp_w <= 0 || bmp_h <= 0 || bmp_w > 640 || bmp_h > 180) return false;
+
+    const size_t stride = ((size_t)bmp_w + 1u) / 2u;
+    uint8_t *pixels = heap_caps_calloc(1, stride * (size_t)bmp_h, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pixels) return false;
+
+    ttf_cover_lut_init();
+    uint8_t *scratch = NULL;
+    size_t scratch_cap = 0;
+    pen_x = 0;
+    for (size_t i = 0; i < count; ++i) {
+        int adv = 0, lsb = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        stbtt_GetGlyphHMetrics(&info, gids[i], &adv, &lsb);
+        stbtt_GetGlyphBitmapBox(&info, gids[i], scale, scale, &x0, &y0, &x1, &y1);
+        int gw = x1 - x0;
+        int gh = y1 - y0;
+        if (gw > 0 && gh > 0 && gw <= 640 && gh <= 180) {
+            size_t need = (size_t)gw * (size_t)gh;
+            if (need > scratch_cap) {
+                uint8_t *grown = heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!grown) {
+                    heap_caps_free(scratch);
+                    heap_caps_free(pixels);
+                    return false;
+                }
+                heap_caps_free(scratch);
+                scratch = grown;
+                scratch_cap = need;
+            }
+            memset(scratch, 0, need);
+            stb_glyph_result_t res = stb_glyph_make_bitmap(&info, gids[i], scale, x0, y0, gw, gh, scratch);
+            if (res == STB_GLYPH_NO_MEMORY) {
+                heap_caps_free(scratch);
+                heap_caps_free(pixels);
+                return false;
+            }
+            if (res == STB_GLYPH_OK) {
+                for (int gy = 0; gy < gh; ++gy) {
+                    int dy = y0 + gy - min_y;
+                    if (dy < 0 || dy >= bmp_h) continue;
+                    uint8_t *row = pixels + (size_t)dy * stride;
+                    const uint8_t *src_row = scratch + (size_t)gy * (size_t)gw;
+                    for (int gx = 0; gx < gw; ++gx) {
+                        uint8_t alpha = src_row[gx];
+                        if (alpha == 0) continue;
+                        uint8_t dark = (uint8_t)((s_cover[alpha] * 15u) / 255u);
+                        if (dark == 0) continue;
+                        int dx = pen_x + x0 + gx - min_x;
+                        if (dx < 0 || dx >= bmp_w) continue;
+                        uint8_t *cell = &row[dx >> 1];
+                        if (dx & 1) {
+                            if (dark > (*cell & 0x0Fu)) *cell = (uint8_t)((*cell & 0xF0u) | dark);
+                        } else {
+                            if (dark > (*cell >> 4)) *cell = (uint8_t)((dark << 4) | (*cell & 0x0Fu));
+                        }
+                    }
+                }
+            }
+        }
+        pen_x += (int)lroundf(adv * scale);
+    }
+    heap_caps_free(scratch);
+    *out_pixels = pixels;
+    *out_w = (uint16_t)bmp_w;
+    *out_h = (uint16_t)bmp_h;
+    return true;
 }

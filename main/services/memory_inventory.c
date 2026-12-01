@@ -6,6 +6,7 @@
 #include "display_memory.h"
 #include "system_log.h"
 #include "ttf_font.h"
+#include "ttf_font_preview.h"
 #include "ui_font.h"
 #include "reader_prefetch.h"
 #include "book_layout.h"
@@ -38,6 +39,7 @@ void memory_inventory_snapshot(const display_state_t *display, mm_snapshot_t *ou
     ui_avatar_visit_allocations(count_allocation, &out->owner[MM_OWNER_UI_CACHE]);
     if (reader_prefetch_try_lock()) {
         ttf_font_visit_allocations(count_allocation, &out->owner[MM_OWNER_READER]);
+        ttf_font_preview_visit_allocations(count_allocation, &out->owner[MM_OWNER_READER]);
         book_layout_visit_allocations(count_allocation, &out->owner[MM_OWNER_READER]);
         ui_reader_background_visit_allocations(count_allocation, &out->owner[MM_OWNER_READER]);
         reader_prefetch_unlock();

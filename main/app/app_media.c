@@ -10,6 +10,7 @@
 #include "board_sd.h"
 #include "app_font_context.h"
 #include "ttf_font.h"
+#include "ttf_font_preview.h"
 #include "ui_kit.h"
 #include "ui_avatar.h"
 #include "ui_header_bg.h"
@@ -77,7 +78,7 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     bool gained = !*mounted && ready;
     *mounted = ready;
     if (ready) *invalidated = false;
-    if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); }
+    if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); (void)ttf_font_preview_cache_clear(); }
     if (gained) theme_bg_on_media_ready();
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;

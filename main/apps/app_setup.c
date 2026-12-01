@@ -11,6 +11,7 @@
 #include "home_components.h"
 #include "settings.h"
 #include "ttf_font.h"
+#include "ttf_font_preview.h"
 #include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_locale.h"
@@ -432,7 +433,8 @@ static app_redraw_t tick(app_ctx_t* ctx) {
     }
     if (s == FONT_READY) {
         const char* path = font_download_path();
-        bool ok = ttf_font_open(path) == ESP_OK && !strcmp(ttf_font_path(), path);
+        (void)ttf_font_preview_cache_clear();
+        bool ok = ttf_font_open_stream(path) == ESP_OK && !strcmp(ttf_font_path(), path);
         if (ok) app_settings_set_system_font_path(path);
         ok = ok && !strcmp(app_settings_system_font_path(), path);
         app_font_activate_system();

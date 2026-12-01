@@ -69,7 +69,7 @@ static const char* system_path(char fallback[TTF_FONT_PATH_MAX]) {
     return transient ? live_face() : TTF_FONT_BUILTIN;
 }
 
-static bool activate_face(const char* path, bool lock_stream, bool *stashed_out) {
+static bool activate_face(const char* path, bool lock_stream, bool stream_only, bool *stashed_out) {
     if (stashed_out) *stashed_out = false;
     // 已装载同路径就不再碰卡：周期性重试每次 stat 都是一次 SD 读，读错的那个周期
     // 会把阅读页静默换成内建字体。字体未装载或要换目标时才做校验。
@@ -118,7 +118,9 @@ static bool activate_face(const char* path, bool lock_stream, bool *stashed_out)
     snprintf(before, sizeof(before), "%s", ttf_font_path());
     esp_err_t open_err = lock_stream
         ? ttf_font_push_stream(path, stashed_out)
-        : ttf_font_open(path);
+        : stream_only
+            ? ttf_font_open_stream(path)
+            : ttf_font_open(path);
     if (open_err == ESP_OK) {
         if (!ttf_font_path_is_builtin(path)) s_rejected[0] = 0;
         return true;
@@ -145,7 +147,11 @@ static bool activate_face(const char* path, bool lock_stream, bool *stashed_out)
 }
 
 static bool activate(const char* path) {
-    return activate_face(path, false, NULL);
+    return activate_face(path, false, false, NULL);
+}
+
+static bool activate_stream(const char* path) {
+    return activate_face(path, false, true, NULL);
 }
 
 bool app_font_activate_system(void) {
@@ -155,7 +161,9 @@ bool app_font_activate_system(void) {
     const char* chosen = app_settings_system_font_path();
     char fallback[TTF_FONT_PATH_MAX];
     const char* path = system_path(fallback);
-    bool changed = activate(path);
+    // 系统界面使用流式打开，跳过 5 MiB glyf/gvar 同步整表读，切字更快且释放 PSRAM 给封面与无线。
+    // System UI opens fonts in stream-only mode, skipping 5 MiB glyf/gvar maps for fast switching and PSRAM headroom.
+    bool changed = activate_stream(path);
     // 未选字体时由内建思源黑体绘制界面；TTF 仍保留完整字库供文件名缺字回退。
     // Built-in Source Han Sans draws default UI; the full TTF remains loaded for missing glyphs.
     ui_text_set_system_font(!pico_boot_recovery() && chosen[0] && ttf_font_ready() &&
@@ -201,7 +209,7 @@ void app_font_begin_lock(app_lock_font_t *saved) {
     const char *chosen = app_settings_system_font_path();
     char fallback[TTF_FONT_PATH_MAX];
     const char *path = system_path(fallback);
-    bool changed = activate_face(path, true, &saved->stashed);
+    bool changed = activate_face(path, true, true, &saved->stashed);
     ui_text_set_system_font(!pico_boot_recovery() && chosen[0] && ttf_font_ready() &&
                            !strcmp(chosen, ttf_font_path()) && !ttf_font_is_builtin());
     ui_text_set_system_scale(true);

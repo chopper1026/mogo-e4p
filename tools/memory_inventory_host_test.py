@@ -83,6 +83,7 @@ static struct {void *bitmap;} *s_glyphs;
 UI_FONT_VISITOR
 static void *s_pages,*s_line,*s_images,*s_page_img_start,*s_gray;
 static struct {void *glyphs;}s_glyph_maps[2];
+void ttf_font_preview_visit_allocations(void (*visit)(void *,const void *),void *context){(void)visit;(void)context;}
 LAYOUT_VISITOR
 BACKGROUND_VISITOR
 static void *s_pixels[2];
@@ -191,6 +192,7 @@ def main():
         }
         for header, name in (
             ("ttf_font.h", "ttf_font_visit_allocations"),
+            ("ttf_font_preview.h", "ttf_font_preview_visit_allocations"),
             ("system_log.h", "system_log_visit_allocations"),
             ("ui_font.h", "ui_font_visit_allocations"),
             ("book_layout.h", "book_layout_visit_allocations"),

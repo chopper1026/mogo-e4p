@@ -120,6 +120,9 @@ typedef struct {
 
 esp_err_t ttf_font_init(void);
 esp_err_t ttf_font_open(const char* path);
+/// 以流式模式（跳过 glyf/gvar 整表映射）打开 0 号槽字体；保留失败回退，用于系统界面快速切字。
+/// Open slot 0 in stream-only mode (skipping whole-table glyf/gvar maps) with fallback for snappy UI font switches.
+esp_err_t ttf_font_open_stream(const char* path);
 /// 以流式模式（跳过 glyf/gvar 整表映射）临时打开 0 号字体；PSRAM 余量充足时暂存原 0 号槽及字形缓存，
 /// 避免锁屏卸载/重载阅读字体。失败时保持原 0 号槽完整。*stashed 指示是否已暂存旧槽。
 /// Open a temporary slot-0 face in stream-only mode (no whole-table glyf/gvar map). When PSRAM headroom
@@ -277,5 +280,10 @@ void ttf_font_cache_clear(void);
 /// faces loaded; returns the bytes reclaimed. Call it before opening a book: the system face's
 /// cache is the easiest PSRAM to reclaim and embedded faces need exactly that room.
 size_t ttf_font_cache_clear_all(void);
+/// 使用已抽出的精简子集 SFNT 光栅化 4bpp 紧凑预览位图（不改动任何字体槽）；调用方负责 heap_caps_free(*out_pixels)。
+/// Rasterize a compact 4bpp preview bitmap from a minimal subset SFNT without touching font slots; caller frees *out_pixels.
+bool ttf_font_raster_subset_preview(const uint8_t *sfnt, const uint16_t *gids, size_t count,
+                                    int max_px, int max_width, int max_height,
+                                    uint8_t **out_pixels, uint16_t *out_w, uint16_t *out_h);
 void ttf_bench_begin(void);
 void ttf_bench_end(ttf_bench_stats_t* out);

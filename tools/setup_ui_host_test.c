@@ -89,6 +89,12 @@ static int ttf_font_open(const char* p) {
     (void)p;
     return ESP_OK;
 }
+static int ttf_font_open_stream(const char* p) {
+    return ttf_font_open(p);
+}
+static size_t ttf_font_preview_cache_clear(void) {
+    return 0;
+}
 static const char* ttf_font_path(void) {
     return "font";
 }

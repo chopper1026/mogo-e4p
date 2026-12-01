@@ -244,6 +244,7 @@
 #include "book_excerpt.h"
 #include "book_toc.h"
 #include "app_font_context.h"
+#include "ttf_font_preview.h"
 #include "book_source.h"
 #include "reader_session.h"
 #include "reader_turn.h"
@@ -597,6 +598,7 @@ static bool s_shake_sensor_on, s_shake_cfg_pending = true;
 static uint32_t s_stats_pending_ms, s_stats_pending_turns;
 static uint32_t s_session_read_ms, s_session_turns;
 static int s_font_page;
+static bool s_font_picker_page_pending;
 static int s_reader_slider = -1;
 static bool s_reader_slider_dragged, s_reader_slider_feedback_pending;
 static int s_reader_slider_origin_x, s_reader_slider_shown;
@@ -2476,15 +2478,6 @@ static const char* font_friendly_name(const ttf_font_item_t* item) {
     return item ? ttf_font_localized_name(item->name) : "";
 }
 
-static void draw_font_name_with_current_face(uint8_t* fb, int x, int y, const char* name, int width) {
-    int above = 0, below = 0;
-    int px=ui_text_effective_px(25);
-    while (px>1 && ttf_text_width_px(px,name)>width) --px;
-    ttf_measure_line_px(px, name, &above, &below);
-    ttf_draw_text_px(fb, x, y + (above - below) / 2, px, name,
-                     EPD_DRAW_ALIGN_CENTER, UI_INK_BLACK, UI_INK_WHITE);
-}
-
 // 排版使用七个整行，放大界面文字时向上扩展；绘制和命中共用坐标。
 // Seven full-width typography rows expand upward for larger UI text; paint and hits share bounds.
 static int reader_ui_extra(int maximum) {
@@ -3249,6 +3242,32 @@ static EpdRect reader_font_pick_rect(int slot) {
                      reader_font_picker_top()+(large?150:131)+(slot/columns)*146,
                      large?298:180,126};
 }
+// 预览缓存与绘制共用同一套名称与尺寸口径；系统字号缩放必须在调用方保持一致。
+// Preview preparation and drawing share the exact same label and box spec under system text scaling.
+static void font_picker_label_spec(const ttf_font_item_t *item, EpdRect card,
+                                   char *label, size_t cap,
+                                   int *max_px, int *max_w, int *max_h) {
+    copy_text(label, cap, font_friendly_name(item));
+    *max_w = card.width - 32;
+    *max_h = card.height - 24;
+    *max_px = ui_text_effective_px(25);
+    fit_text(label, 25, *max_w);
+}
+static void prepare_font_picker_previews(void) {
+    int count = ttf_font_count();
+    int start = s_font_page * BOOK_FONT_PAGE;
+    ui_text_set_system_scale(true);
+    for (int slot = 0; slot < BOOK_FONT_PAGE && start + slot < count; ++slot) {
+        const ttf_font_item_t *item = ttf_font_item(start + slot);
+        if (!item) continue;
+        EpdRect card = reader_font_pick_rect(slot);
+        char label[TTF_FONT_NAME_MAX];
+        int max_px = 0, max_w = 0, max_h = 0;
+        font_picker_label_spec(item, card, label, sizeof(label), &max_px, &max_w, &max_h);
+        (void)ttf_font_preview_prepare(item->path, label, max_px, max_w, max_h);
+    }
+    ui_text_set_system_scale(false);
+}
 static void draw_font_picker(uint8_t* fb) {
     const int top = reader_font_picker_top();
     draw_sheet(fb, top, "字体");
@@ -3260,27 +3279,31 @@ static void draw_font_picker(uint8_t* fb) {
     fit_text(current, 20, 540);
     ui_text_box(fb,(EpdRect){90,top+94,504,32},20,current,EPD_DRAW_ALIGN_CENTER,false);
     int start = s_font_page * BOOK_FONT_PAGE;
-    char active[TTF_FONT_PATH_MAX]; copy_text(active, sizeof(active), ttf_font_path());
-    bool active_builtin = ttf_font_is_builtin();
+    const char *active = ttf_font_path();
     for (int slot = 0; slot < BOOK_FONT_PAGE && start + slot < count; ++slot) {
         const ttf_font_item_t* item = ttf_font_item(start + slot);
         EpdRect card = reader_font_pick_rect(slot);
         bool selected = !strcmp(active, item->path);
-        ui_fill_round_rect(fb, card, 18, selected ? 0xc2 : 0xe4);
-        ui_draw_control_frame(fb, card, 18, selected ? 0x48 : 0x98);
+        // 阅读字体卡片统一纯白底，去除灰底；选中态用加粗黑框和角点区分，避免浅灰残影与白边。
+        // Keep reading-font cards pure white (no gray fills); indicate selection with a bold frame and corner dot.
+        ui_fill_round_rect(fb, card, 18, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, card, 18, selected ? UI_GRAY_BLACK : 0x88);
+        if (selected) {
+            ui_draw_control_frame(fb, (EpdRect){card.x + 1, card.y + 1, card.width - 2, card.height - 2},
+                                  17, UI_GRAY_BLACK);
+        }
         char label[TTF_FONT_NAME_MAX];
-        copy_text(label, sizeof(label), font_friendly_name(item));
-        if (ttf_font_open(item->path) == ESP_OK) {
-            fit_text(label,25,card.width-32);
-            draw_font_name_with_current_face(fb, card.x + card.width/2, card.y + 63, label,card.width-32);
-        } else {
-            fit_fixed_text(label, ui_text_effective_px(25), card.width - 32);
-            ui_text_box(fb,ui_inset_rect(card,16),25,label,EPD_DRAW_ALIGN_CENTER,false);
+        int max_px = 0, max_w = 0, max_h = 0;
+        font_picker_label_spec(item, card, label, sizeof(label), &max_px, &max_w, &max_h);
+        if (!ttf_font_preview_draw_cached(fb, card.x + card.width / 2, card.y + card.height / 2,
+                                          item->path, label, max_px, max_w, max_h)) {
+            char fallback[TTF_FONT_NAME_MAX];
+            copy_text(fallback, sizeof(fallback), font_friendly_name(item));
+            fit_fixed_text(fallback, max_px, max_w);
+            ui_text_box(fb, ui_inset_rect(card, 16), 25, fallback, EPD_DRAW_ALIGN_CENTER, false);
         }
         if (selected) epd_fill_circle(card.x+card.width-22,card.y+22,7,UI_GRAY_BLACK,fb);
     }
-    if (active_builtin) (void)ttf_font_open_builtin();
-    else if (active[0]) (void)ttf_font_open(active);
     if (!count) reader_panel_text_vc(fb, 342, 780, 24, "所选字体目录中没有可用字体", EPD_DRAW_ALIGN_CENTER, false);
 }
 
@@ -4344,6 +4367,25 @@ static bool shelf_author_present(app_ctx_t *ctx, app_redraw_t redraw) {
     return true;
 }
 
+static bool reader_font_picker_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const bool pending = s_font_picker_page_pending;
+    s_font_picker_page_pending = false;
+    if (!pending || redraw != APP_REDRAW_AREA || s_view != READING ||
+        s_reader_panel != READER_PANEL_FONT_PICKER || ctx->request_app) return false;
+    // 翻页只准备当前页预览并局部刷新底部字体面板，避免重绘整页正文。
+    // Page flips prepare only the visible page's previews and refresh only the bottom sheet without repainting the book body.
+    prepare_font_picker_previews();
+    lock_draw();
+    ui_text_set_system_scale(true);
+    draw_font_picker(ctx->fb);
+    ui_text_set_system_scale(false);
+    unlock_draw();
+    const int top = reader_font_picker_top();
+    const EpdRect area = {0, top, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - top};
+    guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, area, DISPLAY_REFRESH_DEFAULT));
+    return true;
+}
+
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     if (redraw != APP_REDRAW_NONE && redraw != APP_REDRAW_DONE && reader_orientation_sync())
         redraw = APP_REDRAW_FULL;
@@ -4360,6 +4402,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         return true;
     }
     if(reader_indent_present(ctx,redraw))return true;
+    if (reader_font_picker_present(ctx, redraw)) return true;
     if(s_shelf_key_paint_pending && redraw==APP_REDRAW_AREA && s_view==SHELF && !ctx->request_app){
         s_shelf_key_paint_pending=false;
         guard_draw_result(ctx->hl,display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK, s_area, DISPLAY_REFRESH_DEFAULT));
@@ -4398,6 +4441,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     if (s_view == READING && s_text) {
         (void)ui_reader_background_prepare(app_settings_book_background_path());
         prepare_inline_image();
+        if (s_reader_panel == READER_PANEL_FONT_PICKER) prepare_font_picker_previews();
     }
     int64_t start = esp_timer_get_time();
     const int64_t frame_minute=ui_nav_clock_minute();
@@ -5261,6 +5305,7 @@ static bool open_book_attempt(app_ctx_t *ctx, const char *path, bool *retry) {
             heap = memory_peak_snapshot();
         if (memory_peak_check_at(heap, target) != ESP_OK && reader_prefetch_try_lock()) {
             (void)ttf_font_cache_clear_all();
+            (void)ttf_font_preview_cache_clear();
             reader_prefetch_unlock();
             heap = memory_peak_snapshot();
         }
@@ -8684,7 +8729,8 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         if (ev->type == UI_GESTURE_SWIPE_U && s_font_page + 1 < pages) ++s_font_page;
         else if (ev->type == UI_GESTURE_SWIPE_D && s_font_page > 0) --s_font_page;
         else return APP_REDRAW_NONE;
-        return APP_REDRAW_PAGE;
+        s_font_picker_page_pending = true;
+        return APP_REDRAW_AREA;
     }
     EpdRect start_rect = {0}, end_rect = {0};
     int start = control_at(ctx, ev->x0, ev->y0, &start_rect);

@@ -89,6 +89,7 @@ void reader_prefetch_discard(void) {}
 void reader_prefetch_invalidate(void) {}
 void reader_prefetch_unlock(void) {}
 size_t ttf_font_cache_clear_all(void) { return 0; }
+size_t ttf_font_preview_cache_clear(void) { return 0; }
 size_t ui_font_cache_clear(void) { return 0; }
 bool mm_clean_active(void) { return false; }
 esp_err_t mm_request_clean(mm_clean_reason_t reason, uint32_t *request_id) {

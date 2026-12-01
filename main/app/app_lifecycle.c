@@ -17,6 +17,7 @@
 #include "ble_page_turner.h"
 #include "reader_prefetch.h"
 #include "ttf_font.h"
+#include "ttf_font_preview.h"
 #include "usb_storage.h"
 #include "ui_font.h"
 
@@ -100,6 +101,7 @@ bool app_lifecycle_memory_clean(mm_clean_reason_t reason) {
     // Presentation has returned reader borrows; defensively try the lock and retain shared fonts while busy.
     if (!reader_prefetch_trim()) return false;
     (void)ttf_font_cache_clear_all();
+    (void)ttf_font_preview_cache_clear();
     (void)ui_font_cache_clear();
     return true;
 }

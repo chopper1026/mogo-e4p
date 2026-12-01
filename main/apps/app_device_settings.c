@@ -78,6 +78,7 @@
 #include "wifi_transfer.h"
 #include "esp_log.h"
 #include "ttf_font.h"
+#include "ttf_font_preview.h"
 #include "app_font_context.h"
 #include "ui_gesture.h"
 #include "app_setup.h"
@@ -2360,6 +2361,7 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
     esp_err_t err = app_settings_backup_restore();
     if (err == ESP_OK) {
         ttf_font_scan();
+        (void)ttf_font_preview_cache_clear();
         app_font_activate_system();
         ui_text_set_system_scale(true);
         if (frontlight_ready())

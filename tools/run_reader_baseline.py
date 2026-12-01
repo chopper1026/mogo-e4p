@@ -144,6 +144,7 @@ SUITES = {
     "setup_ui": [sys.executable, "tools/setup_ui_host_test.py"],
     "font_download": [sys.executable, "tools/font_download_host_test.py"],
     "font_faces": [sys.executable, "tools/title_font_host_test.py"],
+    "font_preview": [sys.executable, "tools/font_preview_host_test.py"],
     "font_catalog": [sys.executable, "tools/font_catalog_host_test.py"],
     "settings_font": [sys.executable, "tools/settings_layout_font_host_test.py"],
     "font_cache": [sys.executable, "tools/ttf_block_cache_host_test.py"],

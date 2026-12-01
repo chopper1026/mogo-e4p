@@ -68,6 +68,7 @@ bool ble_pt_connected(void) { return false; }
 bool ble_pt_connecting(void) { return false; }
 bool reader_prefetch_trim(void) { event('Q'); return prefetch_ready; }
 size_t ttf_font_cache_clear_all(void) { event('F'); return 0; }
+size_t ttf_font_preview_cache_clear(void) { event('K'); return 0; }
 size_t ui_font_cache_clear(void) { event('V'); return 0; }
 esp_err_t ble_pt_stop(uint32_t timeout_ms) { assert(timeout_ms == 2000); event('B'); return ble_error; }
 esp_err_t ble_pt_stop_for_sleep(uint32_t timeout_ms) { assert(timeout_ms == 2000); event('L'); return ble_error; }
@@ -139,12 +140,12 @@ int main(void) {
     }
     reset();
     assert(app_lifecycle_memory_clean(MM_CLEAN_USER_SHORTCUT));
-    expect("OQFV");
+    expect("OQFKV");
     reset(); ota = true;
     assert(!app_lifecycle_memory_clean(MM_CLEAN_MEMORY_PAGE)); expect("O");
     reset(); prefetch_ready = false;
     assert(!app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQ");
     reset(); images_ok = cover_ok = avatar_ok = false;
-    assert(app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQFV");
+    assert(app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQFKV");
     puts("app_lifecycle: PASS (checkpoint, short-circuit, budgets, awake fallback, repeat handoff)");
 }
