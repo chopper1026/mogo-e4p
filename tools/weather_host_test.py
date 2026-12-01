@@ -27,6 +27,10 @@ with tempfile.TemporaryDirectory(prefix="weather-host-") as directory:
     subprocess.run(compiler + flags + includes + ["tools/weather_model_host_test.c",
         "main/services/weather_model.c", str(cjson), "-lm", "-o", str(binary)], cwd=ROOT, env=env, check=True)
     subprocess.run([str(binary)], env=env, check=True)
+    bg_binary = work / "bg_model"
+    subprocess.run(compiler + flags + includes + ["tools/weather_bg_model_host_test.c",
+        "main/services/weather_bg_model.c", str(cjson), "-o", str(bg_binary)], cwd=ROOT, env=env, check=True)
+    subprocess.run([str(bg_binary)], env=env, check=True)
     shutil.copytree(ROOT / "tools/ota_stubs", work / "stubs")
     stubs = work / "stubs"
     (stubs / "nvs.h").write_text((ROOT / "tools/book_storage_stubs/nvs.h").read_text() +

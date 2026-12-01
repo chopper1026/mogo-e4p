@@ -644,7 +644,8 @@ static void on_enter(app_ctx_t *ctx) {
     s_streak_pending=false;
     if(app_home_streak_visible())s_streak=reading_journal_streak_view(app_reading_journal_model(),app_reading_journal_today());
     memset(s_weather_tomorrow,0,sizeof(s_weather_tomorrow));s_widget_dirty=0;
-    if(app_home_has_widget(APP_HOME_WIDGET_WEATHER))(void)ui_weather_prepare();
+    if(app_home_has_widget(APP_HOME_WIDGET_WEATHER)){(void)ui_weather_prepare();ui_weather_sync(app_weather_view(),app_weather_now());}
+    else ui_weather_release_backgrounds();
     mini_cancel();
     if(app_home_has_widget(APP_HOME_WIDGET_MINI_LIBRARY))home_library_enter();
     home_cover_generation_begin();
@@ -684,7 +685,7 @@ static void on_media_lost(app_ctx_t *ctx) {
     mini_cancel();home_library_media_lost();
     s_books_cache_valid=false;s_excerpt[0]=0;s_avatar_ready=s_avatar_pending=false;
 }
-static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_pending_open_path[0]=0;s_books_cache_valid=false;s_scan_pending=app_home_has_widget(APP_HOME_WIDGET_READING);avatar_prepare_state();ui_header_bg_sync();home_library_invalidate();}
+static void on_media_ready(app_ctx_t *ctx) {(void)ctx;s_pending_open_path[0]=0;s_books_cache_valid=false;s_scan_pending=app_home_has_widget(APP_HOME_WIDGET_READING);avatar_prepare_state();ui_header_bg_sync();if(app_home_has_widget(APP_HOME_WIDGET_WEATHER))ui_weather_sync(app_weather_view(),app_weather_now());home_library_invalidate();}
 static bool home_book_work_running(void) {
     return home_library_scan_running() || book_cover_jobs_running();
 }
@@ -758,9 +759,16 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         return APP_REDRAW_AREA;
     }
     if(background_ready&&app_home_has_widget(APP_HOME_WIDGET_WEATHER)&&app_weather_poll(true)) {
+        ui_weather_sync(app_weather_view(),app_weather_now());
         app_redraw_t weather=redraw_widgets(APP_HOME_WIDGET_WEATHER);
         if(weather!=APP_REDRAW_NONE)return weather;
     }
+    if(app_home_has_widget(APP_HOME_WIDGET_WEATHER)&&ui_weather_poll(app_weather_view(),app_weather_now())) {
+        app_redraw_t weather=redraw_widgets(APP_HOME_WIDGET_WEATHER);
+        if(weather!=APP_REDRAW_NONE)return weather;
+    }
+    if(background_ready&&app_home_has_widget(APP_HOME_WIDGET_WEATHER))
+        ui_weather_prefetch(app_weather_view(),app_weather_now());
     if(s_scan_pending) {
         board_sd_info_t info={0};if(board_sd_get_info(&info)==ESP_ERR_NOT_FINISHED)return APP_REDRAW_NONE;
         s_scan_pending=false;
@@ -875,6 +883,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
         if(action==UI_WEATHER_CITY){app_components_open(ctx,true);return APP_REDRAW_NONE;}
         if(action==UI_WEATHER_TODAY||action==UI_WEATHER_TOMORROW) {
             s_weather_tomorrow[slot]=action==UI_WEATHER_TOMORROW;
+            ui_weather_ensure_day(app_weather_view(),app_weather_now(),s_weather_tomorrow[slot]);
             s_area=region;s_widget_dirty=1u<<slot;
             return home_book_work_running() ? APP_REDRAW_NONE : APP_REDRAW_AREA;
         }

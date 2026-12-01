@@ -1,29 +1,307 @@
 /*
- * 中文：已确认的全宽版画天气组件，纯绘制；生命周期只分配一个组件区的4bpp暂存。
- * English: Approved full-width print-style weather widget, paint only; lifecycle allocates one region-sized 4bpp scratch.
+ * 中文：已确认的全宽版画天气组件，纯绘制；优先合成 TF 卡缓存的 684×472 4bpp 精印背景与柔和文字护边，
+ * 无卡或未下载时自动回退内置 22.7 KiB 1bpp 兜底图。
+ * English: Approved full-width weather widget, paint only; composites TF-cached 684x472 4bpp artwork with
+ * soft foreground halos and automatically falls back to built-in 22.7 KiB 1bpp masks when unavailable.
  */
 #include "../ui/ui_locale.h"
 #include "ui_weather.h"
 #include "ui_kit.h"
+#include "ui_image_dither.h"
 #include "esp_heap_caps.h"
 #include "zlib.h"
+#ifdef ESP_PLATFORM
+#include "image_decode.h"
+#include "weather_bg_service.h"
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
 #define WEATHER_WIDTH 612
 #define WEATHER_HEIGHT 448
 #define WEATHER_REGION_WIDTH 684
 #define WEATHER_REGION_HEIGHT 472
 #define WEATHER_BACKGROUND_INK 0x50
 #define WEATHER_BACKGROUND_ROW_BYTES ((WEATHER_WIDTH+7)/8)
+#define WEATHER_4BPP_COL_BYTES (WEATHER_REGION_HEIGHT / 2)
+#define WEATHER_4BPP_BYTES (WEATHER_REGION_WIDTH * WEATHER_4BPP_COL_BYTES)
+#define WEATHER_BG_CACHE_SLOTS 2u
+
 extern const uint8_t weather_backgrounds_packed[] asm("_binary_weather_backgrounds_wbr_start");
 extern const uint8_t weather_backgrounds_end[] asm("_binary_weather_backgrounds_wbr_end");
+
+typedef struct {
+    weather_scene_t scene;
+    uint32_t generation;
+    uint8_t *pixels;
+} weather_bg_slot_t;
+
+typedef struct {
+    uint8_t v1[4][WEATHER_REGION_HEIGHT];
+    uint8_t guard[8][WEATHER_REGION_HEIGHT];
+    uint8_t d2v[4][WEATHER_REGION_HEIGHT];
+    uint8_t b1v[4][WEATHER_REGION_HEIGHT];
+    uint8_t b2v[4][WEATHER_REGION_HEIGHT];
+    uint8_t v1_nz[4];
+    uint8_t guard_nz[8];
+    uint8_t d2v_nz[4];
+    uint8_t b1v_nz[4];
+    uint8_t b2v_nz[4];
+} weather_halo_ring_t;
+
+static const uint8_t k_weather_zero_col[WEATHER_REGION_HEIGHT] = {0};
+
 static uint8_t *s_scratch;
+static weather_bg_slot_t s_bg_slots[WEATHER_BG_CACHE_SLOTS];
+static weather_halo_ring_t *s_halo_ring;
+static uint32_t s_last_poll_gen;
+static weather_scene_t s_last_today_scene;
+static weather_scene_t s_last_tomorrow_scene;
+
 bool ui_weather_prepare(void) {
     if (!s_scratch) s_scratch = heap_caps_malloc(WEATHER_REGION_WIDTH * WEATHER_REGION_HEIGHT / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return s_scratch != NULL;
 }
-void ui_weather_release(void) { heap_caps_free(s_scratch); s_scratch = NULL; }
+
+void ui_weather_release_backgrounds(void) {
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        heap_caps_free(s_bg_slots[i].pixels);
+        s_bg_slots[i].pixels = NULL;
+        s_bg_slots[i].scene = WEATHER_SCENE_NEUTRAL;
+        s_bg_slots[i].generation = 0;
+    }
+    heap_caps_free(s_halo_ring);
+    s_halo_ring = NULL;
+    s_last_poll_gen = 0;
+    s_last_today_scene = WEATHER_SCENE_NEUTRAL;
+    s_last_tomorrow_scene = WEATHER_SCENE_NEUTRAL;
+}
+
+void ui_weather_release(void) {
+    // 仅释放 1bpp 兜底暂存；已解码的 4bpp 天气背景像主题背景一样跨页常驻 PSRAM，避免切回首页重复解 PNG。
+    // Release only the 1bpp fallback scratch; keep decoded 4bpp backgrounds warm across page switches like header bg.
+    heap_caps_free(s_scratch);
+    s_scratch = NULL;
+}
+
+static bool ensure_halo_ring(void) {
+    if (!s_halo_ring) {
+        s_halo_ring = heap_caps_malloc(sizeof(*s_halo_ring), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    return s_halo_ring != NULL;
+}
+
+static void pack_gray8_to_4bpp(const uint8_t *gray, uint8_t *packed) {
+    // 按列优先打包（每列 236 字节，低半字节 y=2k、高半字节 y=2k+1），与竖屏 EPD 物理行排布完全一致。
+    // Pack column-major (236 B/col, low nibble y=2k, high nibble y=2k+1) to match portrait EPD physical row layout.
+    for (int tx = 0; tx < WEATHER_REGION_WIDTH; tx += 16) {
+        int x_end = tx + 16 < WEATHER_REGION_WIDTH ? tx + 16 : WEATHER_REGION_WIDTH;
+        for (int y = 0; y < WEATHER_REGION_HEIGHT; y += 2) {
+            const uint8_t *src0 = gray + (size_t)y * WEATHER_REGION_WIDTH;
+            const uint8_t *src1 = src0 + WEATHER_REGION_WIDTH;
+            const size_t k = (size_t)(y >> 1);
+            for (int x = tx; x < x_end; ++x) {
+                uint8_t lo = (uint8_t)(ui_image_dither_gray(ui_image_wallpaper_tone(src0[x]), x, y) >> 4);
+                uint8_t hi = (uint8_t)(ui_image_dither_gray(ui_image_wallpaper_tone(src1[x]), x, y + 1) >> 4);
+                packed[(size_t)x * WEATHER_4BPP_COL_BYTES + k] = (uint8_t)(lo | (hi << 4));
+            }
+        }
+    }
+}
+
+static const uint8_t *find_cached_scene(weather_scene_t scene) {
+    if (scene < WEATHER_SCENE_SUN || scene >= WEATHER_SCENE_COUNT || !s_halo_ring) return NULL;
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].pixels && s_bg_slots[i].scene == scene) return s_bg_slots[i].pixels;
+    }
+    return NULL;
+}
+
+static weather_bg_slot_t *acquire_bg_slot(weather_scene_t scene, weather_scene_t keep_other) {
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].scene == scene && s_bg_slots[i].pixels) return &s_bg_slots[i];
+    }
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (!s_bg_slots[i].pixels) {
+            s_bg_slots[i].pixels = heap_caps_malloc(WEATHER_4BPP_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!s_bg_slots[i].pixels) return NULL;
+            return &s_bg_slots[i];
+        }
+    }
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].scene != keep_other) return &s_bg_slots[i];
+    }
+    return &s_bg_slots[0];
+}
+
+bool ui_weather_set_scene_gray8(weather_scene_t scene, const uint8_t *gray, int width, int height) {
+    if (!gray || width != WEATHER_REGION_WIDTH || height != WEATHER_REGION_HEIGHT ||
+        scene < WEATHER_SCENE_SUN || scene >= WEATHER_SCENE_COUNT) {
+        return false;
+    }
+    if (!ensure_halo_ring()) return false;
+    weather_bg_slot_t *slot = acquire_bg_slot(scene, WEATHER_SCENE_NEUTRAL);
+    if (!slot) return false;
+    pack_gray8_to_4bpp(gray, slot->pixels);
+    slot->scene = scene;
+    slot->generation = 1u;
+    return true;
+}
+
+#ifdef ESP_PLATFORM
+static void sync_one_scene(weather_scene_t scene, weather_scene_t keep_other, uint32_t gen) {
+    if (scene < WEATHER_SCENE_SUN || scene >= WEATHER_SCENE_COUNT) return;
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].pixels && s_bg_slots[i].scene == scene && s_bg_slots[i].generation == gen) {
+            return;
+        }
+    }
+    char path[128];
+    if (!weather_bg_resolve_scene_path(scene, path, sizeof(path))) {
+        for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+            if (s_bg_slots[i].scene == scene) {
+                heap_caps_free(s_bg_slots[i].pixels);
+                s_bg_slots[i].pixels = NULL;
+                s_bg_slots[i].scene = WEATHER_SCENE_NEUTRAL;
+                s_bg_slots[i].generation = 0;
+            }
+        }
+        return;
+    }
+    uint8_t *gray = heap_caps_malloc((size_t)WEATHER_REGION_WIDTH * WEATHER_REGION_HEIGHT,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!gray) return;
+    bool decoded = book_image_file_grayscale(path, true, WEATHER_REGION_WIDTH, WEATHER_REGION_HEIGHT, gray);
+    if (decoded && ensure_halo_ring()) {
+        weather_bg_slot_t *slot = acquire_bg_slot(scene, keep_other);
+        if (slot) {
+            pack_gray8_to_4bpp(gray, slot->pixels);
+            slot->scene = scene;
+            slot->generation = gen;
+        }
+    }
+    heap_caps_free(gray);
+}
+#endif
+
+static void active_scenes_for(const app_weather_view_t *view, int64_t now,
+                              weather_scene_t *today_out, weather_scene_t *tomorrow_out) {
+    *today_out = WEATHER_SCENE_NEUTRAL;
+    *tomorrow_out = WEATHER_SCENE_NEUTRAL;
+    if (!view || !view->has_forecast) return;
+    const weather_day_t *d0 = weather_day_for(&view->forecast, now, false);
+    const weather_day_t *d1 = weather_day_for(&view->forecast, now, true);
+    if (d0) *today_out = weather_scene(d0->code);
+    if (d1) *tomorrow_out = weather_scene(d1->code);
+}
+
+#ifdef ESP_PLATFORM
+static void evict_stale_slots(weather_scene_t s0, weather_scene_t s1, uint32_t gen) {
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (!s_bg_slots[i].pixels) continue;
+        bool needed = (s_bg_slots[i].scene == s0 || s_bg_slots[i].scene == s1);
+        if (!needed || s_bg_slots[i].generation != gen) {
+            heap_caps_free(s_bg_slots[i].pixels);
+            s_bg_slots[i].pixels = NULL;
+            s_bg_slots[i].scene = WEATHER_SCENE_NEUTRAL;
+            s_bg_slots[i].generation = 0;
+        }
+    }
+}
+
+static void release_ring_if_empty(void) {
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].pixels) return;
+    }
+    heap_caps_free(s_halo_ring);
+    s_halo_ring = NULL;
+}
+#endif
+
+void ui_weather_sync(const app_weather_view_t *view, int64_t now) {
+    weather_scene_t s0, s1;
+    active_scenes_for(view, now, &s0, &s1);
+    s_last_today_scene = s0;
+    s_last_tomorrow_scene = s1;
+#ifdef ESP_PLATFORM
+    uint32_t gen = weather_bg_asset_generation();
+    s_last_poll_gen = gen;
+    if (s0 < WEATHER_SCENE_SUN && s1 < WEATHER_SCENE_SUN) {
+        ui_weather_release_backgrounds();
+        s_last_poll_gen = gen;
+        return;
+    }
+    // 仅同步进页即见的今日背景；明日背景由空闲预热或点击切换时按需解码，不拖慢首页切页。
+    // Sync only today's immediately visible scene here; tomorrow loads lazily on idle prefetch or tab tap.
+    evict_stale_slots(s0, s1, gen);
+    sync_one_scene(s0, s1, gen);
+    release_ring_if_empty();
+#else
+    (void)s0;
+    (void)s1;
+#endif
+}
+
+void ui_weather_ensure_day(const app_weather_view_t *view, int64_t now, bool tomorrow) {
+    weather_scene_t s0, s1;
+    active_scenes_for(view, now, &s0, &s1);
+    s_last_today_scene = s0;
+    s_last_tomorrow_scene = s1;
+#ifdef ESP_PLATFORM
+    uint32_t gen = weather_bg_asset_generation();
+    s_last_poll_gen = gen;
+    weather_scene_t target = tomorrow ? s1 : s0;
+    weather_scene_t keep = tomorrow ? s0 : s1;
+    if (target < WEATHER_SCENE_SUN) return;
+    evict_stale_slots(s0, s1, gen);
+    sync_one_scene(target, keep, gen);
+    release_ring_if_empty();
+#else
+    (void)tomorrow;
+    (void)s0;
+    (void)s1;
+#endif
+}
+
+void ui_weather_prefetch(const app_weather_view_t *view, int64_t now) {
+#ifdef ESP_PLATFORM
+    weather_scene_t s0, s1;
+    active_scenes_for(view, now, &s0, &s1);
+    if (s1 < WEATHER_SCENE_SUN || s1 == s0) return;
+    uint32_t gen = weather_bg_asset_generation();
+    for (unsigned i = 0; i < WEATHER_BG_CACHE_SLOTS; ++i) {
+        if (s_bg_slots[i].pixels && s_bg_slots[i].scene == s1 && s_bg_slots[i].generation == gen) {
+            return;
+        }
+    }
+    sync_one_scene(s1, s0, gen);
+#else
+    (void)view;
+    (void)now;
+#endif
+}
+
+bool ui_weather_poll(const app_weather_view_t *view, int64_t now) {
+#ifdef ESP_PLATFORM
+    weather_scene_t s0, s1;
+    active_scenes_for(view, now, &s0, &s1);
+    uint32_t gen = weather_bg_asset_generation();
+    if (gen == s_last_poll_gen && s0 == s_last_today_scene && s1 == s_last_tomorrow_scene) {
+        return false;
+    }
+    bool had_bg = find_cached_scene(s0) != NULL || find_cached_scene(s1) != NULL;
+    uint32_t prev_gen = s_last_poll_gen;
+    ui_weather_sync(view, now);
+    bool has_bg = find_cached_scene(s0) != NULL || find_cached_scene(s1) != NULL;
+    return had_bg || has_bg || (prev_gen != gen && (s0 >= WEATHER_SCENE_SUN || s1 >= WEATHER_SCENE_SUN));
+#else
+    (void)view;
+    (void)now;
+    return false;
+#endif
+}
+
 static void text(uint8_t *f,int x,int y,int px,const char *s,int align,int ink,int bg) {
     ui_text_fixed_context_aa_vc(f,x,y,px,s,s,align,ink<<4,bg<<4);
 }
@@ -88,7 +366,7 @@ static bool background_row(weather_bg_reader_t *reader,uint8_t *row) {
     if(status==Z_STREAM_END)reader->finished=true;
     return true;
 }
-static bool background_finish(weather_bg_reader_t *reader) {
+static bool __attribute__((unused)) background_finish(weather_bg_reader_t *reader) {
     if(!reader||!reader->open)return false;
     if(!reader->finished){
         uint8_t extra=0;
@@ -177,6 +455,426 @@ static void clear_foreground_halo(uint8_t *f,EpdRect region){
         }
     }
 }
+
+/* ---- 4bpp 背景原位列连续柔和护边合成 / In-Place Column-Contiguous 4bpp Soft-Halo Compositor ---- */
+
+typedef enum {
+    WEATHER_FB_GENERIC = 0,
+    WEATHER_FB_INV_PORTRAIT_EVEN,
+    WEATHER_FB_PORTRAIT_EVEN,
+} weather_fb_kind_t;
+
+typedef struct {
+    weather_fb_kind_t kind;
+    int pw, ph;
+    int origin, dx, dy;
+    int left, top;
+} weather_fb_layout_t;
+
+static weather_fb_layout_t weather_fb_layout_init(EpdRect region) {
+    const int pw = epd_width(), ph = epd_height();
+    const enum EpdRotation rot = epd_get_rotation();
+    weather_fb_layout_t l = {
+        .kind = WEATHER_FB_GENERIC,
+        .pw = pw,
+        .ph = ph,
+        .origin = 0,
+        .dx = 1,
+        .dy = pw,
+        .left = region.x,
+        .top = region.y,
+    };
+    switch (rot) {
+        case EPD_ROT_INVERTED_PORTRAIT:
+            l.origin = pw * (ph - 1);
+            l.dx = -pw;
+            l.dy = 1;
+            if ((pw & 1) == 0 && (region.y & 1) == 0) l.kind = WEATHER_FB_INV_PORTRAIT_EVEN;
+            break;
+        case EPD_ROT_PORTRAIT:
+            l.origin = pw - 1;
+            l.dx = pw;
+            l.dy = -1;
+            if ((pw & 1) == 0 && (region.y & 1) == 0) l.kind = WEATHER_FB_PORTRAIT_EVEN;
+            break;
+        case EPD_ROT_INVERTED_LANDSCAPE:
+            l.origin = pw * ph - 1;
+            l.dx = -1;
+            l.dy = -pw;
+            break;
+        case EPD_ROT_LANDSCAPE:
+        default:
+            break;
+    }
+    return l;
+}
+
+static void weather_fill_rect_fast(uint8_t *f, EpdRect r, uint8_t gray) {
+    const int pw = epd_width(), ph = epd_height();
+    const enum EpdRotation rot = epd_get_rotation();
+    if ((pw & 1) == 0 && (r.y & 1) == 0 && (r.height & 1) == 0 &&
+        r.width > 0 && r.height > 0 &&
+        (rot == EPD_ROT_INVERTED_PORTRAIT || rot == EPD_ROT_PORTRAIT)) {
+        const uint8_t fill = (uint8_t)((gray & 0xF0u) | (gray >> 4));
+        const size_t row_stride = (size_t)(pw >> 1);
+        const size_t bytes = (size_t)(r.height >> 1);
+        if (rot == EPD_ROT_INVERTED_PORTRAIT) {
+            const size_t col_off = (size_t)(r.y >> 1);
+            for (int x = r.x; x < r.x + r.width; ++x) {
+                memset(f + (size_t)(ph - 1 - x) * row_stride + col_off, fill, bytes);
+            }
+            return;
+        }
+        const size_t col_off = (size_t)((pw - r.y - r.height) >> 1);
+        for (int x = r.x; x < r.x + r.width; ++x) {
+            memset(f + (size_t)x * row_stride + col_off, fill, bytes);
+        }
+        return;
+    }
+    epd_fill_rect(r, gray, f);
+}
+
+typedef struct {
+    weather_halo_ring_t *ring;
+    const uint8_t *fb;
+    weather_fb_layout_t layout;
+    int next_v1;
+    int next_d2v;
+    int next_b1v;
+    int next_b2v;
+} weather_halo_pipe_t;
+
+static void halo_stage_v1(weather_halo_pipe_t *p, int col) {
+    const unsigned slot = (unsigned)col & 3u;
+    if (col < 0 || col >= WEATHER_REGION_WIDTH) {
+        p->ring->v1_nz[slot] = 0u;
+        return;
+    }
+    uint8_t raw[WEATHER_REGION_HEIGHT];
+    const weather_fb_layout_t *l = &p->layout;
+    if (l->kind == WEATHER_FB_INV_PORTRAIT_EVEN) {
+        const size_t py = (size_t)(l->ph - 1 - (l->left + col));
+        const uint8_t *fb_col = p->fb + py * (size_t)(l->pw >> 1) + (size_t)(l->top >> 1);
+        uint8_t acc = 0xFFu;
+        for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) acc &= fb_col[k];
+        if (acc == 0xFFu) {
+            p->ring->v1_nz[slot] = 0u;
+            return;
+        }
+        for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) {
+            uint8_t b = fb_col[k];
+            if (b == 0xFFu) {
+                raw[k * 2] = 0u;
+                raw[k * 2 + 1] = 0u;
+            } else {
+                raw[k * 2] = (b & 0x0Fu) != 0x0Fu ? 255u : 0u;
+                raw[k * 2 + 1] = (b & 0xF0u) != 0xF0u ? 255u : 0u;
+            }
+        }
+    } else if (l->kind == WEATHER_FB_PORTRAIT_EVEN) {
+        const size_t py = (size_t)(l->left + col);
+        const uint8_t *fb_end = p->fb + py * (size_t)(l->pw >> 1) + (size_t)((l->pw - 2 - l->top) >> 1);
+        uint8_t acc = 0xFFu;
+        for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) acc &= fb_end[-k];
+        if (acc == 0xFFu) {
+            p->ring->v1_nz[slot] = 0u;
+            return;
+        }
+        for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) {
+            uint8_t b = fb_end[-k];
+            if (b == 0xFFu) {
+                raw[k * 2] = 0u;
+                raw[k * 2 + 1] = 0u;
+            } else {
+                raw[k * 2] = (b & 0xF0u) != 0xF0u ? 255u : 0u;
+                raw[k * 2 + 1] = (b & 0x0Fu) != 0x0Fu ? 255u : 0u;
+            }
+        }
+    } else {
+        int pixel = l->origin + (l->left + col) * l->dx + l->top * l->dy;
+        bool any = false;
+        for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y, pixel += l->dy) {
+            unsigned shift = ((unsigned)pixel & 1u) * 4u;
+            uint8_t nib = (uint8_t)((p->fb[pixel >> 1] >> shift) & 15u);
+            if (nib != 15u) {
+                raw[y] = 255u;
+                any = true;
+            } else {
+                raw[y] = 0u;
+            }
+        }
+        if (!any) {
+            p->ring->v1_nz[slot] = 0u;
+            return;
+        }
+    }
+    uint8_t *dst = p->ring->v1[slot];
+    dst[0] = raw[0] | raw[1];
+    for (int y = 1; y < WEATHER_REGION_HEIGHT - 1; ++y) {
+        dst[y] = raw[y - 1] | raw[y] | raw[y + 1];
+    }
+    dst[WEATHER_REGION_HEIGHT - 1] = raw[WEATHER_REGION_HEIGHT - 2] | raw[WEATHER_REGION_HEIGHT - 1];
+    p->ring->v1_nz[slot] = 1u;
+}
+
+static void halo_ensure_v1(weather_halo_pipe_t *p, int target) {
+    while (p->next_v1 <= target) halo_stage_v1(p, p->next_v1++);
+}
+
+static void halo_stage_guard_d2v(weather_halo_pipe_t *p, int col) {
+    const unsigned gslot = (unsigned)col & 7u;
+    const unsigned dslot = (unsigned)col & 3u;
+    const unsigned i0 = (unsigned)(col - 1) & 3u;
+    const unsigned i1 = (unsigned)col & 3u;
+    const unsigned i2 = (unsigned)(col + 1) & 3u;
+    if (!p->ring->v1_nz[i0] && !p->ring->v1_nz[i1] && !p->ring->v1_nz[i2]) {
+        p->ring->guard_nz[gslot] = 0u;
+        p->ring->d2v_nz[dslot] = 0u;
+        return;
+    }
+    const uint8_t *a = p->ring->v1_nz[i0] ? p->ring->v1[i0] : k_weather_zero_col;
+    const uint8_t *b = p->ring->v1_nz[i1] ? p->ring->v1[i1] : k_weather_zero_col;
+    const uint8_t *c = p->ring->v1_nz[i2] ? p->ring->v1[i2] : k_weather_zero_col;
+    uint8_t *guard = p->ring->guard[gslot];
+    uint8_t *d2v = p->ring->d2v[dslot];
+    for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y) guard[y] = a[y] | b[y] | c[y];
+    d2v[0] = guard[0] | guard[1];
+    for (int y = 1; y < WEATHER_REGION_HEIGHT - 1; ++y) d2v[y] = guard[y - 1] | guard[y] | guard[y + 1];
+    d2v[WEATHER_REGION_HEIGHT - 1] = guard[WEATHER_REGION_HEIGHT - 2] | guard[WEATHER_REGION_HEIGHT - 1];
+    p->ring->guard_nz[gslot] = 1u;
+    p->ring->d2v_nz[dslot] = 1u;
+}
+
+static void halo_ensure_d2v(weather_halo_pipe_t *p, int target) {
+    while (p->next_d2v <= target) {
+        int col = p->next_d2v++;
+        halo_ensure_v1(p, col + 1);
+        halo_stage_guard_d2v(p, col);
+    }
+}
+
+static void halo_stage_b1v(weather_halo_pipe_t *p, int col) {
+    const unsigned slot = (unsigned)col & 3u;
+    const unsigned i0 = (unsigned)(col - 1) & 3u;
+    const unsigned i1 = (unsigned)col & 3u;
+    const unsigned i2 = (unsigned)(col + 1) & 3u;
+    if (!p->ring->d2v_nz[i0] && !p->ring->d2v_nz[i1] && !p->ring->d2v_nz[i2]) {
+        p->ring->b1v_nz[slot] = 0u;
+        return;
+    }
+    const uint8_t *a = p->ring->d2v_nz[i0] ? p->ring->d2v[i0] : k_weather_zero_col;
+    const uint8_t *b = p->ring->d2v_nz[i1] ? p->ring->d2v[i1] : k_weather_zero_col;
+    const uint8_t *c = p->ring->d2v_nz[i2] ? p->ring->d2v[i2] : k_weather_zero_col;
+    uint8_t d2[WEATHER_REGION_HEIGHT];
+    for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y) d2[y] = a[y] | b[y] | c[y];
+    uint8_t *dst = p->ring->b1v[slot];
+    int sum = d2[0] + d2[1] + d2[2];
+    for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y) {
+        dst[y] = (uint8_t)((sum + 2) >> 2);
+        if (y >= 1) sum -= d2[y - 1];
+        if (y + 3 < WEATHER_REGION_HEIGHT) sum += d2[y + 3];
+    }
+    p->ring->b1v_nz[slot] = 1u;
+}
+
+static void halo_ensure_b1v(weather_halo_pipe_t *p, int target) {
+    while (p->next_b1v <= target) {
+        int col = p->next_b1v++;
+        halo_ensure_d2v(p, col + 1);
+        halo_stage_b1v(p, col);
+    }
+}
+
+static void halo_stage_b2v(weather_halo_pipe_t *p, int col) {
+    const unsigned slot = (unsigned)col & 3u;
+    const unsigned i0 = (unsigned)(col - 1) & 3u;
+    const unsigned i1 = (unsigned)col & 3u;
+    const unsigned i2 = (unsigned)(col + 1) & 3u;
+    const unsigned i3 = (unsigned)(col + 2) & 3u;
+    if (!p->ring->b1v_nz[i0] && !p->ring->b1v_nz[i1] &&
+        !p->ring->b1v_nz[i2] && !p->ring->b1v_nz[i3]) {
+        p->ring->b2v_nz[slot] = 0u;
+        return;
+    }
+    const uint8_t *c0 = p->ring->b1v_nz[i0] ? p->ring->b1v[i0] : k_weather_zero_col;
+    const uint8_t *c1 = p->ring->b1v_nz[i1] ? p->ring->b1v[i1] : k_weather_zero_col;
+    const uint8_t *c2 = p->ring->b1v_nz[i2] ? p->ring->b1v[i2] : k_weather_zero_col;
+    const uint8_t *c3 = p->ring->b1v_nz[i3] ? p->ring->b1v[i3] : k_weather_zero_col;
+    uint8_t b1h[WEATHER_REGION_HEIGHT];
+    for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y) {
+        b1h[y] = (uint8_t)((c0[y] + c1[y] + c2[y] + c3[y] + 2) >> 2);
+    }
+    uint8_t *dst = p->ring->b2v[slot];
+    int sum = b1h[0] + b1h[1];
+    for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y) {
+        dst[y] = (uint8_t)((sum + 2) >> 2);
+        if (y >= 2) sum -= b1h[y - 2];
+        if (y + 2 < WEATHER_REGION_HEIGHT) sum += b1h[y + 2];
+    }
+    p->ring->b2v_nz[slot] = 1u;
+}
+
+static void halo_ensure_b2v(weather_halo_pipe_t *p, int target) {
+    while (p->next_b2v <= target) {
+        int col = p->next_b2v++;
+        halo_ensure_b1v(p, col + 2);
+        halo_stage_b2v(p, col);
+    }
+}
+
+static inline uint8_t blend_halo_nib(uint8_t bg_nib, unsigned halo, int x, int y) {
+    if (bg_nib >= 15u) return 15u;
+    if (halo == 0u) return bg_nib;
+    if (halo >= 255u) return 15u;
+    static const uint8_t bayer4[4][4] = {
+        { 0,  8,  2, 10},
+        {12,  4, 14,  6},
+        { 3, 11,  1,  9},
+        {15,  7, 13,  5},
+    };
+    unsigned ink = 15u - bg_nib;
+    unsigned alpha = 255u - halo;
+    unsigned thr = (unsigned)bayer4[y & 3][x & 3] * 16u + 8u;
+    unsigned out_ink = (ink * alpha + thr) >> 8;
+    if (out_ink > ink) out_ink = ink;
+    return (uint8_t)(15u - out_ink);
+}
+
+static void composite_4bpp_soft_halo(uint8_t *f, EpdRect region, const uint8_t *bg_packed) {
+    // 零分配原位列连续管线（11.1 KiB PSRAM）：沿竖屏物理行连续读写 fb 与列优先 4bpp 背景，
+    // 无整数除法、无逐像素坐标变换、空列直接整列拷贝，保留 3x3 贴边白护圈 + 对称柔边。
+    // Zero-alloc in-place column-contiguous pipeline (11.1 KiB PSRAM): streams fb and column-major 4bpp
+    // background sequentially along portrait scanlines with division-free symmetric halo and fast memcpy columns.
+    weather_halo_ring_t *ring = s_halo_ring;
+    if (!ring) return;
+    weather_halo_pipe_t pipe = {
+        .ring = ring,
+        .fb = f,
+        .layout = weather_fb_layout_init(region),
+        .next_v1 = -5,
+        .next_d2v = -4,
+        .next_b1v = -3,
+        .next_b2v = -2,
+    };
+    const weather_fb_layout_t *l = &pipe.layout;
+
+    for (int x = 0; x < WEATHER_REGION_WIDTH; ++x) {
+        halo_ensure_b2v(&pipe, x + 1);
+        const uint8_t *bg_col = bg_packed + (size_t)x * WEATHER_4BPP_COL_BYTES;
+        const bool in_tabs_x = (x >= 448 && x < 648);
+        const unsigned gslot = (unsigned)x & 7u;
+        const unsigned h0i = (unsigned)(x - 2) & 3u;
+        const unsigned h1i = (unsigned)(x - 1) & 3u;
+        const unsigned h2i = (unsigned)x & 3u;
+        const unsigned h3i = (unsigned)(x + 1) & 3u;
+        const bool has_guard = ring->guard_nz[gslot] != 0u;
+        const bool has_halo = (ring->b2v_nz[h0i] | ring->b2v_nz[h1i] | ring->b2v_nz[h2i] | ring->b2v_nz[h3i]) != 0u;
+
+        if (l->kind == WEATHER_FB_INV_PORTRAIT_EVEN) {
+            const size_t py = (size_t)(l->ph - 1 - (l->left + x));
+            uint8_t *fb_col = f + py * (size_t)(l->pw >> 1) + (size_t)(l->top >> 1);
+            if (!has_guard && !has_halo && !in_tabs_x) {
+                memcpy(fb_col, bg_col, WEATHER_4BPP_COL_BYTES);
+                continue;
+            }
+            const uint8_t *guard = has_guard ? ring->guard[gslot] : k_weather_zero_col;
+            const uint8_t *h0 = ring->b2v_nz[h0i] ? ring->b2v[h0i] : k_weather_zero_col;
+            const uint8_t *h1 = ring->b2v_nz[h1i] ? ring->b2v[h1i] : k_weather_zero_col;
+            const uint8_t *h2 = ring->b2v_nz[h2i] ? ring->b2v[h2i] : k_weather_zero_col;
+            const uint8_t *h3 = ring->b2v_nz[h3i] ? ring->b2v[h3i] : k_weather_zero_col;
+            for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) {
+                if (in_tabs_x && k >= 10 && k < 32) continue;
+                uint8_t bg_b = bg_col[k];
+                if (bg_b == 0xFFu) continue;
+                int y0 = k * 2;
+                int y1 = y0 + 1;
+                uint8_t g0 = guard[y0];
+                uint8_t g1 = guard[y1];
+                if (g0 && g1) continue;
+                unsigned halo0 = has_halo ? (unsigned)(h0[y0] + h1[y0] + h2[y0] + h3[y0] + 2) >> 2 : 0u;
+                unsigned halo1 = has_halo ? (unsigned)(h0[y1] + h1[y1] + h2[y1] + h3[y1] + 2) >> 2 : 0u;
+                if (!g0 && !g1 && halo0 == 0u && halo1 == 0u) {
+                    fb_col[k] = bg_b;
+                    continue;
+                }
+                uint8_t fb_b = fb_col[k];
+                if (!g0) {
+                    uint8_t n0 = blend_halo_nib((uint8_t)(bg_b & 0x0Fu), halo0, x, y0);
+                    fb_b = (uint8_t)((fb_b & 0xF0u) | n0);
+                }
+                if (!g1) {
+                    uint8_t n1 = blend_halo_nib((uint8_t)(bg_b >> 4), halo1, x, y1);
+                    fb_b = (uint8_t)((fb_b & 0x0Fu) | (n1 << 4));
+                }
+                fb_col[k] = fb_b;
+            }
+            continue;
+        }
+
+        if (l->kind == WEATHER_FB_PORTRAIT_EVEN) {
+            const size_t py = (size_t)(l->left + x);
+            uint8_t *fb_end = f + py * (size_t)(l->pw >> 1) + (size_t)((l->pw - 2 - l->top) >> 1);
+            if (!has_guard && !has_halo && !in_tabs_x) {
+                for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) {
+                    uint8_t b = bg_col[k];
+                    fb_end[-k] = (uint8_t)((b >> 4) | (b << 4));
+                }
+                continue;
+            }
+            const uint8_t *guard = has_guard ? ring->guard[gslot] : k_weather_zero_col;
+            const uint8_t *h0 = ring->b2v_nz[h0i] ? ring->b2v[h0i] : k_weather_zero_col;
+            const uint8_t *h1 = ring->b2v_nz[h1i] ? ring->b2v[h1i] : k_weather_zero_col;
+            const uint8_t *h2 = ring->b2v_nz[h2i] ? ring->b2v[h2i] : k_weather_zero_col;
+            const uint8_t *h3 = ring->b2v_nz[h3i] ? ring->b2v[h3i] : k_weather_zero_col;
+            for (int k = 0; k < WEATHER_4BPP_COL_BYTES; ++k) {
+                if (in_tabs_x && k >= 10 && k < 32) continue;
+                uint8_t bg_b = bg_col[k];
+                if (bg_b == 0xFFu) continue;
+                int y0 = k * 2;
+                int y1 = y0 + 1;
+                uint8_t g0 = guard[y0];
+                uint8_t g1 = guard[y1];
+                if (g0 && g1) continue;
+                unsigned halo0 = has_halo ? (unsigned)(h0[y0] + h1[y0] + h2[y0] + h3[y0] + 2) >> 2 : 0u;
+                unsigned halo1 = has_halo ? (unsigned)(h0[y1] + h1[y1] + h2[y1] + h3[y1] + 2) >> 2 : 0u;
+                if (!g0 && !g1 && halo0 == 0u && halo1 == 0u) {
+                    fb_end[-k] = (uint8_t)((bg_b >> 4) | (bg_b << 4));
+                    continue;
+                }
+                uint8_t fb_b = fb_end[-k];
+                if (!g0) {
+                    uint8_t n0 = blend_halo_nib((uint8_t)(bg_b & 0x0Fu), halo0, x, y0);
+                    fb_b = (uint8_t)((fb_b & 0x0Fu) | (n0 << 4));
+                }
+                if (!g1) {
+                    uint8_t n1 = blend_halo_nib((uint8_t)(bg_b >> 4), halo1, x, y1);
+                    fb_b = (uint8_t)((fb_b & 0xF0u) | n1);
+                }
+                fb_end[-k] = fb_b;
+            }
+            continue;
+        }
+
+        const uint8_t *guard = has_guard ? ring->guard[gslot] : k_weather_zero_col;
+        const uint8_t *h0 = ring->b2v_nz[h0i] ? ring->b2v[h0i] : k_weather_zero_col;
+        const uint8_t *h1 = ring->b2v_nz[h1i] ? ring->b2v[h1i] : k_weather_zero_col;
+        const uint8_t *h2 = ring->b2v_nz[h2i] ? ring->b2v[h2i] : k_weather_zero_col;
+        const uint8_t *h3 = ring->b2v_nz[h3i] ? ring->b2v[h3i] : k_weather_zero_col;
+        int pixel = l->origin + (l->left + x) * l->dx + l->top * l->dy;
+        for (int y = 0; y < WEATHER_REGION_HEIGHT; ++y, pixel += l->dy) {
+            if ((in_tabs_x && y >= 20 && y < 64) || guard[y] != 0u) continue;
+            uint8_t bg_b = bg_col[y >> 1];
+            uint8_t bn = (y & 1) ? (uint8_t)(bg_b >> 4) : (uint8_t)(bg_b & 0x0Fu);
+            if (bn >= 15u) continue;
+            unsigned halo = has_halo ? (unsigned)(h0[y] + h1[y] + h2[y] + h3[y] + 2) >> 2 : 0u;
+            uint8_t out_n = blend_halo_nib(bn, halo, x, y);
+            if (out_n >= 15u) continue;
+            unsigned shift = ((unsigned)pixel & 1u) * 4u;
+            f[pixel >> 1] = (uint8_t)((f[pixel >> 1] & ~(15u << shift)) | ((unsigned)out_n << shift));
+        }
+    }
+}
+
 static bool valid_region(EpdRect region) {
     return region.width==WEATHER_REGION_WIDTH&&region.height==WEATHER_REGION_HEIGHT&&
         region.x>=0&&region.y>=0&&region.x<=epd_rotated_display_width()-region.width&&
@@ -192,15 +890,15 @@ void ui_weather_draw(uint8_t *f, EpdRect region, bool tomorrow, const app_weathe
     const int left=region.x,top=region.y;
     const weather_day_t *day = view->has_forecast ? weather_day_for(&view->forecast, now, tomorrow) : NULL;
     EpdRect tabs = {left+448,top+20,200,44};
-    epd_fill_rect(region,255,f);
+    weather_fill_rect_fast(f,region,255);
     char value[128];
     snprintf(value,sizeof(value),"%s",view->has_city ? view->city.name : ui_tr("选择城市"));
     fit_label(value,30,360);
     tx(f,left+36,top+42,30,value);
     int arrow = left+46 + ui_text_fixed_width_px(30,value);
     ui_draw_icon(f,arrow,top+42,24,UI_ICON_CHEVRON_RIGHT,0);
-    epd_fill_rect(tabs,255,f);
-    epd_fill_rect((EpdRect){left+450+(tomorrow?98:0),top+22,96,40},0,f);
+    weather_fill_rect_fast(f,tabs,255);
+    weather_fill_rect_fast(f,(EpdRect){left+450+(tomorrow?98:0),top+22,96,40},0);
     int tab_px = ui_text_fit_px(ui_text_fit_px(24,88,36,"今日"),88,36,"明日");
     text(f,left+498,top+42,tab_px,"今日",EPD_DRAW_ALIGN_CENTER,tomorrow?0:15,tomorrow?15:0);
     text(f,left+596,top+42,tab_px,"明日",EPD_DRAW_ALIGN_CENTER,tomorrow?15:0,tomorrow?0:15);
@@ -241,15 +939,22 @@ void ui_weather_draw(uint8_t *f, EpdRect region, bool tomorrow, const app_weathe
     const int footer=refresh.y+refresh.height/2;
     fit_label(value,21,400);tx(f,left+36,footer,21,value);
     ui_draw_icon(f,refresh.x+refresh.width/2,footer,36,UI_ICON_REFRESH_CW,0);
-    if (!day || !s_scratch) return;
+    if (!day) return;
+    weather_scene_t scene = weather_scene(day->code);
+    const uint8_t *bg_4bpp = find_cached_scene(scene);
+    if (bg_4bpp) {
+        composite_4bpp_soft_halo(f, region, bg_4bpp);
+        return;
+    }
+    if (!s_scratch) return;
     // 按逻辑坐标暂存，兼容面板旋转；不额外分配整屏缓冲。
     // Save logical coordinates to support panel rotation without another full-screen buffer.
     for(int y=0;y<region.height;y++)for(int x=0;x<region.width;x+=2)
         s_scratch[((size_t)y*WEATHER_REGION_WIDTH+x)/2] =
             ui_read_pixel(f,left+x,y+top) | (ui_read_pixel(f,left+x+1,y+top)<<4);
-    epd_fill_rect(region,255,f);
-    draw_background(f,region,weather_scene(day->code));
-    epd_fill_rect(tabs,255,f);
+    weather_fill_rect_fast(f,region,255);
+    draw_background(f,region,scene);
+    weather_fill_rect_fast(f,tabs,255);
     clear_foreground_halo(f,region);
     for(int y=0;y<region.height;y++)for(int x=0;x<region.width;x+=2){
         uint8_t packed=s_scratch[((size_t)y*WEATHER_REGION_WIDTH+x)/2];

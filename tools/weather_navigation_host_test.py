@@ -24,6 +24,7 @@ unit = r'''
 #include <string.h>
 #include <time.h>
 #include "weather_service.h"
+#include "weather_bg_service.h"
 #include "theme_bg_service.h"
 #include "home_components.h"
 
@@ -118,9 +119,34 @@ bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bott
 }
 bool app_home_has_widget(app_home_widget_t widget) { return slots[0] == widget || slots[1] == widget; }
 
+static weather_bg_status_t s_wb_status = {0};
+static int wb_syncs, wb_cancels, wb_clears, wb_ui_syncs;
+
 void app_weather_init(void) { ++weather_inits; }
 bool ui_weather_prepare(void) { ++prepares; return true; }
 void ui_weather_release(void) {}
+void ui_weather_release_backgrounds(void) {}
+void ui_weather_sync(const app_weather_view_t *v, int64_t now) { (void)v; (void)now; ++wb_ui_syncs; }
+void ui_weather_ensure_day(const app_weather_view_t *v, int64_t now, bool tomorrow) { (void)v; (void)now; (void)tomorrow; }
+void ui_weather_prefetch(const app_weather_view_t *v, int64_t now) { (void)v; (void)now; }
+bool ui_weather_poll(const app_weather_view_t *v, int64_t now) { (void)v; (void)now; return false; }
+void weather_bg_refresh_local(void) {}
+void weather_bg_get_status(weather_bg_status_t *out) { if (out) *out = s_wb_status; }
+bool weather_bg_start_sync_all(void) {
+    ++wb_syncs;
+    s_wb_status.busy = true;
+    s_wb_status.state = WEATHER_BG_STATE_SYNCING;
+    ++s_wb_status.revision;
+    return true;
+}
+void weather_bg_cancel(void) { ++wb_cancels; }
+bool weather_bg_clear_cache(void) {
+    ++wb_clears;
+    s_wb_status.installed_mask = 0;
+    s_wb_status.installed_count = 0;
+    ++s_wb_status.revision;
+    return true;
+}
 const app_weather_view_t *app_weather_view(void) { return &view; }
 int64_t app_weather_now(void) { return 1793579400; }
 bool app_weather_request(app_weather_request_t type, const char *query) {
@@ -287,7 +313,6 @@ static void ui_text_fixed_vc(uint8_t *fb,int x,int y,int px,const char *value,en
 }
 static void ui_text_fixed_ink_vc(uint8_t *fb,int x,int y,int px,const char *value,enum EpdFontFlags align,uint8_t gray){(void)fb;(void)x;(void)y;(void)px;(void)value;(void)align;(void)gray;}
 static void ui_draw_control_frame(uint8_t *fb,EpdRect rect,int radius,int gray){(void)fb;(void)rect;(void)radius;(void)gray;}
-static void ui_fill_round_rect(uint8_t *fb,EpdRect rect,int radius,int gray){(void)fb;(void)rect;(void)radius;(void)gray;}
 static void ui_draw_round_rect_raw(uint8_t *fb,EpdRect rect,int radius,uint8_t gray){(void)fb;(void)rect;(void)radius;(void)gray;}
 static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect rect,int radius,uint8_t gray){(void)fb;(void)rect;(void)radius;(void)gray;}
 static void ui_fill_rect_fast(EpdRect rect,uint8_t gray,uint8_t *fb){(void)rect;(void)gray;(void)fb;}
@@ -297,7 +322,7 @@ static int ui_text_fixed_width_px(int px,const char *value){return px*(int)strle
 static bool ui_rect_hit(EpdRect r,uint16_t x,uint16_t y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void ui_text_input_draw(uint8_t *fb,int *edit,EpdRect rect,int px,bool masked,void *suffix){(void)fb;(void)edit;(void)rect;(void)px;(void)masked;(void)suffix;++fields;}
 static void ui_keyboard_draw(uint8_t *fb,int top){(void)fb;assert(top==560);++draws;}
-void ui_weather_draw(uint8_t *fb,EpdRect region,bool tomorrow,const app_weather_view_t *v,int64_t now){(void)fb;assert(region.x==0&&region.y==236&&region.width==684&&region.height==472);(void)tomorrow;(void)v;assert(now==1793579400);}
+void ui_weather_draw(uint8_t *fb,EpdRect region,bool tomorrow,const app_weather_view_t *v,int64_t now){(void)fb;assert(region.x==0&&region.y==168&&region.width==684&&region.height==472);(void)tomorrow;(void)v;assert(now==1793579400);}
 '''
 
 for name, path in (("valid_region", ROOT / "main/ui/ui_weather.c"),
@@ -602,27 +627,49 @@ int main(void) {
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST);
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
 
-    // Render all 3 redesigned pages at 200% system font size (capped at 130%) cleanly
+    // Render all 4 redesigned pages at 200% system font size (capped at 130%) cleanly
     mock_sys_font_size = 200;
     s_page = COMP_PAGE_HOME; s_scroll = current_max_scroll(); render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_LIST; s_scroll = current_max_scroll(); render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_PACK; s_scroll = current_max_scroll(); render(&ctx, NULL);
+    s_page = COMP_PAGE_WEATHER; s_scroll = 0; render(&ctx, NULL);
     mock_sys_font_size = 100; s_page = COMP_PAGE_HOME; s_scroll = 0;
 
     // 7. Weather Settings & City Picker full regression
     tap_doc_rect(&ctx, weather_settings_row(), APP_REDRAW_PAGE);
     assert(s_page == COMP_PAGE_WEATHER);
-    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 596, 278, 596, 278};
+    render(&ctx, NULL);
+    EpdRect wp = weather_preview_rect();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 596, wp.y + 42, 596, wp.y + 42};
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tomorrow);
     ev.x0 = ev.x = 498;
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_tomorrow);
-    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 600, 838, 600, 838};
+    EpdRect wa = weather_auto_row();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, wa.x + wa.width - 40, wa.y + wa.height / 2, wa.x + wa.width - 40, wa.y + wa.height / 2};
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && view.auto_refresh && s_page == COMP_PAGE_WEATHER);
     save_ok = false;
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && view.auto_refresh && s_notice[0]);
     save_ok = true;
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !view.auto_refresh && !s_notice[0]);
-    ev = (ui_gesture_event_t){UI_GESTURE_TAP, 400, 934, 400, 934};
+    // Weather background sync -> bulk_io -> completion -> two-tap clear
+    EpdRect ws = weather_bg_sync_button(false);
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, ws.x + ws.width / 2, ws.y + ws.height / 2, ws.x + ws.width / 2, ws.y + ws.height / 2};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_weather_bg_pending_sync && wb_syncs == 0);
+    assert(tick(&ctx) == APP_REDRAW_NONE && wb_syncs == 1 && mock_bulk_io);
+    render(&ctx, NULL);
+    s_wb_status.busy = false;
+    s_wb_status.installed_count = 9;
+    s_wb_status.installed_mask = 0x1ff;
+    ++s_wb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
+    render(&ctx, NULL);
+    EpdRect wc_btn = weather_bg_clear_button();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, wc_btn.x + wc_btn.width / 2, wc_btn.y + wc_btn.height / 2, wc_btn.x + wc_btn.width / 2, wc_btn.y + wc_btn.height / 2};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_weather_bg_clear_confirm && wb_clears == 0);
+    render(&ctx, NULL);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && !s_weather_bg_clear_confirm && wb_clears == 1 && s_wb_status.installed_count == 0);
+    EpdRect wcity = weather_city_row();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, wcity.x + wcity.width / 2, wcity.y + wcity.height / 2, wcity.x + wcity.width / 2, wcity.y + wcity.height / 2};
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_CITY);
     assert(!keys && !s_keyboard_visible && !s_keyboard_bound && !begins);
     s_check_city_rows = true; s_check_keyboard_hidden = true;

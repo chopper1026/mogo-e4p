@@ -58,6 +58,7 @@ static void home_library_enter(void){}
 static void app_weather_init(void){}
 static void app_home_components_init(bool on){(void)on;}
 static weather_t *app_weather_view(void){return &weather;}
+static int64_t app_weather_now(void){return 0;}
 static bool app_home_streak_visible(void){return true;}
 static bool app_reading_journal_poll(void){return false;}
 static const void *app_reading_journal_model(void){return NULL;}
@@ -65,6 +66,8 @@ static const void *app_reading_journal_today(void){return NULL;}
 static int reading_journal_streak_view(const void *model,const void *today){(void)model;(void)today;return 0;}
 static bool app_home_has_widget(int widget){return widget==APP_HOME_WIDGET_READING&&reading_widget;}
 static bool ui_weather_prepare(void){return true;}
+static void ui_weather_release_backgrounds(void){}
+static void ui_weather_sync(const void *v, int64_t now){(void)v;(void)now;}
 static uint32_t s_cached_progress_revision=UINT32_MAX;
 static int s_cover_next,scans,refreshes,probes;
 static char latest[BOOK_STORE_PATH_MAX];

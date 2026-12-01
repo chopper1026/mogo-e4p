@@ -129,6 +129,8 @@ idf_component_register(
         "services/shutdown_wallpaper.c"
         "services/weather_model.c"
         "services/weather_service.c"
+        "services/weather_bg_model.c"
+        "services/weather_bg_service.c"
         "services/theme_bg_model.c"
         "services/theme_bg_release.c"
         "services/theme_bg_service.c"

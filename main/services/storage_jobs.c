@@ -8,6 +8,7 @@
 #include "storage_jobs.h"
 #include "font_download.h"
 #include "theme_bg_service.h"
+#include "weather_bg_service.h"
 #include "cloudzao_service.h"
 #include "book_cover_jobs.h"
 #include "home_library_jobs.h"
@@ -20,6 +21,7 @@ bool storage_jobs_quiesce(unsigned timeout_ms) {
     if (!cloudzao_quiesce(timeout_ms)) return false;
 #endif
     return font_download_quiesce(timeout_ms) && theme_bg_quiesce(timeout_ms) &&
+        weather_bg_quiesce(timeout_ms) &&
         shutdown_wallpaper_quiesce(timeout_ms) && lock_images_quiesce(timeout_ms) &&
         book_cover_jobs_quiesce(timeout_ms) && ui_avatar_quiesce(timeout_ms) &&
         home_library_quiesce(timeout_ms);

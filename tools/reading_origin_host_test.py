@@ -49,6 +49,9 @@ static unsigned s_widget_dirty;
 static app_weather_view_t weather_view;
 static const app_weather_view_t *app_weather_view_stub(void){return &weather_view;}
 #define app_weather_view app_weather_view_stub
+static int64_t app_weather_now_stub(void){return 0;}
+#define app_weather_now app_weather_now_stub
+static void ui_weather_ensure_day(const app_weather_view_t *v,int64_t now,bool tomorrow){(void)v;(void)now;(void)tomorrow;}
 static void app_components_open(app_ctx_t *ctx,bool city){(void)ctx;(void)city;}
 static bool app_weather_request_stub(app_weather_request_t type,const char *query){(void)query;assert(type==APP_WEATHER_FETCH);return true;}
 #define app_weather_request app_weather_request_stub

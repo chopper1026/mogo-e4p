@@ -62,6 +62,7 @@
 #include "cellular_service.h"
 #include "network_service.h"
 #include "theme_bg_service.h"
+#include "weather_bg_service.h"
 #include "memory_manager.h"
 #include "app_lifecycle.h"
 #include "system_log.h"
@@ -174,6 +175,7 @@ void app_main(void) {
     cellular_service_init();
     network_service_init();
     theme_bg_service_init();
+    weather_bg_service_init();
     // 马达能力与定时器在板级就绪后建立；开关/强度已由设置初始化写入。
     // / Set up the motor timer once the board is ready; settings init already applied switch and intensity.
     haptics_init();

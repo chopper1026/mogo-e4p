@@ -185,6 +185,7 @@ static bool book_cover_jobs_quiesce(unsigned timeout_ms){assert(timeout_ms==250)
 static void clear_cover_cache(void){}
 static void ui_header_bg_sync(void){}
 static void ui_weather_release(void){}
+static void ui_weather_release_backgrounds(void){}
 static void scan_books(void){++scan_calls;}
 static void restore_cover_cache(void){}
 static void remember_scan_state(const board_sd_info_t *info){(void)info;}
@@ -216,6 +217,10 @@ void app_weather_cancel(void){}
 static bool app_weather_poll_stub(bool automatic){assert(automatic==app_home_has_widget(APP_HOME_WIDGET_WEATHER));return poll_changed;}
 #define app_weather_poll app_weather_poll_stub
 static void app_components_open(app_ctx_t *ctx,bool city){(void)ctx;library_city=city;++library_calls;}
+static void ui_weather_sync(const app_weather_view_t *v,int64_t now){(void)v;(void)now;}
+static void ui_weather_ensure_day(const app_weather_view_t *v,int64_t now,bool tomorrow){(void)v;(void)now;(void)tomorrow;}
+static void ui_weather_prefetch(const app_weather_view_t *v,int64_t now){(void)v;(void)now;}
+static bool ui_weather_poll(const app_weather_view_t *v,int64_t now){(void)v;(void)now;return false;}
 static void ui_weather_draw(uint8_t *f,EpdRect region,bool tomorrow,const app_weather_view_t *v,int64_t now){
     (void)v;assert(now==1793579400);assert(region.x==0&&region.width==684&&region.height==472);
     assert(region.y==168||region.y==640);++widget_paints[region.y==640];

@@ -20,6 +20,7 @@ from compress_builtin_images import pack_weather
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--output-dir", type=Path, help="Export native host previews after passing regressions")
+parser.add_argument("--bg-dir", type=Path, help="Optional directory of 684x472 grayscale PNGs to test/export 4bpp soft-halo previews")
 args = parser.parse_args()
 samples = (
     (100, "sun", "晴", 14, 22, 52),
@@ -93,6 +94,7 @@ unit += """
 #include "assets/ui_icons.h"
 #include "weather_service.h"
 #include "ui_weather.h"
+#include "ui_image_dither.h"
 #include "esp_heap_caps.h"
 #include "zlib.h"
 #include <math.h>
@@ -274,7 +276,7 @@ static void actions(EpdRect r){
     }
 }
 int main(int argc,char **argv){
-    assert((argc==2||argc==3)&&ttf_font_open(argv[1])==ESP_OK);
+    assert((argc>=2&&argc<=4)&&ttf_font_open(argv[1])==ESP_OK);
     uint8_t *f=malloc(684*1216/2),*before=malloc(684*1216/2);assert(f&&before);
     app_weather_view_t view={.has_city=true,.has_forecast=true};
     int64_t now=weather_timestamp("2026-11-02T00:30:00Z");
@@ -334,7 +336,80 @@ int main(int argc,char **argv){
             view.has_city=true;
         }
     }
-    if(argc==3)previews(f,argv[2]);
+    if(argc>=3)previews(f,argv[2]);
+    // 验证 TF 4bpp 背景加载、双旋转柔和护边合成、区域隔离与释放回退 1bpp 零泄漏。
+    // Verify 4bpp TF background loading, dual-rotation soft-halo compositing, bounds isolation and leak-free 1bpp fallback.
+    {
+        uint8_t *gray = malloc(684u * 472u); assert(gray);
+        for (int y = 0; y < 472; ++y)
+            for (int x = 0; x < 684; ++x)
+                gray[(size_t)y * 684u + (size_t)x] = (uint8_t)(128 + ((x + y) & 127));
+        size_t before_bg = live;
+        assert(ui_weather_set_scene_gray8(WEATHER_SCENE_OVERCAST, gray, 684, 472));
+        assert(live > before_bg);
+        view.forecast.days[0].code = 104;
+        uint8_t *rot0_logical = malloc(684u * 472u); assert(rot0_logical);
+        for (unsigned rot = 0; rot < 2; ++rot) {
+            display_rotation = rot ? EPD_ROT_INVERTED_PORTRAIT : EPD_ROT_PORTRAIT;
+            EpdRect reg = regions[1];
+            memset(f, 0xaa, 684 * 1216 / 2); memcpy(before, f, 684 * 1216 / 2);
+            size_t before_draw = live;
+            ui_weather_draw(f, reg, false, &view, now);
+            assert(live == before_draw);
+            outside(f, before, reg);
+            // 验证背景确已写入多灰阶像素，且正倒竖屏两种物理排布在逻辑坐标系下像素完全一致。
+            unsigned mid_grays = 0;
+            for (int y = 0; y < reg.height; ++y)
+                for (int x = 0; x < 684; ++x) {
+                    uint8_t p = pixel_at(f, x, reg.y + y);
+                    if (p > 0x50 && p < 0xf0) ++mid_grays;
+                    if (rot == 0) rot0_logical[(size_t)y * 684u + (size_t)x] = p;
+                    else assert(rot0_logical[(size_t)y * 684u + (size_t)x] == p);
+                }
+            assert(mid_grays > 5000);
+        }
+        free(rot0_logical);
+        // 验证 ui_weather_release() 仅释放 1bpp 暂存而不丢弃已解码的 4bpp 热缓存。
+        size_t with_bg_and_scratch = live;
+        ui_weather_release();
+        assert(with_bg_and_scratch - live == 684u * 472u / 2u);
+        assert(find_cached_scene(WEATHER_SCENE_OVERCAST) != NULL);
+        // 无 1bpp 暂存时，已缓存的 4bpp 原位合成路径依然可以正常绘制且零分配。
+        display_rotation = EPD_ROT_INVERTED_PORTRAIT;
+        memset(f, 255, 684 * 1216 / 2);
+        size_t live_no_scratch = live;
+        ui_weather_draw(f, regions[1], false, &view, now);
+        assert(live == live_no_scratch);
+        assert(ui_weather_prepare());
+        if (argc == 4) {
+            // 如果传入了外部 4-bit 灰阶目录的 .gray8 文件，逐景导出 4bpp 实景合成预览。
+            display_rotation = EPD_ROT_PORTRAIT;
+            for (unsigned i = 0; i < sizeof(samples) / sizeof(*samples); ++i) {
+                weather_scene_t sc = weather_scene(samples[i].code);
+                if (sc < WEATHER_SCENE_SUN || sc >= WEATHER_SCENE_COUNT) continue;
+                char gpath[4096];
+                snprintf(gpath, sizeof(gpath), "%s/%s.gray8", argv[3], samples[i].name);
+                FILE *gf = fopen(gpath, "rb");
+                if (!gf) continue;
+                assert(fread(gray, 1, 684u * 472u, gf) == 684u * 472u);
+                fclose(gf);
+                assert(ui_weather_set_scene_gray8(sc, gray, 684, 472));
+                view.forecast.days[0].code = samples[i].code;
+                view.forecast.days[0].min_c = samples[i].low;
+                view.forecast.days[0].max_c = samples[i].high;
+                view.forecast.days[0].humidity = samples[i].humidity;
+                snprintf(view.forecast.days[0].condition, sizeof(view.forecast.days[0].condition), "%s", samples[i].condition);
+                memset(f, 255, 684 * 1216 / 2);
+                ui_weather_draw(f, regions[1], false, &view, now);
+                char opath[4096];
+                snprintf(opath, sizeof(opath), "%s/%s-4bpp.raw", argv[2], samples[i].name);
+                save(opath, f);
+            }
+        }
+        ui_weather_release_backgrounds();
+        assert(live == before_bg);
+        free(gray);
+    }
     ui_weather_release();
     display_rotation=EPD_ROT_PORTRAIT;
     EpdRect region=regions[1];
@@ -390,6 +465,7 @@ with tempfile.TemporaryDirectory(prefix="weather-raster-") as directory:
         flags += ["-I" + str(directory)]
     subprocess.run(flags + ["-c", str(ROOT / "main/font/ttf_font.c"), "-o", str(work / "ttf.o")], check=True)
     sources = [work / "test.c", work / "assets.c", work / "weather.S", work / "ttf.o",
+        ROOT / "main/ui/ui_image_dither.c",
         ROOT / "main/font/ttf_font_source.c", ROOT / "main/font/ttf_block_cache.c",
         ROOT / "main/font/ttf_glyph_cache.c", ROOT / "main/services/weather_model.c",
         ROOT / "managed_components/espressif__cjson/cJSON/cJSON.c"]
@@ -399,6 +475,16 @@ with tempfile.TemporaryDirectory(prefix="weather-raster-") as directory:
         args.output_dir = args.output_dir.resolve()
         args.output_dir.mkdir(parents=True, exist_ok=True)
         command.append(str(args.output_dir))
+        if args.bg_dir:
+            gray_dir = work / "gray8"
+            gray_dir.mkdir(parents=True, exist_ok=True)
+            for name in SCENES:
+                png_path = args.bg_dir / f"{name}.png"
+                if png_path.is_file():
+                    with Image.open(png_path) as im:
+                        assert im.size == (684, 472), (png_path, im.size)
+                        (gray_dir / f"{name}.gray8").write_bytes(im.convert("L").tobytes())
+            command.append(str(gray_dir))
     subprocess.run(command, check=True)
 
 if args.output_dir:
@@ -434,6 +520,25 @@ if args.output_dir:
     sheet(samples[6:10], "new-weather.png")
     sheet(asset_samples, "all-backgrounds.png", masks=True)
     sheet((samples[0], samples[-1]), "neutral-comparison.png")
+    if args.bg_dir:
+        for _, name, _, _, _, _ in asset_samples:
+            raw_path = out / f"{name}-4bpp.raw"
+            if raw_path.is_file():
+                raw = raw_path.read_bytes()
+                assert len(raw) == 684 * 1216
+                frame = Image.frombytes("L", (684, 1216), raw).point(lambda v: min(255, v * 255 // 240))
+                frame.crop((0, 640, 684, 1112)).save(out / f"{name}-4bpp.png")
+        rows = (len(asset_samples) + 1) // 2
+        canvas = Image.new("RGB", (1420, 60 + rows * 532), "#eeeeee")
+        draw = ImageDraw.Draw(canvas)
+        draw.text((18, 14), "HOST 示例数据 · 4bpp 云端背景 + 柔和护边原生绘制", font=note, fill="black")
+        for i, (code, name, label, _, _, _) in enumerate(asset_samples):
+            x, y = 18 + i % 2 * 700, 60 + i // 2 * 532
+            draw.text((x, y), f"{label} · {code} (4bpp)", font=caption, fill="black")
+            p = out / f"{name}-4bpp.png"
+            if p.is_file():
+                canvas.paste(Image.open(p).convert("RGB"), (x, y + 42))
+        canvas.save(out / "all-weather-4bpp.png")
     with ZipFile(out / "weather-host-previews.zip", "w") as archive:
         for path in sorted(out.glob("*.png")):
             archive.write(path, path.name)

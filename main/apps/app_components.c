@@ -24,6 +24,7 @@
 #include "display_refresh.h"
 #include "settings.h"
 #include "weather_service.h"
+#include "weather_bg_service.h"
 #include "theme_bg_service.h"
 #include "home_components.h"
 #include <stdio.h>
@@ -78,6 +79,10 @@ static theme_pending_job_t s_pending_job;
 static char s_pending_pack[THEME_BG_CODE_MAX];
 static char s_pending_item[THEME_BG_CODE_MAX];
 static uint32_t s_theme_bg_rev;
+static uint32_t s_weather_bg_rev;
+static bool s_weather_bg_pending_sync;
+static bool s_weather_bg_clear_confirm;
+static weather_bg_status_t s_weather_bg_status;
 static bool s_tomorrow, s_detail, s_settle, s_keyboard_visible, s_keyboard_bound;
 static char s_query[129], s_notice[97];
 static ui_text_edit_t s_edit;
@@ -659,10 +664,20 @@ void app_components_open_home(app_ctx_t *ctx, unsigned slot) {
     }
 }
 
+static void refresh_weather_bg_status(void) {
+    weather_bg_get_status(&s_weather_bg_status);
+    s_weather_bg_rev = s_weather_bg_status.revision;
+}
+
 static void enter(app_ctx_t *ctx) {
     (void)ctx;
     app_weather_init();
     (void)ui_weather_prepare();
+    weather_bg_refresh_local();
+    ui_weather_sync(app_weather_view(), app_weather_now());
+    refresh_weather_bg_status();
+    s_weather_bg_pending_sync = false;
+    s_weather_bg_clear_confirm = false;
     s_tomorrow = false;
     s_notice[0] = 0;
     app_home_components_init(app_weather_view()->enabled);
@@ -685,7 +700,10 @@ static void before_lock(app_ctx_t *ctx) {
     (void)ctx;
     app_weather_cancel();
     s_pending_job = THEME_PENDING_NONE;
+    s_weather_bg_pending_sync = false;
+    s_weather_bg_clear_confirm = false;
     theme_bg_cancel();
+    weather_bg_cancel();
     sync_bulk_io(false);
     ui_keyboard_hold_cancel();
     ui_keyboard_release();
@@ -696,6 +714,7 @@ static void leave(app_ctx_t *ctx) {
     ui_keyboard_end();
     app_weather_clear_search();
     ui_weather_release();
+    if (!app_home_has_widget(APP_HOME_WIDGET_WEATHER)) ui_weather_release_backgrounds();
     ui_header_bg_sync();
 }
 
@@ -1331,6 +1350,107 @@ static void render_theme_pack(uint8_t *fb) {
     draw_scrollbar(fb, s_scroll, current_max_scroll());
 }
 
+static EpdRect weather_preview_rect(void) { return (EpdRect){0, 168, 684, 472}; }
+static EpdRect weather_card_rect(void) { return (EpdRect){36, 704, 612, 336}; }
+static EpdRect weather_city_row(void) { return (EpdRect){36, 704, 612, 96}; }
+static EpdRect weather_auto_row(void) { return (EpdRect){36, 800, 612, 96}; }
+static EpdRect weather_bg_row(void) { return (EpdRect){36, 896, 612, 144}; }
+static EpdRect weather_bg_clear_button(void) { return (EpdRect){106, 974, 252, 48}; }
+static EpdRect weather_bg_sync_button(bool show_clear) {
+    return show_clear ? (EpdRect){374, 974, 258, 48} : (EpdRect){106, 974, 526, 48};
+}
+
+static void render_weather_settings(uint8_t *fb, const app_weather_view_t *v) {
+    ui_nav_status(fb);
+    ui_text(fb, 36, 86, 48, "天气设置", EPD_DRAW_ALIGN_LEFT, false);
+    fitted_align(fb, 648, 114, comp_px_cap(19, 26), "首页预报与背景", 260, EPD_DRAW_ALIGN_RIGHT, false);
+
+    EpdRect preview = weather_preview_rect();
+    ui_fill_rect_fast((EpdRect){0, preview.y - 1, 684, 1}, 0xd0, fb);
+    ui_weather_draw(fb, preview, s_tomorrow, v, app_weather_now());
+    ui_fill_rect_fast((EpdRect){0, preview.y + preview.height, 684, 1}, 0xd0, fb);
+
+    text(fb, 36, 674, comp_px_cap(22, 28), "偏好与素材", EPD_DRAW_ALIGN_LEFT);
+
+    draw_stroke_rect(fb, weather_card_rect(), 22, 2, 0x70);
+    int row_lbl_px = comp_px_cap(26, 34);
+    int row_val_px = comp_px_cap(21, 28);
+    int row_sub_px = comp_px_cap(17, 22);
+    int btn_px = comp_px_cap(21, 27);
+
+    // 第 1 行：所在城市 / Row 1: City selection.
+    EpdRect r_city = weather_city_row();
+    int city_cy = r_city.y + r_city.height / 2;
+    ui_draw_icon(fb, 70, city_cy, 28, UI_ICON_RADIO_TOWER, UI_GRAY_BLACK);
+    text(fb, 106, city_cy, row_lbl_px, "所在城市", EPD_DRAW_ALIGN_LEFT);
+    fitted_align(fb, 600, city_cy, row_val_px, v->has_city ? v->city.name : "去设置", 286,
+                 EPD_DRAW_ALIGN_RIGHT, false);
+    ui_draw_icon(fb, 624, city_cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+    ui_fill_rect_fast((EpdRect){96, r_city.y + r_city.height, 530, 1}, 0xd0, fb);
+
+    // 第 2 行：自动刷新 / Row 2: Auto refresh toggle.
+    EpdRect r_auto = weather_auto_row();
+    int auto_cy = r_auto.y + r_auto.height / 2;
+    ui_draw_icon(fb, 70, auto_cy, 28, UI_ICON_REFRESH_CW, UI_GRAY_BLACK);
+    text(fb, 106, auto_cy - 14, row_lbl_px, "自动刷新", EPD_DRAW_ALIGN_LEFT);
+    fitted(fb, 106, auto_cy + 19, row_sub_px, "每 6 小时自动更新预报", 430);
+    draw_toggle_pill(fb, (EpdRect){554, auto_cy - 21, 78, 42}, v->auto_refresh);
+    ui_fill_rect_fast((EpdRect){96, r_auto.y + r_auto.height, 530, 1}, 0xd0, fb);
+
+    // 第 3 行：天气背景（上层标题+状态，下层对齐操作按钮）/ Row 3: Weather backgrounds (two-tier).
+    bool bg_busy = s_weather_bg_status.busy || s_weather_bg_pending_sync;
+    bool show_clear = !bg_busy && s_weather_bg_status.installed_count > 0;
+    draw_landscape_icon(fb, 70, 934);
+    text(fb, 106, 934, row_lbl_px, "天气背景", EPD_DRAW_ALIGN_LEFT);
+    char bg_meta[48];
+    if (bg_busy) {
+        snprintf(bg_meta, sizeof(bg_meta), "%s", ui_tr("正在同步…"));
+    } else if (s_weather_bg_status.installed_count > 0) {
+        snprintf(bg_meta, sizeof(bg_meta), "%s %u/%u", ui_tr("已下载"),
+                 (unsigned)s_weather_bg_status.installed_count, (unsigned)WEATHER_BG_SCENE_COUNT);
+    } else {
+        snprintf(bg_meta, sizeof(bg_meta), "%s", ui_tr("内置底图"));
+    }
+    fitted_align(fb, 632, 934, row_val_px, bg_meta, 280, EPD_DRAW_ALIGN_RIGHT, false);
+
+    if (show_clear) {
+        EpdRect clear_btn = weather_bg_clear_button();
+        if (s_weather_bg_clear_confirm) {
+            ui_fill_round_rect_raw(fb, clear_btn, 14, UI_GRAY_BLACK);
+            ui_text_fixed_vc(fb, clear_btn.x + clear_btn.width / 2, clear_btn.y + clear_btn.height / 2,
+                             btn_px, "确认清空", EPD_DRAW_ALIGN_CENTER, true);
+        } else {
+            draw_stroke_rect(fb, clear_btn, 14, 2, 0x80);
+            text(fb, clear_btn.x + clear_btn.width / 2, clear_btn.y + clear_btn.height / 2,
+                 btn_px, "清空背景", EPD_DRAW_ALIGN_CENTER);
+        }
+    }
+    EpdRect sync_btn = weather_bg_sync_button(show_clear);
+    int sync_cy = sync_btn.y + sync_btn.height / 2;
+    if (bg_busy) {
+        draw_stroke_rect(fb, sync_btn, 14, 2, 0x70);
+        text(fb, sync_btn.x + sync_btn.width / 2, sync_cy, btn_px, "取消下载", EPD_DRAW_ALIGN_CENTER);
+    } else if (show_clear) {
+        ui_fill_round_rect_raw(fb, sync_btn, 14, 0xe0);
+        draw_stroke_rect(fb, sync_btn, 14, 2, 0x30);
+        const char *sync_lbl = s_weather_bg_status.installed_count >= WEATHER_BG_SCENE_COUNT ? "更新背景" : "下载背景";
+        text(fb, sync_btn.x + sync_btn.width / 2, sync_cy, btn_px, sync_lbl, EPD_DRAW_ALIGN_CENTER);
+    } else {
+        ui_fill_round_rect_raw(fb, sync_btn, 14, 0xe0);
+        draw_stroke_rect(fb, sync_btn, 14, 2, 0x30);
+        const char *dl_lbl = ui_tr("下载天气背景");
+        int dw = ui_text_fixed_width_px(btn_px, dl_lbl);
+        int start_x = sync_btn.x + (sync_btn.width - (22 + 8 + dw)) / 2;
+        ui_draw_icon(fb, start_x + 11, sync_cy, 22, UI_ICON_DOWNLOAD, UI_GRAY_BLACK);
+        ui_text_fixed_vc(fb, start_x + 30, sync_cy, btn_px, dl_lbl, EPD_DRAW_ALIGN_LEFT, false);
+    }
+
+    const char *weather_hint = s_notice[0] ? s_notice : s_weather_bg_status.notice;
+    if (weather_hint[0]) {
+        fitted_align(fb, 342, 1074, comp_px_cap(19, 24), weather_hint, 612, EPD_DRAW_ALIGN_CENTER, false);
+    }
+}
+
 /* ---- 总绘制入口 / Master Render Entry ---- */
 
 static void render(app_ctx_t *ctx, uint8_t *fb) {
@@ -1344,22 +1464,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     } else if (s_page == COMP_PAGE_THEME_PACK) {
         render_theme_pack(fb);
     } else if (s_page == COMP_PAGE_WEATHER) {
-        ui_nav_status(fb);
-        ui_text(fb, 36, 91, 52, "天气设置", EPD_DRAW_ALIGN_LEFT, false);
-        text(fb, 36, 189, 28, "天气", EPD_DRAW_ALIGN_LEFT);
-        text(fb, 648, 189, 23, app_home_has_widget(APP_HOME_WIDGET_WEATHER) ? "已添加" : "未添加",
-             EPD_DRAW_ALIGN_RIGHT);
-        ui_weather_draw(fb, (EpdRect){0, 236, 684, 472}, s_tomorrow, v, app_weather_now());
-        ui_draw_separator(fb, 790, 36, 612, 0x90);
-        text(fb, 36, 838, 28, "自动刷新", EPD_DRAW_ALIGN_LEFT);
-        text(fb, 528, 838, 22, "每6小时", EPD_DRAW_ALIGN_RIGHT);
-        ui_fill_round_rect(fb, (EpdRect){560, 814, 88, 48}, 24, v->auto_refresh ? 0 : 0x90);
-        epd_fill_circle(v->auto_refresh ? 624 : 584, 838, 18, 255, fb);
-        ui_draw_separator(fb, 886, 36, 612, 0x90);
-        text(fb, 36, 934, 28, "所在城市", EPD_DRAW_ALIGN_LEFT);
-        fitted(fb, 300, 934, 26, v->has_city ? v->city.name : "自动识别 / 手动选择", 300);
-        ui_draw_icon(fb, 639, 934, 24, UI_ICON_CHEVRON_RIGHT, 0);
-        fitted(fb, 36, 1083, 20, s_notice[0] ? s_notice : "点城市名称，可自动定位或手动修改。", 612);
+        render_weather_settings(fb, v);
     } else {
         ui_nav_status(fb);
         ui_text(fb, 36, 91, 52, "所在城市", EPD_DRAW_ALIGN_LEFT, false);
@@ -1835,6 +1940,10 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             s_page = COMP_PAGE_WEATHER;
             s_scroll = 0;
             s_notice[0] = 0;
+            s_weather_bg_clear_confirm = false;
+            weather_bg_refresh_local();
+            ui_weather_sync(app_weather_view(), app_weather_now());
+            refresh_weather_bg_status();
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(streak_toggle_row(), x, cy)) {
@@ -1847,17 +1956,56 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
 
     // 天气设置页 / Weather settings page.
-    if (y >= 800 && y < 876) {
+    if (ui_rect_hit(weather_city_row(), x, y)) {
+        s_weather_bg_clear_confirm = false;
+        city_begin();
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_rect_hit(weather_auto_row(), x, y)) {
+        s_weather_bg_clear_confirm = false;
         if (!app_weather_set_auto_refresh(!app_weather_view()->auto_refresh))
             snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
         else s_notice[0] = 0;
         return APP_REDRAW_PAGE;
     }
-    if (y >= 900 && y < 972) {
-        city_begin();
-        return APP_REDRAW_PAGE;
+    if (ui_rect_hit(weather_bg_row(), x, y)) {
+        bool bg_busy = s_weather_bg_status.busy || s_weather_bg_pending_sync;
+        bool show_clear = !bg_busy && s_weather_bg_status.installed_count > 0;
+        if (show_clear && ui_rect_hit(weather_bg_clear_button(), x, y)) {
+            if (!s_weather_bg_clear_confirm) {
+                s_weather_bg_clear_confirm = true;
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("再次点击确认清空天气背景"));
+                return APP_REDRAW_PAGE;
+            }
+            s_weather_bg_clear_confirm = false;
+            s_notice[0] = 0;
+            (void)weather_bg_clear_cache();
+            ui_weather_sync(app_weather_view(), app_weather_now());
+            refresh_weather_bg_status();
+            return APP_REDRAW_PAGE;
+        }
+        if (ui_rect_hit(weather_bg_sync_button(show_clear), x, y)) {
+            s_weather_bg_clear_confirm = false;
+            s_notice[0] = 0;
+            if (bg_busy) {
+                s_weather_bg_pending_sync = false;
+                weather_bg_cancel();
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("正在取消下载…"));
+            } else {
+                s_weather_bg_pending_sync = true;
+                snprintf(s_weather_bg_status.notice, sizeof(s_weather_bg_status.notice), "%s", ui_tr("正在同步天气背景…"));
+            }
+            return APP_REDRAW_PAGE;
+        }
+        if (s_weather_bg_clear_confirm) {
+            s_weather_bg_clear_confirm = false;
+            s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
     }
-    ui_weather_action_t action = ui_weather_hit((EpdRect){0, 236, 684, 472}, x, y);
+    s_weather_bg_clear_confirm = false;
+    ui_weather_action_t action = ui_weather_hit(weather_preview_rect(), x, y);
     if (action == UI_WEATHER_SETTINGS) {
         s_page = COMP_PAGE_HOME;
         s_scroll = 0;
@@ -1870,6 +2018,7 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (action == UI_WEATHER_TODAY || action == UI_WEATHER_TOMORROW) {
         s_tomorrow = (action == UI_WEATHER_TOMORROW);
+        ui_weather_ensure_day(app_weather_view(), app_weather_now(), s_tomorrow);
         return APP_REDRAW_PAGE;
     }
     if (action == UI_WEATHER_REFRESH) {
@@ -1912,7 +2061,33 @@ static app_redraw_t tick(app_ctx_t *ctx) {
         }
         return APP_REDRAW_NONE;
     }
-    if (app_weather_poll(s_page != COMP_PAGE_CITY && app_home_has_widget(APP_HOME_WIDGET_WEATHER)))
+    if (s_page == COMP_PAGE_WEATHER) {
+        if (s_weather_bg_pending_sync) {
+            s_weather_bg_pending_sync = false;
+            s_notice[0] = 0;
+            sync_bulk_io(true);
+            bool started = weather_bg_start_sync_all();
+            if (!started) sync_bulk_io(false);
+            refresh_weather_bg_status();
+            return started ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+        }
+        weather_bg_status_t wst = {0};
+        weather_bg_get_status(&wst);
+        if (wst.revision != s_weather_bg_rev) {
+            s_weather_bg_rev = wst.revision;
+            s_weather_bg_status = wst;
+            if (!wst.busy) {
+                sync_bulk_io(false);
+                ui_weather_sync(app_weather_view(), app_weather_now());
+            }
+            return APP_REDRAW_PAGE;
+        }
+    }
+    if (app_weather_poll(s_page != COMP_PAGE_CITY && app_home_has_widget(APP_HOME_WIDGET_WEATHER))) {
+        ui_weather_sync(app_weather_view(), app_weather_now());
+        return APP_REDRAW_PAGE;
+    }
+    if (s_page == COMP_PAGE_WEATHER && ui_weather_poll(app_weather_view(), app_weather_now()))
         return APP_REDRAW_PAGE;
     if (s_page == COMP_PAGE_CITY && s_keyboard_visible) {
         bool held = !ctx->released && ctx->touch && ctx->touch->touched && ctx->touch->count == 1;
