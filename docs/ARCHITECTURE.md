@@ -115,7 +115,7 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
 | `components/board_support/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM 与跨复位 RTC 诊断黑匣子（`board_crashlog`）。/ Board BSP, plus cross-reset RTC diagnostic black-box (`board_crashlog`). |
 | `components/book_search/` | 离线拼音/首字母/英文书名匹配，设备和网页共用；字表由工具生成。/ Shared offline pinyin, initials and English matching with a generated table. |
 | `components/device_power/` | 电量、充电、RTC 与电源键接口；S31 选 Metalio 后端，旧 CW32 线格式在 `pmu_protocol.h`。/ Battery, charging, RTC and power keys; S31 selects Metalio, with the legacy CW32 wire format in `pmu_protocol.h`. |
-| `components/wifi_transfer/` | 热点与已有 WiFi 传书、配网、校时会话及只读系统日志状态与下载（`/logs`、`/logs/download`）。/ AP/STA book transfer, provisioning, time-sync sessions and read-only system log status/download (`/logs`, `/logs/download`). |
+| `components/wifi_transfer/` | 热点与已有 WiFi 传书、TF 卡文件流式下载（`/files/download`）、配网、校时会话及只读系统日志状态与下载（`/logs`、`/logs/download`）。/ AP/STA book transfer, streaming TF file download (`/files/download`), provisioning, time-sync sessions and read-only system log status/download (`/logs`, `/logs/download`). |
 | `components/epdiy/` | 上游裁剪 fork（LCD 路径）。改动清单在其 LICENSE。不要为注释去改它。/ Trimmed upstream fork. Leave it alone for comment work. |
 | `components/cst836u/` `sc7a20h/` `fca9555/` | 当前触摸、加速度计及扩展口驱动；旧名称包含 FT6336U/TCA9555 适配。/ Current touch, accelerometer and expander drivers, including FT6336U/TCA9555 adaptations under legacy names. |
 | `components/e0470_epaper_waveform/` | 面板波形与裁剪。`waveforms/*.h` 是数据表。/ Panel waveforms. |

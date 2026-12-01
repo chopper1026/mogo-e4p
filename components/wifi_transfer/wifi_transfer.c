@@ -513,6 +513,91 @@ static int list_books(const char *root, const char *query, size_t page, transfer
     return status;
 }
 
+static const char *download_content_type(const char *filename) {
+    const char *ext = filename ? strrchr(filename, '.') : NULL;
+    if (!ext || ext == filename) return "application/octet-stream";
+    if (!strcasecmp(ext, ".png")) return "image/png";
+    if (!strcasecmp(ext, ".jpg") || !strcasecmp(ext, ".jpeg")) return "image/jpeg";
+    if (!strcasecmp(ext, ".txt")) return "text/plain; charset=utf-8";
+    if (!strcasecmp(ext, ".epub")) return "application/epub+zip";
+    // 其余类型统一按二进制附件下载，配合 nosniff 避免浏览器同源执行脚本或 SVG。
+    // Serve all other types as binary attachments with nosniff to prevent active same-origin rendering.
+    return "application/octet-stream";
+}
+
+static bool rfc5987_attr_char(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '!' || c == '#' || c == '$' || c == '&' || c == '+' || c == '-' ||
+           c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~';
+}
+
+static bool format_content_disposition(const char *filename, char *out, size_t cap) {
+    if (!filename || !filename[0] || !out || !cap) return false;
+    for (const unsigned char *p = (const unsigned char *)filename; *p; ++p) {
+        if (*p < 32 || *p == 127 || *p == '/' || *p == '\\') return false;
+    }
+    const char *dot = strrchr(filename, '.');
+    char ext[14] = {0};
+    if (dot && dot > filename && dot[1]) {
+        size_t ext_len = strlen(dot + 1);
+        if (ext_len <= 12) {
+            bool ascii_ext = true;
+            for (size_t i = 0; i < ext_len; ++i) {
+                unsigned char c = (unsigned char)dot[1 + i];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+                    ascii_ext = false;
+                    break;
+                }
+            }
+            if (ascii_ext) {
+                ext[0] = '.';
+                memcpy(ext + 1, dot + 1, ext_len + 1);
+            }
+        }
+    }
+    const size_t stem_src_len = ext[0] ? (size_t)(dot - filename) : strlen(filename);
+    char fallback[64] = {0};
+    size_t fb_len = 0;
+    bool has_alnum = false;
+    for (size_t i = 0; i < stem_src_len && fb_len < 48; ++i) {
+        unsigned char c = (unsigned char)filename[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            fallback[fb_len++] = (char)c;
+            has_alnum = true;
+        } else if (c == '-' || c == '_' || c == '.') {
+            if (fb_len > 0 || c != '.') fallback[fb_len++] = (char)c;
+        } else if (fb_len > 0 && fallback[fb_len - 1] != '_') {
+            fallback[fb_len++] = '_';
+        }
+    }
+    while (fb_len > 0 && (fallback[fb_len - 1] == '_' || fallback[fb_len - 1] == '.')) --fb_len;
+    if (!has_alnum || !fb_len) {
+        memcpy(fallback, "download", 8);
+        fb_len = 8;
+    }
+    size_t ext_total = strlen(ext);
+    if (fb_len + ext_total >= sizeof(fallback)) return false;
+    memcpy(fallback + fb_len, ext, ext_total + 1);
+
+    int prefix = snprintf(out, cap, "attachment; filename=\"%s\"; filename*=UTF-8''", fallback);
+    if (prefix < 0 || (size_t)prefix >= cap) return false;
+    size_t pos = (size_t)prefix;
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)filename; *p; ++p) {
+        if (rfc5987_attr_char(*p)) {
+            if (pos + 1 >= cap) return false;
+            out[pos++] = (char)*p;
+        } else {
+            if (pos + 3 >= cap) return false;
+            out[pos++] = '%';
+            out[pos++] = hex[*p >> 4];
+            out[pos++] = hex[*p & 0x0fu];
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
 #ifndef WIFI_TRANSFER_HOST_TEST
 #include "wifi_transfer.h"
 #include "restore_nvs.h"
@@ -2527,6 +2612,105 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
     return files_error(req, "400 Bad Request", "{\"error\":\"当前操作不支持该文件\"}");
 }
 
+// 拆分查询解析与分块流式发送，避免大局部缓冲叠加占用 HTTP 任务栈。
+// Split query decoding and chunked streaming so large stack buffers do not overlap on the HTTP task.
+static __attribute__((noinline)) bool parse_sd_download_path(httpd_req_t *req, char path[256]) {
+    char query[800] = {0}, encoded[720] = {0}, relative[240] = {0};
+    if (!httpd_req_get_url_query_len(req) || httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK)
+        return false;
+    if (httpd_query_key_value(query, "path", encoded, sizeof(encoded)) != ESP_OK)
+        return false;
+    return sd_decode_relative(encoded, relative, false) && sd_absolute(relative, path, 256);
+}
+
+static __attribute__((noinline)) esp_err_t stream_sd_download(httpd_req_t *req, FILE *fp,
+                                                              const char *name, uint64_t file_size) {
+    char disposition[864];
+    char size_header[32];
+    const char *disp = format_content_disposition(name, disposition, sizeof(disposition))
+        ? disposition : "attachment";
+    snprintf(size_header, sizeof(size_header), "%llu", (unsigned long long)file_size);
+    httpd_resp_set_type(req, download_content_type(name));
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "X-File-Size", size_header);
+    httpd_resp_set_hdr(req, "Content-Disposition", disp);
+
+    esp_err_t err = ESP_OK;
+    for (;;) {
+        portENTER_CRITICAL(&s_lock);
+        const bool aborting = s_stopping || s_files_disabled;
+        portEXIT_CRITICAL(&s_lock);
+        if (aborting) { err = ESP_FAIL; break; }
+        const size_t n = fread(s_buffer, 1, 16384, fp);
+        if (n > 0) {
+            err = httpd_resp_send_chunk(req, s_buffer, (ssize_t)n);
+            if (err != ESP_OK) break;
+        }
+        if (n < 16384) {
+            if (ferror(fp)) err = ESP_FAIL;
+            break;
+        }
+    }
+    // 仅在读完整文件后发送结束块；中止或读错直接断连，避免浏览器保存截断文件。
+    // Emit the terminal chunk only after EOF; aborting without it lets browsers detect truncation.
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    return err;
+}
+
+static esp_err_t files_download_handler(httpd_req_t *req) {
+    if (!management_request(req)) return files_error(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开\"}");
+    if (s_cfg.is_flash) return files_error(req, "400 Bad Request", "{\"error\":\"TF 卡尚未就绪\"}");
+    char path[256];
+    if (!parse_sd_download_path(req, path))
+        return files_error(req, "400 Bad Request", "{\"error\":\"文件路径无效\"}");
+
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return files_error(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再下载文件\"}");
+    if (!s_buffer) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return files_error(req, "503 Service Unavailable", "{\"error\":\"下载缓冲不可用\"}");
+    }
+
+    struct stat st = {0};
+    if (stat(path, &st) != 0) {
+        const int err_no = errno;
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        if (err_no == ENOENT) return files_error(req, "404 Not Found", "{\"error\":\"文件不存在\"}");
+        return files_error(req, "500 Internal Server Error", "{\"error\":\"无法读取文件\"}");
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 0) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return files_error(req, "400 Bad Request", "{\"error\":\"不支持下载文件夹\"}");
+    }
+
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        const int err_no = errno;
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        if (err_no == ENOENT) return files_error(req, "404 Not Found", "{\"error\":\"文件不存在\"}");
+        return files_error(req, "500 Internal Server Error", "{\"error\":\"无法读取文件\"}");
+    }
+
+    const char *name = strrchr(path, '/');
+    name = name ? name + 1 : path;
+    const uint64_t file_size = (uint64_t)st.st_size;
+    const int64_t started = esp_timer_get_time();
+    ESP_LOGI("transfer", "download start name=%s bytes=%llu", name, (unsigned long long)file_size);
+    esp_err_t err = stream_sd_download(req, fp, name, file_size);
+    fclose(fp);
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    if (err == ESP_OK) {
+        ESP_LOGI("transfer", "download done name=%s bytes=%llu elapsed_ms=%lld",
+                 name, (unsigned long long)file_size, (esp_timer_get_time() - started) / 1000);
+    } else {
+        ESP_LOGW("transfer", "download aborted name=%s err=%s", name, esp_err_to_name(err));
+    }
+    return err;
+}
+
 /* ---- 生命周期 / Lifecycle ---- */
 bool wifi_transfer_try_stop_if_idle(void) {
     portENTER_CRITICAL(&s_lock);
@@ -2776,7 +2960,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 20; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 24; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -2801,6 +2985,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/file-upload", .method = HTTP_PUT, .handler = file_upload_handler },
         { .uri = "/files", .method = HTTP_GET, .handler = files_list_handler },
         { .uri = "/files", .method = HTTP_POST, .handler = files_mutation_handler },
+        { .uri = "/files/download", .method = HTTP_GET, .handler = files_download_handler },
         { .uri = "/books", .method = HTTP_GET, .handler = books_handler },
         { .uri = "/books", .method = HTTP_DELETE, .handler = books_handler },
         { .uri = "/books", .method = HTTP_POST, .handler = books_handler },
@@ -2814,6 +2999,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/wifi", .method = HTTP_POST, .handler = wifi_handler },
         { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
     };
+    _Static_assert(sizeof(routes) / sizeof(*routes) <= 24, "increase http.max_uri_handlers");
     for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }

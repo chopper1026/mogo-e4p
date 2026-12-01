@@ -60,24 +60,24 @@ SOFTWARE.
 *{box-sizing:border-box}body{margin:0}button,input,select{font:inherit;color:inherit}button,a,input{ -webkit-tap-highlight-color:transparent}button,a{touch-action:manipulation}button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;background:none;white-space:nowrap}button:disabled{cursor:default;color:var(--muted)}a{color:inherit;text-decoration:none}svg{width:18px;height:18px;stroke-width:1.7;flex:none}h1,h2,p{margin:0}h1{font-size:26px;font-weight:600;line-height:1.3}h2{font-size:16px;font-weight:500;line-height:1.5}button:focus-visible,a:focus-visible,input:focus-visible,canvas:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button:hover:not(:disabled){filter:brightness(.95)}button:active:not(:disabled){transform:translateY(1px)}[hidden]{display:none!important}input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--ink);cursor:pointer}input[type=text],input[type=search]{background:var(--ground);border:1px solid var(--control);border-radius:var(--radius);min-height:40px;padding:8px 12px;min-width:0}input::placeholder{color:var(--muted)}.primary,.secondary{height:40px;padding:0 15px;border-radius:var(--radius);font-weight:500}.primary{background:var(--ink);color:var(--ground)}.primary:disabled{background:var(--active)}.secondary{border:1px solid var(--line);background:var(--ground)}.icon-button{width:36px;height:36px;border-radius:var(--radius)}.icon-button:hover:not(:disabled){background:var(--surface)}.text-button{padding:0;min-height:32px;color:var(--muted);font-size:13px}.danger{color:var(--negative)}.meta{font-size:12px;color:var(--muted)}.number{font-variant-numeric:tabular-nums;text-align:right}
 /* 桌面：224px 导航 + 余宽工作区；工作区为 1fr + 300px，间距 32px。/ Desktop: 224px navigation + fluid workspace, split into 1fr + 300px with a 32px gap. */
 .sidebar{position:fixed;inset:0 auto 0 0;width:224px;padding:32px 20px 20px;border-right:1px solid var(--line);display:flex;flex-direction:column}.brand{display:flex;align-items:flex-start;gap:10px;margin:0 8px 32px;font-size:23px;font-weight:600;line-height:1.2}.brand>svg{width:29px;height:29px;margin-top:1px;stroke-width:1.8}.brand-note{display:block;font-size:12px;font-weight:400;margin-top:8px;color:var(--muted)}.device{padding:14px 10px;background:var(--surface);border-radius:var(--radius);margin-bottom:28px}.device-top{display:flex;align-items:center;gap:8px}.device-top .signal{margin-left:auto}.device-sub{display:block;margin-top:6px;margin-left:26px;color:var(--muted);font-size:11px}.signal{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--positive);flex:none}nav{display:grid;gap:6px}nav a{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:var(--radius);color:var(--muted)}nav a.active{background:var(--active);color:var(--ink)}nav a:hover{background:var(--surface)}.sidebar-bottom{margin-top:auto}.storage-title{display:flex;gap:8px;align-items:center;font-size:13px}.storage-meter{height:4px;background:var(--active);margin:14px 0 10px;border-radius:2px;overflow:hidden}.storage-meter span{display:block;width:21.97%;height:100%;background:var(--ink)}.storage-detail{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}.sidebar-bottom>p{font-size:12px;margin-top:8px}.preview-note{margin-top:28px;display:flex;align-items:center;gap:6px;color:var(--muted);font-size:11px}.preview-note svg{width:14px;height:14px}
-main{margin-left:224px;padding:34px 36px 20px;max-width:1800px}.page-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:32px}.page-header p{color:var(--muted);font-size:13px;margin-top:8px}.connection{font-size:12px;display:flex;align-items:center;gap:8px;white-space:nowrap}.connection-type{color:var(--muted)}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px}.file-workspace{min-width:0}.folder-tabs{display:flex;border-bottom:1px solid var(--line);gap:24px;height:44px;margin-bottom:22px}.folder-tabs button{padding:0 0 14px;position:relative;color:var(--muted)}.folder-tabs button[aria-pressed=true]{color:var(--ink);font-weight:500}.folder-tabs button[aria-pressed=true]:after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--ink)}.folder-tabs svg{width:16px;height:16px}.folder-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.breadcrumbs{display:flex;align-items:center;gap:10px;margin-bottom:3px}.breadcrumbs>svg{width:14px;height:14px;color:var(--muted)}.breadcrumbs button{padding:0;height:24px;color:var(--muted)}.breadcrumbs h2{font-size:17px;font-weight:500;overflow-wrap:anywhere}.folder-actions{display:flex;gap:4px}.list-tools{display:flex;gap:12px;margin-bottom:20px}.search{display:flex;align-items:center;position:relative;flex:1;min-width:0}.search>svg{position:absolute;left:12px;width:16px;height:16px;color:var(--muted)}.search input{width:100%;padding-left:36px;border-color:var(--line);background:var(--surface)}.list-tools .secondary{font-size:12px}.file-columns{display:grid;grid-template-columns:minmax(0,1fr) 75px 65px 30px;gap:16px;align-items:center;min-height:36px;color:var(--muted);font-size:12px}.file-columns label{display:flex;align-items:center;gap:14px}.file-row{display:grid;grid-template-columns:minmax(0,1fr) 75px 65px 30px;gap:16px;align-items:center;min-height:66px;border-top:1px solid var(--line);position:relative}.file-row:hover{background:var(--surface)}.file-row.selected{background:var(--surface)}.file-identity{display:flex;align-items:center;gap:14px;min-width:0}.file-identity>svg{width:20px;height:24px;color:var(--muted)}.filename{overflow:hidden;min-width:0;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:0;justify-content:flex-start;display:block;font-size:14px}.file-kind,.file-size{color:var(--muted);font-size:12px}.filename-detail{display:none}.file-row .icon-button{width:28px;height:32px;color:var(--muted)}.list-footer{border-top:1px solid var(--line);padding:18px 0;display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.selection-bar{display:flex;align-items:center;gap:16px;background:var(--surface);padding:4px 12px;margin-bottom:8px}.selection-bar>span{margin-right:auto}.empty-state{padding:64px 20px;text-align:center;color:var(--muted)}.empty-state svg{display:block;width:28px;height:28px;margin:0 auto 16px}.empty-state p{margin:6px 0}
+main{margin-left:224px;padding:34px 36px 20px;max-width:1800px}.page-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:32px}.page-header p{color:var(--muted);font-size:13px;margin-top:8px}.connection{font-size:12px;display:flex;align-items:center;gap:8px;white-space:nowrap}.connection-type{color:var(--muted)}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:32px}.file-workspace{min-width:0}.folder-tabs{display:flex;border-bottom:1px solid var(--line);gap:24px;height:44px;margin-bottom:22px}.folder-tabs button{padding:0 0 14px;position:relative;color:var(--muted)}.folder-tabs button[aria-pressed=true]{color:var(--ink);font-weight:500}.folder-tabs button[aria-pressed=true]:after{content:"";position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--ink)}.folder-tabs svg{width:16px;height:16px}.folder-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}.breadcrumbs{display:flex;align-items:center;gap:10px;margin-bottom:3px}.breadcrumbs>svg{width:14px;height:14px;color:var(--muted)}.breadcrumbs button{padding:0;height:24px;color:var(--muted)}.breadcrumbs h2{font-size:17px;font-weight:500;overflow-wrap:anywhere}.folder-actions{display:flex;gap:4px}.list-tools{display:flex;gap:12px;margin-bottom:20px}.search{display:flex;align-items:center;position:relative;flex:1;min-width:0}.search>svg{position:absolute;left:12px;width:16px;height:16px;color:var(--muted)}.search input{width:100%;padding-left:36px;border-color:var(--line);background:var(--surface)}.list-tools .secondary{font-size:12px}.file-columns{display:grid;grid-template-columns:minmax(0,1fr) 75px 65px 64px;gap:16px;align-items:center;min-height:36px;color:var(--muted);font-size:12px}.file-columns label{display:flex;align-items:center;gap:14px}.file-row{display:grid;grid-template-columns:minmax(0,1fr) 75px 65px 64px;gap:16px;align-items:center;min-height:66px;border-top:1px solid var(--line);position:relative}.row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px}.file-row:hover{background:var(--surface)}.file-row.selected{background:var(--surface)}.file-identity{display:flex;align-items:center;gap:14px;min-width:0}.file-identity>svg{width:20px;height:24px;color:var(--muted)}.filename{overflow:hidden;min-width:0;text-overflow:ellipsis;white-space:nowrap;text-align:left;padding:0;justify-content:flex-start;display:block;font-size:14px}.file-kind,.file-size{color:var(--muted);font-size:12px}.filename-detail{display:none}.file-row .icon-button{width:28px;height:32px;color:var(--muted)}.list-footer{border-top:1px solid var(--line);padding:18px 0;display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.selection-bar{display:flex;align-items:center;gap:16px;background:var(--surface);padding:4px 12px;margin-bottom:8px}.selection-bar>span{margin-right:auto}.empty-state{padding:64px 20px;text-align:center;color:var(--muted)}.empty-state svg{display:block;width:28px;height:28px;margin:0 auto 16px}.empty-state p{margin:6px 0}
 .transfer-rail{border-left:1px solid var(--line);padding-left:28px}.section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.section-heading>svg{color:var(--muted);width:16px;height:16px}.section-heading h2{font-size:14px;font-weight:500}.drop-zone{display:flex;flex-direction:column;align-items:center;background:var(--surface);border-radius:var(--radius);padding:28px 18px 22px;margin-top:20px;outline:1px dashed var(--control);outline-offset:-1px}.drop-zone.dragover{outline:2px solid var(--accent)}.drop-zone>svg{width:30px;height:30px;color:var(--muted);stroke-width:1.4}.drop-zone p{font-size:12px;color:var(--muted);margin-top:12px}.drop-zone .primary{margin-top:22px;width:100%}.drop-zone>span{font-size:12px;color:var(--muted);margin-top:12px;overflow-wrap:anywhere}.upload-footnote{font-size:11px;color:var(--muted);margin-top:12px}.queue{margin-top:36px}.queue h2 span{color:var(--muted);margin-left:4px;font-size:12px}.queue-item{padding:17px 0;border-bottom:1px solid var(--line)}.queue-identity{display:flex;align-items:center;gap:10px;font-size:12px}.queue-identity>svg{width:16px;height:16px;color:var(--muted)}.queue-identity>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.queue-info{display:flex;justify-content:space-between;gap:8px;margin:8px 0 0 26px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}.queue-status{display:flex;align-items:center;gap:4px}.queue-status svg{width:12px;height:12px}.queue-status.complete{color:var(--positive)}.queue-status.error{color:var(--negative)}.queue-progress{height:3px;margin:10px 0 0 26px;background:var(--active)}.queue-progress>span{display:block;height:100%;background:var(--accent);transition:width .2s}.queue-summary{font-size:12px;color:var(--muted);margin-top:14px}.local-note{display:flex;align-items:flex-start;gap:10px;font-size:12px;margin-top:32px;color:var(--muted)}.local-note svg{width:17px;height:17px;margin-top:2px}.local-note span{font-size:11px}.page-footer{display:flex;justify-content:space-between;gap:20px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);padding-top:18px;margin-top:52px}
 .settings-layout{display:grid;grid-template-columns:minmax(260px, .85fr) minmax(0,1.15fr);gap:48px;padding-top:22px;border-top:1px solid var(--line)}.settings-intro h2{font-size:18px}.settings-intro>p{color:var(--muted);line-height:1.9;margin-top:12px}.settings-intro>.primary{margin-top:24px}.settings-intro>input[type=text]{width:100%;margin-top:8px}.field-label{display:block;margin-top:32px}.settings-intro #signatureLimit{font-size:12px}.reader-preview{width:100%;max-width:390px;justify-self:center;background:var(--active);border-radius:8px;padding:10px 10px 32px}.reader-screen{background:var(--ground);border:1px solid var(--control);aspect-ratio:684/1216;display:flex;flex-direction:column;padding:12px 18px}.reader-top{display:flex;align-items:center;justify-content:space-between;font-size:10px;gap:5px;border-bottom:1px solid var(--line);padding-bottom:10px;white-space:nowrap}.reader-top svg{width:18px}.reader-body{padding-top:30px;font-family:"Songti SC",serif}.reader-body h2{font-size:18px;text-align:center;margin-bottom:24px}.reader-body p{font-size:15px;line-height:2.1;text-indent:2em;margin-bottom:16px}.reader-footer{display:flex;justify-content:space-between;margin-top:auto;font-size:10px;padding-top:10px;color:var(--muted)}.wallpaper-tool{display:flex;align-items:flex-start;gap:24px}.wallpaper-tool canvas{display:block;width:min(58%,260px);height:auto;aspect-ratio:684/1216;background:var(--surface);border:1px solid var(--line);touch-action:none;cursor:grab}.crop-controls{flex:1;min-width:0;font-size:13px}.crop-controls label{display:block;margin-bottom:12px}.crop-controls input{width:100%;accent-color:var(--ink)}.crop-controls button{width:100%;margin-top:18px;padding:0 8px;font-size:12px}.crop-controls p{font-size:12px;color:var(--muted);margin-top:16px}
 dialog{background:var(--ground);border:1px solid var(--line);border-radius:8px;width:min(420px,calc(100% - 32px));padding:24px;color:var(--ink);box-shadow:0 12px 50px #0002}dialog::backdrop{background:#23272655}.dialog-heading{display:flex;align-items:center;justify-content:space-between}.dialog-heading h2{font-size:19px}.dialog-heading .icon-button{margin:-8px -8px 0 0}dialog p{font-size:13px;color:var(--muted);margin:14px 0;overflow-wrap:anywhere}dialog label{display:block;font-size:12px;margin-bottom:8px}dialog input{width:100%}.dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:24px}.row-menu{position:fixed;background:var(--ground);border:1px solid var(--line);border-radius:6px;width:150px;padding:5px;box-shadow:0 5px 20px #0001;z-index:4}.row-menu button{justify-content:flex-start;width:100%;height:38px;padding:0 10px;font-size:13px;border-radius:4px}.row-menu button:hover{background:var(--surface)}.row-menu svg{width:15px;height:15px}#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:12px 20px;border-radius:6px;background:var(--ink);color:var(--ground);box-shadow:0 4px 20px #0002;font-size:13px;max-width:calc(100% - 32px);z-index:10}
 @media(min-width:1500px){main{padding-left:48px;padding-right:48px}.workspace{grid-template-columns:minmax(0,1fr) 320px;gap:40px}}
-@media(max-width:1150px){.sidebar{position:relative;width:auto;padding:18px 24px;border-right:0;border-bottom:1px solid var(--line);flex-direction:row;align-items:center;gap:32px}.brand{margin:0;font-size:20px}.brand>svg{width:25px;height:25px}.brand-note{display:none}.device,.sidebar-bottom{display:none}nav{display:flex;gap:8px;margin-left:auto}nav a{padding:8px 12px;gap:8px}main{margin-left:0;padding:28px 24px}.workspace{grid-template-columns:minmax(0,1fr) 244px;gap:24px}.transfer-rail{padding-left:20px}.file-columns,.file-row{grid-template-columns:minmax(0,1fr) 62px 30px;gap:12px}.file-kind{display:none}.file-columns>span:nth-child(3){display:none}.file-identity{gap:10px}.settings-layout{gap:28px}.wallpaper-tool{flex-wrap:wrap}.wallpaper-tool canvas{width:220px;max-width:100%}.crop-controls{min-width:130px}.reader-top{font-size:9px}}
-@media(max-width:680px){.sidebar{padding:16px 16px 0;display:block}.brand{font-size:21px;gap:9px;margin-bottom:18px}.brand-note{display:inline;margin-left:10px;font-size:11px}.brand>span{display:flex;align-items:center}.brand>svg{width:25px;height:25px}nav{justify-content:space-between;gap:4px}nav a{font-size:13px;gap:7px;padding:10px 8px 13px;border-radius:0;flex:1;justify-content:center;border-bottom:2px solid transparent}nav a.active{background:none;border-color:var(--ink)}nav svg{width:16px;height:16px}main{padding:24px 16px 16px}.page-header{margin-bottom:22px;gap:12px;align-items:flex-start}h1{font-size:23px}.page-header p{font-size:12px;max-width:220px;line-height:1.7}.connection{font-size:11px;gap:6px;margin-top:8px}.connection-type{display:none}.workspace{display:flex;flex-direction:column;gap:28px}.folder-tabs{gap:0;justify-content:space-between;margin-bottom:18px;height:40px}.folder-tabs button{font-size:13px;gap:6px;padding-bottom:12px}.folder-tabs svg{width:15px;height:15px}.folder-header{margin-bottom:14px}.breadcrumbs h2{font-size:16px}.list-tools{gap:8px;margin-bottom:12px}.list-tools input{height:42px;font-size:13px}.list-tools .secondary{height:42px;width:44px;padding:0}.list-tools .secondary span{display:none}.file-columns{grid-template-columns:minmax(0,1fr) 70px 30px;gap:8px;min-height:36px}.file-row{grid-template-columns:minmax(0,1fr) 70px 30px;gap:8px;min-height:68px}.file-identity{gap:10px}.file-identity>svg{width:18px;height:22px}.file-identity>input{width:16px;height:16px}.filename{font-size:13px}.filename-detail{display:block;font-size:11px;color:var(--muted);margin-top:4px}.file-size{font-size:11px}.file-row .icon-button{height:44px;width:30px}.file-columns label{gap:12px}.list-footer{font-size:11px;padding-bottom:0}.transfer-rail{border-left:0;border-top:1px solid var(--line);padding:24px 0 0;display:grid;grid-template-columns:1fr;gap:28px}.drop-zone{margin-top:16px;padding:20px}.drop-zone .primary{width:100%;height:44px}.drop-zone>svg{width:28px;height:28px}.drop-zone p{margin-top:8px}.drop-zone .primary{margin-top:16px}.upload-footnote{font-size:12px}.queue{margin-top:0}.queue-identity{font-size:13px}.queue-info,.queue-summary{font-size:12px}.queue-item{padding:14px 0}.local-note{margin-top:0}.page-footer{margin-top:28px;font-size:11px}.page-footer span:last-child{display:none}.settings-layout{grid-template-columns:1fr;gap:28px;padding-top:20px}.settings-intro h2{font-size:17px}.wallpaper-tool{flex-wrap:nowrap;gap:18px}.wallpaper-tool canvas{width:58%;max-width:230px}.crop-controls{min-width:0}.reader-preview{max-width:342px}.reader-body p{font-size:14px}.reader-top{font-size:9px}.icon-button,.text-button{min-height:44px}.dialog-heading .icon-button{min-height:36px}#toast{bottom:16px}.selection-bar{gap:10px;font-size:12px}.empty-state{padding:44px 12px}}
+@media(max-width:1150px){.sidebar{position:relative;width:auto;padding:18px 24px;border-right:0;border-bottom:1px solid var(--line);flex-direction:row;align-items:center;gap:32px}.brand{margin:0;font-size:20px}.brand>svg{width:25px;height:25px}.brand-note{display:none}.device,.sidebar-bottom{display:none}nav{display:flex;gap:8px;margin-left:auto}nav a{padding:8px 12px;gap:8px}main{margin-left:0;padding:28px 24px}.workspace{grid-template-columns:minmax(0,1fr) 244px;gap:24px}.transfer-rail{padding-left:20px}.file-columns,.file-row{grid-template-columns:minmax(0,1fr) 62px 64px;gap:12px}.file-kind{display:none}.file-columns>span:nth-child(3){display:none}.file-identity{gap:10px}.settings-layout{gap:28px}.wallpaper-tool{flex-wrap:wrap}.wallpaper-tool canvas{width:220px;max-width:100%}.crop-controls{min-width:130px}.reader-top{font-size:9px}}
+@media(max-width:680px){.sidebar{padding:16px 16px 0;display:block}.brand{font-size:21px;gap:9px;margin-bottom:18px}.brand-note{display:inline;margin-left:10px;font-size:11px}.brand>span{display:flex;align-items:center}.brand>svg{width:25px;height:25px}nav{justify-content:space-between;gap:4px}nav a{font-size:13px;gap:7px;padding:10px 8px 13px;border-radius:0;flex:1;justify-content:center;border-bottom:2px solid transparent}nav a.active{background:none;border-color:var(--ink)}nav svg{width:16px;height:16px}main{padding:24px 16px 16px}.page-header{margin-bottom:22px;gap:12px;align-items:flex-start}h1{font-size:23px}.page-header p{font-size:12px;max-width:220px;line-height:1.7}.connection{font-size:11px;gap:6px;margin-top:8px}.connection-type{display:none}.workspace{display:flex;flex-direction:column;gap:28px}.folder-tabs{gap:0;justify-content:space-between;margin-bottom:18px;height:40px}.folder-tabs button{font-size:13px;gap:6px;padding-bottom:12px}.folder-tabs svg{width:15px;height:15px}.folder-header{margin-bottom:14px}.breadcrumbs h2{font-size:16px}.list-tools{gap:8px;margin-bottom:12px}.list-tools input{height:42px;font-size:13px}.list-tools .secondary{height:42px;width:44px;padding:0}.list-tools .secondary span{display:none}.file-columns{grid-template-columns:minmax(0,1fr) 70px 64px;gap:8px;min-height:36px}.file-row{grid-template-columns:minmax(0,1fr) 70px 64px;gap:8px;min-height:68px}.file-identity{gap:10px}.file-identity>svg{width:18px;height:22px}.file-identity>input{width:16px;height:16px}.filename{font-size:13px}.filename-detail{display:block;font-size:11px;color:var(--muted);margin-top:4px}.file-size{font-size:11px}.file-row .icon-button{height:44px;width:30px}.file-columns label{gap:12px}.list-footer{font-size:11px;padding-bottom:0}.transfer-rail{border-left:0;border-top:1px solid var(--line);padding:24px 0 0;display:grid;grid-template-columns:1fr;gap:28px}.drop-zone{margin-top:16px;padding:20px}.drop-zone .primary{width:100%;height:44px}.drop-zone>svg{width:28px;height:28px}.drop-zone p{margin-top:8px}.drop-zone .primary{margin-top:16px}.upload-footnote{font-size:12px}.queue{margin-top:0}.queue-identity{font-size:13px}.queue-info,.queue-summary{font-size:12px}.queue-item{padding:14px 0}.local-note{margin-top:0}.page-footer{margin-top:28px;font-size:11px}.page-footer span:last-child{display:none}.settings-layout{grid-template-columns:1fr;gap:28px;padding-top:20px}.settings-intro h2{font-size:17px}.wallpaper-tool{flex-wrap:nowrap;gap:18px}.wallpaper-tool canvas{width:58%;max-width:230px}.crop-controls{min-width:0}.reader-preview{max-width:342px}.reader-body p{font-size:14px}.reader-top{font-size:9px}.icon-button,.text-button{min-height:44px}.dialog-heading .icon-button{min-height:36px}#toast{bottom:16px}.selection-bar{gap:10px;font-size:12px}.empty-state{padding:44px 12px}}
 .reader-top,.reader-footer{font-size:11px}.reader-top #signaturePreview{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:70%}.file-row{min-height:56px}.file-size,.file-kind,.file-columns,.queue-identity{font-size:13px}.queue-info{font-size:12px}#mobile-upload{display:none}
 @media(max-width:680px){.file-row{min-height:64px}.file-size{font-size:13px}.connection{display:none}#mobile-upload:not([hidden]){display:inline-flex;height:44px;padding:0 12px;font-size:13px;margin-top:1px}.reader-top,.reader-footer{font-size:11px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;scroll-behavior:auto!important}}
 
 ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}.icon-sprite{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}.signal{background:var(--muted)}.signal.online{background:var(--positive)}#storage{font-size:14px;font-weight:500;margin-top:12px;line-height:1.8}.connection-error{background:var(--surface);padding:12px 16px;border-radius:var(--radius);margin-bottom:24px;font-size:13px;overflow-wrap:anywhere}.list-state{color:var(--muted);font-size:13px;padding:12px 0;overflow-wrap:anywhere}.list-state:empty,.result:empty{display:none}.result{font-size:13px;color:var(--muted);margin-top:12px;overflow-wrap:anywhere}.queue-error{font-size:12px;color:var(--negative);margin:8px 0 0 26px;overflow-wrap:anywhere}.queue-item>.text-button{margin-left:26px}.queue-status.error{color:var(--negative)}.queue-status.skipped{color:var(--muted)}.pages{display:flex;align-items:center;gap:8px}.pages>span{min-width:40px;text-align:center}.list-footer{align-items:center;padding:8px 0}.file-columns{position:sticky;top:0;background:var(--ground);z-index:1}.file-columns label{cursor:pointer}.file-row button.filename{color:var(--ink);font-weight:500;min-height:44px}.file-row .filename small{font-weight:400}#signaturePreview{overflow:hidden;text-overflow:ellipsis;max-width:65%;white-space:nowrap}#editorError{color:var(--negative)}.reader-preview{align-self:start}.reader-top,.reader-footer{font-size:11px}.drop-zone>span{max-width:100%;word-break:break-all;text-align:center}#uploadFormats{font-size:13px}#retryDirectory{margin:0 0 16px}#expandQueue{margin-top:8px}.local-note p{line-height:1.8}
-.mobile-storage{display:none}@media(max-width:680px){.mobile-storage{display:block;font-size:12px;color:var(--muted);margin:-10px 0 18px}.folder-actions{gap:0}.breadcrumbs{gap:6px}.breadcrumbs h2{font-size:15px}.file-columns{grid-template-columns:minmax(0,1fr) 70px 30px}.reader-top,.reader-footer{font-size:11px}.device-sub{font-size:11px}.list-footer{font-size:12px;gap:8px}.pages{gap:4px}.pages .icon-button{width:32px}#path{max-width:calc(100vw - 200px)}}
+.mobile-storage{display:none}@media(max-width:680px){.mobile-storage{display:block;font-size:12px;color:var(--muted);margin:-10px 0 18px}.folder-actions{gap:0}.breadcrumbs{gap:6px}.breadcrumbs h2{font-size:15px}.file-columns{grid-template-columns:minmax(0,1fr) 70px 64px}.reader-top,.reader-footer{font-size:11px}.device-sub{font-size:11px}.list-footer{font-size:12px;gap:8px}.pages{gap:4px}.pages .icon-button{width:32px}#path{max-width:calc(100vw - 200px)}}
 .file-columns,.file-row{padding-inline:12px}
 @media(max-width:680px){.file-columns,.file-row{padding-inline:8px}}
 .transfer-rail{display:flex;flex-direction:column;gap:24px;min-width:0}.queue,.local-note{margin-top:0}.queue-current{padding:18px 0 16px;border-bottom:1px solid var(--line)}.queue-state{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}.queue-state>span:first-child{color:var(--accent)}.queue-current-name{font-size:14px;font-weight:500;line-height:1.65;overflow-wrap:anywhere;margin-top:10px}.queue-current-detail{font-size:12px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}.queue-metrics{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-top:16px;font-variant-numeric:tabular-nums}.queue-speed-label{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}.queue-speed{font-size:20px;line-height:1.3;font-weight:500;white-space:nowrap}.queue-processed{font-size:12px;color:var(--muted);text-align:right}.queue-total-progress{height:4px;background:var(--active);margin-top:12px;overflow:hidden}.queue-total-progress>span{display:block;height:100%;background:var(--accent);width:0}.queue-summary{line-height:1.8;margin-top:8px}.queue-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;font-size:12px;color:var(--muted)}.queue-list{max-height:272px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;outline-offset:3px}.queue-list.expanded{max-height:560px}.queue-list .queue-item{padding:12px 4px 12px 0}.queue-list .queue-identity{align-items:flex-start;gap:8px}.queue-order{min-width:20px;color:var(--muted);font-size:11px;text-align:right;padding-top:2px;font-variant-numeric:tabular-nums}.queue-list .queue-identity>span{white-space:normal;overflow-wrap:anywhere;line-height:1.6}.queue-list .queue-identity>svg{margin-top:3px}.queue-list .queue-info,.queue-list .queue-progress,.queue-list .queue-error,.queue-list .queue-item>.text-button{margin-left:28px}.queue-item.current{border-left:2px solid var(--accent);padding-left:8px}.queue-item.current .queue-order{min-width:10px}.queue-item.current .queue-identity>svg{color:var(--accent)}.queue-item.current .queue-info,.queue-item.current .queue-progress{margin-left:18px}.queue-controls{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:4px}.queue-controls #expandQueue{margin-top:0}.queue-current.idle .queue-state>span:first-child{color:var(--ink)}.queue-current.idle .queue-metrics{display:none}.queue-current.idle .queue-total-progress>span{background:var(--ink)}
 @media(max-width:680px){.transfer-rail{gap:24px}.has-transfers .transfer-rail{order:-1}.queue-list{max-height:320px}.queue-list.expanded{max-height:65vh}.queue-speed{font-size:22px}.queue-controls .text-button,.queue-toolbar .text-button{min-height:44px}}
-.logs-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}.logs-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}.logs-files{margin-top:16px;border-top:1px solid var(--line)}.logs-file-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}.logs-hint{font-size:12px;color:var(--muted);line-height:1.8;margin-top:16px}
+.logs-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}.logs-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}.logs-files{margin-top:16px;border-top:1px solid var(--line)}.logs-file-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}.logs-hint{font-size:12px;color:var(--muted);line-height:1.8;margin-top:16px}#downloadSelected{color:var(--ink)}#downloadSelected:disabled{color:var(--muted)}.queue-item>a.text-button{display:inline-flex;align-items:center;gap:6px;margin-left:28px;color:var(--accent)}
 </style></head>
 <body>
 <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -131,7 +131,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
         <div class="folder-tabs" role="group" aria-label="快捷目录"><button data-folder="books"><svg aria-hidden="true"><use href="#icon-book-open"/></svg>书籍</button><button data-folder="fonts"><svg aria-hidden="true"><use href="#icon-type"/></svg>字体</button><button data-folder="pictures"><svg aria-hidden="true"><use href="#icon-image"/></svg>图片</button><button data-folder=""><svg aria-hidden="true"><use href="#icon-folders"/></svg>全部文件</button></div>
         <div class="folder-header"><div><div class="breadcrumbs"><button id="root" title="TF 卡根目录" aria-label="TF 卡根目录"><svg aria-hidden="true"><use href="#icon-hard-drive"/></svg></button><svg aria-hidden="true"><use href="#icon-chevron-right"/></svg><h2 id="path">/</h2></div><span id="directoryCount" class="meta">正在读取目录…</span></div><div class="folder-actions"><button id="up" class="icon-button" aria-label="上一级" title="上一级"><svg aria-hidden="true"><use href="#icon-arrow-up"/></svg></button><button id="newFolder" class="icon-button" aria-label="新建文件夹" title="新建文件夹"><svg aria-hidden="true"><use href="#icon-folder-plus"/></svg></button><button id="refresh" class="icon-button" aria-label="刷新目录和存储状态" title="刷新目录和存储状态"><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg></button></div></div>
         <div class="list-tools"><label class="search"><svg aria-hidden="true"><use href="#icon-search"/></svg><input id="search" type="search" placeholder="搜索本页文件" aria-label="搜索本页文件"></label><button id="sort" class="secondary" aria-label="本页名称降序排列" title="本页名称排序"><svg aria-hidden="true"><use href="#icon-arrow-down-az"/></svg><span>名称</span></button></div>
-        <div id="selectionBar" class="selection-bar" hidden><span id="selectionCount"></span><button id="deleteSelected" class="text-button danger"><svg aria-hidden="true"><use href="#icon-trash2"/></svg>删除</button><button id="clearSelection" class="icon-button" aria-label="取消选择" title="取消选择"><svg aria-hidden="true"><use href="#icon-x"/></svg></button></div>
+        <div id="selectionBar" class="selection-bar" hidden><span id="selectionCount"></span><button id="downloadSelected" class="text-button"><svg aria-hidden="true"><use href="#icon-download"/></svg>下载</button><button id="deleteSelected" class="text-button danger"><svg aria-hidden="true"><use href="#icon-trash2"/></svg>删除</button><button id="clearSelection" class="icon-button" aria-label="取消选择" title="取消选择"><svg aria-hidden="true"><use href="#icon-x"/></svg></button></div>
         <p id="listState" class="list-state" role="status"></p><button id="retryDirectory" class="secondary" hidden><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg>重试</button>
         <div class="file-columns"><label><input id="selectAll" type="checkbox" aria-label="选择本页可见文件"><span>文件名称</span></label><span class="number">大小</span><span>类型</span><span></span></div>
         <ul id="entries" aria-label="文件列表"></ul>
@@ -143,7 +143,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
           <div id="queueCurrent" class="queue-current">
             <div class="queue-state"><span id="queueState">准备传输</span><span id="queuePosition"></span></div>
             <p id="queueCurrentName" class="queue-current-name"></p><p id="queueCurrentDetail" class="queue-current-detail"></p>
-            <div class="queue-metrics"><div><span class="queue-speed-label">上传速率</span><span id="queueSpeed" class="queue-speed">—</span></div><span id="queueProcessed" class="queue-processed"></span></div>
+            <div class="queue-metrics"><div><span id="queueSpeedLabel" class="queue-speed-label">上传速率</span><span id="queueSpeed" class="queue-speed">—</span></div><span id="queueProcessed" class="queue-processed"></span></div>
             <div id="queueProgress" class="queue-total-progress" role="progressbar" aria-label="本批文件处理进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="queueProgressFill"></span></div>
             <p id="queueSummary" class="queue-summary" role="status">暂无传输记录</p>
           </div>
@@ -433,7 +433,26 @@ const webCopy = {
   " 行": [" 行", " lines"],
   " · 跳过 ": [" · 跳過 ", " · Skipped "],
   " · 错误 ": [" · 錯誤 ", " · Errors "],
-  "当前无日志可下载；可先在墨水屏开启系统日志。": ["目前無日誌可下載；可先在墨水屏開啟系統日誌。", "No logs available yet; enable System log on the e-ink reader first."]
+  "当前无日志可下载；可先在墨水屏开启系统日志。": ["目前無日誌可下載；可先在墨水屏開啟系統日誌。", "No logs available yet; enable System log on the e-ink reader first."],
+  "下载": ["下載", "Download"],
+  "下载 ": ["下載 ", "Download "],
+  "开始下载 ": ["開始下載 ", "Downloading "],
+  "正在下载": ["正在下載", "Downloading"],
+  "下载速率": ["下載速率", "Download speed"],
+  "即将下载 · ": ["即將下載 · ", "Queued to download · "],
+  "下载失败": ["下載失敗", "Download failed"],
+  "已打包下载 ": ["已打包下載 ", "Downloaded ZIP with "],
+  "保存压缩包": ["儲存壓縮檔", "Save ZIP"],
+  "文件不存在": ["檔案不存在", "File not found"],
+  "不支持下载文件夹": ["不支援下載資料夾", "Folders cannot be downloaded"],
+  "无法读取文件": ["無法讀取檔案", "Could not read file"],
+  "正在传输，请完成后再下载文件": ["正在傳輸，請完成後再下載檔案", "Transfer in progress; try downloading once finished"],
+  "下载缓冲不可用": ["下載緩衝不可用", "Download buffer unavailable"],
+  "请选择文件，暂不支持直接下载文件夹": ["請選擇檔案，暫不支援直接下載資料夾", "Select files to download; folders are not supported"],
+  "（已忽略文件夹）": ["（已略過資料夾）", " (folders skipped)"],
+  "所选文件总计超过 128 MB，请分批或逐个下载": ["所選檔案總計超過 128 MB，請分批或逐個下載", "Selected files exceed 128 MB; download individually or in smaller batches"],
+  "下载长时间无响应，请重试": ["下載長時間無回應，請重試", "Download timed out; please retry"],
+  "下载连接中断，请重试": ["下載連線中斷，請重試", "Download connection lost; please retry"]
 };
 let webLocale='zh-CN';
 function tr(key){return webLocale==='zh-CN'||!Object.hasOwn(webCopy,key)?key:webCopy[key][webLocale==='zh-TW'?0:1];}
@@ -526,11 +545,13 @@ async function request(url, options={}) {
   } finally { clearTimeout(timer); }
 }
 function uploadKind() { return {books:'book',fonts:'font',pictures:'picture'}[path] || 'file'; }
+function selectedDownloadFiles() { return directoryItems.filter(item=>!item.directory && selected.has(item.name)); }
 function syncControls() {
   document.querySelectorAll('button,input[type=file],input[type=range],input[type=checkbox]').forEach(el=>el.disabled=busy);
   const storageReady=!!policy && !policy.is_flash && connected;
   const browsing=busy || directoryLoading || !storageReady;
   for(const id of ['newFolder','selectAll','deleteSelected','sort','search']) $(id).disabled=browsing;
+  $('downloadSelected').disabled=browsing || !selectedDownloadFiles().length;
   $('search').disabled=$('sort').disabled=directoryLoading || !directoryReady;
   $('expandQueue').disabled=false;
   $('queueFollow').disabled=!records.some(entry=>entry.status==='uploading');
@@ -590,10 +611,17 @@ function renderDirectory() {
     name.append(node('small','filename-detail',extension));
     if(item.directory) { name.type='button'; name.setAttribute('data-file-action',''); name.onclick=()=>navigate(join(path,item.name)); }
     identity.append(check,icon(glyph),name);
+    const actions=node('div','row-actions');
+    if(!item.directory) {
+      const dl=button(tr('下载 ')+item.name,'download'); dl.setAttribute('data-file-action','');
+      dl.onclick=()=>downloadFile(item);
+      actions.append(dl);
+    }
     const more=button(item.name+tr(' 的更多操作'),'ellipsis'); more.setAttribute('data-file-action','');
     more.onclick=event=>{ if(event) event.stopPropagation(); openMenu(more,item); };
+    actions.append(more);
     row.classList.toggle('selected',selected.has(item.name));
-    row.append(identity,node('span','file-size number',item.directory?'-':size(item.size)),node('span','file-kind',extension),more);
+    row.append(identity,node('span','file-size number',item.directory?'-':size(item.size)),node('span','file-kind',extension),actions);
     $('entries').append(row);
   }
   $('selectionBar').hidden=!selected.size; $('selectionCount').textContent=tr('已选 ')+selected.size+tr(' 项');
@@ -634,16 +662,108 @@ async function refresh() {
   catch(error) { $('storage').textContent=error.message; showError(error); $('retryDirectory').hidden=false; }
   finally { syncControls(); }
 }
+function fileDownloadUrl(relativePath) {
+  return '/files/download?path='+encodeURIComponent(relativePath);
+}
+function triggerDownload(url,filename) {
+  const link=document.createElement('a');
+  link.href=url; link.download=filename;
+  document.body?.append?.(link); link.click(); link.remove?.();
+}
+function downloadFile(item) {
+  if(busy || directoryLoading || !item || item.directory || !connected || !policy || policy.is_flash) return;
+  triggerDownload(fileDownloadUrl(join(path,item.name)),item.name);
+  $('listState').textContent=tr('开始下载 ')+item.name;
+}
+const crcTable=(()=>{const t=new Uint32Array(256);for(let i=0;i<256;++i){let c=i;for(let k=0;k<8;++k)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);t[i]=c>>>0;}return t;})();
+function crc32(bytes) {
+  let c=0xffffffff;
+  for(let i=0;i<bytes.length;++i) c=crcTable[(c^bytes[i])&0xff]^(c>>>8);
+  return (c^0xffffffff)>>>0;
+}
+// 仅打包 STORE（无压缩）ZIP 并设 UTF-8 标志位，零依赖兼容桌面与手机解压。
+// Build an uncompressed STORE ZIP with the UTF-8 flag set for zero-dependency desktop/mobile extraction.
+function buildStoreZip(entries) {
+  const now=new Date();
+  const dosTime=((now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1))&0xffff;
+  const dosDate=(((Math.max(1980,now.getFullYear())-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate())&0xffff;
+  const parts=[], central=[];
+  let offset=0;
+  for(const item of entries) {
+    const name=utf8.encode(item.name), data=item.data, crc=crc32(data), len=data.length;
+    const local=new Uint8Array(30+name.length), lv=new DataView(local.buffer);
+    lv.setUint32(0,0x04034b50,true); lv.setUint16(4,20,true); lv.setUint16(6,0x0800,true);
+    lv.setUint16(8,0,true); lv.setUint16(10,dosTime,true); lv.setUint16(12,dosDate,true);
+    lv.setUint32(14,crc,true); lv.setUint32(18,len,true); lv.setUint32(22,len,true);
+    lv.setUint16(26,name.length,true); local.set(name,30);
+    parts.push(local,data);
+    const cd=new Uint8Array(46+name.length), cv=new DataView(cd.buffer);
+    cv.setUint32(0,0x02014b50,true); cv.setUint16(4,20,true); cv.setUint16(6,20,true);
+    cv.setUint16(8,0x0800,true); cv.setUint16(10,0,true); cv.setUint16(12,dosTime,true);
+    cv.setUint16(14,dosDate,true); cv.setUint32(16,crc,true); cv.setUint32(20,len,true);
+    cv.setUint32(24,len,true); cv.setUint16(28,name.length,true); cv.setUint32(42,offset,true);
+    cd.set(name,46); central.push(cd);
+    offset+=local.length+len;
+  }
+  const cdSize=central.reduce((sum,buf)=>sum+buf.length,0);
+  const eocd=new Uint8Array(22), ev=new DataView(eocd.buffer);
+  ev.setUint32(0,0x06054b50,true); ev.setUint16(8,entries.length,true);
+  ev.setUint16(10,entries.length,true); ev.setUint32(12,cdSize,true); ev.setUint32(16,offset,true);
+  parts.push(...central,eocd);
+  return new Blob(parts,{type:'application/zip'});
+}
+async function fetchDownloadBytes(url,expectedSize,onProgress) {
+  const controller=new AbortController(); let timer, stalled=false;
+  const arm=()=>{ clearTimeout(timer); timer=setTimeout(()=>{ stalled=true; controller.abort(); },30000); };
+  arm();
+  try {
+    let response;
+    try { response=await fetch(url,{cache:'no-store',signal:controller.signal}); }
+    catch(error) { disconnected(); throw Error(stalled?tr('下载长时间无响应，请重试'):tr('下载连接中断，请重试')); }
+    if(!response.ok) {
+      let message=tr('下载失败');
+      try { const body=await response.json(); if(body && typeof body.error==='string') message=tr(body.error); } catch {}
+      throw Error(message);
+    }
+    const headerSize=Number(response.headers?.get?.('X-File-Size')||0);
+    const total=headerSize>0?headerSize:expectedSize;
+    if(response.body && typeof response.body.getReader==='function') {
+      const reader=response.body.getReader(), chunks=[];
+      let loaded=0;
+      for(;;) {
+        arm();
+        let next;
+        try { next=await reader.read(); }
+        catch { disconnected(); throw Error(stalled?tr('下载长时间无响应，请重试'):tr('下载连接中断，请重试')); }
+        if(next.done) break;
+        const chunk=next.value instanceof Uint8Array?next.value:new Uint8Array(next.value);
+        chunks.push(chunk); loaded+=chunk.length;
+        onProgress(loaded,total||loaded);
+      }
+      const merged=new Uint8Array(loaded);
+      let pos=0;
+      for(const chunk of chunks) { merged.set(chunk,pos); pos+=chunk.length; }
+      return merged;
+    }
+    arm();
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    onProgress(bytes.length,total||bytes.length);
+    return bytes;
+  } finally { clearTimeout(timer); }
+}
 function openMenu(anchor,item) {
   if(busy || directoryLoading) return;
   const menu=$('rowMenu'); menu.replaceChildren();
-  for(const [action,label,glyph] of [['rename',tr('重命名'),'pencil'],['copy',tr('复制'),'copy'],['delete',tr('删除'),'trash2']]) {
+  const actions=item.directory
+    ? [['rename',tr('重命名'),'pencil'],['copy',tr('复制'),'copy'],['delete',tr('删除'),'trash2']]
+    : [['download',tr('下载'),'download'],['rename',tr('重命名'),'pencil'],['copy',tr('复制'),'copy'],['delete',tr('删除'),'trash2']];
+  for(const [action,label,glyph] of actions) {
     const el=button(label,glyph,action==='delete'?'danger':''); el.append(node('span','',label));
-    el.onclick=()=>{ menu.hidden=true; openEditor(action,item); }; menu.append(el);
+    el.onclick=()=>{ menu.hidden=true; if(action==='download') downloadFile(item); else openEditor(action,item); }; menu.append(el);
   }
   const rect=anchor.getBoundingClientRect(); menu.hidden=false;
   menu.style.left=Math.max(8,Math.min(innerWidth-158,rect.right-150))+'px';
-  menu.style.top=Math.max(8,Math.min(innerHeight-144,rect.bottom+4))+'px';
+  menu.style.top=Math.max(8,Math.min(innerHeight-(item.directory?144:182),rect.bottom+4))+'px';
   menu.firstElementChild.focus();
 }
 function openEditor(action,item) {
@@ -715,8 +835,16 @@ async function submitEditor() {
     try { await info(); await loadDirectory(); } catch(error) { showError(error); }
   } finally { lock(false); }
 }
-function createRecord(file,kind,destination) {
-  const record={file,name:file.name,size:file.size,kind,destination,status:'waiting',progress:0,loaded:0,samples:[],message:'',nameTooLong:false};
+function revokeRecordUrls(list) {
+  for(const item of list) if(item.downloadUrl) { URL.revokeObjectURL(item.downloadUrl); item.downloadUrl=null; }
+}
+function trimRecords() {
+  if(records.length<=40) return;
+  revokeRecordUrls(records.slice(0,records.length-40));
+  records=records.slice(-40);
+}
+function createRecord(file,kind,destination,direction='upload') {
+  const record={file:direction==='upload'?file:null,name:file.name,size:file.size,kind,destination,direction,status:'waiting',progress:0,loaded:0,samples:[],message:'',nameTooLong:false,downloadUrl:null,downloadName:''};
   records.push(record); return record;
 }
 function beginTransfer(entry) {
@@ -731,14 +859,14 @@ function transferSpeed(entry,now=performance.now()) {
   return elapsed>=100?Math.max(0,(entry.loaded-samples[0].bytes)*1000/elapsed):0;
 }
 function updateTransferProgress(entry,done,length) {
-  entry.loaded=Math.min(entry.size,Math.max(0,done));
+  entry.loaded=Math.min(Math.max(entry.size,done),Math.max(0,done));
   entry.progress=length?Math.min(100,Math.floor(done/length*100)):0;
   const now=performance.now();
   entry.samples.push({time:now,bytes:entry.loaded});
   while(entry.samples.length>64) entry.samples.shift();
   const row=queueRows.get(entry);
   if(row) {
-    row.label.textContent=entry.progress>=100?tr('等待确认'):entry.progress+'%';
+    row.label.textContent=entry.direction!=='download' && entry.progress>=100?tr('等待确认'):entry.progress+'%';
     row.bytes.textContent=size(entry.loaded)+' / '+size(entry.size);
     row.fill.style.width=entry.progress+'%';
   }
@@ -752,14 +880,16 @@ function updateTransferStatus() {
   const skipped=activeBatch.filter(entry=>entry.status==='skipped').length;
   const processed=done+failed+skipped;
   const focus=current || (busy?activeBatch.find(entry=>entry.status==='waiting'):null);
+  const isDownload=activeBatch.some(entry=>entry.direction==='download');
   const percent=activeBatch.length?Math.min(100,Math.floor((processed+(current?Math.min(.99,current.progress/100):0))*100/activeBatch.length)):0;
   $('queueCurrent').classList.toggle('idle',!busy);
-  $('queueState').textContent=current?(current.progress>=100?tr('等待设备确认'):tr('正在上传')):focus?tr('准备传输'):failed?tr('传输结束 · 有未完成项'):skipped?tr('传输结束'):activeBatch.length?tr('本批完成'):tr('暂无传输');
+  $('queueSpeedLabel').textContent=isDownload?tr('下载速率'):tr('上传速率');
+  $('queueState').textContent=current?(current.direction==='download'?tr('正在下载'):current.progress>=100?tr('等待设备确认'):tr('正在上传')):focus?tr('准备传输'):failed?tr('传输结束 · 有未完成项'):skipped?tr('传输结束'):activeBatch.length?tr('本批完成'):tr('暂无传输');
   $('queuePosition').textContent=focus?tr('第 ')+(activeBatch.indexOf(focus)+1)+' / '+activeBatch.length+tr(' 项'):'';
   $('queueCurrentName').textContent=focus?focus.name:activeBatch.length?activeBatch.length+tr(' 个文件已处理'):tr('暂无传输记录');
-  $('queueCurrentDetail').textContent=current?size(current.loaded)+' / '+size(current.size)+(current.progress>=100?tr(' · 等待写入结果'):' · '+current.progress+'%'):focus?tr('即将发送 · ')+size(focus.size):'';
-  const speed=current && current.progress<100?transferSpeed(current):0;
-  $('queueSpeed').textContent=current && current.progress<100?(speed>0?size(speed)+'/s':current.loaded?'0 B/s':tr('计算中…')):'—';
+  $('queueCurrentDetail').textContent=current?size(current.loaded)+' / '+size(current.size)+(current.direction!=='download' && current.progress>=100?tr(' · 等待写入结果'):' · '+current.progress+'%'):focus?(focus.direction==='download'?tr('即将下载 · '):tr('即将发送 · '))+size(focus.size):'';
+  const speed=current && (current.direction==='download' || current.progress<100)?transferSpeed(current):0;
+  $('queueSpeed').textContent=current && (current.direction==='download' || current.progress<100)?(speed>0?size(speed)+'/s':current.loaded?'0 B/s':tr('计算中…')):'—';
   $('queueProcessed').textContent=tr('已处理 ')+processed+' / '+activeBatch.length+tr(' 项');
   $('queueProgressFill').style.width=percent+'%';
   $('queueProgress').setAttribute('aria-valuenow',String(percent));
@@ -776,9 +906,9 @@ function renderQueue() {
     const name=node('span','',entry.name); name.title=entry.name;
     row.classList.toggle('current',entry.status==='uploading');
     if(entry.status==='uploading') row.setAttribute('aria-current','true');
-    identity.append(node('small','queue-order',String(index+1)),icon(entry.kind==='font'?'type':'file-text'),name);
+    identity.append(node('small','queue-order',String(index+1)),icon(entry.direction==='download'?'download':entry.kind==='font'?'type':'file-text'),name);
     const detail=node('div','queue-info'), status=node('span','queue-status '+entry.status);
-    const label=node('span','',{waiting:tr('等待中'),uploading:entry.progress>=100?tr('等待确认'):entry.progress+'%',complete:tr('已完成'),error:tr('未完成'),skipped:tr('已跳过')}[entry.status]);
+    const label=node('span','',{waiting:tr('等待中'),uploading:entry.direction!=='download' && entry.progress>=100?tr('等待确认'):entry.progress+'%',complete:tr('已完成'),error:tr('未完成'),skipped:tr('已跳过')}[entry.status]);
     const bytes=node('span','',entry.status==='uploading'?size(entry.loaded)+' / '+size(entry.size):size(entry.size));
     if(entry.status==='complete') status.append(icon('check'));
     status.append(label); detail.append(bytes,status);
@@ -787,6 +917,11 @@ function renderQueue() {
     if(entry.status==='uploading') { const bar=node('div','queue-progress'); fill.style.width=entry.progress+'%'; bar.append(fill); row.append(bar); }
     queueRows.set(entry,{row,label,bytes,fill});
     if(entry.message) row.append(node('p','queue-error',entry.message));
+    if(entry.status==='complete' && entry.downloadUrl) {
+      const save=node('a','text-button'); save.href=entry.downloadUrl; save.download=entry.downloadName||'mogo-files.zip';
+      save.append(icon('download'),node('span','',tr('保存压缩包')));
+      row.append(save);
+    }
     if(entry.status==='error' && entry.file) {
       const label=entry.nameTooLong?tr('修改保存名称'):tr('重试');
       const retry=button(label+' '+entry.name,entry.nameTooLong?'pencil':'refresh-cw','text-button');
@@ -817,9 +952,50 @@ function upload(file,url,onProgress) {
     xhr.onerror=xhr.onabort=failure; arm(); try { xhr.send(file); } catch(error) { clearTimeout(timer); reject(error); }
   });
 }
+async function downloadSelectedFiles() {
+  if(busy || directoryLoading || !connected || !policy || policy.is_flash) return;
+  const files=selectedDownloadFiles(), skippedDirs=selected.size-files.length;
+  if(!files.length) { $('listState').textContent=tr('请选择文件，暂不支持直接下载文件夹'); return; }
+  if(files.length===1) {
+    downloadFile(files[0]);
+    if(skippedDirs>0) $('listState').textContent=tr('开始下载 ')+files[0].name+tr('（已忽略文件夹）');
+    return;
+  }
+  const totalBytes=files.reduce((sum,item)=>sum+(item.size||0),0);
+  if(totalBytes>134217728) { $('listState').textContent=tr('所选文件总计超过 128 MB，请分批或逐个下载'); return; }
+  trimRecords();
+  const dir=path, batch=files.map(item=>createRecord({name:item.name,size:item.size||0},'file',dir,'download'));
+  activeBatch=batch;
+  lock(true); renderQueue();
+  const archive=[]; let failed=0;
+  try {
+    for(let i=0;i<batch.length;++i) {
+      const entry=batch[i], item=files[i];
+      entry.status='uploading'; entry.message=''; beginTransfer(entry); renderQueue();
+      try {
+        if(!connected) throw Error(tr('下载连接中断，请重试'));
+        const bytes=await fetchDownloadBytes(fileDownloadUrl(join(dir,item.name)),item.size||0,(done,length)=>updateTransferProgress(entry,done,length));
+        entry.status='complete'; entry.loaded=bytes.length; entry.size=bytes.length; entry.progress=100;
+        archive.push({name:item.name,data:bytes});
+      } catch(error) { entry.status='error'; entry.message=error.message; ++failed; }
+      finally { renderQueue(); }
+    }
+    if(archive.length) {
+      const folderName=(dir?dir.split('/').pop():'mogo-files').replace(/[\\/:*?"<>|]/g,'_')||'mogo-files';
+      const zipName=folderName+'.zip';
+      const blob=buildStoreZip(archive), url=URL.createObjectURL(blob);
+      const lastDone=[...batch].reverse().find(entry=>entry.status==='complete');
+      if(lastDone) { lastDone.downloadUrl=url; lastDone.downloadName=zipName; }
+      triggerDownload(url,zipName);
+      $('listState').textContent=tr('已打包下载 ')+zipName+(skippedDirs>0?tr('（已忽略文件夹）'):'')+(failed?' · '+failed+tr(' 个未完成'):'');
+    } else if(failed) {
+      $('listState').textContent=tr('下载失败');
+    }
+  } finally { renderQueue(); lock(false); }
+}
 async function sendFiles(files,kind=uploadKind(),destination=path,retry=null) {
   if(busy || !files.length) return;
-  if(!retry) records=records.slice(-40);
+  if(!retry) trimRecords();
   if(kind!=='file') destination=fixedPaths[kind];
   const config=types[kind], batch=retry?[retry]:files.map(file=>createRecord(file,kind,destination));
   activeBatch=batch;
@@ -1017,6 +1193,7 @@ $('search').oninput=()=>{ selected.clear(); renderDirectory(); };
 $('sort').onclick=()=>{ if(directoryLoading || !directoryReady) return; descending=!descending; $('sort').setAttribute('aria-label',descending?tr('本页名称升序排列'):tr('本页名称降序排列')); renderDirectory(); };
 $('selectAll').onchange=()=>{ for(const item of filteredItems()) $('selectAll').checked?selected.add(item.name):selected.delete(item.name); renderDirectory(); };
 $('clearSelection').onclick=()=>{ selected.clear(); renderDirectory(); };
+$('downloadSelected').onclick=downloadSelectedFiles;
 $('deleteSelected').onclick=()=>{ if(selected.size) openEditor('bulk-delete'); };
 document.querySelectorAll('[data-folder]').forEach(el=>el.onclick=()=>navigate(el.dataset.folder));
 $('chooseFiles').onclick=$('mobile-upload').onclick=()=>$('filePicker').click();
@@ -1026,7 +1203,7 @@ $('genericPicker').onchange=()=>{ const files=[...$('genericPicker').files]; $('
 $('dropZone').ondragover=event=>{ event.preventDefault(); if(!busy) $('dropZone').classList.add('dragover'); };
 $('dropZone').ondragleave=()=>$('dropZone').classList.remove('dragover');
 $('dropZone').ondrop=event=>{ event.preventDefault(); $('dropZone').classList.remove('dragover'); return sendFiles([...event.dataTransfer.files]); };
-$('clearQueue').onclick=()=>{ if(!busy) { records=[]; activeBatch=[]; expandedQueue=false; renderQueue(); } };
+$('clearQueue').onclick=()=>{ if(!busy) { revokeRecordUrls(records); records=[]; activeBatch=[]; expandedQueue=false; renderQueue(); } };
 $('expandQueue').onclick=()=>{ expandedQueue=!expandedQueue; $('queueList').classList.toggle('expanded',expandedQueue); $('expandQueue').textContent=expandedQueue?tr('收起列表'):tr('展开列表'); $('expandQueue').setAttribute('aria-expanded',String(expandedQueue)); };
 $('queueFollow').onclick=()=>{
   const entry=records.find(item=>item.status==='uploading'), row=entry && queueRows.get(entry);

@@ -48,8 +48,8 @@ async function setup(options={}) {
       return all.filter(el=>el.tagName==='button'||el.tagName==='input');
     }
   };
-  const state={gets:[],mutations:[],sent:[],downloads:[],signature:'慢慢阅读',signatures:[],prompts:[],infoReads:0,logsReads:0,clock:0,tick:null};
-  const json=(body,status=200)=>({status,json:async()=>body});
+  const state={gets:[],mutations:[],sent:[],downloads:[],downloadFetches:[],blobs:[],revoked:[],signature:'慢慢阅读',signatures:[],prompts:[],infoReads:0,logsReads:0,clock:0,tick:null};
+  const json=(body,status=200)=>({status,ok:status>=200&&status<300,json:async()=>body});
   const fetch=async(url,request={})=>{
     if(url==='/logs'){
       ++state.logsReads;
@@ -66,6 +66,12 @@ async function setup(options={}) {
       if(options.infoError||(options.infoErrorAfter&&state.infoReads>=options.infoErrorAfter))throw Error('offline');
       return json({mode:options.mode||'ap',locale:options.locale,is_flash:!!options.isFlash,free_bytes:options.freeBytes??100000000,file_limit:options.fileLimit||0,
         ...(options.legacyInfo?{}:{book_name_limit:options.isFlash?120:232,media_name_limit:120,relative_path_limit:238})});
+    }
+    if(url.startsWith('/files/download?')){
+      state.downloadFetches.push(url);
+      if(options.download)return options.download(url,json);
+      const data=new TextEncoder().encode('content:'+new URL('http://pico'+url).searchParams.get('path'));
+      return {status:200,ok:true,headers:{get:key=>key==='X-File-Size'?String(data.length):null},arrayBuffer:async()=>data.buffer.slice(data.byteOffset,data.byteOffset+data.byteLength)};
     }
     if(url.startsWith('/files?')){
       state.gets.push(url);const query=new URL('http://pico'+url).searchParams,path=query.get('path')||'',page=Number(query.get('page'));
@@ -91,10 +97,11 @@ async function setup(options={}) {
     }
   }
   class ImageMock{naturalWidth=1200;naturalHeight=1600;set src(value){this.url=value;queueMicrotask(()=>this.onload());}}
-  const context=vm.createContext({document,fetch,XMLHttpRequest:XHR,TextEncoder,AbortController,setTimeout,clearTimeout,
+  const context=vm.createContext({document,fetch,XMLHttpRequest:XHR,TextEncoder,Blob,AbortController,setTimeout,clearTimeout,
     performance:{now:()=>state.clock},setInterval:callback=>{state.tick=callback;return 1;},clearInterval:()=>{state.tick=null;},
     location:{host:'192.168.4.1',hash:''},innerWidth:1440,innerHeight:900,window:{addEventListener(){},scrollTo(){}},Image:ImageMock,
-    confirm:message=>{state.prompts.push(message);return confirmations.length?confirmations.shift():true;},URL:{createObjectURL:()=> 'blob:test',revokeObjectURL(){}},console});
+    confirm:message=>{state.prompts.push(message);return confirmations.length?confirmations.shift():true;},
+    URL:{createObjectURL:blob=>{const id='blob:test-'+state.blobs.length;state.blobs.push({id,blob});return id;},revokeObjectURL:id=>{state.revoked.push(id);}},console});
   // 查询参数使用标准 URL；页面内仅需要对象 URL 接口。/ Parse queries with standard URL; the page needs only object URLs.
   vm.runInContext(source,context);await flush();await flush();
   return {state,context,get:id=>nodes.get(id),run:code=>vm.runInContext(code,context)};
@@ -310,6 +317,79 @@ async function edit(t,action,name){
   assert.equal(t.get('logsDownload').disabled,true);assert.match(t.get('logsStatus').textContent,/日志记录已关闭/);
   t=await setup({locale:'en'});
   assert.notEqual(t.run("tr('下载系统日志')"),'下载系统日志');assert.notEqual(t.run("tr('系统日志')"),'系统日志');
+  assert.notEqual(t.run("tr('下载')"),'下载');assert.notEqual(t.run("tr('正在下载')"),'正在下载');
+  assert.notEqual(t.run("tr('保存压缩包')"),'保存压缩包');
+  t=await setup({locale:'zh-TW'});
+  assert.equal(t.run("tr('下载')"),'下載');assert.equal(t.run("tr('保存压缩包')"),'儲存壓縮檔');
+  // 文件下载：行内按钮、行菜单、单选直下及多选无压缩 ZIP 打包。
+  // File downloads: inline button, row menu, single-file direct link and multi-file STORE ZIP.
+  t=await setup({directory:(dir,page,json)=>json({path:dir,total:3,pages:1,items:[
+    {name:'sub',directory:true,size:0},
+    {name:'截图 01.png',directory:false,size:24},
+    {name:'红楼梦 %+#.epub',directory:false,size:36}
+  ]})});
+  await t.context.navigate('pictures/screenshot');
+  const dirActions=t.get('entries').children[0].children[3];
+  const bookActions=t.get('entries').children[1].children[3];
+  const pngActions=t.get('entries').children[2].children[3];
+  assert.equal(dirActions.children.length,1);
+  assert.equal(bookActions.children.length,2);
+  assert.equal(pngActions.children.length,2);
+  // 行内一键下载。/ Inline one-click download.
+  pngActions.children[0].onclick();
+  assert.equal(t.state.downloads.at(-1).href,'/files/download?path='+encodeURIComponent('pictures/screenshot/截图 01.png'));
+  assert.equal(t.state.downloads.at(-1).download,'截图 01.png');
+  // 更多菜单：目录 3 项无下载，文件 4 项首项为下载。/ Row menu: 3 items for dirs, 4 starting with Download for files.
+  dirActions.children[0].onclick();
+  assert.equal(t.get('rowMenu').children.length,3);
+  pngActions.children[1].onclick();
+  assert.equal(t.get('rowMenu').children.length,4);
+  assert.match(t.get('rowMenu').children[0].textContent,/下载/);
+  t.get('rowMenu').children[0].onclick();
+  assert.equal(t.state.downloads.at(-1).download,'截图 01.png');
+  // 仅选文件夹时禁用批量下载；选 1 文件 + 1 文件夹走单文件直下并忽略文件夹。
+  // Folder-only selection disables batch download; 1 file + 1 folder downloads directly and skips the folder.
+  t.get('entries').children[0].children[0].children[0].checked=true;
+  t.get('entries').children[0].children[0].children[0].onchange();
+  assert.equal(t.get('downloadSelected').disabled,true);
+  t.get('entries').children[2].children[0].children[0].checked=true;
+  t.get('entries').children[2].children[0].children[0].onchange();
+  assert.equal(t.get('downloadSelected').disabled,false);
+  await t.get('downloadSelected').onclick();
+  assert.equal(t.state.downloadFetches.length,0);
+  assert.match(t.get('listState').textContent,/已忽略文件夹/);
+  // 多选 2 个文件：按序拉取并打包成标准无压缩 UTF-8 ZIP，完成后保留手动保存链接并在清除队列时释放 URL。
+  // Multi-file selection: sequential fetch + valid STORE UTF-8 ZIP + fallback save link + URL cleanup.
+  t.get('entries').children[1].children[0].children[0].checked=true;
+  t.get('entries').children[1].children[0].children[0].onchange();
+  await t.get('downloadSelected').onclick();
+  assert.equal(t.state.downloadFetches.length,2);
+  assert.deepEqual(
+    t.state.downloadFetches.map(u=>new URL('http://pico'+u).searchParams.get('path')),
+    ['pictures/screenshot/截图 01.png','pictures/screenshot/红楼梦 %+#.epub']
+  );
+  assert.equal(t.state.blobs.length,1);
+  assert.equal(t.state.downloads.at(-1).href,t.state.blobs[0].id);
+  assert.equal(t.state.downloads.at(-1).download,'screenshot.zip');
+  const zipBytes=new Uint8Array(await t.state.blobs[0].blob.arrayBuffer());
+  const zipView=new DataView(zipBytes.buffer);
+  assert.equal(zipView.getUint32(0,true),0x04034b50);
+  assert.equal(zipView.getUint16(6,true),0x0800);
+  assert.equal(zipView.getUint16(8,true),0);
+  assert.equal(zipView.getUint32(zipBytes.length-22,true),0x06054b50);
+  assert.equal(zipView.getUint16(zipBytes.length-12,true),2);
+  assert.match(Buffer.from(zipBytes).toString('utf8'),/content:pictures\/screenshot\/红楼梦 %\+#\.epub/);
+  assert.equal(t.get('queueList').children.at(-1).children.at(-1).tagName,'a');
+  assert.equal(t.get('queueList').children.at(-1).children.at(-1).download,'screenshot.zip');
+  t.get('clearQueue').onclick();
+  assert.deepEqual(t.state.revoked,[t.state.blobs[0].id]);
+  // 批量下载失败项不显示上传重试按钮。/ Failed batch download records never show upload retry buttons.
+  t=await setup({directory:(dir,page,json)=>json({path:dir,total:2,pages:1,items:[{name:'a.png',directory:false,size:4},{name:'b.png',directory:false,size:4}]}),
+    download:async(url,json)=>json({error:'文件不存在'},404)});
+  t.get('selectAll').checked=true; t.get('selectAll').onchange();
+  await t.get('downloadSelected').onclick();
+  assert.equal(t.run('records.every(r=>r.status==="error"&&r.file===null)'),true);
+  assert.equal(t.state.blobs.length,0);
   const symbols=new Set([...html.matchAll(/<symbol id="([^"]+)"/g)].map(match=>match[1]));
   for(const match of html.matchAll(/<use href="#([^"]+)"/g))assert.ok(symbols.has(match[1]),'Missing symbol '+match[1]);
   console.log('transfer web interaction tests passed');

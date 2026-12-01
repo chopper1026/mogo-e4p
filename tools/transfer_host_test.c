@@ -194,7 +194,52 @@ static void test_long_book_upload(void) {
     cleanup_calls = before;
 }
 
+static void test_download_headers(void) {
+    assert(!strcmp(download_content_type("screenshot_0001.png"), "image/png"));
+    assert(!strcmp(download_content_type("SHOT.PNG"), "image/png"));
+    assert(!strcmp(download_content_type("cover.jpg"), "image/jpeg"));
+    assert(!strcmp(download_content_type("photo.JPEG"), "image/jpeg"));
+    assert(!strcmp(download_content_type("notes.txt"), "text/plain; charset=utf-8"));
+    assert(!strcmp(download_content_type("book.EPUB"), "application/epub+zip"));
+    for (const char **p = (const char *[]){"book.mobi", "book.azw3", "font.ttf", "page.html", "vec.svg", "run.js", "README", ".env", NULL}; *p; ++p)
+        assert(!strcmp(download_content_type(*p), "application/octet-stream"));
+
+    char disp[864];
+    assert(format_content_disposition("screenshot_20261201_120000.png", disp, sizeof(disp)));
+    assert(!strcmp(disp, "attachment; filename=\"screenshot_20261201_120000.png\"; filename*=UTF-8''screenshot_20261201_120000.png"));
+
+    assert(format_content_disposition("红楼梦.epub", disp, sizeof(disp)));
+    assert(!strcmp(disp, "attachment; filename=\"download.epub\"; filename*=UTF-8''%E7%BA%A2%E6%A5%BC%E6%A2%A6.epub"));
+
+    assert(format_content_disposition("My Book %+#;\"x.txt", disp, sizeof(disp)));
+    assert(strstr(disp, "filename=\"My_Book_x.txt\"") != NULL);
+    assert(strstr(disp, "filename*=UTF-8''My%20Book%20%25+#%3B%22x.txt") != NULL);
+
+    assert(format_content_disposition(".env", disp, sizeof(disp)));
+    assert(!strcmp(disp, "attachment; filename=\"env\"; filename*=UTF-8''.env"));
+    assert(format_content_disposition(".测试", disp, sizeof(disp)));
+    assert(!strcmp(disp, "attachment; filename=\"download\"; filename*=UTF-8''.%E6%B5%8B%E8%AF%95"));
+
+    assert(format_content_disposition("README", disp, sizeof(disp)));
+    assert(!strcmp(disp, "attachment; filename=\"README\"; filename*=UTF-8''README"));
+
+    char long_cjk[234];
+    for (size_t i = 0; i < 75; ++i) memcpy(long_cjk + i * 3, "书", 3);
+    strcpy(long_cjk + 225, "%a.epub");
+    assert(strlen(long_cjk) == 232);
+    assert(format_content_disposition(long_cjk, disp, sizeof(disp)));
+    assert(strstr(disp, "filename=\"a.epub\"") != NULL);
+    assert(strstr(disp, "%25a.epub") != NULL);
+
+    assert(!format_content_disposition("", disp, sizeof(disp)));
+    assert(!format_content_disposition("bad\r\n.txt", disp, sizeof(disp)));
+    assert(!format_content_disposition("a/b.txt", disp, sizeof(disp)));
+    assert(!format_content_disposition("a\\b.txt", disp, sizeof(disp)));
+    assert(!format_content_disposition("screenshot_0001.png", disp, 32));
+}
+
 int main(void) {
+    test_download_headers();
     test_long_book_upload();
     test_directory_upload();
     char alias_root[] = "/tmp/transfer-alias-XXXXXX", canonical[448], requested[448];
