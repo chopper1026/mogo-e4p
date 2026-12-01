@@ -126,6 +126,7 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
         },
         "underrun": {
             "epd_underruns": [],
+            "epd_pclk_recoveries": [],
             "sd_clock_fallbacks": [],
             "sd_health_events": [],
         },
@@ -231,6 +232,8 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
             else:
                 entry["cache_mismatch"] = False
             report["underrun"]["epd_underruns"].append(entry)
+        elif cat == "EPD_PCLK_RECOVER":
+            report["underrun"]["epd_pclk_recoveries"].append(entry)
         elif cat == "EPD_FAULT":
             report["display"]["display_faults"].append(entry)
         elif cat == "EPD_FALLBACK":
@@ -325,6 +328,7 @@ def format_report(report):
 
     ur = report["underrun"]
     out.append(f"\n[2] 欠载降频 / Underrun & Clock Fallbacks: epd_underruns={len(ur['epd_underruns'])}, "
+               f"epd_pclk_recoveries={len(ur['epd_pclk_recoveries'])}, "
                f"sd_fallbacks={len(ur['sd_clock_fallbacks'])}, sd_health={len(ur['sd_health_events'])}")
     for u in ur["epd_underruns"]:
         kv = u["kv"]
@@ -332,6 +336,10 @@ def format_report(report):
         out.append(f"  - L{u['line']} site={kv.get('site')} err={kv.get('err')} pclk={kv.get('pclk')} "
                    f"wake_ms={kv.get('wake_ms')} bulk={kv.get('bulk')} rec={kv.get('rec')} "
                    f"rec_ms={kv.get('rec_ms')} batt={kv.get('batt')} psram={kv.get('psram')}{flag}")
+    for r in ur["epd_pclk_recoveries"]:
+        kv = r["kv"]
+        out.append(f"  - L{r['line']} [EPD_PCLK_RECOVER] reason={kv.get('site')} pclk={kv.get('pclk')} "
+                   f"backoff={kv.get('rec')} extra={kv.get('extra')}")
     for s in ur["sd_clock_fallbacks"]:
         out.append(f"  - L{s['line']} {s['raw']}")
 

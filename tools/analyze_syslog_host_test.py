@@ -63,6 +63,7 @@ def main():
             "2026-11-27 20:01:01 +1500ms [DIAG/POWER] BATT_UV_SHUTDOWN mv=3180\n"
             "2026-11-27 20:01:02 +2000ms [DIAG/EPD_UNDERRUN] site=main_recover err=-1 pclk=20->12 rec=1 rec_ms=48 wake_ms=350 bulk=0 pf=0 mf=0 rails=1 vcom=-1500(ok=1) cache=1(00000010/00000010 snap=00000030/00000010) batt=3900mV int=100000/60000 psram=5000000/4000000 wifi=0 ble=0 ota=0 sd=1 extra=none\n"
             "2026-11-27 20:01:03 +2500ms [DIAG/EPD_UNDERRUN] site=guard_draw err=-1 pclk=12->12 rec=0 rec_ms=0 wake_ms=-1 bulk=1 pf=0 mf=0 rails=1 vcom=-1500(ok=1) cache=0(00000000/00000000 snap=00000000/00000000) batt=3900mV int=100000/60000 psram=5000000/4000000 wifi=0 ble=0 ota=0 sd=1 extra=none\n"
+            "2026-11-27 20:01:20 +19500ms [DIAG/EPD_PCLK_RECOVER] site=cooldown_ok err=0 pclk=12->20 rec=0 rec_ms=0 wake_ms=17850 bulk=0 pf=0 mf=0 rails=1 vcom=-1500(ok=1) cache=1(00000030/00000010 snap=00000030/00000010) batt=3900mV int=100000/60000 psram=5000000/4000000 wifi=0 ble=0 ota=0 sd=1 extra=probe\n"
             "2026-11-27 20:01:04 +3000ms [DIAG/EPD_FAULT] site=power_ready err=-1 pclk=12->12 rec=0 rec_ms=0 wake_ms=100 bulk=0 pf=1 mf=0 rails=0 vcom=-1500(ok=1) cache=1(00000030/00000010 snap=00000030/00000010) batt=3880mV int=100000/60000 psram=5000000/4000000 wifi=0 ble=0 ota=0 sd=1 extra=none\n"
             "2026-11-27 20:01:05 +3500ms [DIAG/EPD_FALLBACK] site=water_turn err=0 pclk=12->12 rec=0 rec_ms=0 wake_ms=500 bulk=0 pf=0 mf=0 rails=1 vcom=-1500(ok=1) cache=1(00000030/00000010 snap=00000030/00000010) batt=3880mV int=60000/12000 psram=500000/100000 wifi=0 ble=0 ota=0 sd=1 extra=oom\n"
             "2026-11-27 20:01:06 +4000ms [DIAG/MM_PRESSURE] int=50000/12000 psram=500000/100000\n"
@@ -99,6 +100,7 @@ def main():
         assert len(data["reboots"]["rtc_trails"]) == 1
 
         assert len(data["underrun"]["epd_underruns"]) == 2
+        assert len(data["underrun"]["epd_pclk_recoveries"]) == 1
         assert data["underrun"]["epd_underruns"][0]["cache_mismatch"] is True
         assert data["underrun"]["epd_underruns"][1]["cache_mismatch"] is False
         assert len(data["underrun"]["sd_clock_fallbacks"]) == 1
@@ -126,6 +128,7 @@ def main():
         )
         assert "ELF SHA-256 check: MISMATCH" in text_proc.stdout
         assert "[CACHE_L1_MISMATCH!]" in text_proc.stdout
+        assert "[EPD_PCLK_RECOVER]" in text_proc.stdout
         assert "phase=15(mpll_enter)" in text_proc.stdout
         assert "book_fonts=1" in text_proc.stdout
 

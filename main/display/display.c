@@ -39,9 +39,11 @@
 #include "display.h"
 #include "display_memory.h"
 #include "board_hardware.h"
+#include "cache_wake_restore.h"
 #include "ota_online.h"
 #include "system_log.h"
 
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include "app_config.h"
@@ -76,11 +78,140 @@ static bool s_complete_refresh_requested;
 void display_request_full_refresh(void) {
     s_full_refresh_requested = s_complete_refresh_requested = true;
 }
+// 欠载降频自动恢复：冷却 + 指数退避 + 试探验证 + 浅睡唤醒重置。
+// Auto-recovery after underrun pclk fallback: cooldown + exponential backoff + probe verification + sleep-wake reset.
+#define DISPLAY_PCLK_RECOVERY_MIN_OK 2u
+#define DISPLAY_PCLK_RECOVERY_QUIET_US (30LL * 1000000LL)
+#define DISPLAY_PCLK_PROBE_CONFIRM_OK 5u
+#define DISPLAY_PCLK_PROBE_CONFIRM_US (30LL * 1000000LL)
+#define DISPLAY_PCLK_BACKOFF_MAX 4u
+
+static const int64_t s_pclk_cooldown_us[DISPLAY_PCLK_BACKOFF_MAX] = {
+    15LL * 1000000LL,
+    60LL * 1000000LL,
+    300LL * 1000000LL,
+    900LL * 1000000LL,
+};
+
 static int s_pclk_mhz = DISPLAY_PCLK_DEFAULT_MHZ;
+static int64_t s_pclk_fallback_us;
+static int64_t s_pclk_probe_us;
+static unsigned s_pclk_safe_ok;
+static unsigned s_pclk_probe_ok;
+static unsigned s_pclk_backoff;
+static bool s_pclk_probing;
+static bool s_pclk_fallback_in_present;
+static atomic_bool s_pclk_wake_reset;
+static unsigned s_update_depth;
+
+static bool s_power_fault;
+static bool s_main_fault;
 
 void display_set_bulk_io(bool active) {
     s_bulk_io = active;
     ESP_LOGI(TAG, "bulk I/O scan margin %s", active ? "on" : "off");
+}
+
+void display_notify_sleep_wake(void) {
+    // 仅在处于降频或曾发生试探退避时置位，避免清醒满速态残留陈旧唤醒标志。
+    // Arm only when throttled or backed off so steady default-clock wakes never leave a stale flag.
+    if (s_pclk_mhz < DISPLAY_PCLK_DEFAULT_MHZ || s_pclk_backoff > 0) {
+        atomic_store_explicit(&s_pclk_wake_reset, true, memory_order_release);
+    }
+}
+
+static void pclk_fallback_on_underrun_unlocked(void) {
+    const int64_t now = esp_timer_get_time();
+    if (s_pclk_probing) {
+        // 试探期再次欠载：退避升级，避免 20->12->20 乒乓震荡。
+        // Underrun during probe: step up backoff to avoid 20->12->20 thrashing.
+        if (s_pclk_backoff < DISPLAY_PCLK_BACKOFF_MAX) ++s_pclk_backoff;
+        s_pclk_probing = false;
+        s_pclk_probe_ok = 0;
+    } else if (s_pclk_mhz > DISPLAY_PCLK_SAFE_MHZ) {
+        // 稳定满速态突发欠载：从第 0 档冷却（15 s）起步。
+        // Sporadic underrun from steady default clock: start at backoff level 0 (15 s).
+        s_pclk_backoff = 0;
+    }
+    s_pclk_fallback_us = now;
+    s_pclk_safe_ok = 0;
+    s_pclk_fallback_in_present = true;
+    atomic_store_explicit(&s_pclk_wake_reset, false, memory_order_release);
+    s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
+    board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
+}
+
+static void pclk_maybe_recover_unlocked(void) {
+    const bool wake_reset = atomic_load_explicit(&s_pclk_wake_reset, memory_order_acquire);
+    if (s_pclk_mhz >= DISPLAY_PCLK_DEFAULT_MHZ) {
+        if (wake_reset) {
+            s_pclk_backoff = 0;
+            atomic_store_explicit(&s_pclk_wake_reset, false, memory_order_release);
+        }
+        return;
+    }
+    if (s_bulk_io || s_power_fault || s_main_fault) return;
+
+    const int64_t now = esp_timer_get_time();
+    const char *reason = NULL;
+    if (wake_reset) {
+        atomic_store_explicit(&s_pclk_wake_reset, false, memory_order_release);
+        s_pclk_backoff = 0;
+        reason = "sleep_wake";
+    } else {
+        if (s_pclk_backoff >= DISPLAY_PCLK_BACKOFF_MAX) return;
+        const int64_t elapsed = now >= s_pclk_fallback_us ? now - s_pclk_fallback_us : 0;
+        if (elapsed < s_pclk_cooldown_us[s_pclk_backoff]) return;
+        if (s_pclk_safe_ok < DISPLAY_PCLK_RECOVERY_MIN_OK && elapsed < DISPLAY_PCLK_RECOVERY_QUIET_US) return;
+        reason = s_pclk_safe_ok >= DISPLAY_PCLK_RECOVERY_MIN_OK ? "cooldown_ok" : "cooldown_quiet";
+    }
+
+    // 升频前自检 CACHE_L1 仲裁寄存器：若偏离清醒快照则先写回，防止恢复后立即二次欠载。
+    // Verify CACHE_L1 arbitration words against the awake snapshot before stepping back up.
+    uint32_t ic_now = 0, dc_now = 0, ic_snap = 0, dc_snap = 0;
+    bool cache_repaired = false;
+    if (cache_wake_restore_diag(&ic_now, &dc_now, &ic_snap, &dc_snap) &&
+        (ic_now != ic_snap || dc_now != dc_snap)) {
+        cache_wake_restore_apply();
+        cache_repaired = true;
+    }
+
+    const int pclk_before = s_pclk_mhz;
+    s_pclk_mhz = DISPLAY_PCLK_DEFAULT_MHZ;
+    board_epd_set_pclk(DISPLAY_PCLK_DEFAULT_MHZ);
+    s_pclk_probing = true;
+    s_pclk_probe_us = now;
+    s_pclk_probe_ok = 0;
+    s_pclk_safe_ok = 0;
+    ESP_LOGI(TAG, "pclk auto-recover %d->%d MHz (%s, backoff=%u%s)", pclk_before, s_pclk_mhz,
+             reason, s_pclk_backoff, cache_repaired ? ", cache_repaired" : "");
+    system_log_display_event("EPD_PCLK_RECOVER", reason, 0, pclk_before, s_pclk_mhz,
+                             (int)s_pclk_backoff, 0, s_bulk_io, s_power_fault, s_main_fault,
+                             cache_repaired ? "cache_repaired" : "probe");
+}
+
+static void pclk_note_scan_result_unlocked(enum EpdDrawError result) {
+    if (result != EPD_DRAW_SUCCESS || s_pclk_fallback_in_present) return;
+    if (s_pclk_mhz < DISPLAY_PCLK_DEFAULT_MHZ) {
+        if (!s_bulk_io && !s_power_fault && !s_main_fault) ++s_pclk_safe_ok;
+        return;
+    }
+    if (!s_pclk_probing) return;
+    ++s_pclk_probe_ok;
+    const int64_t now = esp_timer_get_time();
+    const int64_t elapsed = now >= s_pclk_probe_us ? now - s_pclk_probe_us : 0;
+    if (s_pclk_probe_ok >= DISPLAY_PCLK_PROBE_CONFIRM_OK || elapsed >= DISPLAY_PCLK_PROBE_CONFIRM_US) {
+        s_pclk_probing = false;
+        s_pclk_probe_ok = 0;
+        s_pclk_backoff = 0;
+        ESP_LOGI(TAG, "pclk %d MHz probe confirmed stable", s_pclk_mhz);
+        system_log_display_event("EPD_PCLK_RECOVER", "probe_stable", 0, s_pclk_mhz, s_pclk_mhz,
+                                 0, elapsed / 1000, s_bulk_io, s_power_fault, s_main_fault, "stable");
+    }
+}
+
+static int scan_prefill_lines(void) {
+    return (s_bulk_io || s_pclk_probing) ? DISPLAY_PREFILL_BULK_IO_LINES : DISPLAY_PREFILL_NORMAL_LINES;
 }
 
 // 完整 DU 与胶囊定稿保留 FULL 扫描档；FOLLOW 与胶囊拖动保留 FAST 扫描档。
@@ -91,9 +222,11 @@ static void use_scan_for(const EpdWaveform* waveform, enum EpdDrawMode mode) {
     const bool fast = (mode & 0xF) == MODE_DU &&
         (waveform == &E0470_FOLLOW_WAVEFORM || waveform == &E0470_CAPSULE_DRAG_WAVEFORM);
     board_epd_use_scan(fast ? BOARD_EPD_SCAN_FAST : BOARD_EPD_SCAN_FULL);
-    // 高层刷新保持整屏扫描；两条63行可用队列在第127行入队前启动。
-    // High-level updates scan the full panel; two 63-slot queues start before line 127 is enqueued.
-    epd_lcd_set_prefill_lines(s_bulk_io ? 127 : (fast ? 64 : 32));
+    // 高层刷新保持整屏扫描；常规档统一使用 64 行（8-bit 底层自动夹到双队列满容 62 行），
+    // 把抗抖动窗口从约 0.5 ms 提到约 1 ms；大文件 I/O 或升频试探期进一步取 127。
+    // High-level updates scan the full panel; use 64 lines normally (clamped to the full 62-slot
+    // capacity on 8-bit queues, raising jitter slack from ~0.5 ms to ~1 ms) and 127 during bulk I/O or probing.
+    epd_lcd_set_prefill_lines(scan_prefill_lines());
 }
 
 // 自上次整屏 GC16 以来的整页差分次数。局部反馈不计数，否则菜单按压几次就会触发黑白全刷。
@@ -106,7 +239,6 @@ static void retain_failed_frame(enum EpdDrawError result);
 typedef enum { STATIC_BLACK_OFF, STATIC_BLACK_PERIODIC, STATIC_BLACK_READER } static_black_policy_t;
 
 static const void* s_main_armed;
-static bool s_main_fault;
 static bool s_main_shelf_page;
 static EpdRect s_main_bands[3];
 static unsigned s_main_band_count;
@@ -259,7 +391,6 @@ void display_main_transition_shelf_page(void) {
 // Drop power requests after failure and wait at least one second; queued input must not repeatedly enter the board's ready wait.
 #define POWER_RETRY_INTERVAL_MS 1000
 static int64_t s_power_retry_ms;
-static bool s_power_fault;
 
 static bool display_power_ready(void) {
     if (s_power_retry_ms && esp_timer_get_time() / 1000 < s_power_retry_ms) return false;
@@ -294,8 +425,7 @@ static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError
     const int64_t rec_t0 = esp_timer_get_time();
     display_main_transition_cancel();
     if (error & EPD_DRAW_EMPTY_LINE_QUEUE) {
-        s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
-        board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
+        pclk_fallback_on_underrun_unlocked();
     }
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     if (!display_power_ready()) {
@@ -425,7 +555,7 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         // whole-page gray update; the marker joins the same scan so the old bar is erased
         // with the body's stronger whitening. Common recovery handles failure.
         board_epd_use_scan(BOARD_EPD_SCAN_FAST);
-        epd_lcd_set_prefill_lines(127);
+        epd_lcd_set_prefill_lines(DISPLAY_PREFILL_BULK_IO_LINES);
         EpdRect ripple = main_body_area();
         ripple.height = UI_NAV_MARKER_SCAN_END;
         marker_with_body = true;
@@ -870,8 +1000,7 @@ static enum EpdDrawError recover_water_turn(EpdiyHighlevelState* hl, enum EpdDra
     const int pclk_before = s_pclk_mhz;
     const int64_t rec_t0 = esp_timer_get_time();
     if (result & EPD_DRAW_EMPTY_LINE_QUEUE) {
-        s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
-        board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
+        pclk_fallback_on_underrun_unlocked();
     }
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
     epd_clear();
@@ -894,7 +1023,7 @@ static enum EpdDrawError update_display_water_turn_unlocked(EpdiyHighlevelState*
     // 阅读页显式选择时调用；主页面水波纹有独立裁剪路径，普通模式不受影响。
     // Explicit reader effect; main-tab water has its own bounded path, and ordinary mode is unaffected.
     board_epd_use_scan(BOARD_EPD_SCAN_FAST);
-    epd_lcd_set_prefill_lines(s_bulk_io ? 127 : 64);
+    epd_lcd_set_prefill_lines(scan_prefill_lines());
     if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
     // 水波纹使用面板原厂GL16表：每种灰阶转换保留前导擦除，灰阶由原厂脉冲校准；
     // 纯白目标仍是原厂的 18 次擦白，只把裁表砍掉的 to=0 推黑补回原厂 18 次。
@@ -923,8 +1052,7 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
     const int pclk_before = s_pclk_mhz;
     const int64_t rec_t0 = esp_timer_get_time();
     display_main_transition_cancel();
-    s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
-    board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
+    pclk_fallback_on_underrun_unlocked();
     // 清物理屏后仅重置旧帧基准，保留目标页；否则局部刷新会留下整页白屏。
     // Reset only the old-frame baseline after clearing; preserving the target prevents blank pages after partial updates.
     enum EpdDrawError recovered;
@@ -965,6 +1093,28 @@ bool display_present_begin(void) {
 void display_present_end(bool held) {
     epd_power_session_end();
     pico_online_display_end(held);
+}
+
+// 内部推屏包装：独立于外部 display_present_begin() 嵌套计数，确保仅在最外层推屏入口做一次
+// 自动恢复检查与结果记账，不干扰 guard_draw_result() 或内部递归调用。
+// Internal present wrapper with its own nesting depth so auto-recovery and result accounting
+// run once per outermost present exit without colliding with external groups or guard_draw_result().
+static bool present_begin(void) {
+    bool held = display_present_begin();
+    if (++s_update_depth == 1) {
+        s_pclk_fallback_in_present = false;
+        pclk_maybe_recover_unlocked();
+    }
+    return held;
+}
+
+static enum EpdDrawError present_end(bool held, enum EpdDrawError result, bool scanned) {
+    if (s_update_depth == 1 && scanned) {
+        pclk_note_scan_result_unlocked(result);
+    }
+    if (s_update_depth > 0) --s_update_depth;
+    display_present_end(held);
+    return result;
 }
 
 // 连续相位全部完成后，back已是真实黑白画面；不因尚未补灰阶而多做一次整屏GC16。
@@ -1034,8 +1184,9 @@ enum EpdDrawError display_list_clean_rules(EpdiyHighlevelState *hl, EpdRect view
     EpdRect native;
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb || !rows ||
         !display_static_black_native(viewport, &native)) return EPD_DRAW_INVALID_CROP;
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError err = EPD_DRAW_SUCCESS;
+    bool scanned = false;
     // 定点补白是可丢弃的，不消耗已有全刷、转场或恢复请求。
     // Cosmetic cleanup is disposable; never consume an armed transition or pending full recovery.
     if (display_local_feedback_ready()) {
@@ -1064,19 +1215,18 @@ enum EpdDrawError display_list_clean_rules(EpdiyHighlevelState *hl, EpdRect view
                 epd_leading_skip_discard();
                 err = epd_draw_base(full, hl->difference_fb, full, MODE_PACKING_1PPB_DIFFERENCE | MODE_DU,
                                     25, NULL, NULL, &E0470_APPLY_WAVEFORM);
+                scanned = true;
             }
         }
     }
-    display_present_end(held);
-    return err;
+    return present_end(held, err, scanned);
 }
 
 static void retain_failed_frame(enum EpdDrawError result) {
     const int pclk_before = s_pclk_mhz;
     s_main_fault = s_full_refresh_requested = true;
     if (result & EPD_DRAW_EMPTY_LINE_QUEUE) {
-        s_pclk_mhz = DISPLAY_PCLK_SAFE_MHZ;
-        board_epd_set_pclk(DISPLAY_PCLK_SAFE_MHZ);
+        pclk_fallback_on_underrun_unlocked();
     }
     system_log_display_event((result & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
                              "retain_failed_frame", result, pclk_before, s_pclk_mhz, 0, 0,
@@ -1084,151 +1234,135 @@ static void retain_failed_frame(enum EpdDrawError result) {
 }
 
 enum EpdDrawError update_display_boot_frame(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     // 启动没有可信白底；由恢复路径统一清白一次，不在调用方预清。
     // Boot has no trusted white baseline; recovery clears once, without a caller-side erase.
     s_main_fault = s_full_refresh_requested = true;
     enum EpdDrawError result = update_display_full_unlocked(hl);
     if (result != EPD_DRAW_SUCCESS) retain_failed_frame(result);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_white_restore(EpdiyHighlevelState* hl, EpdRect area) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_white_restore_unlocked(hl, area);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 // 统一硬件出口，递归调用也必须覆盖整个扫描过程。/ Guard complete scans, including recursive fallback paths.
 enum EpdDrawError update_display_mode(
     EpdiyHighlevelState* hl, enum EpdDrawMode mode
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_mode_unlocked(hl, mode);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_mode_diff(
     EpdiyHighlevelState* hl, enum EpdDrawMode mode
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_mode_diff_unlocked(hl, mode);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_mode_diff_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_mode_diff_with_unlocked(hl, waveform, mode);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_fast_page(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_fast_page_unlocked(hl);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_from_white_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_from_white_with_unlocked(hl, waveform, mode);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_from_white(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_from_white_unlocked(hl);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_white(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = update_display_white_unlocked(hl);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = update_display_full_unlocked(hl);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_full_clean(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     display_request_full_refresh();
     enum EpdDrawError result = update_display_full_impl_unlocked(hl, true);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = s_complete_refresh_requested
         ? update_display_full_unlocked(hl) : update_display_image_gray_unlocked(hl, 3);
     if (result == EPD_DRAW_SUCCESS) s_full_refresh_requested = false;
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_reader_image_gray(EpdiyHighlevelState* hl) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = s_complete_refresh_requested
         ? update_display_full_unlocked(hl) : update_display_image_gray_unlocked(hl, 1);
     if (result == EPD_DRAW_SUCCESS) s_full_refresh_requested = false;
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_with_unlocked(hl, waveform, mode);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_area_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_area_with_unlocked(hl, waveform, mode, area);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 static enum EpdDrawError update_area_differential(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area, static_black_policy_t static_black
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_area_diff_with_unlocked(hl, waveform, mode, area, static_black);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_area_diff_with(
@@ -1246,7 +1380,7 @@ enum EpdDrawError update_display_area_stable_diff(
 enum EpdDrawError update_display_area_reader_turn(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode, EpdRect area, bool full_body
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result;
     if (display_needs_full()) result = update_display_full_unlocked(hl);
     else if (!display_power_ready()) result = DISPLAY_DRAW_POWER_NOT_READY;
@@ -1255,24 +1389,22 @@ enum EpdDrawError update_display_area_reader_turn(
         result = hl_update_padded(hl, waveform, mode, full_body, &area, true, 1, 1, STATIC_BLACK_READER);
         epd_hl_waveform(hl, &E0470_WAVEFORM);
     }
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_area_diff_padded(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area, int pad_lines, int pad_col_bytes
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl)
         : update_display_area_diff_padded_unlocked(hl, waveform, mode, area, pad_lines, pad_col_bytes);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_click_feedback(EpdiyHighlevelState* hl,EpdRect area) {
-    bool held=display_present_begin();
+    bool held=present_begin();
     // 控件只扫自身；显示成功后还原未消费的主页许可，不缓存或回放页面像素。
     // Scan only the control, then restore the unused main permission without caching or replaying page pixels.
     const void* owner=s_main_armed;
@@ -1287,19 +1419,17 @@ enum EpdDrawError update_display_click_feedback(EpdiyHighlevelState* hl,EpdRect 
         s_main_armed=owner;s_main_shelf_page=shelf;s_main_shelf_exit=exit;
         s_main_changing_page=changing;s_main_band_count=count;memcpy(s_main_bands,bands,sizeof(bands));
     }
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 enum EpdDrawError update_display_area_full_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode,
     EpdRect area
 ) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_area_full_with_unlocked(hl, waveform, mode, area);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 static inline uint8_t comic_drive_code(uint8_t pair, bool in_body) {
@@ -1312,7 +1442,7 @@ enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const Epd
     EpdRect native;
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb || !waveform ||
         !display_static_black_native(body, &native)) return EPD_DRAW_INVALID_CROP;
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result;
     if (display_needs_full()) result = update_display_full_unlocked(hl);
     else if (s_main_fault || s_main_armed || waveform == &E0470_FULL_WAVEFORM ||
@@ -1341,8 +1471,7 @@ enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const Epd
                                25, NULL, NULL, waveform);
         if (result == EPD_DRAW_SUCCESS) memcpy(hl->back_fb, hl->front_fb, (size_t)stride * full.height);
     }
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect top, EpdRect footer,
@@ -1353,7 +1482,7 @@ bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect
         (top.width && (!display_static_black_native(top, &chrome[0]) || top.y + top.height > body.y)) ||
         (footer.width && (!display_static_black_native(footer, &chrome[1]) || footer.y < body.y + body.height)) ||
         (!top.width && !footer.width)) return false;
-    bool held = display_present_begin();
+    bool held = present_begin();
     bool handled = false;
     // 保留原来的强刷、带宽恢复与主页保护出口；仅合并可直接扫的阅读帧。
     // Leave requested full refresh, underrun recovery and main protection to their existing paths.
@@ -1367,7 +1496,7 @@ bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect
     if (ripple) {
         if (!hl->dirty_lines || !hl->dirty_columns) goto done;
         board_epd_use_scan(BOARD_EPD_SCAN_FAST);
-        epd_lcd_set_prefill_lines(s_bulk_io ? 127 : 64);
+        epd_lcd_set_prefill_lines(scan_prefill_lines());
         bool scanned;
         *result = e0470_page_turn_reader_joined(hl, body, dir, display_reader_water_waveform(), pushes, chrome, &scanned);
         use_scan_for(&E0470_WAVEFORM, MODE_GL16);
@@ -1382,17 +1511,16 @@ bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect
         if (handled && *result != EPD_DRAW_SUCCESS) retain_failed_frame(*result);
     }
 done:
-    display_present_end(held);
+    (void)present_end(held, handled ? *result : EPD_DRAW_SUCCESS, handled);
     return handled;
 }
 
 enum EpdDrawError update_display_water_turn(EpdiyHighlevelState* hl, EpdRect area,
                                              e0470_turn_dir_t dir) {
-    bool held = display_present_begin();
+    bool held = present_begin();
     enum EpdDrawError result = display_needs_full()
         ? update_display_full_unlocked(hl) : update_display_water_turn_unlocked(hl, area, dir);
-    display_present_end(held);
-    return result;
+    return present_end(held, result, true);
 }
 
 void guard_draw_result(EpdiyHighlevelState* hl, enum EpdDrawError result) {

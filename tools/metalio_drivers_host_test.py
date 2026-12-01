@@ -688,7 +688,7 @@ typedef struct {bool jobs_ready,ble_stopped;} app_lifecycle_light_t;
 static bool jobs_ready=true, ble_stopped=true, pickup_setting=true, key_pending;
 static unsigned cellular_service_resumes, wifi_transfer_resumes;
 static void network_service_resume_after_sleep(void){++cellular_service_resumes;++wifi_transfer_resumes;}
-static unsigned suspend_count,resume_count,ioe_wake_count,sleep_count,key_polls,cache_restores,last_wake;
+static unsigned suspend_count,resume_count,ioe_wake_count,sleep_count,key_polls,cache_restores,pclk_wake_resets,last_wake;
 static int scenario;
 static uint32_t wake_causes;
 static bool parked, no_ioe;
@@ -771,6 +771,7 @@ static bool device_power_key_sampler_enable(bool enabled){bool previous=key_samp
 static app_lifecycle_light_t app_lifecycle_prepare_light(void){return (app_lifecycle_light_t){jobs_ready,ble_stopped};}
 static void cache_wake_restore_snapshot(void){}
 static void cache_wake_restore_apply(void){++cache_restores;}
+static void display_notify_sleep_wake(void){++pclk_wake_resets;}
 static bool app_settings_pickup_wake(void){return pickup_setting;}
 static void app_settings_set_last_wake(uint8_t value){last_wake=value;}
 static void periph_suspend(bool off){assert(!off&&!key_sampling);++suspend_count;parked=true;}
@@ -834,7 +835,7 @@ static void reset_sleep(int next){
     jobs_ready=ble_stopped=pickup_setting=true;key_pending=false;
     key_sampling=true;clock_style=false;clock_ticks=clock_refreshes=0;
     wake_causes=0;parked=no_ioe=false;
-    suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=last_wake=0;
+    suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=pclk_wake_resets=last_wake=0;
     assert(!calibration_locked);log_locks=log_wakes=0;timer_us=0;
     nvs_fault=0;saved_size=pending_size=0;
     nvs_reads=nvs_writes=nvs_commits=nvs_closes=live_logs=saved_logs=0;
@@ -867,7 +868,7 @@ int main(void){
 #if CONFIG_APP_SLEEP_DIAGNOSTICS
     assert(saved_trace().key_latched==1&&saved_trace().gpio_wakes==1);
 #endif
-    reset_sleep(0);assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==1 && cache_restores==1);
+    reset_sleep(0);assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==1 && cache_restores==1 && pclk_wake_resets==1);
     check_trace(1,1,0,SLEEP_TRACE_KEY);
     assert(suspend_count==1 && resume_count==1 && !ioe_wake_count && !acc->powered && irq_type==GPIO_INTR_LOW_LEVEL);
     assert(key_sampling);
@@ -893,7 +894,7 @@ int main(void){
 #if CONFIG_APP_SLEEP_DIAGNOSTICS
     assert(saved_trace().timer_errors==APP_LOCK_SLEEP_ERROR_LIMIT);
 #endif
-    reset_sleep(8);pickup_setting=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==APP_LOCK_SLEEP_ERROR_LIMIT && !cache_restores);
+    reset_sleep(8);pickup_setting=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==APP_LOCK_SLEEP_ERROR_LIMIT && !cache_restores && !pclk_wake_resets);
     check_trace(APP_LOCK_SLEEP_ERROR_LIMIT,0,APP_LOCK_SLEEP_ERROR_LIMIT,SLEEP_TRACE_SLEEP_ERROR);
     assert(key_sampling);
     reset_sleep(0);key_sampling=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY&&!key_sampling);

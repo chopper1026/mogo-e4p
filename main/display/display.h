@@ -33,6 +33,12 @@ extern "C" {
 // 出现供数不足（EPD_DRAW_EMPTY_LINE_QUEUE）时退回这个确定安全的频率。
 // Fall back to this known-safe clock on underrun (EPD_DRAW_EMPTY_LINE_QUEUE).
 #define DISPLAY_PCLK_SAFE_MHZ BOARD_EPD_PCLK_MIN_MHZ
+// 扫描预填行数：S31 8-bit 双 32 槽队列可用 62 行，常规 64 夹到满容（≈1 ms 抗抖动余量）；
+// 大文件 I/O 或升频试探期保留 127，在更大队列配置下也取满容。
+// Scan prefill lines: 64 clamps to the full 62-line capacity of S31 8-bit dual 32-slot queues
+// (~1 ms jitter margin); bulk I/O and pclk recovery probes keep 127 for maximum capacity.
+#define DISPLAY_PREFILL_NORMAL_LINES 64
+#define DISPLAY_PREFILL_BULK_IO_LINES 127
 // 工程页上还能继续往上试。行消隐与 CKV 宽度会跟着频率重解。
 // The lab page can still step higher. Line blanking and CKV width re-solve with the clock.
 #define DISPLAY_PCLK_MIN_MHZ BOARD_EPD_PCLK_MIN_MHZ
@@ -45,6 +51,9 @@ extern "C" {
 
 /// 大量文件I/O期间增加扫描预填，调用方离开时恢复。/ Increase scan prefill during bulk file I/O; caller restores on exit.
 void display_set_bulk_io(bool active);
+/// 浅睡唤醒后通知显示层：重置欠载降频退避，下次非高 I/O 扫描前尝试恢复默认像素时钟。
+/// Notify the display layer after a light-sleep wake: reset underrun backoff and retry the default pixel clock before the next non-bulk-IO scan.
+void display_notify_sleep_wake(void);
 
 /// 将正文、顶底栏与动画包成一次完整显示；不持供电锁或提前上电，支持同任务嵌套。
 /// Group body, chrome and animation into one complete presentation without holding the power lock or powering early; same-task nesting is supported.

@@ -133,14 +133,14 @@ static void apply_scan(int pclk_mhz, board_epd_scan_profile_t profile) {
     board_epd_scan_t scan;
     board_epd_scan(pclk_mhz, profile, &scan);
     apply_lcd(&scan);
-    // 每相开扫前的预填行数决定帧间隙。FULL 档一行 16us，喂线程余量大，32 行实测无欠载，
-    // 帧间隙从约 1ms 归零；FAST 档一行只有 10us，32 行会欠载（EPD_DRAW_EMPTY_LINE_QUEUE，
-    // 后续帧直接不输出），48/64 实测都没欠载，取 64 留余量。
-    // / Prefill lines before each phase set the frame gap. FULL is 16 µs/line,
-    // so 32 lines has slack and drops the ~1 ms gap to zero. FAST is 10 µs/line;
-    // 32 underruns (EPD_DRAW_EMPTY_LINE_QUEUE, later frames go silent). 48/64
-    // both hold; use 64.
-    epd_lcd_set_prefill_lines(profile == BOARD_EPD_SCAN_FULL ? 32 : 64);
+    // 每相开扫前的预填行数决定抗抖动余量与帧间隙。S31 8-bit 在 20 MHz 下 FULL 与 FAST
+    // 一行均为 16us，两线程行队列总可用容量 62 行；旧 32 行仅留约 0.5ms 窗口，易受后台
+    // 中断或 I/O 抖动欠载。统一取 64（底层自动夹到满容 62 行），约 1ms 窗口且帧间隙增幅极微。
+    // / Prefill lines before each phase trade frame gap for jitter margin. On the S31 8-bit
+    // 20 MHz bus both FULL and FAST solve to 16 µs/line with 62 usable queue slots across both
+    // feeders; 32 lines left only ~0.5 ms of slack. Use 64 for both profiles (clamped to 62)
+    // to double the jitter margin to ~1 ms with minimal frame-gap overhead.
+    epd_lcd_set_prefill_lines(64);
     s_pclk_mhz = scan.pclk_mhz;
     s_profile = profile;
     ESP_LOGI(

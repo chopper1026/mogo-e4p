@@ -540,6 +540,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         // write them back before any refresh can run.
         if (sleep_error == ESP_OK) {
             cache_wake_restore_apply();
+            display_notify_sleep_wake();
         }
         rp_sleep_trace_mark(RP_SLEEP_PHASE_CACHE_RESTORED, (int32_t)sleep_error);
 #if CONFIG_APP_LOCK_SLEEP_TRACE

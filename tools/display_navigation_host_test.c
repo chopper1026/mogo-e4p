@@ -78,9 +78,15 @@ enum EpdRotation epd_get_rotation(void) {return rotation;}
 int epd_rotated_display_width(void) {return H;}
 int epd_rotated_display_height(void) {return W;}
 int64_t esp_timer_get_time(void) {return now_us;}
-void board_epd_set_pclk(int mhz) {assert(mhz == DISPLAY_PCLK_SAFE_MHZ);}
+void board_epd_set_pclk(int mhz) {assert(mhz == DISPLAY_PCLK_SAFE_MHZ || mhz == DISPLAY_PCLK_DEFAULT_MHZ);}
 void board_epd_use_scan(board_epd_scan_t mode) {scan = mode;}
 void epd_lcd_set_prefill_lines(int lines) {prefill = lines;}
+bool cache_wake_restore_diag(uint32_t *icache_now, uint32_t *dcache_now,
+                             uint32_t *icache_snap, uint32_t *dcache_snap) {
+    (void)icache_now; (void)dcache_now; (void)icache_snap; (void)dcache_snap;
+    return false;
+}
+void cache_wake_restore_apply(void) {}
 void epd_poweron(void) {}
 bool board_rails_on(void) { return !power_failure; }
 bool epd_power_scan_allowed(void) { return board_rails_on(); }

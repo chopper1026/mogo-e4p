@@ -75,6 +75,22 @@ static int clocks, powerons, clears, draws, full_draws, safe_clock, prefill, las
 static int clears_at_draw;
 static bool white_baseline, correct_target_at_draw;
 static int scan_at_draw, prefill_at_draw;
+static bool cache_diag_active;
+static uint32_t cache_ic_now, cache_dc_now, cache_ic_snap, cache_dc_snap;
+static unsigned cache_repairs;
+bool cache_wake_restore_diag(uint32_t *icache_now, uint32_t *dcache_now,
+                             uint32_t *icache_snap, uint32_t *dcache_snap) {
+    if (icache_now) *icache_now = cache_ic_now;
+    if (dcache_now) *dcache_now = cache_dc_now;
+    if (icache_snap) *icache_snap = cache_ic_snap;
+    if (dcache_snap) *dcache_snap = cache_dc_snap;
+    return cache_diag_active;
+}
+void cache_wake_restore_apply(void) {
+    ++cache_repairs;
+    cache_ic_now = cache_ic_snap;
+    cache_dc_now = cache_dc_snap;
+}
 static enum EpdDrawError next_draw_error;
 static unsigned draw_errors_remaining;
 static unsigned clear_cycles;
@@ -732,7 +748,7 @@ int main(void) {
         assert(white_baseline && full_draws == 1 && draws == 1);
         assert(!memcmp(back, target, FB_BYTES));
         assert(clocks == 1 && safe_clock == DISPLAY_PCLK_SAFE_MHZ && display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
-        assert(powerons == 1 && clears == 1 && prefill == (bulk ? 127 : 32));
+        assert(powerons == 1 && clears == 1 && prefill == (bulk ? DISPLAY_PREFILL_BULK_IO_LINES : DISPLAY_PREFILL_NORMAL_LINES));
     }
     // 缺波形直接沿用 GL16；扫描中断则从白底重建整屏目标，不把半途像素当作已完成。
     // Missing phases use GL16; an interrupted scan rebuilds the target from white.
@@ -811,6 +827,104 @@ int main(void) {
     test_static_black();
     test_comic_regions();
     test_list_rules();
+    // 自动恢复回归：冷却+稳定计数、静默恢复、大文件 I/O 抑制、试探失败指数退避、熔断、浅睡唤醒重置、试探确认稳定与 CACHE_L1 补救。
+    // Auto-recovery regression: cooldown+ok count, quiet recovery, bulk I/O hold, probe backoff, circuit break, wake reset, probe confirmation, and CACHE_L1 repair.
+    {
+        display_set_bulk_io(false);
+        display_notify_sleep_wake();
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+        // 稳定满速态：先走满 5 次确认退出试探期，恢复常规 64 行预填。
+        for (int i = 0; i < 5; ++i) assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(prefill_at_draw == DISPLAY_PREFILL_NORMAL_LINES);
+
+        // 1. 欠载降到 12 MHz，未满 15s 冷却不恢复。
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+        now_us += 14000000;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+
+        // 2. 满 15s 且已有 >=2 次成功刷新，但处于 bulk_io 时暂缓恢复；关闭 bulk_io 后立即恢复且进入试探高预填。
+        now_us += 2000000;
+        display_set_bulk_io(true);
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ && prefill_at_draw == DISPLAY_PREFILL_BULK_IO_LINES);
+        display_set_bulk_io(false);
+        cache_diag_active = true;
+        cache_ic_snap = 0x30; cache_dc_snap = 0x10;
+        cache_ic_now = 0x10; cache_dc_now = 0x10;
+        cache_repairs = 0;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+        assert(cache_repairs == 1 && cache_ic_now == cache_ic_snap);
+        assert(prefill_at_draw == DISPLAY_PREFILL_BULK_IO_LINES);
+        cache_diag_active = false;
+
+        // 3. 试探期立即再次欠载：退避升到第 1 档（60s），15s/30s 后不恢复，满 60s 后恢复。
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+        now_us += 35000000;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+        now_us += 26000000;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+
+        // 4. 继续在试探期连续欠载直到达到退避上限（60s -> 300s -> 900s -> 熔断）。
+        const int64_t next_waits[] = {300000000LL, 900000000LL};
+        for (size_t i = 0; i < 2; ++i) {
+            next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+            assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_EMPTY_LINE_QUEUE);
+            guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+            assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+            now_us += next_waits[i] - 1000000LL;
+            assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+            assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+            now_us += 2000000LL;
+            assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+            assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+        }
+        // 第 4 次试探失败触发本轮清醒期熔断：即使经过 1 小时也不自动升频。
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+        now_us += 3600LL * 1000000LL;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+
+        // 5. 浅睡唤醒后重置退避，下一次非 bulk_io 刷新立即恢复 20 MHz。
+        display_notify_sleep_wake();
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+
+        // 6. 试探期连续稳定 5 次刷新后确认稳定（退避清零，预填回到 64）；再欠载重新从 15s 起步。
+        for (int i = 0; i < 4; ++i) assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(prefill_at_draw == DISPLAY_PREFILL_NORMAL_LINES);
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+        // 30s 静默无需凑满 2 次 12 MHz 刷新即可直接恢复。
+        now_us += 30000000LL;
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+        // 验证外部 display_present_begin() 嵌套组内仍能正常推进恢复与试探确认。
+        bool outer = display_present_begin();
+        for (int i = 0; i < 4; ++i) assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        display_present_end(outer);
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(prefill_at_draw == DISPLAY_PREFILL_NORMAL_LINES);
+        puts("pclk auto-recovery: cooldown, quiet recovery, bulk-IO hold, exponential backoff, circuit break, sleep-wake reset, probe confirmation and CACHE_L1 repair passed");
+    }
 }
 
 // Continuous state is exercised separately with native-size buffers.
