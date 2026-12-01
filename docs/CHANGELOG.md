@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 蓝牙翻页器支持学习第 3 个按键，且 3 个自定义按键均可独立设置为上一页、下一页、返回、前光开关、锁屏、手动全刷或无操作，修改功能无需重学；旧版已学按键升级后自动保留。/ Bluetooth page turners now support a third learnable button, and all three custom buttons can be assigned independently to Previous page, Next page, Back, Toggle frontlight, Lock screen, Manual full refresh or No action without relearning; legacy learned bindings migrate automatically.
+
 ## v1.2.5 · 2026-11-30
 
 - 补齐本地阅读同步进度提示中的繁体「驟」字。/ Restore the missing Traditional Chinese glyph 驟 in local reading sync progress prompts.

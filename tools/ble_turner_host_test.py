@@ -134,12 +134,16 @@ static int xTaskCreatePinnedToCore(void(*fn)(void*),const char*name,int stack,vo
 void ble_pt_scan_stop(void){s_scanning=false;}
 void ble_pt_disconnect(void){s_connected=false;}
 static int s_ble_learning;
-static char s_ble_feedback[64];
+static char s_ble_feedback[96];
+#ifndef ui_tr
+static const char *ui_tr(const char *s){return s;}
+#endif
 void ble_pt_crumb(uint8_t id){(void)id;}
 bool ble_pt_connected(void){return s_connected;}
 static int binding_error;
-static struct {char addr[18];ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];} s_bindings;
-static ble_pt_frame_t persisted[BLE_PT_MAX_BINDINGS];
+static struct {char addr[18];ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];uint8_t actions[BLE_PT_MAX_BINDINGS];} s_bindings;
+static struct {ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];uint8_t actions[BLE_PT_MAX_BINDINGS];} persisted;
+static size_t persisted_len;
 static char persisted_key[16];
 static int binding_handles;
 typedef int nvs_handle_t;
@@ -152,8 +156,8 @@ typedef int nvs_handle_t;
 static esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){
  if(!strcmp(ns,NVS_NS_BONDS)){assert(mode==NVS_READONLY||mode==NVS_READWRITE);*h=2;return ESP_OK;}
  assert(!strcmp(ns,NVS_NS_BINDINGS)&&(mode==NVS_READONLY||mode==NVS_READWRITE));if(binding_error==1)return ESP_FAIL;*h=1;binding_handles++;return ESP_OK;}
-static esp_err_t nvs_set_blob(nvs_handle_t h,const char*k,const void*in,size_t len){assert(h==1&&len==sizeof(persisted));if(binding_error==2)return ESP_FAIL;snprintf(persisted_key,sizeof(persisted_key),"%s",k);memcpy(persisted,in,len);return ESP_OK;}
-static esp_err_t nvs_get_blob(nvs_handle_t h,const char*k,void*out,size_t*len){assert(h==1&&*len==sizeof(persisted));if(strcmp(k,persisted_key))return ESP_FAIL;memcpy(out,persisted,*len);return ESP_OK;}
+static esp_err_t nvs_set_blob(nvs_handle_t h,const char*k,const void*in,size_t len){assert(h==1&&len==sizeof(persisted));if(binding_error==2)return ESP_FAIL;snprintf(persisted_key,sizeof(persisted_key),"%s",k);memcpy(&persisted,in,len);persisted_len=len;return ESP_OK;}
+static esp_err_t nvs_get_blob(nvs_handle_t h,const char*k,void*out,size_t*len){assert(h==1&&*len>=persisted_len);if(!persisted_len||strcmp(k,persisted_key))return ESP_FAIL;memcpy(out,&persisted,persisted_len);*len=persisted_len;return ESP_OK;}
 static char hint_key_stored[16];
 static uint8_t hint_bits;
 static bool hint_stored;
@@ -164,15 +168,18 @@ static esp_err_t nvs_commit(nvs_handle_t h){assert(h==1||h==2);return binding_er
 static void nvs_close(nvs_handle_t h){if(h==1)binding_handles--;}
 
 '''
-for name in ('addr_hash','bond_key','bindings_load','lifecycle_take','lifecycle_give','ble_pt_input_serial','key_push','raw_push','frame_of','frame_same',
+for name in ('default_slot_action','decode_slot_action','encode_slot_action','addr_hash','bond_key','bindings_load','bindings_save_nvs',
+             'lifecycle_take','lifecycle_give','ble_pt_input_serial','key_push','raw_push','frame_of','frame_same',
              'frame_idle','raw_release','raw_reset','raw_frame','extract_primary_code',
-             'usage_to_special','emit_usage','ingest_report','ble_pt_pop_key','ble_pt_pop_raw',
-             'ble_pt_learn_begin','ble_pt_bind','ble_pt_binding','ble_start_heap','ble_check_start_heap','ble_pt_enable_block_reason','ble_pt_running','start_locked','stop_locked','ble_pt_start','ble_pt_stop',
+             'usage_to_special','emit_usage','ble_pt_frame_bound','ingest_report','ble_pt_pop_key','ble_pt_pop_raw',
+             'ble_pt_learn_begin','ble_pt_bind_slot','ble_pt_slot_binding','ble_pt_set_slot_action','ble_pt_slot_action',
+             'ble_pt_bind','ble_pt_binding','ble_start_heap','ble_check_start_heap','ble_pt_enable_block_reason','ble_pt_running','start_locked','stop_locked','ble_pt_start','ble_pt_stop',
              'ble_pt_stop_for_sleep','network_conflict_locked','ble_pt_network_check','network_acquire','ble_pt_cellular_acquire','ble_pt_cellular_release','ble_pt_cellular_paused','ble_pt_network_acquire','ble_pt_network_release','ble_pt_network_paused','note_report','scan_cb','ble_pt_device_count',
              'ble_pt_device','ble_pt_action_for_frame','ble_pt_action_for_usage',
              'hint_key','hints_load','hints_save','hints_clear'):
     unit += '\n' + function(BLE, name)
-unit += '\n' + function(PAGE, 'ble_receive_feedback')
+for name in ('ble_action_label', 'ble_receive_feedback'):
+    unit += '\n' + function(PAGE, name)
 for name in ('ble_scan_visible','ble_scan_visible_count','ble_scan_visible_at'):
     unit += '\n' + function(PAGE,name)
 unit += r'''
@@ -180,8 +187,8 @@ static void reset_input(void){
  memset(&s_keys,0,sizeof(s_keys));memset(&s_raws,0,sizeof(s_raws));
  memset(&s_rest,0,sizeof(s_rest));memset(&s_raw_held,0,sizeof(s_raw_held));
  memset(&s_raw_prev,0,sizeof(s_raw_prev));memset(&s_raw_base,0,sizeof(s_raw_base));
- memset(&s_bindings,0,sizeof(s_bindings));memset(persisted,0,sizeof(persisted));
- persisted_key[0]=0;
+ memset(&s_bindings,0,sizeof(s_bindings));memset(&persisted,0,sizeof(persisted));
+ persisted_len=0;persisted_key[0]=0;
  s_rest_known=false;s_raw_down=false;s_raw_last_ms=0;s_has_consumer_page=false;
  s_held_usage=s_held_mods=s_emit_usage=0;s_emit_ms=0;s_connected=true;
  s_ble_feedback[0]=0;s_ble_learning=0;binding_error=0;
@@ -298,7 +305,7 @@ int main(void){
  ble_pt_frame_t bound={0};
  assert(ble_pt_binding(BLE_PT_ACTION_PREV,&bound)&&bound.len==8&&bound.bytes[1]==0xb1);
  assert(ble_pt_action_for_frame(&bound)==BLE_PT_ACTION_PREV);
- assert(persisted[0].len==8&&persisted[0].bytes[1]==0xb1);
+ assert(persisted.frames[0].len==8&&persisted.frames[0].bytes[1]==0xb1);
  const ble_pt_frame_t hw_next_frame={.len=8,.bytes={0x06,0xb2}};
  assert(ble_pt_action_for_frame(&hw_next_frame)==BLE_PT_ACTION_NONE);
  // 遥控器一直不发松开报告：静默之后同一个键再按一次，仍是新的一次按下。
@@ -370,6 +377,56 @@ int main(void){
   assert(ble_pt_pop_raw(&raw)&&raw.pressed&&ble_pt_action_for_frame(&raw.frame)==second_action);
   assert(ble_pt_stop(2000)==ESP_OK);
  }
+ // 第三个按键学习、全 7 种动作配置、覆盖内置映射（含无操作）、以及旧版 68 字节记录无缝迁移。
+ // Third button slot, all 7 actions, overriding built-in mappings (including None), and legacy 68-byte migration.
+ reset_input();s_has_keyboard_page=false;
+ assert(ble_pt_slot_action(0)==BLE_PT_ACTION_PREV&&ble_pt_slot_action(1)==BLE_PT_ACTION_NEXT&&ble_pt_slot_action(2)==BLE_PT_ACTION_NONE);
+ assert(ble_pt_set_slot_action(0,BLE_PT_ACTION_BACK)==ESP_OK);
+ assert(ble_pt_set_slot_action(1,BLE_PT_ACTION_FRONTLIGHT)==ESP_OK);
+ assert(ble_pt_set_slot_action(2,BLE_PT_ACTION_LOCK)==ESP_OK);
+ assert(ble_pt_set_slot_action(3,BLE_PT_ACTION_LOCK)==ESP_ERR_INVALID_ARG);
+ assert(ble_pt_set_slot_action(0,BLE_PT_ACTION_COUNT)==ESP_ERR_INVALID_ARG);
+ const ble_pt_frame_t f_back={.len=1,.bytes={0x01}},f_light={.len=1,.bytes={0x02}},f_lock={.len=8,.bytes={0x06,0xb3}};
+ assert(ble_pt_bind_slot(0,&f_back)==ESP_OK);
+ assert(ble_pt_bind_slot(1,&f_light)==ESP_OK);
+ assert(ble_pt_bind_slot(2,&f_lock)==ESP_OK);
+ assert(ble_pt_action_for_frame(&f_back)==BLE_PT_ACTION_BACK);
+ assert(ble_pt_action_for_frame(&f_light)==BLE_PT_ACTION_FRONTLIGHT);
+ assert(ble_pt_action_for_frame(&f_lock)==BLE_PT_ACTION_LOCK);
+ // 已学习按键命中后不再向键事件环投递内置翻页码，避免「无操作」或锁屏泄露出翻页。
+ // Learned frames suppress built-in usage emission so None/Lock/Back never leak page turns.
+ uint8_t yxt1=0x01;
+ ingest_report(&yxt1,1);
+ assert(!ble_pt_pop_key(&key)&&ble_pt_pop_raw(&raw)&&raw.pressed&&ble_pt_action_for_frame(&raw.frame)==BLE_PT_ACTION_BACK);
+ assert(ble_pt_set_slot_action(0,BLE_PT_ACTION_NONE)==ESP_OK);
+ assert(ble_pt_frame_bound(&f_back)&&ble_pt_action_for_frame(&f_back)==BLE_PT_ACTION_NONE);
+ wait_ms(200);ingest_report(&yxt1,1);
+ assert(!ble_pt_pop_key(&key)&&ble_pt_pop_raw(&raw)&&!raw.pressed);
+ assert(ble_pt_pop_raw(&raw)&&raw.pressed&&ble_pt_frame_bound(&raw.frame)&&ble_pt_action_for_frame(&raw.frame)==BLE_PT_ACTION_NONE);
+ // 同帧学入第 3 槽会清空旧槽学习帧但保留旧槽动作；重载后动作与学习帧均保留。
+ // Binding the same frame to slot 2 clears slot 0's frame while keeping slot 0's action; reload preserves both.
+ assert(ble_pt_set_slot_action(2,BLE_PT_ACTION_REFRESH)==ESP_OK);
+ assert(ble_pt_bind_slot(2,&f_back)==ESP_OK);
+ assert(!ble_pt_slot_binding(0,NULL)&&ble_pt_slot_action(0)==BLE_PT_ACTION_NONE);
+ assert(ble_pt_slot_binding(2,NULL)&&ble_pt_action_for_frame(&f_back)==BLE_PT_ACTION_REFRESH);
+ memset(&s_bindings,0,sizeof(s_bindings));
+ bindings_load("AA:BB:CC:DD:EE:FF");
+ assert(!ble_pt_slot_binding(0,NULL)&&ble_pt_slot_action(0)==BLE_PT_ACTION_NONE);
+ assert(ble_pt_slot_binding(1,NULL)&&ble_pt_slot_action(1)==BLE_PT_ACTION_FRONTLIGHT);
+ assert(ble_pt_slot_binding(2,NULL)&&ble_pt_slot_action(2)==BLE_PT_ACTION_REFRESH);
+ // 第 3 槽学习反馈显示对应动作；旧版 68 字节记录迁移保留学习帧并默认上一页/下一页/无操作。
+ // Slot 3 learning feedback reports its configured action; legacy 68-byte blobs keep frames and default actions.
+ s_ble_learning=3;s_ble_feedback[0]=0;
+ wait_ms(200);ingest_report(f_lock.bytes,f_lock.len);
+ assert(ble_receive_feedback()&&!s_ble_learning&&strstr(s_ble_feedback,"手动全刷"));
+ persisted_len=sizeof(s_bindings.frames);
+ memset(&persisted.frames,0,sizeof(persisted.frames));
+ persisted.frames[0]=f_back;persisted.frames[1]=f_light;
+ memset(&s_bindings,0,sizeof(s_bindings));
+ bindings_load("AA:BB:CC:DD:EE:FF");
+ assert(ble_pt_slot_binding(0,NULL)&&ble_pt_slot_binding(1,NULL)&&!ble_pt_slot_binding(2,NULL));
+ assert(ble_pt_slot_action(0)==BLE_PT_ACTION_PREV&&ble_pt_slot_action(1)==BLE_PT_ACTION_NEXT&&ble_pt_slot_action(2)==BLE_PT_ACTION_NONE);
+ assert(ble_pt_action_for_frame(&f_back)==BLE_PT_ACTION_PREV&&ble_pt_action_for_frame(&f_light)==BLE_PT_ACTION_NEXT);
  init_count=deinit_count=stop_count=task_count=0;
  reset_input();s_has_keyboard_page=false;
  s_ble_learning=2;binding_error=3;report(8,0,0x4e);

@@ -5,14 +5,16 @@
  */
 #include <strings.h>
 static bool enabled, running, connected, connecting, scanning, wifi_busy, cellular_busy, save_error, scan_error;
-static int connect_error, bind_error, mutations, scan_starts, scan_stops, disconnects, connects, forgets, binds, learn_begins;
+static int connect_error, bind_error, action_error, mutations, scan_starts, scan_stops, disconnects, connects, forgets, binds, action_sets, learn_begins;
 static int failure_resets, recent_cancels, raw_count, raw_at, key_count;
 static char address[18], peer_name[32], target[18], forgotten[18], failure[96];
 static ble_pt_bond_t bonds[BLE_PT_MAX_BONDS];
 static ble_pt_device_t devices[BLE_PT_MAX_DEVICES];
 static ble_pt_raw_t reports[8];
 static uint8_t bond_count, device_count;
-static bool bindings[2];
+static bool bindings[BLE_PT_BUTTON_COUNT];
+static ble_pt_frame_t bound_frames[BLE_PT_BUTTON_COUNT];
+static ble_pt_action_t slot_actions[BLE_PT_BUTTON_COUNT];
 static const char *enable_block;
 bool ble_pt_cellular_paused(void){return cellular_busy;}
 bool ble_pt_network_paused(void){return wifi_busy || cellular_busy;}
@@ -46,11 +48,38 @@ bool ble_pt_take_failure(char *out,size_t cap){if(!failure[0])return false;snpri
 bool ble_pt_pop_key(ble_pt_event_t *out){if(!key_count)return false;memset(out,0,sizeof(*out));--key_count;++mutations;return true;}
 bool ble_pt_pop_raw(ble_pt_raw_t *out){if(raw_at==raw_count)return false;*out=reports[raw_at++];++mutations;return true;}
 void ble_pt_learn_begin(void){assert(raw_at==raw_count&&!key_count);++mutations;++learn_begins;}
-esp_err_t ble_pt_bind(ble_pt_action_t action,const ble_pt_frame_t *frame){
-    assert(connected&&frame->len&&action>=BLE_PT_ACTION_PREV&&action<=BLE_PT_ACTION_NEXT);
-    ++mutations;++binds;if(!bind_error)bindings[action-1]=true;return bind_error;
+static bool stub_frame_same(const ble_pt_frame_t *a,const ble_pt_frame_t *b){return a->len&&a->len==b->len&&!memcmp(a->bytes,b->bytes,a->len);}
+esp_err_t ble_pt_bind_slot(uint8_t slot,const ble_pt_frame_t *frame){
+    assert(connected&&frame->len&&slot<BLE_PT_BUTTON_COUNT);
+    ++mutations;++binds;
+    if(!bind_error){
+        for(uint8_t i=0;i<BLE_PT_BUTTON_COUNT;++i)if(i!=slot&&bindings[i]&&stub_frame_same(&bound_frames[i],frame)){bindings[i]=false;memset(&bound_frames[i],0,sizeof(bound_frames[i]));}
+        bindings[slot]=true;bound_frames[slot]=*frame;
+    }
+    return bind_error;
 }
-bool ble_pt_binding(ble_pt_action_t action,ble_pt_frame_t *out){(void)out;return bindings[action-1];}
+bool ble_pt_slot_binding(uint8_t slot,ble_pt_frame_t *out){
+    if(slot>=BLE_PT_BUTTON_COUNT||!bindings[slot])return false;
+    if(out)*out=bound_frames[slot];
+    return true;
+}
+esp_err_t ble_pt_set_slot_action(uint8_t slot,ble_pt_action_t action){
+    assert(connected&&slot<BLE_PT_BUTTON_COUNT&&action<BLE_PT_ACTION_COUNT);
+    ++mutations;++action_sets;
+    if(!action_error)slot_actions[slot]=action;
+    return action_error;
+}
+ble_pt_action_t ble_pt_slot_action(uint8_t slot){return slot<BLE_PT_BUTTON_COUNT?slot_actions[slot]:BLE_PT_ACTION_NONE;}
+bool ble_pt_frame_bound(const ble_pt_frame_t *frame){
+    for(uint8_t i=0;i<BLE_PT_BUTTON_COUNT;++i)if(bindings[i]&&stub_frame_same(&bound_frames[i],frame))return true;
+    return false;
+}
+ble_pt_action_t ble_pt_action_for_frame(const ble_pt_frame_t *frame){
+    for(uint8_t i=0;i<BLE_PT_BUTTON_COUNT;++i)if(bindings[i]&&stub_frame_same(&bound_frames[i],frame))return slot_actions[i];
+    return BLE_PT_ACTION_NONE;
+}
+esp_err_t ble_pt_bind(ble_pt_action_t action,const ble_pt_frame_t *frame){return ble_pt_bind_slot(action==BLE_PT_ACTION_PREV?0:1,frame);}
+bool ble_pt_binding(ble_pt_action_t action,ble_pt_frame_t *out){return ble_pt_slot_binding(action==BLE_PT_ACTION_PREV?0:1,out);}
 
 // PRODUCTION_CONTROLLER
 static void seed_bonds(int n){
@@ -67,20 +96,23 @@ static void link_peer(int i){connected=true;connecting=false;snprintf(address,si
 static void reset(void){
     enabled=running=true;connected=connecting=scanning=wifi_busy=cellular_busy=save_error=scan_error=false;
     enable_block=NULL;
-    connect_error=bind_error=mutations=scan_starts=scan_stops=disconnects=connects=forgets=binds=learn_begins=0;
+    connect_error=bind_error=action_error=mutations=scan_starts=scan_stops=disconnects=connects=forgets=binds=action_sets=learn_begins=0;
     failure_resets=recent_cancels=raw_count=raw_at=key_count=device_count=0;
-    address[0]=peer_name[0]=target[0]=forgotten[0]=failure[0]=0;memset(bindings,0,sizeof(bindings));
+    address[0]=peer_name[0]=target[0]=forgotten[0]=failure[0]=0;
+    memset(bindings,0,sizeof(bindings));memset(bound_frames,0,sizeof(bound_frames));
+    slot_actions[0]=BLE_PT_ACTION_PREV;slot_actions[1]=BLE_PT_ACTION_NEXT;slot_actions[2]=BLE_PT_ACTION_NONE;
     seed_bonds(3);settings_bluetooth_open();
     s_page=SETTINGS_BLUETOOTH;s_ble_shortcut_back=false;requested_tab=-1;
 }
 static bool tap(int x,int y){ui_gesture_event_t ev={.type=UI_GESTURE_TAP,.x0=x,.y0=y};return settings_bluetooth_gesture(&ev);}
 static bool press(ble_control_t id){EpdRect r=control_rect(id);return tap(r.x+r.width/2,r.y+r.height/2);}
-static void queue_press(void){raw_count=1;raw_at=0;reports[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb1}}};key_count=1;}
+static void queue_press_code(uint8_t code){raw_count=1;raw_at=0;reports[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,code}}};key_count=1;}
+static void queue_press(void){queue_press_code(0xb1);}
 static void enter_scan(void){assert(press(CONTROL_ADD));assert(s_view==BLE_SCAN);assert(settings_bluetooth_tick(1));assert(scan_starts==1);}
 static void check_workflows(void){
     reset();save_error=true;assert(press(CONTROL_TOGGLE)&&enabled&&strstr(s_ble_notice,"保存失败"));
     assert(!failure_resets);save_error=false;assert(press(CONTROL_TOGGLE)&&!enabled&&bond_count==3&&failure_resets==1&&recent_cancels==1);
-    assert(!press(CONTROL_ADD)&&!press(CONTROL_LEARN_PREV));assert(press(CONTROL_TOGGLE)&&enabled&&failure_resets==1);
+    assert(!press(CONTROL_ADD)&&!press(CONTROL_KEYS_ENTRY));assert(press(CONTROL_TOGGLE)&&enabled&&failure_resets==1);
     wifi_busy=true;assert(settings_bluetooth_tick(20));assert(!press(CONTROL_ADD));
     assert(press(CONTROL_TOGGLE)&&!enabled&&failure_resets==2&&recent_cancels==2);
     int writes=mutations;
@@ -121,17 +153,45 @@ static void check_workflows(void){
     reset();link_peer(0);settings_bluetooth_tick(1);tap(300,580);press(CONTROL_CONNECT);
     assert(connects==1&&!disconnects&&!strcmp(target,bonds[1].addr));
 
-    reset();link_peer(0);settings_bluetooth_tick(1);queue_press();assert(press(CONTROL_LEARN_PREV)&&learn_begins==1&&s_ble_learning==1&&!binds);
-    assert(!press(CONTROL_LEARN_NEXT));queue_press();settings_bluetooth_tick(2);assert(binds==1&&!s_ble_learning&&s_model.bound[0]);
+    // 三键学习与自由功能配置子页：学习按键 1/2/3、修改动作（含返回/前光开关/锁屏/手动全刷/无操作）、失败保护与断连退出。
+    // Three-button learning and free action assignment: learn slots 1/2/3, configure all 7 actions, guard faults and disconnects.
+    reset();assert(!press(CONTROL_KEYS_ENTRY));
+    link_peer(0);settings_bluetooth_tick(1);
+    assert(press(CONTROL_KEYS_ENTRY)&&s_view==BLE_KEYS);
+    queue_press_code(0xb1);assert(press(CONTROL_LEARN_1)&&learn_begins==1&&s_ble_learning==1&&!binds);
+    assert(!press(CONTROL_LEARN_2)&&!press(CONTROL_ACTION_1));
+    queue_press_code(0xb1);settings_bluetooth_tick(2);assert(binds==1&&!s_ble_learning&&s_model.bound[0]);
     assert(strstr(s_ble_feedback,"已绑定上一页")&&!key_count&&raw_at==raw_count);
-    press(CONTROL_LEARN_NEXT);bind_error=ESP_FAIL;queue_press();settings_bluetooth_tick(3);assert(binds==2&&!bindings[1]&&strstr(s_ble_feedback,"保存失败"));
-    bind_error=0;press(CONTROL_LEARN_NEXT);link_peer(1);queue_press();settings_bluetooth_tick(4);assert(!s_ble_learning&&binds==2&&strstr(s_ble_feedback,"连接已变化"));
-    press(CONTROL_LEARN_NEXT);connected=false;queue_press();settings_bluetooth_tick(5);assert(!s_ble_learning&&binds==2);
-    link_peer(1);settings_bluetooth_tick(6);press(CONTROL_LEARN_NEXT);assert(settings_bluetooth_back()&&!s_ble_learning);
+    // 修改按键 3 为锁屏并学习第 3 个按键。/ Assign Lock to Button 3 and learn the third button.
+    assert(press(CONTROL_ACTION_3)&&s_view==BLE_ACTION&&s_action_slot==2);
+    EpdRect lock_row=action_row_rect(4);assert(tap(lock_row.x+100,lock_row.y+48));
+    assert(s_view==BLE_KEYS&&action_sets==1&&s_model.actions[2]==BLE_PT_ACTION_LOCK&&strstr(s_ble_feedback,"锁屏"));
+    assert(press(CONTROL_LEARN_3)&&s_ble_learning==3);
+    queue_press_code(0xb3);settings_bluetooth_tick(3);
+    assert(binds==2&&!s_ble_learning&&s_model.bound[2]&&strstr(s_ble_feedback,"已绑定锁屏"));
+    // 测试按键实测反馈：已学键回显对应功能。/ Live test press echoes the learned button's action.
+    queue_press_code(0xb3);settings_bluetooth_tick(4);assert(strstr(s_ble_feedback,"锁屏"));
+    // 按键功能保存失败停留在选单并提示。/ Action save failure keeps the picker open and shows a notice.
+    assert(press(CONTROL_ACTION_1)&&s_view==BLE_ACTION&&s_action_slot==0);
+    action_error=ESP_FAIL;EpdRect back_row=action_row_rect(2);assert(tap(back_row.x+100,back_row.y+48));
+    assert(s_view==BLE_ACTION&&s_model.actions[0]==BLE_PT_ACTION_PREV&&strstr(s_ble_notice,"保存失败"));
+    action_error=0;assert(tap(back_row.x+100,back_row.y+48)&&s_view==BLE_KEYS&&s_model.actions[0]==BLE_PT_ACTION_BACK);
+    // 按键学习保存失败、换设备、断连与返回取消。/ Bind fault, peer change, disconnect and Back cancellation.
+    press(CONTROL_LEARN_2);bind_error=ESP_FAIL;queue_press_code(0xb2);settings_bluetooth_tick(5);
+    assert(binds==3&&!bindings[1]&&strstr(s_ble_feedback,"保存失败"));
+    bind_error=0;press(CONTROL_LEARN_2);link_peer(1);queue_press_code(0xb2);settings_bluetooth_tick(6);
+    assert(!s_ble_learning&&binds==3&&strstr(s_ble_feedback,"连接已变化"));
+    press(CONTROL_LEARN_2);connected=false;queue_press_code(0xb2);settings_bluetooth_tick(7);
+    assert(!s_ble_learning&&binds==3&&s_view==BLE_HOME);
+    link_peer(1);settings_bluetooth_tick(8);assert(press(CONTROL_KEYS_ENTRY)&&s_view==BLE_KEYS);
+    assert(press(CONTROL_ACTION_2)&&s_view==BLE_ACTION);
+    assert(settings_bluetooth_back()&&s_view==BLE_KEYS);
+    press(CONTROL_LEARN_2);assert(settings_bluetooth_back()&&!s_ble_learning&&s_view==BLE_KEYS);
+    assert(settings_bluetooth_back()&&s_view==BLE_HOME);
     // A new connection error is retained even when the link flag rises on the same tick.
-    connected=false;settings_bluetooth_tick(7);link_peer(0);snprintf(failure,sizeof(failure),"连接失败，请重试");settings_bluetooth_tick(8);assert(strstr(s_ble_notice,"连接失败"));
-    queue_press();settings_bluetooth_tick(9);assert(s_ble_feedback[0]);link_peer(1);settings_bluetooth_tick(10);assert(!s_ble_feedback[0]);
-    press(CONTROL_DISCONNECT);assert(strstr(s_ble_notice,"正在断开"));connected=false;settings_bluetooth_tick(11);assert(!s_ble_notice[0]);
+    connected=false;settings_bluetooth_tick(9);link_peer(0);snprintf(failure,sizeof(failure),"连接失败，请重试");settings_bluetooth_tick(10);assert(strstr(s_ble_notice,"连接失败"));
+    queue_press();settings_bluetooth_tick(11);assert(s_ble_feedback[0]);link_peer(1);settings_bluetooth_tick(12);assert(!s_ble_feedback[0]);
+    press(CONTROL_DISCONNECT);assert(strstr(s_ble_notice,"正在断开"));connected=false;settings_bluetooth_tick(13);assert(!s_ble_notice[0]);
     reset();link_peer(0);settings_bluetooth_tick(1);tap(300,492);press(CONTROL_CONNECT);connected=false;settings_bluetooth_tick(2);assert(!s_ble_notice[0]);
 
     for(int shortcut=0;shortcut<2;++shortcut)for(int back=0;back<3;++back){
@@ -146,14 +206,14 @@ static void check_workflows(void){
     reset();enter_scan();app_ctx_t ctx={0};owner_key(&ctx,1);assert(requested_tab==0&&scan_stops==1);
     reset();enter_scan();ui_gesture_event_t nav={.type=UI_GESTURE_TAP,.x0=600,.y0=1150};
     owner_gesture(&ctx,&nav);assert(requested_tab==3&&scan_stops==1&&s_page==SETTINGS_MAIN);
-    puts("PASS: asynchronous scan/disconnect, named 24-device paging, stable peer identity, learning/save faults, WiFi/off guards and Back/Home/origin lifecycle");
+    puts("PASS: asynchronous scan/disconnect, named 24-device paging, stable peer identity, 3-button learning/action picker/save faults, WiFi/off guards and Back/Home/origin lifecycle");
 }
 int main(int argc,char **argv){
     assert(argc==2);check_workflows();assert(ttf_font_open_builtin()==ESP_OK);
     uint8_t *fb=malloc(684*1216/2);assert(fb);char path[2048];
-    const char *names[]={"01-connected","02-scan","03-learning","04-off","05-empty","06-scan-empty",
-        "07-max-bonds","08-wifi-paused","09-learned","10-device-detail","11-scan-confirm","12-forget-confirm",
-        "13-long-name","14-next-learning","15-connection-error","16-starting","17-scan-last-page","18-max-learning"};
+    const char *names[]={"01-connected","02-scan","03-keys-learning-1","04-off","05-empty","06-scan-empty",
+        "07-max-bonds","08-wifi-paused","09-keys-learned","10-device-detail","11-scan-confirm","12-forget-confirm",
+        "13-long-name","14-keys-learning-3","15-connection-error","16-starting","17-scan-last-page","18-action-picker"};
     const unsigned scales[]={100,120,200};
     for(unsigned scale=0;scale<sizeof(scales)/sizeof(scales[0]);++scale){
         font_percent=scales[scale];
@@ -163,25 +223,33 @@ int main(int argc,char **argv){
                 case 1: case 5: case 16:
                     connected=false;settings_bluetooth_tick(2);enter_scan();seed_devices(state==5?0:state==16?24:8);settings_bluetooth_tick(1002);
                     if(state==16){press(CONTROL_SCAN_NEXT);press(CONTROL_SCAN_NEXT);press(CONTROL_SCAN_NEXT);}break;
-                case 2:press(CONTROL_LEARN_PREV);break;
+                case 2:press(CONTROL_KEYS_ENTRY);press(CONTROL_LEARN_1);break;
                 case 3:enabled=running=connected=false;settings_bluetooth_tick(2);break;
                 case 4:connected=false;seed_bonds(0);settings_bluetooth_tick(2);break;
                 case 6:seed_bonds(4);settings_bluetooth_tick(2);break;
                 case 7:wifi_busy=true;running=connected=false;settings_bluetooth_tick(2);break;
-                case 8:press(CONTROL_LEARN_PREV);queue_press();settings_bluetooth_tick(2);break;
+                case 8:
+                    slot_actions[0]=BLE_PT_ACTION_PREV;slot_actions[1]=BLE_PT_ACTION_FRONTLIGHT;slot_actions[2]=BLE_PT_ACTION_LOCK;
+                    press(CONTROL_KEYS_ENTRY);press(CONTROL_LEARN_1);queue_press_code(0xb1);settings_bluetooth_tick(2);
+                    press(CONTROL_LEARN_3);queue_press_code(0xb3);settings_bluetooth_tick(3);break;
                 case 9:tap(300,492);break;
                 case 10:press(CONTROL_ADD);break;
                 case 11:tap(300,492);press(CONTROL_FORGET);break;
                 case 12:snprintf(bonds[0].name,sizeof(bonds[0].name),"Very Long Bluetooth Turner Name");link_peer(0);settings_bluetooth_tick(2);break;
-                case 13:press(CONTROL_LEARN_NEXT);break;
+                case 13:
+                    slot_actions[2]=BLE_PT_ACTION_REFRESH;settings_bluetooth_tick(2);
+                    press(CONTROL_KEYS_ENTRY);press(CONTROL_LEARN_3);break;
                 case 14:connected=false;snprintf(failure,sizeof(failure),"连接失败，请靠近设备后重试");settings_bluetooth_tick(2);break;
                 case 15:connected=running=false;settings_bluetooth_tick(2);break;
-                case 17:seed_bonds(4);settings_bluetooth_tick(2);press(CONTROL_LEARN_NEXT);break;
+                case 17:
+                    slot_actions[2]=BLE_PT_ACTION_LOCK;settings_bluetooth_tick(2);
+                    press(CONTROL_KEYS_ENTRY);press(CONTROL_ACTION_3);break;
                 default:break;
             }
             int before=mutations;ble_model_t model=s_model;
             settings_bluetooth_render(fb);assert(mutations==before&&!memcmp(&model,&s_model,sizeof(model)));
             assert(ble_layout().footer+32<=UI_NAV_TOP-4);
+            assert(ble_keys_layout().footer+74<=UI_NAV_TOP-4);
             snprintf(path,sizeof(path),"%s/%s-%u.raw",argv[1],names[state],font_percent);save(path,fb);
         }
     }

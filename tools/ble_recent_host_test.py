@@ -19,6 +19,7 @@ unit=r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "ble_page_turner.h"
 #include "memory_peak.h"
 #define NVS_NS_BONDS "bonds"
@@ -27,6 +28,7 @@ unit=r'''
 #define NVS_READWRITE 1
 typedef int nvs_handle_t;
 static ble_pt_bond_t s_bonds[BLE_PT_MAX_BONDS],disk[BLE_PT_MAX_BONDS];
+static struct {char addr[18];ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];uint8_t actions[BLE_PT_MAX_BINDINGS];} s_bindings;
 static bool on_disk[BLE_PT_MAX_BONDS];
 static uint8_t s_bond_count;
 static atomic_bool s_recent_requested;

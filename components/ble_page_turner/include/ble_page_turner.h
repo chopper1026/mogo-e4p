@@ -31,6 +31,9 @@ extern "C" {
 #define BLE_PT_MAX_BONDS 4
 // 一个外设最多学多少个按键。/ Learned buttons per peripheral.
 #define BLE_PT_MAX_BINDINGS 4
+// 可学习并配置动作的按键槽位数（须 ≤ BLE_PT_MAX_BINDINGS）。
+// Learnable button slots with configurable actions (must be <= BLE_PT_MAX_BINDINGS).
+#define BLE_PT_BUTTON_COUNT 3
 // 一帧报告的最大字节数。报告一般 8-9 字节，16 足够覆盖带报告号的复合设备。
 // Maximum report frame size. Reports are typically 8-9 bytes; 16 covers composite devices that
 // prefix a report id.
@@ -103,12 +106,16 @@ typedef struct {
     uint32_t at_ms;        ///< 帧到达时刻 / frame arrival time
 } ble_pt_raw_t;
 
-/// 手动映射的动作。只做翻页，所以只有两个。
-/// Manual-binding actions. Page turning only, hence just two.
+/// 蓝牙按键可绑定的动作。/ Actions assignable to learned Bluetooth buttons.
 typedef enum {
-    BLE_PT_ACTION_NONE = 0,
-    BLE_PT_ACTION_PREV,
-    BLE_PT_ACTION_NEXT,
+    BLE_PT_ACTION_NONE = 0,   ///< 无操作 / No action
+    BLE_PT_ACTION_PREV,       ///< 上一页 / Previous page
+    BLE_PT_ACTION_NEXT,       ///< 下一页 / Next page
+    BLE_PT_ACTION_BACK,       ///< 返回 / Back
+    BLE_PT_ACTION_FRONTLIGHT, ///< 前光开关 / Toggle frontlight
+    BLE_PT_ACTION_LOCK,       ///< 锁屏 / Lock screen
+    BLE_PT_ACTION_REFRESH,    ///< 手动全刷 / Manual full refresh
+    BLE_PT_ACTION_COUNT
 } ble_pt_action_t;
 
 /* ---- 生命周期 / Lifecycle ---- */
@@ -270,22 +277,44 @@ bool ble_pt_pop_raw(ble_pt_raw_t *out);
 /// learning screen calls this once before asking the user to press.
 void ble_pt_learn_begin(void);
 
-/// 把一个学到的整帧绑到动作上；len 为 0 表示清除该动作的绑定。
-/// 绑定按外设地址分别保存。/ Bind a learned frame to an action; a zero-length frame clears it.
-/// Bindings are stored per peripheral address.
+/// 把一个学到的整帧绑到按键槽位（0..BLE_PT_BUTTON_COUNT-1）；len 为 0 表示清除该槽位的学习帧。
+/// 同一个帧不能同时绑在两个槽位上：旧槽位的学习帧自动清除。按外设地址保存。
+/// Bind a learned frame to a button slot (0..BLE_PT_BUTTON_COUNT-1); a zero-length frame clears it.
+/// One frame cannot occupy two slots: an earlier slot gives way. Stored per peripheral address.
+esp_err_t ble_pt_bind_slot(uint8_t slot, const ble_pt_frame_t *frame);
+
+/// 读回某个按键槽位绑定的整帧；未学习返回 false，且不写 out。
+/// Read back a button slot's learned frame; false when unbound, leaving out untouched.
+bool ble_pt_slot_binding(uint8_t slot, ble_pt_frame_t *out);
+
+/// 设置某个按键槽位触发的动作，按外设地址保存。
+/// Assign and persist the action for a button slot on the connected peripheral.
+esp_err_t ble_pt_set_slot_action(uint8_t slot, ble_pt_action_t action);
+
+/// 读回某个按键槽位当前配置的动作（未配置时返回槽位默认动作）。
+/// Read back the configured action for a button slot (slot default when unset).
+ble_pt_action_t ble_pt_slot_action(uint8_t slot);
+
+/// 兼容接口：按旧槽位（PREV = 0，NEXT = 1）读写学习帧。
+/// Legacy wrappers reading/writing learned frames for PREV (slot 0) and NEXT (slot 1).
 esp_err_t ble_pt_bind(ble_pt_action_t action, const ble_pt_frame_t *frame);
 
-/// 读回某个动作绑定的整帧；未绑定时返回 false，且不写 out。
-/// Read back an action's bound frame; false when unbound, leaving out untouched.
+/// 读回某个旧翻页槽位绑定的整帧；未绑定时返回 false，且不写 out。
+/// Read back a legacy page-turn slot's bound frame; false when unbound, leaving out untouched.
 bool ble_pt_binding(ble_pt_action_t action, ble_pt_frame_t *out);
 
+/// 一帧是否命中任意手动学习的按键槽位（含动作设为「无操作」的槽位）。
+/// Whether a frame matches any manually learned button slot (including one set to No action).
+bool ble_pt_frame_bound(const ble_pt_frame_t *frame);
+
 /// 把一帧折算成动作。手动绑定优先，其次是内置映射。
+/// 命中手动学习槽位时直接返回该槽位动作（含无操作），不再回落内置映射。
 /// 内置映射含阅星瞳协议：整帧就是 0x01 上一页、0x02 下一页；声明了键盘页的外设上 byte 0 是
 /// 修饰键，那里的 0x01 是左 Ctrl，不算翻页。
-/// Resolve a frame to an action: manual bindings first, then the built-in map. The built-in map
-/// covers the YueXingTong protocol -- a bare 0x01 previous and 0x02 next. On a peripheral that
-/// declared a keyboard page, byte 0 is the modifier byte and 0x01 there is left Ctrl, not a page
-/// turn.
+/// Resolve a frame to an action: manual bindings first, then the built-in map. A learned slot
+/// returns its configured action (including None) without falling back. The built-in map covers the
+/// YueXingTong protocol -- a bare 0x01 previous and 0x02 next. On a peripheral that declared a
+/// keyboard page, byte 0 is the modifier byte and 0x01 there is left Ctrl, not a page turn.
 ble_pt_action_t ble_pt_action_for_frame(const ble_pt_frame_t *frame);
 
 /// 把 HID usage 折算成动作（内置映射，不查手动绑定）。真机不带码值所以单列。

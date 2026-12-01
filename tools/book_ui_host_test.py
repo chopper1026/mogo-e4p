@@ -67,7 +67,7 @@ typedef enum { UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GE
 typedef struct {uint8_t usage,mods;} ble_pt_event_t;
 typedef struct {uint8_t len;uint8_t bytes[16];} ble_pt_frame_t;
 typedef struct {ble_pt_frame_t frame;bool pressed;} ble_pt_raw_t;
-typedef enum {BLE_PT_ACTION_NONE,BLE_PT_ACTION_PREV,BLE_PT_ACTION_NEXT} ble_pt_action_t;
+typedef enum {BLE_PT_ACTION_NONE,BLE_PT_ACTION_PREV,BLE_PT_ACTION_NEXT,BLE_PT_ACTION_BACK,BLE_PT_ACTION_FRONTLIGHT,BLE_PT_ACTION_LOCK,BLE_PT_ACTION_REFRESH,BLE_PT_ACTION_COUNT} ble_pt_action_t;
 static ble_pt_event_t test_remote_keys[4];
 static ble_pt_raw_t test_remote_raw[4];
 static int test_remote_key_count,test_remote_raw_count;
@@ -591,7 +591,7 @@ for name in ("book_on_exit", "lock_persist", "book_on_media_lost"):
     assert "save_progress();" in function(name), name
 assert "save_progress();" not in function("before_lock")
 assert ".on_lock_persist = lock_persist" in source.read_text()
-for name in ("book_remote_direction", "shelf_turn_page", "shelf_page_arrow_rect", "reader_swipe_direction"):
+for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_direction"):
     unit += function(name) + "\n"
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code

@@ -22,3 +22,6 @@ bool app_device_settings_offer_update(bool already_in_settings);
 void app_device_settings_offer_storage_rebuild(bool already_in_settings);
 /// 本地更新或重启已进入不可离页阶段。/ A local update or reboot now requires Settings to stay active.
 bool app_device_settings_navigation_busy(void);
+/// 当前正在显示蓝牙翻页器设置子页，需保留原始 BLE 按键供学习与反馈使用。
+/// Bluetooth page-turner settings is open and owns raw BLE input for learning and feedback.
+bool app_device_settings_bluetooth_active(void);

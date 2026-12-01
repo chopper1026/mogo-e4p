@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
- * 中文：蓝牙设置的状态卡、分页设备列表、设备管理与行内按键学习。
- * English: Bluetooth status, paged discovery, peer management and inline key learning.
+ * 中文：蓝牙设置的状态卡、分页设备列表、设备管理、三键学习与动作配置。
+ * English: Bluetooth status, paged discovery, peer management, 3-button learning and action config.
  * 冻结：采用用户确认的 WiFi 同款版式；绘制与点击共用几何和可见设备快照。
  * Frozen: use the approved WiFi-style layout and shared geometry/visible peer snapshots.
  * 蓝牙协议、最近设备和持久化仍由 ble_page_turner 持有；协议栈启停仍由主循环协调。
@@ -22,10 +22,14 @@
 
 #define BLE_ROWS 6
 #define BLE_ROW_H 88
-typedef enum { BLE_HOME, BLE_SCAN, BLE_DETAIL, BLE_SCAN_CONFIRM, BLE_FORGET_CONFIRM } ble_view_t;
+#define BLE_KEY_ROW_H 150
+#define BLE_KEY_ROW_LEARN_H 196
+#define BLE_ACTION_ROW_H 96
+typedef enum { BLE_HOME, BLE_SCAN, BLE_DETAIL, BLE_SCAN_CONFIRM, BLE_FORGET_CONFIRM, BLE_KEYS, BLE_ACTION } ble_view_t;
 typedef struct {
     bool enabled, running, connected, connecting, scanning, network_busy, cellular_busy;
-    bool bound[2];
+    bool bound[BLE_PT_BUTTON_COUNT];
+    ble_pt_action_t actions[BLE_PT_BUTTON_COUNT];
     uint8_t bond_count, device_count;
     char addr[18], name[32];
     ble_pt_bond_t bonds[BLE_PT_MAX_BONDS];
@@ -34,10 +38,41 @@ typedef struct {
 static ble_model_t s_model;
 static ble_view_t s_view;
 static ble_pt_bond_t s_selected;
-static int s_scan_page, s_ble_learning;
-static char s_ble_notice[96], s_ble_feedback[64], s_learning_addr[18], s_connect_addr[18];
+static int s_scan_page, s_ble_learning, s_action_slot;
+static char s_ble_notice[96], s_ble_feedback[96], s_learning_addr[18], s_connect_addr[18];
 static bool s_scan_drop_requested, s_scan_started, s_disconnect_pending;
 static int64_t s_scan_retry_at, s_sample_at;
+
+static const ble_pt_action_t s_action_order[] = {
+    BLE_PT_ACTION_PREV,
+    BLE_PT_ACTION_NEXT,
+    BLE_PT_ACTION_BACK,
+    BLE_PT_ACTION_FRONTLIGHT,
+    BLE_PT_ACTION_LOCK,
+    BLE_PT_ACTION_REFRESH,
+    BLE_PT_ACTION_NONE,
+};
+#define BLE_ACTION_ROWS ((int)(sizeof(s_action_order) / sizeof(s_action_order[0])))
+
+static const char *ble_action_label(ble_pt_action_t action) {
+    switch (action) {
+        case BLE_PT_ACTION_PREV: return "上一页";
+        case BLE_PT_ACTION_NEXT: return "下一页";
+        case BLE_PT_ACTION_BACK: return "返回";
+        case BLE_PT_ACTION_FRONTLIGHT: return "前光开关";
+        case BLE_PT_ACTION_LOCK: return "锁屏";
+        case BLE_PT_ACTION_REFRESH: return "手动全刷";
+        default: return "无操作";
+    }
+}
+static const char *ble_slot_title(int slot) {
+    static const char *const titles[BLE_PT_BUTTON_COUNT] = {"按键 1", "按键 2", "按键 3"};
+    return titles[slot >= 0 && slot < BLE_PT_BUTTON_COUNT ? slot : 0];
+}
+static const char *ble_slot_action_title(int slot) {
+    static const char *const titles[BLE_PT_BUTTON_COUNT] = {"按键 1 功能", "按键 2 功能", "按键 3 功能"};
+    return titles[slot >= 0 && slot < BLE_PT_BUTTON_COUNT ? slot : 0];
+}
 
 // 无广播名的地址回落结果不进入产品列表。/ Omit unnamed address-only discovery results.
 static bool ble_scan_visible(const ble_pt_device_t *dev) { return dev && dev->has_name; }
@@ -57,6 +92,11 @@ static const ble_pt_device_t *ble_scan_visible_at(int row) {
 static bool live_peer(const char *addr) { return s_model.connected && !strcasecmp(addr, s_model.addr); }
 static bool available(void) { return s_model.enabled && s_model.running && !s_model.network_busy; }
 static bool can_learn(void) { return available() && s_model.connected; }
+static unsigned learned_count(void) {
+    unsigned n = 0;
+    for (int i = 0; i < BLE_PT_BUTTON_COUNT; ++i) if (s_model.bound[i]) ++n;
+    return n;
+}
 
 // 报告只在 tick 和显式操作中消费；render 保持纯绘制。/ Consume reports in ticks/actions, never in render.
 static void drain_keys(void) {
@@ -72,19 +112,26 @@ static bool ble_receive_feedback(void) {
     ble_pt_raw_t raw;
     while (ble_pt_pop_raw(&raw)) {
         if (!raw.pressed || !ble_pt_connected()) continue;
-        if (s_ble_learning) {
-            ble_pt_action_t action = s_ble_learning == 1 ? BLE_PT_ACTION_PREV : BLE_PT_ACTION_NEXT;
-            esp_err_t error = ble_pt_bind(action, &raw.frame);
-            snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", error == ESP_OK ?
-                     (action == BLE_PT_ACTION_PREV ? ui_tr("识别成功 · 已绑定上一页") : ui_tr("识别成功 · 已绑定下一页")) :
-                     ui_tr("识别成功 · 绑定保存失败，请重试"));
+        if (s_ble_learning >= 1 && s_ble_learning <= BLE_PT_BUTTON_COUNT) {
+            uint8_t slot = (uint8_t)(s_ble_learning - 1);
+            esp_err_t error = ble_pt_bind_slot(slot, &raw.frame);
+            if (error == ESP_OK) {
+                snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("识别成功 · 已绑定%s"),
+                         ui_tr(ble_action_label(ble_pt_slot_action(slot))));
+            } else {
+                snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", ui_tr("识别成功 · 绑定保存失败，请重试"));
+            }
             s_ble_learning = 0;
             changed = true;
             while (ble_pt_pop_raw(&raw)) {}
             break;
         }
-        if (!s_ble_feedback[0]) {
-            snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("识别成功 · 已收到翻页器按键"));
+        if (ble_pt_frame_bound(&raw.frame)) {
+            snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("识别成功 · 已收到 · %s"),
+                     ui_tr(ble_action_label(ble_pt_action_for_frame(&raw.frame))));
+            changed = true;
+        } else if (!s_ble_feedback[0]) {
+            snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", ui_tr("识别成功 · 已收到翻页器按键"));
             changed = true;
         }
     }
@@ -99,11 +146,11 @@ static bool capture(void) {
     next.scanning = ble_pt_scanning();
     next.cellular_busy = ble_pt_cellular_paused();
     next.network_busy = next.cellular_busy || ble_pt_network_paused();
+    for (uint8_t i = 0; i < BLE_PT_BUTTON_COUNT; ++i) next.actions[i] = ble_pt_slot_action(i);
     if (next.connected) {
         snprintf(next.addr, sizeof(next.addr), "%s", ble_pt_connected_addr());
         snprintf(next.name, sizeof(next.name), "%s", ble_pt_connected_name());
-        next.bound[0] = ble_pt_binding(BLE_PT_ACTION_PREV, NULL);
-        next.bound[1] = ble_pt_binding(BLE_PT_ACTION_NEXT, NULL);
+        for (uint8_t i = 0; i < BLE_PT_BUTTON_COUNT; ++i) next.bound[i] = ble_pt_slot_binding(i, NULL);
     }
     for (uint8_t i = 0; i < ble_pt_bond_count() && i < BLE_PT_MAX_BONDS; ++i) {
         const ble_pt_bond_t *peer = ble_pt_bond(i);
@@ -128,21 +175,34 @@ static bool capture(void) {
     return changed;
 }
 
-typedef struct { EpdRect peers, learn[2]; int title, footer; } ble_layout_t;
+typedef struct { EpdRect peers, keys; int title, footer; } ble_layout_t;
 static ble_layout_t ble_layout(void) {
     int rows = s_model.bond_count;
     ble_layout_t l = {.peers = {36, 448, 612, (rows ? rows : 2) * BLE_ROW_H}};
     l.title = l.peers.y + l.peers.height + 22;
-    int top = l.title + 56;
-    for (int i = 0; i < 2; ++i) {
-        int height = s_ble_learning == i + 1 && rows < 4 ? 140 : BLE_ROW_H;
-        l.learn[i] = (EpdRect){36, top, 612, height};
-        top += height;
-    }
-    l.footer = top + 16;
+    l.keys = (EpdRect){36, l.title + 56, 612, 96};
+    l.footer = l.keys.y + l.keys.height + 16;
     return l;
 }
-typedef enum { CONTROL_TOGGLE, CONTROL_DISCONNECT, CONTROL_ADD, CONTROL_LEARN_PREV, CONTROL_LEARN_NEXT,
+typedef struct { EpdRect card, rows[BLE_PT_BUTTON_COUNT]; int footer; } ble_keys_layout_t;
+static ble_keys_layout_t ble_keys_layout(void) {
+    ble_keys_layout_t l = {.card = {36, 274, 612, 0}};
+    int top = l.card.y;
+    for (int i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+        int height = s_ble_learning == i + 1 ? BLE_KEY_ROW_LEARN_H : BLE_KEY_ROW_H;
+        l.rows[i] = (EpdRect){36, top, 612, height};
+        top += height;
+    }
+    l.card.height = top - l.card.y;
+    l.footer = top + 20;
+    return l;
+}
+static EpdRect action_row_rect(int row) {
+    return (EpdRect){36, 212 + row * BLE_ACTION_ROW_H, 612, BLE_ACTION_ROW_H};
+}
+typedef enum { CONTROL_TOGGLE, CONTROL_DISCONNECT, CONTROL_ADD, CONTROL_KEYS_ENTRY,
+               CONTROL_LEARN_1, CONTROL_LEARN_2, CONTROL_LEARN_3,
+               CONTROL_ACTION_1, CONTROL_ACTION_2, CONTROL_ACTION_3,
                CONTROL_SCAN_PREV, CONTROL_SCAN_NEXT, CONTROL_CONNECT, CONTROL_FORGET,
                CONTROL_CONFIRM, CONTROL_CANCEL } ble_control_t;
 static EpdRect control_rect(ble_control_t control) {
@@ -150,9 +210,14 @@ static EpdRect control_rect(ble_control_t control) {
         case CONTROL_TOGGLE: return (EpdRect){36, 150, 612, 60};
         case CONTROL_DISCONNECT: return (EpdRect){501, 237, 123, 56};
         case CONTROL_ADD: return (EpdRect){482, 380, 166, 52};
-        case CONTROL_LEARN_PREV: case CONTROL_LEARN_NEXT: {
-            EpdRect row = ble_layout().learn[control == CONTROL_LEARN_NEXT];
-            return (EpdRect){501, row.y + 16, 123, 56};
+        case CONTROL_KEYS_ENTRY: return ble_layout().keys;
+        case CONTROL_LEARN_1: case CONTROL_LEARN_2: case CONTROL_LEARN_3: {
+            EpdRect row = ble_keys_layout().rows[control - CONTROL_LEARN_1];
+            return (EpdRect){501, row.y + 18, 123, 56};
+        }
+        case CONTROL_ACTION_1: case CONTROL_ACTION_2: case CONTROL_ACTION_3: {
+            EpdRect row = ble_keys_layout().rows[control - CONTROL_ACTION_1];
+            return (EpdRect){36, row.y + 88, 612, 62};
         }
         case CONTROL_SCAN_PREV: return (EpdRect){36, 978, 64, 66};
         case CONTROL_SCAN_NEXT: return (EpdRect){584, 978, 64, 66};
@@ -174,6 +239,7 @@ static void border(uint8_t *fb, EpdRect r, int radius) {
     ui_draw_round_rect(fb, (EpdRect){r.x + 1, r.y + 1, r.width - 2, r.height - 2}, radius - 1, 0x50);
 }
 static void rule(uint8_t *fb, int y) { ui_fill_rect_fast((EpdRect){64, y, 556, 2}, UI_GRAY_BLACK, fb); }
+static void hairline(uint8_t *fb, int y) { ui_fill_rect_fast((EpdRect){64, y, 556, 1}, 0xb0, fb); }
 static void button(uint8_t *fb, ble_control_t control, const char *label, bool dark, bool enabled) {
     EpdRect r = control_rect(control);
     ui_fill_round_rect(fb, r, 16, dark && enabled ? UI_GRAY_BLACK : UI_GRAY_WHITE);
@@ -219,7 +285,7 @@ static void draw_home(uint8_t *fb) {
                          !s_model.running ? "正在准备蓝牙，请稍候" : "添加设备，开始遥控翻页";
     text(fb, (EpdRect){64, 283, 534, 34}, 21, status, false);
     const char *hint = s_ble_notice[0] ? s_ble_notice : !s_model.enabled ? "打开上方开关即可使用" :
-                       s_model.network_busy ? (s_model.cellular_busy ? "关闭移动网络后再连接" : "结束 WiFi 使用后再连接") : s_model.connected ? "按键只在阅读时翻页" : "请让翻页器进入配对模式";
+                       s_model.network_busy ? (s_model.cellular_busy ? "关闭移动网络后再连接" : "结束 WiFi 使用后再连接") : s_model.connected ? "支持翻页、返回、前光、锁屏、全刷" : "请让翻页器进入配对模式";
     text(fb, (EpdRect){64, 323, 556, 30}, 19, hint, false);
     if (s_model.connected && available()) button(fb, CONTROL_DISCONNECT, "断开", false, true);
     char label[40]; snprintf(label, sizeof(label), ui_tr("已配对 %u"), s_model.bond_count);
@@ -242,24 +308,62 @@ static void draw_home(uint8_t *fb) {
         draw_peer(fb, r, peer->name[0] ? peer->name : peer->addr, detail, live);
     }
     text(fb, (EpdRect){42, l.title, 260, 38}, 24, "按键设置", false);
-    if (!can_learn()) text(fb, (EpdRect){320, l.title, 322, 38}, 20, "连接后可学习", false);
-    border(fb, (EpdRect){36, l.learn[0].y, 612, l.learn[0].height + l.learn[1].height}, 22);
-    for (int i = 0; i < 2; ++i) {
-        EpdRect r = l.learn[i];
+    if (!can_learn()) text(fb, (EpdRect){320, l.title, 322, 38}, 20, "连接后可设置", false);
+    border(fb, l.keys, 22);
+    text(fb, (EpdRect){64, l.keys.y + 12, 500, 40}, 26, "自定义按键", false);
+    char summary[64];
+    if (can_learn()) snprintf(summary, sizeof(summary), ui_tr("已学习 %u/%u · 轻点设置"), learned_count(), (unsigned)BLE_PT_BUTTON_COUNT);
+    else snprintf(summary, sizeof(summary), "%s", ui_tr("支持 3 个自定义按键"));
+    text(fb, (EpdRect){64, l.keys.y + 54, 500, 32}, 20, summary, false);
+    ui_draw_icon(fb, 615, l.keys.y + l.keys.height / 2, 26, UI_ICON_CHEVRON_RIGHT, can_learn() ? UI_GRAY_BLACK : 0x90);
+    if (l.footer + 32 <= UI_NAV_TOP - 4) text(fb, (EpdRect){42, l.footer, 600, 32}, 20,
+        s_ble_feedback[0] ? s_ble_feedback : "上下、左右及 PageUp / PageDown 均可翻页", false);
+}
+static void draw_keys(uint8_t *fb) {
+    header(fb, "按键设置");
+    border(fb, (EpdRect){36, 158, 612, 94}, 22);
+    ui_draw_icon(fb, 75, 193, 30, UI_ICON_BLUETOOTH, UI_GRAY_BLACK);
+    text(fb, (EpdRect){104, 169, 514, 42}, 26, s_model.name[0] ? s_model.name : s_model.addr, false);
+    text(fb, (EpdRect){64, 214, 556, 30}, 19, "轻点左侧改功能，右侧学习按键", false);
+    ble_keys_layout_t l = ble_keys_layout();
+    border(fb, l.card, 22);
+    for (int i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+        EpdRect r = l.rows[i];
         bool learning = s_ble_learning == i + 1;
         if (i) rule(fb, r.y);
-        text(fb, (EpdRect){64, r.y + 8, 356, 40}, 26, i ? "下一页" : "上一页", false);
-        text(fb, (EpdRect){64, r.y + 49, 410, 31}, 20, learning ? "请按翻页器上要用的键" :
-             s_model.bound[i] ? "已学习 · 自定义按键" : "内置按键", false);
-        if (learning && r.height > BLE_ROW_H) {
-            ui_draw_icon(fb, 81, r.y + 110, 24, UI_ICON_BLUETOOTH, UI_GRAY_BLACK);
-            text(fb, (EpdRect){108, r.y + 91, 370, 38}, 21, "正在等待按键…", false);
-        }
-        button(fb, i ? CONTROL_LEARN_NEXT : CONTROL_LEARN_PREV, learning ? "取消" : s_model.bound[i] ? "重学" : "学习",
+        text(fb, (EpdRect){64, r.y + 10, 415, 40}, 26, ble_slot_title(i), false);
+        text(fb, (EpdRect){64, r.y + 50, 415, 32}, 20, learning ? "请按翻页器上要用的键" :
+             s_model.bound[i] ? "已学习 · 自定义按键" : i < 2 ? "未学习 · 内置按键" : "未学习", false);
+        button(fb, (ble_control_t)(CONTROL_LEARN_1 + i), learning ? "取消" : s_model.bound[i] ? "重学" : "学习",
                learning, can_learn() && (!s_ble_learning || learning));
+        hairline(fb, r.y + 88);
+        text(fb, (EpdRect){64, r.y + 98, 160, 40}, 22, "功能", false);
+        ui_text_box(fb, (EpdRect){230, r.y + 98, 356, 40}, 24, ble_action_label(s_model.actions[i]),
+                    EPD_DRAW_ALIGN_RIGHT, false);
+        ui_draw_icon(fb, 610, r.y + 118, 22, UI_ICON_CHEVRON_RIGHT, s_ble_learning ? 0x90 : UI_GRAY_BLACK);
+        if (learning && r.height > BLE_KEY_ROW_H) {
+            ui_draw_icon(fb, 81, r.y + 168, 24, UI_ICON_BLUETOOTH, UI_GRAY_BLACK);
+            text(fb, (EpdRect){108, r.y + 149, 490, 38}, 21, "正在等待按键…", false);
+        }
     }
-    if (l.footer + 32 <= UI_NAV_TOP - 4) text(fb, (EpdRect){42, l.footer, 600, 32}, 20,
-        s_ble_feedback[0] ? s_ble_feedback : s_ble_learning ? "按键识别后自动保存" : "上下、左右及 PageUp / PageDown 均可翻页", false);
+    text(fb, (EpdRect){42, l.footer, 600, 36}, 21,
+         s_ble_feedback[0] ? s_ble_feedback : s_ble_learning ? "按键识别后自动保存" : "支持翻页、返回、前光、锁屏、全刷", false);
+    text(fb, (EpdRect){42, l.footer + 42, 600, 32}, 19,
+         s_ble_notice[0] ? s_ble_notice : "修改功能立即生效，已学按键无需重学", false);
+}
+static void draw_action_picker(uint8_t *fb) {
+    header(fb, ble_slot_action_title(s_action_slot));
+    text(fb, (EpdRect){42, 160, 600, 36}, 21, "选择按下此键时执行的功能", false);
+    border(fb, (EpdRect){36, 212, 612, BLE_ACTION_ROWS * BLE_ACTION_ROW_H}, 22);
+    ble_pt_action_t current = s_model.actions[s_action_slot];
+    for (int i = 0; i < BLE_ACTION_ROWS; ++i) {
+        EpdRect r = action_row_rect(i);
+        if (i) rule(fb, r.y);
+        text(fb, (EpdRect){64, r.y + 22, 480, 52}, 26, ble_action_label(s_action_order[i]), false);
+        if (s_action_order[i] == current) ui_draw_icon(fb, 604, r.y + r.height / 2, 26, UI_ICON_CHECK, UI_GRAY_BLACK);
+    }
+    text(fb, (EpdRect){42, 908, 600, 36}, 20,
+         s_ble_notice[0] ? s_ble_notice : "更改后会立即保存到当前翻页器", false);
 }
 static void draw_scan(uint8_t *fb) {
     header(fb, "添加翻页器");
@@ -325,12 +429,14 @@ static void draw_confirm(uint8_t *fb) {
 void settings_bluetooth_render(uint8_t *fb) {
     if (s_view == BLE_SCAN) draw_scan(fb);
     else if (s_view == BLE_DETAIL) draw_detail(fb);
+    else if (s_view == BLE_KEYS) draw_keys(fb);
+    else if (s_view == BLE_ACTION) draw_action_picker(fb);
     else if (s_view == BLE_SCAN_CONFIRM || s_view == BLE_FORGET_CONFIRM) draw_confirm(fb);
     else draw_home(fb);
 }
 void settings_bluetooth_open(void) {
     s_view = BLE_HOME;
-    s_scan_page = s_ble_learning = 0;
+    s_scan_page = s_ble_learning = s_action_slot = 0;
     s_ble_notice[0] = s_ble_feedback[0] = s_learning_addr[0] = s_connect_addr[0] = 0;
     s_scan_drop_requested = s_scan_started = s_disconnect_pending = false;
     s_sample_at = s_scan_retry_at = 0;
@@ -340,19 +446,20 @@ void settings_bluetooth_open(void) {
 void settings_bluetooth_close(void) {
     if (s_view == BLE_SCAN) ble_pt_scan_stop();
     s_view = BLE_HOME;
-    s_ble_learning = 0;
+    s_ble_learning = s_action_slot = 0;
     s_disconnect_pending = false;
     s_learning_addr[0] = s_ble_feedback[0] = 0;
     drain_keys();
 }
 bool settings_bluetooth_back(void) {
     if (s_view == BLE_FORGET_CONFIRM) s_view = BLE_DETAIL;
-    else if (s_view != BLE_HOME) {
+    else if (s_view == BLE_ACTION) s_view = BLE_KEYS;
+    else if (s_view == BLE_KEYS && s_ble_learning) {
+        s_ble_learning = 0;
+        snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", ui_tr("已取消学习"));
+    } else if (s_view != BLE_HOME) {
         if (s_view == BLE_SCAN) ble_pt_scan_stop();
         s_view = BLE_HOME;
-    } else if (s_ble_learning) {
-        s_ble_learning = 0;
-        snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("已取消学习"));
     } else return false;
     s_ble_notice[0] = 0;
     capture();
@@ -362,7 +469,7 @@ static void begin_scan(void) {
     s_view = BLE_SCAN;
     s_scan_started = false;
     s_disconnect_pending = false;
-    s_scan_page = s_ble_learning = 0;
+    s_scan_page = s_ble_learning = s_action_slot = 0;
     s_ble_notice[0] = s_ble_feedback[0] = 0;
     ble_pt_cancel_recent();
     s_scan_drop_requested = ble_pt_connected();
@@ -386,15 +493,24 @@ static void connect_peer(const char *addr) {
 }
 bool settings_bluetooth_tick(int64_t now_ms) {
     bool changed = false;
-    bool learning_lost = s_ble_learning && (!app_settings_ble_turner() || !ble_pt_running() || !ble_pt_connected() ||
-                                           strcasecmp(s_learning_addr, ble_pt_connected_addr()));
+    bool peer_ready = app_settings_ble_turner() && ble_pt_running() && ble_pt_connected();
+    bool learning_lost = s_ble_learning && (!peer_ready || strcasecmp(s_learning_addr, ble_pt_connected_addr()));
     if (learning_lost) {
         s_ble_learning = 0;
-        snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("连接已变化，请重新学习"));
+        snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", ui_tr("连接已变化，请重新学习"));
         drain_keys();
         changed = true;
     }
-    if (s_view == BLE_HOME) changed |= ble_receive_feedback();
+    if ((s_view == BLE_KEYS || s_view == BLE_ACTION) && !peer_ready) {
+        s_view = BLE_HOME;
+        s_action_slot = 0;
+        drain_keys();
+        changed = true;
+    } else if (s_view == BLE_ACTION && strcasecmp(s_model.addr, ble_pt_connected_addr())) {
+        s_view = BLE_KEYS;
+        changed = true;
+    }
+    if (s_view == BLE_HOME || s_view == BLE_KEYS) changed |= ble_receive_feedback();
     else drain_keys();
     if (s_view == BLE_SCAN && app_settings_ble_turner() && ble_pt_running()) {
         if (ble_pt_connected()) {
@@ -444,15 +560,60 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
         if (!ui_rect_hit(control_rect(CONTROL_CONFIRM), x, y)) return false;
         if (s_view == BLE_SCAN_CONFIRM) {
             if (app_settings_ble_turner() && ble_pt_running()) begin_scan();
-            else { s_view = BLE_HOME; snprintf(s_ble_notice, sizeof(s_ble_notice), ui_tr("蓝牙不可用，请稍后重试")); capture(); }
+            else { s_view = BLE_HOME; snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("蓝牙不可用，请稍后重试")); capture(); }
         } else {
             if (ble_pt_connected() && !strcasecmp(s_selected.addr, ble_pt_connected_addr())) ble_pt_disconnect();
             ble_pt_forget(s_selected.addr);
             s_view = BLE_HOME;
-            snprintf(s_ble_notice, sizeof(s_ble_notice), ui_tr("已遗忘该设备"));
+            snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("已遗忘该设备"));
             capture();
         }
         return true;
+    }
+    if (s_view == BLE_ACTION) {
+        for (int i = 0; i < BLE_ACTION_ROWS; ++i) {
+            if (!ui_rect_hit(action_row_rect(i), x, y)) continue;
+            if (!can_learn() || !ble_pt_connected() || strcasecmp(s_model.addr, ble_pt_connected_addr())) {
+                s_view = BLE_HOME; capture(); return true;
+            }
+            ble_pt_action_t chosen = s_action_order[i];
+            esp_err_t error = ble_pt_set_slot_action((uint8_t)s_action_slot, chosen);
+            if (error == ESP_OK) {
+                s_view = BLE_KEYS;
+                s_ble_notice[0] = 0;
+                snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("已设为%s"), ui_tr(ble_action_label(chosen)));
+            } else {
+                snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("按键功能保存失败，请重试"));
+            }
+            capture();
+            return true;
+        }
+        return false;
+    }
+    if (s_view == BLE_KEYS) {
+        ble_keys_layout_t l = ble_keys_layout();
+        for (int i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+            if (ui_rect_hit(control_rect((ble_control_t)(CONTROL_LEARN_1 + i)), x, y)) {
+                if (!can_learn()) return false;
+                if (s_ble_learning == i + 1) {
+                    s_ble_learning = 0;
+                    snprintf(s_ble_feedback, sizeof(s_ble_feedback), "%s", ui_tr("已取消学习"));
+                } else if (!s_ble_learning && ble_pt_connected() && !strcasecmp(s_model.addr, ble_pt_connected_addr())) {
+                    drain_keys(); ble_pt_learn_begin(); s_ble_learning = i + 1;
+                    snprintf(s_learning_addr, sizeof(s_learning_addr), "%s", s_model.addr);
+                    s_ble_feedback[0] = s_ble_notice[0] = 0;
+                } else return false;
+                return true;
+            }
+            if (!s_ble_learning && can_learn() && ui_rect_hit(l.rows[i], x, y)) {
+                s_action_slot = i;
+                s_ble_notice[0] = 0;
+                s_view = BLE_ACTION;
+                capture();
+                return true;
+            }
+        }
+        return false;
     }
     if (s_view == BLE_SCAN) {
         if (ui_rect_hit(control_rect(CONTROL_SCAN_PREV), x, y) && s_scan_page > 0) { --s_scan_page; return true; }
@@ -471,7 +632,7 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
         if (!ui_rect_hit(control_rect(CONTROL_CONNECT), x, y) || !available() || ble_pt_connecting()) return false;
         if (ble_pt_connected() && !strcasecmp(s_selected.addr, ble_pt_connected_addr())) {
             s_disconnect_pending = true;
-            ble_pt_disconnect(); snprintf(s_ble_notice, sizeof(s_ble_notice), ui_tr("正在断开…")); capture();
+            ble_pt_disconnect(); snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("正在断开…")); capture();
         } else connect_peer(s_selected.addr);
         return true;
     }
@@ -484,7 +645,7 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
             return true;
         }
         app_settings_set_ble_turner(wanted);
-        if (app_settings_ble_turner() != wanted) snprintf(s_ble_notice, sizeof(s_ble_notice), ui_tr("保存失败，请重试"));
+        if (app_settings_ble_turner() != wanted) snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("保存失败，请重试"));
         else {
             if (!wanted) { ble_pt_cancel_recent(); ble_pt_reset_failure(); }
             s_ble_learning = 0; s_ble_feedback[0] = 0;
@@ -495,7 +656,7 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
     if (ui_rect_hit(control_rect(CONTROL_DISCONNECT), x, y) && can_learn()) {
         s_disconnect_pending = true;
         ble_pt_cancel_recent(); ble_pt_disconnect(); s_ble_learning = 0; s_ble_feedback[0] = 0;
-        snprintf(s_ble_notice, sizeof(s_ble_notice), ui_tr("正在断开…")); capture(); return true;
+        snprintf(s_ble_notice, sizeof(s_ble_notice), "%s", ui_tr("正在断开…")); capture(); return true;
     }
     if (ui_rect_hit(control_rect(CONTROL_ADD), x, y) && available()) {
         s_ble_learning = 0; s_ble_feedback[0] = 0;
@@ -503,14 +664,11 @@ bool settings_bluetooth_gesture(const ui_gesture_event_t *ev) {
         else begin_scan();
         return true;
     }
-    for (int i = 0; i < 2; ++i) {
-        if (!ui_rect_hit(control_rect(i ? CONTROL_LEARN_NEXT : CONTROL_LEARN_PREV), x, y) || !can_learn()) continue;
-        if (s_ble_learning == i + 1) { s_ble_learning = 0; snprintf(s_ble_feedback, sizeof(s_ble_feedback), ui_tr("已取消学习")); }
-        else if (!s_ble_learning && ble_pt_connected() && !strcasecmp(s_model.addr, ble_pt_connected_addr())) {
-            drain_keys(); ble_pt_learn_begin(); s_ble_learning = i + 1;
-            snprintf(s_learning_addr, sizeof(s_learning_addr), "%s", s_model.addr);
-            s_ble_feedback[0] = s_ble_notice[0] = 0;
-        } else return false;
+    if (ui_rect_hit(control_rect(CONTROL_KEYS_ENTRY), x, y) && can_learn()) {
+        s_ble_learning = 0;
+        s_ble_notice[0] = 0;
+        s_view = BLE_KEYS;
+        capture();
         return true;
     }
     for (int row = 0; row < s_model.bond_count; ++row) {

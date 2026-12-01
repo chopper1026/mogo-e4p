@@ -8983,24 +8983,27 @@ static app_redraw_t shelf_key_tick(app_ctx_t *ctx) {
     return redraw==APP_REDRAW_NONE?shelf_key_paint(ctx):redraw;
 }
 
-// 键事件与原始边沿可能属于同一份报告，每轮最多执行一次；其他子页只清理旧输入。
-// Keys and raw edges may come from the same report: apply one turn per tick, discard on other subpages.
-static int book_remote_direction(void) {
-    int direction = 0;
-    ble_pt_event_t event;
-    while (ble_pt_pop_key(&event)) {
-        ble_pt_action_t action = ble_pt_action_for_usage(event.usage, event.mods);
-        if (action == BLE_PT_ACTION_PREV) direction = -1;
-        else if (action == BLE_PT_ACTION_NEXT) direction = 1;
+// 接收主循环派发的蓝牙动作：书架与正文执行翻页，正文同时处理返回、手动全刷和前光开关。
+// Apply loop-dispatched BLE actions: shelf and reader turn pages; reader also handles Back, manual refresh and frontlight.
+app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t action) {
+    if (s_open_error[0]) return APP_REDRAW_NONE;
+    if (action == APP_READER_KEY_PREV || action == APP_READER_KEY_NEXT) {
+        const int dir = action == APP_READER_KEY_PREV ? -1 : 1;
+        if (s_view == SHELF) return shelf_turn_page(ctx, dir);
+        if (s_view != READING || s_scan_pending || s_clear_confirm || s_landscape_notice_open)
+            return APP_REDRAW_NONE;
+        if (s_dictionary_selection.active) return dictionary_dismiss();
+        s_stats_activity_ms = ctx->now_ms;
+        return turn_page(ctx, dir);
     }
-    ble_pt_raw_t raw;
-    while (ble_pt_pop_raw(&raw)) {
-        if (!raw.pressed) continue;
-        ble_pt_action_t action = ble_pt_action_for_frame(&raw.frame);
-        if (action == BLE_PT_ACTION_PREV) direction = -1;
-        else if (action == BLE_PT_ACTION_NEXT) direction = 1;
+    if (s_view != READING) return APP_REDRAW_NONE;
+    if (action == APP_READER_KEY_BACK) return reader_key_action(ctx, APP_READER_KEY_BACK);
+    if (action == APP_READER_KEY_FRONTLIGHT) return reader_key_action(ctx, APP_READER_KEY_FRONTLIGHT);
+    if (action == APP_READER_KEY_REFRESH) {
+        if (s_scan_pending || s_clear_confirm || s_landscape_notice_open) return APP_REDRAW_NONE;
+        return reader_key_action(ctx, APP_READER_KEY_REFRESH);
     }
-    return direction;
+    return APP_REDRAW_NONE;
 }
 // 音量键翻页只取按下沿，一次按下翻一页；关闭触摸时阅读弹层仍响应，书架不响应。
 // Volume-key turns: the side keys read low when pressed; only the press edge counts, one turn per
@@ -9236,18 +9239,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             ? editor_paint(ctx, false) : APP_REDRAW_NONE;
     }
     if (ctx->consumed) return APP_REDRAW_NONE;
-    // 上/左为上一页，下/右为下一页；书架复用滑动的局部刷新，不闪动题头和底栏。
-    // Up/left turn back, down/right turn forward; the shelf reuses swipe refresh without flashing chrome.
-    if (app_settings_ble_turner()) {
-        int ble_dir = book_remote_direction();
-        if (ble_dir && s_view == SHELF) {
-            app_redraw_t redraw = shelf_turn_page(ctx, ble_dir);
-            if (redraw != APP_REDRAW_NONE) return redraw;
-        } else if (ble_dir && s_view == READING) {
-            s_stats_activity_ms = ctx->now_ms;
-            return turn_page(ctx, ble_dir);
-        }
-    }
     app_redraw_t volume = reader_volume_tick(ctx);
     if (volume != APP_REDRAW_NONE) return volume;
     app_redraw_t shake = reader_shake_tick(ctx);

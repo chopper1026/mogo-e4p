@@ -109,10 +109,15 @@ static char reader_return_path[64];
 static bool transfer_returns;
 bool app_book_reader_body_visible(void) {return reader_body;}
 bool app_book_reader_keys_active(void) {return reader_body;}
-static int reader_up_presses;
+static int reader_up_presses, book_remote_calls;
+static app_reader_key_action_t book_remote_last_action;
 static unsigned gestures_seen[4][3];
 app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
     (void)ctx; ++gestures_seen[key][gesture]; if (key == APP_KEY_UP) ++reader_up_presses; return APP_REDRAW_NONE;
+}
+app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t action) {
+    (void)ctx; ++book_remote_calls; book_remote_last_action = action;
+    return action == APP_READER_KEY_REFRESH ? APP_REDRAW_FULL : APP_REDRAW_PAGE;
 }
 bool app_book_resume_context(char *p,size_t c) {
     if (!reader_resume_ok || !p || strlen(reader_resume_path) >= c) return false;
@@ -380,9 +385,26 @@ bool frontlight_ready(void) {return fl_ready;}
 esp_err_t frontlight_apply(bool on,uint8_t brightness,uint8_t cct) {
     fl_on=on;fl_bri=brightness;fl_cct=cct;++fl_applies;return ESP_OK;
 }
+static bool ble_settings_open, ble_nav_busy, start_settings;
+static ble_pt_event_t ble_test_keys[4];
+static ble_pt_raw_t ble_test_raws[4];
+static int ble_test_key_count, ble_test_raw_count;
+static bool ble_test_frame_is_bound;
+static ble_pt_action_t ble_test_frame_action, ble_test_usage_action;
 void ble_pt_reset_failure(void) {++ble_resets;}
-bool ble_pt_pop_key(ble_pt_event_t *e) {(void)e;return false;}
-bool ble_pt_pop_raw(ble_pt_raw_t *e) {(void)e;return false;}
+bool ble_pt_pop_key(ble_pt_event_t *e) {
+    if (!ble_test_key_count) return false;
+    *e = ble_test_keys[--ble_test_key_count];
+    return true;
+}
+bool ble_pt_pop_raw(ble_pt_raw_t *e) {
+    if (!ble_test_raw_count) return false;
+    *e = ble_test_raws[--ble_test_raw_count];
+    return true;
+}
+bool ble_pt_frame_bound(const ble_pt_frame_t *f) { (void)f; return ble_test_frame_is_bound; }
+ble_pt_action_t ble_pt_action_for_frame(const ble_pt_frame_t *f) { (void)f; return ble_test_frame_action; }
+ble_pt_action_t ble_pt_action_for_usage(uint8_t usage, uint8_t mods) { (void)usage; (void)mods; return ble_test_usage_action; }
 void wifi_transfer_get_status(wifi_transfer_status_t *s) {*s=transfer_status;}
 int wifi_transfer_get_saved_wifi(char *ssid,bool *configured) {strcpy(ssid,"saved");*configured=saved_wifi;return ESP_OK;}
 int wifi_transfer_start(const wifi_transfer_cfg_t *cfg) {assert(cfg->mode==WIFI_TRANSFER_MODE_STA&&cfg->network_only);++wifi_starts;transfer_status.mode=cfg->mode;transfer_status.network_only=cfg->network_only;transfer_status.state=WIFI_TRANSFER_STARTING;return ESP_OK;}
@@ -550,6 +572,10 @@ static void reset(void) {
     power_last_action=UI_POWER_ACTION_NONE;power_last_state=UI_POWER_BUTTON_IDLE;
     power_buffer=POWER_BUFFER_NONE;power_trigger_step=-1;staged_shutdown=light_only_shutdown=shutdown_draw_fails=shutdown_handoff_fails=false;
     ble_enabled=saved_wifi=upload_busy=click_enabled=click_active=false;
+    ble_settings_open=ble_nav_busy=ble_test_frame_is_bound=start_settings=false;
+    ble_test_key_count=ble_test_raw_count=book_remote_calls=0;
+    ble_test_frame_action=ble_test_usage_action=BLE_PT_ACTION_NONE;
+    book_remote_last_action=APP_READER_KEY_NONE;
     transfer_status=(wifi_transfer_status_t){0};
     white_restores=normalize_pushes=0;
     quick_draws=quick_gl=quick_du=wifi_starts=wifi_stops=ble_resets=click_presses=click_restores=0;
@@ -587,7 +613,7 @@ static void reset(void) {
     second=(app_desc_t){.title="second",.render=render,.on_enter=enter};
 }
 static void add(int x,int y,int count,int error) {samples[sample_count++]=(sample_t){x,y,count,error};}
-static void run(void) {app_loop_config_t cfg={.first_app=start_book?&app_book:start_second?&second:&first};if(!setjmp(done))app_loop_run(&cfg);}
+static void run(void) {app_loop_config_t cfg={.first_app=start_settings?&app_device_settings:start_book?&app_book:start_second?&second:&first};if(!setjmp(done))app_loop_run(&cfg);}
 static app_redraw_t consumed_return_tick(app_ctx_t*c) { if(step==0){c->leaf=7;c->request_app=&second;}else c->request_return=true;return APP_REDRAW_NONE; }
 static app_redraw_t return_tick(app_ctx_t*c) { c->request_return=true; return APP_REDRAW_NONE; }
 static app_redraw_t origin_tick(app_ctx_t*c) { c->leaf=7; if(step==0 && request_on_tick)c->request_app=&second; return APP_REDRAW_NONE; }
@@ -1620,6 +1646,49 @@ int main(void) {
     add(0,0,0,0);add(80,1500,1,0);for(int i=0;i<6;++i)add(0,0,0,0);
     run();assert(back_calls==2&&!keys[UI_KEY_1]&&enters==1);
     puts("PASS: global key mappings on ordinary pages, double-click suppression, native fallback, and reader/PMU ownership");
+    // 蓝牙自定义按键动作：返回、前光开关、锁屏、手动全刷、无操作（覆盖内置码）、以及阅读器翻页与蓝牙设置页独占。
+    // BLE custom actions: Back, Frontlight, Lock, Full refresh, None (overriding built-in usage), reader turns and BLE settings ownership.
+    reset();back_calls=0;ble_enabled=true;first.edge_back=test_back;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb1}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_BACK;
+    add(0,0,0,0);add(0,0,0,0);run();assert(back_calls==1);
+
+    reset();ble_enabled=true;fl_ready=true;fl_on=false;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb2}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_FRONTLIGHT;
+    add(0,0,0,0);add(0,0,0,0);run();assert(fl_on&&fl_applies==1);
+
+    reset();ble_enabled=true;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb3}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_REFRESH;
+    add(0,0,0,0);add(0,0,0,0);run();assert(fulls==2);
+
+    reset();ble_enabled=true;first.on_before_lock=before_lock;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb4}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_LOCK;
+    add(0,0,0,0);add(0,0,0,0);run();assert(idle_locks==1&&before_locks==1);
+
+    // 蓝牙设置子页打开时，主循环保留原始 BLE 队列供学习与反馈，不触发锁屏等全局动作。
+    // While Bluetooth settings is active, the loop leaves raw BLE events for learning/feedback instead of locking.
+    reset();ble_enabled=true;ble_settings_open=true;time_offset=2000000;
+    start_settings=true;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb4}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_LOCK;
+    add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks&&ble_test_raw_count==1);
+
+    // 已学槽位设为「无操作」时覆盖同帧的内置翻页码；图书页收到翻页与阅读动作。
+    // A bound None slot overrides built-in usage; Books receives page turns and reader actions.
+    reset();ble_enabled=true;start_book=true;reader_body=true;
+    ble_test_keys[0]=(ble_pt_event_t){.usage=0x4e};ble_test_key_count=1;ble_test_usage_action=BLE_PT_ACTION_NEXT;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=8,.bytes={0,0,0x4e}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_NONE;
+    add(0,0,0,0);add(0,0,0,0);run();assert(!book_remote_calls);
+
+    reset();ble_enabled=true;start_book=true;reader_body=true;
+    ble_test_raws[0]=(ble_pt_raw_t){.pressed=true,.frame={.len=2,.bytes={6,0xb1}}};ble_test_raw_count=1;
+    ble_test_frame_is_bound=true;ble_test_frame_action=BLE_PT_ACTION_NEXT;
+    add(0,0,0,0);add(0,0,0,0);run();assert(book_remote_calls==1&&book_remote_last_action==APP_READER_KEY_NEXT);
+    puts("PASS: Bluetooth remote actions (Back, Frontlight, Refresh, Lock, None override, reader turn, settings ownership)");
     puts("app_loop: 50 scheduler scenarios passed, including automatic lock, save callback, input reset and busy guards");
     return 0;
 }
@@ -1687,4 +1756,5 @@ bool ui_avatar_quiesce(unsigned timeout) { (void)timeout; return true; }
 esp_err_t ble_pt_stop(uint32_t timeout) { (void)timeout; return ESP_OK; }
 esp_err_t ble_pt_stop_for_sleep(uint32_t timeout) { (void)timeout; return ESP_OK; }
 
-bool app_device_settings_navigation_busy(void) { return false; }
+bool app_device_settings_navigation_busy(void) { return ble_nav_busy; }
+bool app_device_settings_bluetooth_active(void) { return ble_settings_open; }

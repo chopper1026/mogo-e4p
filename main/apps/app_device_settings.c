@@ -450,6 +450,9 @@ static void upgrade_open(void) {
 bool app_device_settings_navigation_busy(void) {
     return s_boot_pending || s_local_pending || s_upgrade_restart;
 }
+bool app_device_settings_bluetooth_active(void) {
+    return s_page == SETTINGS_BLUETOOTH;
+}
 
 bool app_device_settings_offer_update(bool already_in_settings) {
     if (already_in_settings) {

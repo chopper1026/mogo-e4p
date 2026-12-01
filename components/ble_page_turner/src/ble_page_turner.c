@@ -288,10 +288,28 @@ static volatile uint32_t s_held_since, s_last_repeat;
 
 typedef struct {
     char addr[18];
-    ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];  // 槽位 0 = PREV，1 = NEXT / slot 0 = PREV, 1 = NEXT
+    ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];  // 槽位 0..2 可自由配置动作 / slots 0..2 with configurable actions
+    // 0 表示未显式设置（沿用槽位默认）；非零按 action + 1 编码，区分无操作与未初始化。
+    // 0 uses the slot default; nonzero stores action + 1 so explicit None differs from zero-init.
+    uint8_t actions[BLE_PT_MAX_BINDINGS];
 } binding_set_t;
 
 static binding_set_t s_bindings;  // 当前连接外设的绑定 / bindings of the connected peer
+
+static ble_pt_action_t default_slot_action(uint8_t slot) {
+    if (slot == 0) return BLE_PT_ACTION_PREV;
+    if (slot == 1) return BLE_PT_ACTION_NEXT;
+    return BLE_PT_ACTION_NONE;
+}
+
+static ble_pt_action_t decode_slot_action(uint8_t slot, uint8_t stored) {
+    if (stored == 0 || stored > BLE_PT_ACTION_COUNT) return default_slot_action(slot);
+    return (ble_pt_action_t)(stored - 1);
+}
+
+static uint8_t encode_slot_action(ble_pt_action_t action) {
+    return (uint8_t)(action + 1);
+}
 
 /* ---- NVS ---- */
 
@@ -426,14 +444,24 @@ static void bindings_load(const char *addr) {
     nvs_handle_t h;
     if (nvs_open(NVS_NS_BINDINGS, NVS_READONLY, &h) != ESP_OK) return;
     char key[16];
-    size_t len = sizeof(s_bindings.frames);
-    // 旧固件在这里存的是 4 个 32 位码值，长度对不上就当作没绑过：让用户重新学一次，比按一个
-    // 错误的身份翻页好。
-    // Older firmware stored four 32-bit codes here; a length mismatch counts as nothing bound,
-    // which beats turning pages on a wrong identity.
-    if (nvs_get_blob(h, bond_key(key, sizeof(key), addr), s_bindings.frames, &len) != ESP_OK ||
-        len != sizeof(s_bindings.frames))
-        memset(s_bindings.frames, 0, sizeof(s_bindings.frames));
+    struct {
+        ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];
+        uint8_t actions[BLE_PT_MAX_BINDINGS];
+    } blob;
+    memset(&blob, 0, sizeof(blob));
+    size_t len = sizeof(blob);
+    // 兼容两种历史格式：仅帧（68 字节，沿用默认上一页/下一页）与帧+动作（72 字节）；
+    // 更早的 4 个 32 位码值长度不匹配，按未绑定处理。
+    // Accept both legacy frames-only blobs (68 bytes, keeping default Prev/Next actions) and
+    // frames+actions blobs (72 bytes); older 16-byte u32 records remain unbound.
+    if (nvs_get_blob(h, bond_key(key, sizeof(key), addr), &blob, &len) == ESP_OK) {
+        if (len == sizeof(blob)) {
+            memcpy(s_bindings.frames, blob.frames, sizeof(s_bindings.frames));
+            memcpy(s_bindings.actions, blob.actions, sizeof(s_bindings.actions));
+        } else if (len == sizeof(s_bindings.frames)) {
+            memcpy(s_bindings.frames, blob.frames, sizeof(s_bindings.frames));
+        }
+    }
     nvs_close(h);
 }
 
@@ -666,8 +694,7 @@ static void ingest_report(const uint8_t *data, size_t len) {
     // 已学习的整帧不能用来推断静止帧；重连后的首按可能不符合标准键盘布局。
     // A learned frame cannot seed the rest state; the first press after reconnect may use a nonstandard layout.
     const ble_pt_frame_t frame = frame_of(data, len);
-    const bool bound = frame_same(&frame, &s_bindings.frames[0]) ||
-                       frame_same(&frame, &s_bindings.frames[1]);
+    const bool bound = ble_pt_frame_bound(&frame);
     // 静止帧取第一帧「什么都没按」的报告。/ The rest frame is the first report with nothing pressed.
     if (!bound && !s_rest_known && (!code || s_has_keyboard_page)) {
         s_rest = frame;
@@ -693,7 +720,11 @@ static void ingest_report(const uint8_t *data, size_t len) {
     // (its debounce takes care of duplicate frames).
     raw_frame(data, len, now);
 
-    if (code) {
+    // 命中手动学习槽位时只走原始边沿路径，不再发射内置键码或自动重复，避免覆盖掉「无操作」或锁屏等自定义动作。
+    // Learned frames travel via raw edges only: suppressing built-in usage prevents None/Lock/Back overrides from leaking or auto-repeating.
+    if (bound) {
+        s_held_usage = 0;
+    } else if (code) {
         // 报告路径去抖：同一个键 500ms 内只投递一次。
         // 对端的报告帧在被按住期间可能持续变化（首字节在零与码值之间来回，或者报表里带着
         // 会变的字节），逐帧投递就成了每秒几十次翻页，一路把内存和看门狗逼到重启——
@@ -2303,6 +2334,7 @@ void ble_pt_forget(const char *addr) {
         bonds_save();
         break;
     }
+    if (!strcasecmp(s_bindings.addr, addr)) memset(&s_bindings, 0, sizeof(s_bindings));
     nvs_handle_t h;  // 绑定也跟着清掉 / drop the bindings with it
     if (nvs_open(NVS_NS_BINDINGS, NVS_READWRITE, &h) == ESP_OK) {
         char key[16];
@@ -2325,48 +2357,98 @@ void ble_pt_learn_begin(void) {
     s_rest_known = true;
 }
 
-esp_err_t ble_pt_bind(ble_pt_action_t action, const ble_pt_frame_t *frame) {
-    if (action != BLE_PT_ACTION_PREV && action != BLE_PT_ACTION_NEXT) return ESP_ERR_INVALID_ARG;
-    if (!s_bindings.addr[0]) return ESP_ERR_INVALID_STATE;  // 没连着外设 / no peer connected
-    if (!frame || frame->len > BLE_PT_FRAME_MAX) return ESP_ERR_INVALID_ARG;
-
-    ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];
-    memcpy(frames, s_bindings.frames, sizeof(frames));
-    const unsigned index = action == BLE_PT_ACTION_PREV ? 0 : 1;
-    if (!frame->len) {
-        // 空帧 = 清除这一条。/ An empty frame clears the slot.
-        memset(&frames[index], 0, sizeof(frames[0]));
-    } else {
-        bool all_zero = true;
-        for (size_t i = 0; i < frame->len && all_zero; ++i) all_zero = frame->bytes[i] == 0;
-        // 全零帧是「什么都没按」：拿它当身份，静止的外设就会一直翻页。
-        // An all-zero frame is "nothing pressed"; as an identity it would turn pages while the
-        // peripheral sits idle.
-        if (all_zero) return ESP_ERR_INVALID_ARG;
-        frames[index] = *frame;
-        // 同一个帧不能同时绑两个动作：先绑的那个让位，否则翻页方向由槽位顺序决定。
-        // One frame must not drive both actions: the earlier binding gives way, or the direction
-        // would depend on slot order.
-        if (frame_same(&frames[1 - index], &frames[index])) memset(&frames[1 - index], 0, sizeof(frames[0]));
-    }
+static esp_err_t bindings_save_nvs(const ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS],
+                                   const uint8_t actions[BLE_PT_MAX_BINDINGS]) {
+    struct {
+        ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];
+        uint8_t actions[BLE_PT_MAX_BINDINGS];
+    } blob;
+    memcpy(blob.frames, frames, sizeof(blob.frames));
+    memcpy(blob.actions, actions, sizeof(blob.actions));
 
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NS_BINDINGS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
     char key[16];
-    err = nvs_set_blob(h, bond_key(key, sizeof(key), s_bindings.addr), frames, sizeof(frames));
+    err = nvs_set_blob(h, bond_key(key, sizeof(key), s_bindings.addr), &blob, sizeof(blob));
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err;
+}
+
+esp_err_t ble_pt_bind_slot(uint8_t slot, const ble_pt_frame_t *frame) {
+    if (slot >= BLE_PT_BUTTON_COUNT) return ESP_ERR_INVALID_ARG;
+    if (!s_bindings.addr[0]) return ESP_ERR_INVALID_STATE;  // 没连着外设 / no peer connected
+    if (!frame || frame->len > BLE_PT_FRAME_MAX) return ESP_ERR_INVALID_ARG;
+
+    ble_pt_frame_t frames[BLE_PT_MAX_BINDINGS];
+    memcpy(frames, s_bindings.frames, sizeof(frames));
+    if (!frame->len) {
+        // 空帧 = 清除这一条。/ An empty frame clears the slot.
+        memset(&frames[slot], 0, sizeof(frames[0]));
+    } else {
+        bool all_zero = true;
+        for (size_t i = 0; i < frame->len && all_zero; ++i) all_zero = frame->bytes[i] == 0;
+        // 全零帧是「什么都没按」：拿它当身份，静止的外设就会一直触发动作。
+        // An all-zero frame is "nothing pressed"; as an identity it would fire while idle.
+        if (all_zero) return ESP_ERR_INVALID_ARG;
+        frames[slot] = *frame;
+        // 同一个帧不能同时绑在两个槽位上：旧槽位让位，避免动作顺序依赖槽位号。
+        // One frame must not occupy two slots: any earlier slot clears its learned frame.
+        for (uint8_t i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+            if (i != slot && frame_same(&frames[i], &frames[slot]))
+                memset(&frames[i], 0, sizeof(frames[0]));
+        }
+    }
+
+    esp_err_t err = bindings_save_nvs(frames, s_bindings.actions);
     if (err == ESP_OK) memcpy(s_bindings.frames, frames, sizeof(frames));
     return err;
 }
 
+bool ble_pt_slot_binding(uint8_t slot, ble_pt_frame_t *out) {
+    if (slot >= BLE_PT_BUTTON_COUNT) return false;
+    const ble_pt_frame_t *entry = &s_bindings.frames[slot];
+    if (!entry->len) return false;
+    if (out) *out = *entry;
+    return true;
+}
+
+esp_err_t ble_pt_set_slot_action(uint8_t slot, ble_pt_action_t action) {
+    if (slot >= BLE_PT_BUTTON_COUNT || action < BLE_PT_ACTION_NONE || action >= BLE_PT_ACTION_COUNT)
+        return ESP_ERR_INVALID_ARG;
+    if (!s_bindings.addr[0]) return ESP_ERR_INVALID_STATE;
+
+    uint8_t actions[BLE_PT_MAX_BINDINGS];
+    memcpy(actions, s_bindings.actions, sizeof(actions));
+    actions[slot] = encode_slot_action(action);
+
+    esp_err_t err = bindings_save_nvs(s_bindings.frames, actions);
+    if (err == ESP_OK) memcpy(s_bindings.actions, actions, sizeof(actions));
+    return err;
+}
+
+ble_pt_action_t ble_pt_slot_action(uint8_t slot) {
+    if (slot >= BLE_PT_BUTTON_COUNT) return BLE_PT_ACTION_NONE;
+    return decode_slot_action(slot, s_bindings.actions[slot]);
+}
+
+esp_err_t ble_pt_bind(ble_pt_action_t action, const ble_pt_frame_t *frame) {
+    if (action != BLE_PT_ACTION_PREV && action != BLE_PT_ACTION_NEXT) return ESP_ERR_INVALID_ARG;
+    return ble_pt_bind_slot(action == BLE_PT_ACTION_PREV ? 0 : 1, frame);
+}
+
 bool ble_pt_binding(ble_pt_action_t action, ble_pt_frame_t *out) {
     if (action != BLE_PT_ACTION_PREV && action != BLE_PT_ACTION_NEXT) return false;
-    const ble_pt_frame_t *slot = &s_bindings.frames[action == BLE_PT_ACTION_PREV ? 0 : 1];
-    if (!slot->len) return false;
-    if (out) *out = *slot;
-    return true;
+    return ble_pt_slot_binding(action == BLE_PT_ACTION_PREV ? 0 : 1, out);
+}
+
+bool ble_pt_frame_bound(const ble_pt_frame_t *frame) {
+    if (!frame || !frame->len) return false;
+    for (uint8_t i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+        if (frame_same(frame, &s_bindings.frames[i])) return true;
+    }
+    return false;
 }
 
 // 内置映射：上/下、左右、PageUp/PageDown，以及消费者页的上一曲/下一曲都算翻页。市面上的
@@ -2412,10 +2494,12 @@ ble_pt_action_t ble_pt_action_for_usage(uint8_t usage, uint8_t mods) {
 
 ble_pt_action_t ble_pt_action_for_frame(const ble_pt_frame_t *frame) {
     if (!frame || !frame->len) return BLE_PT_ACTION_NONE;
-    // 手动绑定优先：它更具体，也允许用户把内置映射覆盖掉。
-    // Manual bindings win: they are more specific and let the user override the built-in map.
-    if (frame_same(frame, &s_bindings.frames[0])) return BLE_PT_ACTION_PREV;
-    if (frame_same(frame, &s_bindings.frames[1])) return BLE_PT_ACTION_NEXT;
+    // 手动绑定优先：命中已学槽位即返回该槽位动作（含无操作），不再回落内置映射。
+    // Manual bindings win: a learned slot returns its configured action (including None) without built-in fallback.
+    for (uint8_t i = 0; i < BLE_PT_BUTTON_COUNT; ++i) {
+        if (frame_same(frame, &s_bindings.frames[i]))
+            return decode_slot_action(i, s_bindings.actions[i]);
+    }
     // 阅星瞳协议：裸的一字节报告，报告号和字节下标都为 0，所以整帧就是 0x01 / 0x02。
     // 声明了键盘页的外设上，byte 0 是修饰键字节，那里的 0x01 是左 Ctrl；9 字节帧的 byte 0 是
     // 报告号。两者都不是键码，不能当成翻页。

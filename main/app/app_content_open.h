@@ -31,6 +31,9 @@ bool app_book_reader_body_visible(void);
 bool app_book_reader_keys_active(void);
 /// 仅接收主循环已判定的阅读按键手势。/ Handle a reader key gesture already recognized by the loop.
 app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture);
+/// 执行主循环派发的蓝牙翻页器动作（书架/阅读翻页，以及阅读态返回/手动全刷/前光开关）。
+/// Handle a Bluetooth remote action dispatched by the loop (shelf/reader page turn, plus reader Back/refresh/frontlight).
+app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t action);
 /// 模式/对比度变化时释放旧格式封面；绘制前由主循环一次调用。/ Drop obsolete cover formats once on mode/contrast changes, before drawing.
 void app_book_cover_mode_changed(void);
 void app_home_cover_mode_changed(void);

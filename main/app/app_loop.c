@@ -710,6 +710,65 @@ static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_st
     return APP_REDRAW_NONE;
 }
 
+static void ble_drain_input(void) {
+    ble_pt_event_t key_event;
+    ble_pt_raw_t raw_event;
+    while (ble_pt_pop_key(&key_event)) {}
+    while (ble_pt_pop_raw(&raw_event)) {}
+}
+
+// 键事件与原始边沿可能来自同一份报告，每轮最多执行一次；已学习帧优先并可覆盖为无操作。
+// Keys and raw edges may come from one report: apply at most one action per tick; learned frames override built-ins (including None).
+static ble_pt_action_t ble_take_action(void) {
+    ble_pt_action_t action = BLE_PT_ACTION_NONE;
+    ble_pt_event_t event;
+    while (ble_pt_pop_key(&event)) {
+        ble_pt_action_t candidate = ble_pt_action_for_usage(event.usage, event.mods);
+        if (candidate != BLE_PT_ACTION_NONE) action = candidate;
+    }
+    ble_pt_raw_t raw;
+    while (ble_pt_pop_raw(&raw)) {
+        if (!raw.pressed) continue;
+        if (ble_pt_frame_bound(&raw.frame)) {
+            action = ble_pt_action_for_frame(&raw.frame);
+        } else {
+            ble_pt_action_t candidate = ble_pt_action_for_frame(&raw.frame);
+            if (candidate != BLE_PT_ACTION_NONE) action = candidate;
+        }
+    }
+    return action;
+}
+
+static app_redraw_t ble_dispatch_action(app_ctx_t *ctx, const app_desc_t *current,
+                                        ble_pt_action_t action, bool *lock_requested) {
+    if (lock_requested) *lock_requested = false;
+    if (action == BLE_PT_ACTION_NONE) return APP_REDRAW_NONE;
+    ctx->user_activity = true;
+    switch (action) {
+        case BLE_PT_ACTION_PREV:
+        case BLE_PT_ACTION_NEXT:
+            return current == &app_book
+                ? app_book_remote_action(ctx, action == BLE_PT_ACTION_PREV ? APP_READER_KEY_PREV : APP_READER_KEY_NEXT)
+                : APP_REDRAW_NONE;
+        case BLE_PT_ACTION_BACK:
+            return uses_reader_keys(current)
+                ? app_book_remote_action(ctx, APP_READER_KEY_BACK)
+                : dispatch_global_key(ctx, current, APP_READER_KEY_BACK);
+        case BLE_PT_ACTION_FRONTLIGHT:
+            return dispatch_global_key(ctx, current, APP_READER_KEY_FRONTLIGHT);
+        case BLE_PT_ACTION_REFRESH:
+            return uses_reader_keys(current)
+                ? app_book_remote_action(ctx, APP_READER_KEY_REFRESH)
+                : dispatch_global_key(ctx, current, APP_READER_KEY_REFRESH);
+        case BLE_PT_ACTION_LOCK:
+            if (current == &app_device_settings && app_device_settings_navigation_busy()) return APP_REDRAW_NONE;
+            if (lock_requested) *lock_requested = true;
+            return APP_REDRAW_NONE;
+        default:
+            return APP_REDRAW_NONE;
+    }
+}
+
 void app_loop_run(const app_loop_config_t* config) {
     s_presented_main = NULL;
     memset(&s_last_frame, 0, sizeof(s_last_frame));
@@ -1347,12 +1406,12 @@ void app_loop_run(const app_loop_config_t* config) {
         // Wi-Fi suspension follows the driver's BLE claim, never an inferred page/network state.
         ble_pt_sync(app_settings_ble_turner());
         TD_TIME("ble_poll", ble_pt_poll());
-        if (app_quick_layer_is_open() || quick_input_owned) {
-            // 覆盖层期间丢弃页内蓝牙输入，关闭后不重放翻页或学习事件。
-            // Discard page BLE input while covered, without replaying turns or learning edges after closing.
-            ble_pt_event_t key_event; ble_pt_raw_t raw_event;
-            while (ble_pt_pop_key(&key_event)) {}
-            while (ble_pt_pop_raw(&raw_event)) {}
+        const bool ble_settings_active = current == &app_device_settings && app_device_settings_bluetooth_active();
+        if (app_quick_layer_is_open() || quick_input_owned || power_dialog_open || menu_open ||
+            (!ble_settings_active && (!app_settings_ble_turner() || !global_keys_allowed(&ctx, current)))) {
+            // 覆盖层、禁用或独占阶段丢弃蓝牙输入，关闭后不重放翻页、动作或学习事件。
+            // Discard BLE input while covered, disabled or modal, without replaying actions or learning edges later.
+            ble_drain_input();
         }
         app_quick_layer_sync_status(&ctx, current);
         if (!power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
@@ -1370,6 +1429,41 @@ void app_loop_run(const app_loop_config_t* config) {
             if (!ctx.request_app && !ctx.request_menu && !ctx.request_return) {
                 const app_redraw_t redraw = up_key_tick(&ctx, current, &up_key);
                 if (redraw != APP_REDRAW_NONE) present_page(&ctx, current, &gesture, redraw);
+            }
+            if (!ble_settings_active && !ctx.consumed && !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
+                global_keys_allowed(&ctx, current) && app_settings_ble_turner()) {
+                const ble_pt_action_t ble_action = ble_take_action();
+                if (ble_action != BLE_PT_ACTION_NONE) {
+                    bool ble_lock_requested = false;
+                    const app_redraw_t redraw = ble_dispatch_action(&ctx, current, ble_action, &ble_lock_requested);
+                    if (ble_lock_requested) {
+                        panel_key_cancel(&key_hold);
+                        up_key_cancel(&up_key);
+                        app_input_cancel_gesture(&ctx, current, &gesture);
+                        if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
+                        menu_pressed = UI_MENU_HIT_NONE;
+                        prepare_lock(&ctx, current, true, true);
+                        main_lock_boundary();
+                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+                                             !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
+                        discard_lock_input(&ctx, &latest, &was_touched);
+                        ble_drain_input();
+                        last_ble_input = ble_pt_input_serial();
+                        display_request_full_refresh();
+                        ctx.now_ms = esp_timer_get_time() / 1000;
+                        last_input_ms = ctx.now_ms;
+                        app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
+                        last_media_poll_ms = ctx.now_ms;
+                        ctx.consumed = true;
+                        ctx.pressed = false;
+                        ctx.released = false;
+                        app_present(&ctx, current, APP_REDRAW_PAGE);
+                    } else if (redraw != APP_REDRAW_NONE) {
+                        if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) key_hold.key = -1;
+                        present_page(&ctx, current, &gesture, redraw);
+                        ctx.consumed = true;
+                    }
+                }
             }
         }
         if (!power_dialog_open && !app_quick_layer_is_open() && !quick_input_owned && !ui_click_feedback_active() && !menu_open && !ctx.request_app && !ctx.request_menu && !ctx.request_return && current->on_tick != NULL) {
