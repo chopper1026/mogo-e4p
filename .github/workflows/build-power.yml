@@ -1,6 +1,8 @@
 name: build-power
 
 on:
+  push:
+    branches: [power-1.1.3]
   workflow_dispatch:
 
 permissions:
