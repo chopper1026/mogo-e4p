@@ -45,13 +45,14 @@ static bool selection_present;
 static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
 static size_t toc_position;
-static unsigned saved,bookmarked,invalidated,chapter_jumps;
+static unsigned saved,bookmarked,invalidated,chapter_jumps,bg_sheet_opened;
 static int last_jump_dir;
 static bool can_prev_chapter=true,can_next_chapter=true;
 static int view;
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void invalidate_prep(void){++invalidated;}
 static void save_progress(void){++saved;}
+static void ui_reader_bg_sheet_open(void){++bg_sheet_opened;}
 static void set_reader_view(int next){view=next;}
 static size_t current_toc_position(void){return toc_position;}
 static bool bookmark_toggle_current(void){++bookmarked;return true;}
@@ -81,7 +82,7 @@ static void reset(void){
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
  s_bookmark_page=3;selection_present=true;
- saved=bookmarked=invalidated=chapter_jumps=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
+ saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
  assert(invalidated==1&&!s_reader_tools_toggle);
@@ -132,7 +133,7 @@ int main(void){
   assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&invalidated==1&&!saved&&!bookmarked);
  }
  width=684;height=1216;
- for(int i=0;i<2;++i){
+ for(int i=0;i<3;++i){
   EpdRect r=reader_more_rect(i);
   for(int corner=0;corner<4;++corner){
    reset();s_reader_panel=READER_PANEL_MORE;
@@ -140,6 +141,7 @@ int main(void){
    assert(!saved&&!bookmarked);
    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
    if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present);
+   if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
   }
   const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
   for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
@@ -148,7 +150,6 @@ int main(void){
   }
  }
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,861);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
- reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1170)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
  reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1200)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,803);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
  puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations/reset, inert gutters and dismiss without turning");

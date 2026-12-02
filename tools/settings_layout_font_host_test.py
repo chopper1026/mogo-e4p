@@ -88,9 +88,8 @@ typedef struct{bool enabled,sd_ready;uint32_t current_bytes,backup_bytes,written
 static system_log_status_t s_syslog_ui;
 static void system_log_refresh_sizes(void){}
 static void system_log_get_status(system_log_status_t *out){memset(out,0,sizeof(*out));}
-static bool s_reading_bg_confirm,s_reading_bg_ready,s_reading_bg_pending;
 static char s_quick_notice[96];
-static void reading_bg_scan(void){}
+static void ui_reader_bg_settings_open(void){}
 static void ui_lock_style_open(const uint8_t *fb){(void)fb;}
 static char s_font_sync_path[192],s_notice[96];
 static void recovery_check(void){s_notice[0]=0;}

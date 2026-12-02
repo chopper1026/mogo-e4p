@@ -782,7 +782,9 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
     size_t background_len = sizeof(s_book_background);
     if (nvs_get_str(h, NVS_KEY_BOOK_BACKGROUND, s_book_background, &background_len) != ESP_OK ||
-        (s_book_background[0] && strncmp(s_book_background, "/sdcard/pictures/", 17))) s_book_background[0] = 0;
+        (s_book_background[0] && !app_settings_book_background_is_builtin(s_book_background) &&
+         (strncmp(s_book_background, "/sdcard/pictures/", 17) || strstr(s_book_background, "/../"))))
+        s_book_background[0] = 0;
     uint8_t reader_full_pages = DISPLAY_REFRESH_READER_CLEANUP_DEFAULT;
     if (nvs_get_u8(h, NVS_KEY_READER_FULL, &reader_full_pages) == ESP_OK &&
         (reader_full_pages == 0 || reader_full_pages == 5 || reader_full_pages == 10 ||
@@ -1554,10 +1556,15 @@ void app_settings_set_book_px(uint8_t px) {
     nvs_put_u8(NVS_KEY_BOOK_PX, px);
 }
 
+bool app_settings_book_background_is_builtin(const char *path) {
+    return path && (!strcmp(path, APP_BOOK_BACKGROUND_BUILTIN_GRID) ||
+                    !strcmp(path, APP_BOOK_BACKGROUND_BUILTIN_DOTS));
+}
 const char *app_settings_book_background_path(void) { return s_book_background; }
 bool app_settings_set_book_background_path(const char *path) {
-    if (!path || (path[0] && strncmp(path, "/sdcard/pictures/", 17)) ||
-        strnlen(path, sizeof(s_book_background)) >= sizeof(s_book_background) || strstr(path, "/../")) return false;
+    if (!path || strnlen(path, sizeof(s_book_background)) >= sizeof(s_book_background)) return false;
+    if (path[0] && !app_settings_book_background_is_builtin(path) &&
+        (strncmp(path, "/sdcard/pictures/", 17) || strstr(path, "/../"))) return false;
     if (!nvs_put_str(NVS_KEY_BOOK_BACKGROUND, path)) return false;
     strlcpy(s_book_background, path, sizeof(s_book_background));
     return true;
@@ -2459,11 +2466,13 @@ static uint32_t backup_background_checksum(const settings_backup_background_t *b
     for (size_t i = 0; i < sizeof(background->path); ++i) hash = (hash ^ (uint8_t)background->path[i]) * 16777619u;
     return hash;
 }
-static bool backup_background_valid(const settings_backup_background_t *background) {
+static bool backup_background_valid(const settings_backup_background_t *background, bool allow_builtin) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)background->checksum[i] << (i * 8);
     return strnlen(background->path, sizeof(background->path)) < sizeof(background->path) &&
-        (!background->path[0] || !strncmp(background->path, "/sdcard/pictures/", 17)) &&
+        (!background->path[0] ||
+         (allow_builtin && app_settings_book_background_is_builtin(background->path)) ||
+         !strncmp(background->path, "/sdcard/pictures/", 17)) &&
         stored == backup_background_checksum(background);
 }
 typedef struct { uint8_t component, minutes, checksum[4]; } settings_backup_home_t;
@@ -3273,7 +3282,9 @@ esp_err_t app_settings_backup_restore(void) {
     has_wifi = ok && version >= 7;
     if (has_wifi) ok = fread(&wifi, 1, sizeof(wifi), file) == sizeof(wifi) && backup_wifi_valid(&wifi);
     if (ok && version >= 14) ok = fread(&background, 1, sizeof(background), file) == sizeof(background) &&
-        backup_background_valid(&background) && backup_path_valid(background.path, sizeof(background.path));
+        backup_background_valid(&background, true) &&
+        (app_settings_book_background_is_builtin(background.path) ||
+         backup_path_valid(background.path, sizeof(background.path)));
     if (ok && version >= 16) ok = fread(&home, 1, sizeof(home), file) == sizeof(home) && backup_home_valid(&home);
     if (legacy_local_layout) {
         // 旧本地格式：18 open_full、19 title_style、20 title_size、21 double_action。
@@ -3286,7 +3297,7 @@ esp_err_t app_settings_backup_restore(void) {
         // 上游/新格式：18 bookmark、21 open_full、22 title_style、23 title_size、24 double_action；25 音量键、26 上键、27 书内字体/竖排/关机方式。
         // Upstream/new layout: 18 bookmark, 21 open_full, 22 title_style, 23 title_size, 24 double_action; 25 volume, 26 up key, 27 book fonts/vertical/shutdown.
         if (ok && version >= 18) ok = fread(&bookmark, 1, sizeof(bookmark), file) == sizeof(bookmark) &&
-            backup_background_valid(&bookmark) && backup_path_valid(bookmark.path, sizeof(bookmark.path));
+            backup_background_valid(&bookmark, false) && backup_path_valid(bookmark.path, sizeof(bookmark.path));
         if (ok && version >= 21) ok = fread(&open_full, 1, sizeof(open_full), file) == sizeof(open_full) && backup_open_full_valid(&open_full);
         if (ok && version >= 22) ok = fread(&title_style, 1, sizeof(title_style), file) == sizeof(title_style) && backup_title_style_valid(&title_style);
         if (ok && version >= 23) ok = fread(&title_size, 1, sizeof(title_size), file) == sizeof(title_size) && backup_title_size_valid(&title_size);
@@ -3535,7 +3546,8 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_LANDSCAPE_NOTICE, (reader_flags[0] & 2u) != 0);
     if (err == ESP_OK && version >= 51) err = PLAN_U8("setup_state", setup_state(lang[0], s_setup));
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_SHELF_V22, 1);
-    if (background.path[0] && !backup_file_exists(background.path, false)) background.path[0] = 0;
+    if (background.path[0] && !app_settings_book_background_is_builtin(background.path) &&
+        !backup_file_exists(background.path, false)) background.path[0] = 0;
     BACKUP_SET_STR(NVS_KEY_BOOK_BACKGROUND, background.path);
     BACKUP_SET_STR(NVS_KEY_FONT, backup.font);
     BACKUP_SET_STR(NVS_KEY_SYS_FONT, backup.system_font);

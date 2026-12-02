@@ -310,7 +310,8 @@ static bool app_font_activate_reading(void){assert(test_draw_locked);test_system
 static bool s_toc_jump_open,s_toc_jump_drag;
 static int s_toc_jump_percent;
 static void toc_jump_update_preview(void){}
-typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE} reader_panel_t;
+typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND} reader_panel_t;
+static void ui_reader_bg_sheet_close(void){}
 static reader_panel_t s_reader_panel;
 static int s_reader_slider=-1;
 static bool s_reader_tools_toggle;

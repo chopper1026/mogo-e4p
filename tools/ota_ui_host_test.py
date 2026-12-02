@@ -139,6 +139,9 @@ static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++render_calls
 static bool list_drag_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 // OTA 夹具不进入存储恢复页。/ The OTA fixture never enters storage recovery.
 static bool recovery_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool ui_reader_bg_settings_take_scroll_pending(void){return false;}
+static const char *test_book_bg="";
+const char *app_settings_book_background_path(void){return test_book_bg;}
 static void display_main_transition_cancel(void){}
 static void guard_draw_result(void *hl,enum EpdDrawError error){(void)hl;assert(error==EPD_DRAW_SUCCESS);}
 static enum EpdDrawError update_display_area_diff_with(void *hl,const EpdWaveform *waveform,enum EpdDrawMode mode,EpdRect area){
@@ -211,6 +214,10 @@ int main(void){
  assert(!strcmp(s_upgrade_notice,"无法开始下载，请稍后重试"));
  draw_reader_header(NULL);assert(chrome_center==121&&header_rule==158);
  statusbar=false;draw_reader_header(NULL);assert(chrome_center==41&&header_rule==78);
+ // 开启阅读背景（内置方格/点阵或自定义图）时隐藏页眉底部细横线。
+ header_rule=-1;test_book_bg="builtin:grid";statusbar=true;
+ draw_reader_header(NULL);assert(chrome_center==121&&header_rule==-1);
+ test_book_bg="";
  snprintf(s_update.release.notes,sizeof(s_update.release.notes),"1. 优化图文混排\n2. 支持滑动翻页\n3. 新增自动休眠\n4. 优化蓝牙翻页器\n5. 优化图标与界面\n6. 优化文件管理排版");
  draw_upgrade_notes(NULL);assert(note_count==6&&!strcmp(note_lines[0],"1. 优化图文混排")&&!strcmp(note_lines[5],"6. 优化文件管理排版"));
  note_count=0;s_update.release.notes[0]=0;draw_upgrade_notes(NULL);assert(note_count==1&&!strcmp(note_lines[0],"本次更新暂无说明"));

@@ -8,12 +8,18 @@
  * column to a fixed 18 erase phases followed by 18 black phases. After one full-pixel pass,
  * every glyph core on the page shares the same last 36 phases and therefore the same ink.
  *
- * 冻结：不改白列与相数；基底是与阅读背景无关的整页表。纯文字页保留原厂非黑相等对，
- * 让抗锯齿边缘也一起归一；阅读背景页把非黑相等对清成保持，整屏 pass 不重驱图片灰阶。
+ * 冻结：不改白列与相数；基底是与阅读背景无关的整页表。纯文字页与阅读背景正文页均保留原厂
+ * 非黑相等对（hold_gray=false），使覆盖区与未覆盖区的字芯、抗锯齿字边及底纹灰阶落到同一
+ * 驱动轨迹（2026-12-02 决策变更：背景表二次裁切使未覆盖字边停在 9 拍推黑，而覆盖区走 13 拍，
+ * 曾将非黑相等对清成保持导致未覆盖字边明显发淡）；仅显式传 hold_gray=true（如正文插图页）
+ * 时将非黑相等对清成保持。
  * Frozen: leave the white column and phase count alone, and build on the table that ignores
- * the reading-background switch. Plain-text pages keep the vendor non-black equal pairs so
- * antialiased edges normalize too; background pages hold those pairs so the whole-screen
- * pass never re-drives picture grays.
+ * the reading-background switch. Both plain-text and reading-background text pages keep the
+ * vendor non-black equal pairs (hold_gray=false) so covered and uncovered glyph cores,
+ * antialiased edges and background grays settle identically (2026-12-02 change: holding equal
+ * pairs left uncovered reader_bg edges at 9 black pushes while covered edges received 13,
+ * leaving uncovered edges visibly pale); only explicit hold_gray=true callers (such as book
+ * illustration pages) hold non-black equal pairs.
  */
 #include "display_normalize.h"
 #include "display_reader_waveform.h"

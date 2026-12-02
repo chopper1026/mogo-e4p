@@ -77,7 +77,8 @@ static ui_mini_hit_t ui_mini_library_hit(EpdRect r,const home_library_view_t *v,
 unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','home_book_work_running','home_book_work_busy','redraw_widgets','mini_select','open_home_book','request_home_book','hit','control','on_gesture'])
 settings=(root/'main/settings/settings.h').read_text();a=settings.index('typedef enum {\n    APP_READER_KEY_PREV');b=settings.index('} app_reader_key_action_t;',a)+len('} app_reader_key_action_t;');unit+=settings[a:b]
 unit+=r'''
-enum {READER_PANEL_NONE,READER_PANEL_TOOLS};
+enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};
+static void ui_reader_bg_sheet_close(void){}
 static struct {struct {char path[32];} book;} s_reader_session;
 static bool s_reader_return_home;static int s_reader_panel,s_reader_slider,s_stats_activity_ms;
 static bool s_reader_tools_toggle;

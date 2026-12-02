@@ -35,8 +35,12 @@
  * User revision of 2026-11-02: hide the TF upgrade entry; automatic OTA defaults on, checking only the manifest every twelve hours before offering confirmation.
  * 用户新增：个性化功能新增「触摸震动」入口，页内包含开关与强度档位，打开或改档即时震一记作预览。
  * User addition: personal settings gain a Touch vibration entry whose page holds the switch and intensity steps; enabling or changing the step previews one pulse.
- * 用户 2026-10-25 新增、2026-11-23 重设计：个性化功能在触摸震动下方新增「阅读背景」入口；入口使用两列缩略图卡片，解码延迟到 tick。
- * User addition of 2026-10-25 and redesign of 2026-11-23: personalization gains a Reading background entry under Touch vibration; the entry uses a two-column thumbnail-card grid and defers decoding to the tick.
+ * 用户 2026-10-25 新增、2026-11-23 及 2026-12-02 重设计：个性化功能「阅读背景」抽离至
+ * ui_reader_bg_settings，顶部实时预览样例正文，中部内置纯白/方格/点阵（无卡可用），底部
+ * 3 列 9:16 自定义画廊支持点选即用与长按/按钮全屏预览。
+ * User addition (2026-10-25) and redesigns (2026-11-23, 2026-12-02): Reading background moves to
+ * ui_reader_bg_settings with a live reading hero, built-in white/grid/dots presets and a 3-column
+ * 9:16 custom gallery with tap-to-apply and full-screen preview.
  * 用户 2026-11-25 新增：触摸震动与阅读背景之间提供全局手势开关及边缘宽度，方便调节误触范围。
  * User revision 2026-11-25: place gesture enablement and edge width between vibration and reading background to tune accidental activation.
  * 用户 2026-10-26 新增：设置列表最底部一行居中的版本号与固件构建日期，随列表滚动露出。
@@ -90,10 +94,9 @@
 #include "ui_header_bg.h"
 #include "ui_wallpaper.h"
 #include "ui_lock_style.h"
-#include "ui_reader_background.h"
+#include "ui_reader_bg_settings.h"
 #include "ui_avatar.h"
 #include "ui_builtin_image.h"
-#include "ui_image_dither.h"
 #include "image_decode.h"
 #include "book_search.h"
 #include "book_store.h"
@@ -144,7 +147,7 @@ static const app_main_refresh_mode_t s_main_refresh_choices[] = {
 typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_NETWORK, SETTINGS_TIME,
                SETTINGS_TIME_EDIT, SETTINGS_SHELF_STYLE, SETTINGS_SYSTEM_FONT,
                SETTINGS_SYSTEM_SIZE, SETTINGS_SYSTEM_CONTRAST, SETTINGS_MAIN_REFRESH, SETTINGS_LOCK_STYLE,
-               SETTINGS_READING_BG, SETTINGS_READING_BG_PREVIEW,
+               SETTINGS_READING_BG,
                SETTINGS_CONFIG, SETTINGS_UPGRADE, SETTINGS_BOOT,
                SETTINGS_POWER_SLEEP, SETTINGS_AUTO_LOCK, SETTINGS_HAPTIC,
                SETTINGS_POWER_LOG, SETTINGS_BATT_CALIBRATION, SETTINGS_CHARGE_CURRENT,
@@ -600,102 +603,6 @@ static bool wallpapers_reserve(size_t needed) {
 }
 static bool wallpapers_alloc(void) { return wallpapers_reserve(1); }
 static int s_wallpaper_count;
-static int s_wallpaper_selected;
-
-#define READING_BG_THUMB_SLOTS 6
-#define READING_BG_THUMB_WIDTH 128
-#define READING_BG_THUMB_HEIGHT 136
-#define READING_BG_THUMB_DECODE_WIDTH 64
-#define READING_BG_THUMB_DECODE_HEIGHT 68
-#define READING_BG_CARD_TOP 320
-#define READING_BG_CARD_WIDTH 300
-#define READING_BG_CARD_HEIGHT 202
-#define READING_BG_CARD_GAP_X 12
-#define READING_BG_CARD_GAP_Y 12
-static EpdRect reading_bg_card_rect(int slot) {
-    if (slot < 0 || slot >= READING_BG_THUMB_SLOTS) return (EpdRect){0};
-    return (EpdRect){36 + (slot % 2) * (READING_BG_CARD_WIDTH + READING_BG_CARD_GAP_X),
-                     READING_BG_CARD_TOP + (slot / 2) * (READING_BG_CARD_HEIGHT + READING_BG_CARD_GAP_Y),
-                     READING_BG_CARD_WIDTH, READING_BG_CARD_HEIGHT};
-}
-static EpdRect reading_bg_restore_rect(void) { return (EpdRect){36, 966, 252, 60}; }
-static EpdRect reading_bg_thumbnail_rect(int slot) {
-    EpdRect card = reading_bg_card_rect(slot);
-    return (EpdRect){card.x + 14, card.y + 14, READING_BG_THUMB_WIDTH, READING_BG_THUMB_HEIGHT};
-}
-static uint8_t *s_reading_bg_thumbnails[READING_BG_THUMB_SLOTS];
-static uint8_t s_reading_bg_thumbnail_state[READING_BG_THUMB_SLOTS];
-static int s_reading_bg_thumbnail_page = -1;
-
-static void reading_bg_thumbnails_release(void) {
-    for (unsigned i = 0; i < READING_BG_THUMB_SLOTS; ++i) {
-        free(s_reading_bg_thumbnails[i]);
-        s_reading_bg_thumbnails[i] = NULL;
-        s_reading_bg_thumbnail_state[i] = 0;
-    }
-    s_reading_bg_thumbnail_page = -1;
-}
-static void reading_bg_thumbnails_reset(int page) {
-    reading_bg_thumbnails_release();
-    s_reading_bg_thumbnail_page = page;
-}
-static bool wallpaper_png(const char *path) {
-    const char *ext = strrchr(path ? path : "", '.');
-    return ext && !strcasecmp(ext, ".png");
-}
-static bool reading_bg_thumbnail_prepare(int slot) {
-    if (slot < 0 || slot >= READING_BG_THUMB_SLOTS) return false;
-    int index = s_wallpaper_page * READING_BG_THUMB_SLOTS + slot;
-    if (index < 0 || index >= s_wallpaper_count) return false;
-    uint8_t *gray = malloc((size_t)READING_BG_THUMB_DECODE_WIDTH * READING_BG_THUMB_DECODE_HEIGHT);
-    if (!gray) return false;
-    bool ok = book_image_file_grayscale(s_wallpapers[index].path, wallpaper_png(s_wallpapers[index].path),
-                                        READING_BG_THUMB_DECODE_WIDTH, READING_BG_THUMB_DECODE_HEIGHT, gray);
-    if (!ok) { free(gray); return false; }
-    free(s_reading_bg_thumbnails[slot]);
-    s_reading_bg_thumbnails[slot] = gray;
-    return true;
-}
-static const uint8_t *reading_bg_thumbnail_at(int slot) {
-    return s_reading_bg_thumbnail_page == s_wallpaper_page && s_reading_bg_thumbnail_state[slot] == 1 ? s_reading_bg_thumbnails[slot] : NULL;
-}
-static bool reading_bg_thumbnail_tick(bool touched) {
-    if (s_reading_bg_thumbnail_page != s_wallpaper_page)
-        reading_bg_thumbnails_reset(s_wallpaper_page);
-    // 空闲 tick 每次解一张，整页就绪后再刷新。/ Decode one image per idle tick and refresh once the page is ready.
-    if (!touched) {
-        int visible = s_wallpaper_count - s_wallpaper_page * READING_BG_THUMB_SLOTS;
-        if (visible > READING_BG_THUMB_SLOTS) visible = READING_BG_THUMB_SLOTS;
-        for (int slot = 0; slot < visible; ++slot) {
-            if (s_reading_bg_thumbnail_state[slot]) continue;
-            s_reading_bg_thumbnail_state[slot] = reading_bg_thumbnail_prepare(slot) ? 1 : 2;
-            if (slot + 1 == visible) return true;
-            break;
-        }
-    }
-    return false;
-}
-static void reading_bg_thumbnail_draw(uint8_t *fb, EpdRect rect, const uint8_t *gray) {
-    if (!gray) {
-        ui_text_vc(fb, rect.x + rect.width / 2, rect.y + rect.height / 2, 16, "暂无预览", EPD_DRAW_ALIGN_CENTER, false);
-        return;
-    }
-    for (int y = 0; y < rect.height && y < READING_BG_THUMB_HEIGHT; ++y) {
-        const unsigned sy = (unsigned)y * READING_BG_THUMB_DECODE_HEIGHT / (unsigned)rect.height;
-        for (int x = 0; x < rect.width && x < READING_BG_THUMB_WIDTH; ++x) {
-            const unsigned sx = (unsigned)x * READING_BG_THUMB_DECODE_WIDTH / (unsigned)rect.width;
-            epd_draw_pixel(rect.x + x, rect.y + y,
-                           ui_image_dither_gray(gray[(size_t)sy * READING_BG_THUMB_DECODE_WIDTH + sx],
-                                                rect.x + x, rect.y + y), fb);
-        }
-    }
-}
-
-// 阅读背景选择：预览解码延迟到 tick，ready 只在解码成功后置位，notice 兼作列表页反馈行。
-// Reading-background picker: preview decoding defers to the tick, ready is set only after a
-// successful decode, and notice doubles as the list page's feedback line.
-static bool s_reading_bg_confirm, s_reading_bg_ready, s_reading_bg_pending;
-static char s_reading_bg_notice[96];
 
 static bool wallpaper_scan_dir(const char *root) {
     if (!wallpapers_alloc()) return false;
@@ -728,19 +635,6 @@ static void wallpaper_scan(void) {
     wallpaper_scan_dir("/sdcard/pictures");
     wallpaper_scan_dir("/sdcard/images");
     wallpaper_scan_dir("/sdcard");
-}
-// 阅读背景的保存只接受 /sdcard/pictures 前缀，列表就不得显示其它目录，否则点了也存不上。
-// The reading-background setter accepts only the /sdcard/pictures prefix, so the list must not
-// offer other folders; picking one would fail to persist.
-static void reading_bg_scan(void) {
-    reading_bg_thumbnails_release();
-    s_wallpaper_count = s_wallpaper_page = 0;
-    s_reading_bg_notice[0] = 0;
-    if (!wallpaper_scan_dir("/sdcard/pictures"))
-        snprintf(s_reading_bg_notice, sizeof(s_reading_bg_notice), ui_tr("图片列表未完整读取"));
-    s_wallpaper_selected = 0;
-    for (int i = 0; i < s_wallpaper_count; ++i)
-        if (!strcmp(s_wallpapers[i].path, app_settings_book_background_path())) s_wallpaper_selected = i;
 }
 
 static void profile_editor_open(bool signature) {
@@ -1885,89 +1779,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
 
     if (s_page == SETTINGS_READING_BG) {
-        back_header(fb, "阅读背景");
-        section(fb, 236, "选择图片作为正文底图");
-        char current[128];
-        const char *current_path = app_settings_book_background_path();
-        const char *current_name = current_path[0] ? strrchr(current_path, '/') : NULL;
-        snprintf(current, sizeof(current), ui_tr("当前：%s"), current_path[0] ? (current_name ? current_name + 1 : current_path) : ui_tr("白底"));
-        fit_value(current, 360);
-        ui_text_vc(fb, 48, 280, 20, current, EPD_DRAW_ALIGN_LEFT, false);
-        char count_text[48];
-        snprintf(count_text, sizeof(count_text), ui_tr("共 %d 张"), s_wallpaper_count);
-        ui_text_vc(fb, 636, 280, 20, count_text, EPD_DRAW_ALIGN_RIGHT, false);
-        // 两列卡片展示缩略图、文件名和当前状态，避免把图片选择压成单调文件名列表。
-        // Two card columns show thumbnails, filenames and state instead of a flat filename list.
-        for (int slot = 0; slot < READING_BG_THUMB_SLOTS; ++slot) {
-            int index = s_wallpaper_page * READING_BG_THUMB_SLOTS + slot;
-            if (index >= s_wallpaper_count) break;
-            EpdRect box = reading_bg_card_rect(slot);
-            EpdRect thumb = reading_bg_thumbnail_rect(slot);
-            bool active = !strcmp(s_wallpapers[index].path, current_path);
-            settings_card(fb, box, 20, active ? 0xc8 : 0xf0, active ? 0x30 : 0x88);
-            ui_fill_round_rect(fb, thumb, 10, UI_GRAY_WHITE);
-            reading_bg_thumbnail_draw(fb, thumb, reading_bg_thumbnail_at(slot));
-            ui_draw_control_frame(fb, thumb, 10, active ? UI_GRAY_BLACK : 0x88);
-            char name[96]; snprintf(name, sizeof(name), "%s", s_wallpapers[index].name);
-            fit_value(name, 126);
-            ui_text_box(fb, (EpdRect){box.x + 156, box.y + 22, 128, 60}, 21, name, EPD_DRAW_ALIGN_LEFT, false);
-            char number[32]; snprintf(number, sizeof(number), ui_tr("第 %d 张"), index + 1);
-            ui_text_box(fb, (EpdRect){box.x + 156, box.y + 88, 128, 38}, 18, number, EPD_DRAW_ALIGN_LEFT, false);
-            if (active) {
-                ui_fill_round_rect(fb, (EpdRect){box.x + 156, box.y + 154, 128, 36}, 12, UI_GRAY_BLACK);
-                ui_text_box(fb, (EpdRect){box.x + 156, box.y + 154, 128, 36}, 18, "当前使用", EPD_DRAW_ALIGN_CENTER, true);
-            }
-        }
-        if (!s_wallpaper_count) {
-            settings_card(fb, (EpdRect){36, READING_BG_CARD_TOP, 612, 210}, 22, 0xf0, 0x88);
-            ui_text_vc(fb, 342, READING_BG_CARD_TOP + 84, 24, "未找到图片", EPD_DRAW_ALIGN_CENTER, false);
-            ui_text_box(fb, (EpdRect){60, READING_BG_CARD_TOP+110, 564, 48}, 20, "请放入 TF 卡的 pictures 文件夹", EPD_DRAW_ALIGN_CENTER, false);
-        }
-        ui_draw_button(fb, reading_bg_restore_rect(), "恢复白底", false);
-        int pages = s_wallpaper_count > 0 ? (s_wallpaper_count + READING_BG_THUMB_SLOTS - 1) / READING_BG_THUMB_SLOTS : 1;
-        char page_text[64]; snprintf(page_text, sizeof(page_text), ui_tr("%d / %d 页 · 上下滑动翻页"), s_wallpaper_page + 1, pages);
-        ui_text_box(fb, (EpdRect){300,966,348,60}, 19, page_text, EPD_DRAW_ALIGN_RIGHT, false);
-        if (s_reading_bg_notice[0])
-            ui_text_box(fb, (EpdRect){36,1036,612,54}, 19, s_reading_bg_notice, EPD_DRAW_ALIGN_CENTER, false);
-        ui_nav_draw(fb, 3);
-        return;
-    }
-    if (s_page == SETTINGS_READING_BG_PREVIEW) {
-        back_header(fb, "预览阅读背景");
-        EpdRect image = {166, 194, 352, 626};
-        ui_fill_round_rect(fb, image, 8, UI_GRAY_WHITE);
-        if (s_reading_bg_ready) ui_reader_background_paint(fb, image, false);
-        ui_draw_round_rect(fb, image, 8, 0x70);
-        if (!s_reading_bg_ready)
-            ui_text_box(fb, (EpdRect){74,464,536,86}, 23, s_reading_bg_pending ? "正在加载预览…" :
-                (s_reading_bg_notice[0] ? s_reading_bg_notice : "正在加载预览…"),
-                EPD_DRAW_ALIGN_CENTER, false);
-        if (s_wallpaper_selected >= 0 && s_wallpaper_selected < s_wallpaper_count) {
-            char name[96]; snprintf(name, sizeof(name), "%s", s_wallpapers[s_wallpaper_selected].name);
-            fit_value(name, 570);
-            ui_text_box(fb, (EpdRect){56,830,572,58}, 24, name, EPD_DRAW_ALIGN_CENTER, false);
-            char position[40];
-            snprintf(position, sizeof(position), ui_tr("%d / %d · 上下滑动切换"), s_wallpaper_selected + 1, s_wallpaper_count);
-            ui_text_box(fb, (EpdRect){56,882,572,52}, 20, position, EPD_DRAW_ALIGN_CENTER, false);
-        }
-        if (s_reading_bg_ready) {
-            EpdRect button = {94, 962, 496, 70};
-            ui_fill_round_rect(fb, button, 22, 0x30);
-            ui_text_box(fb, (EpdRect){106,966,472,62}, 25, "使用阅读背景", EPD_DRAW_ALIGN_CENTER, true);
-        }
-        if (s_reading_bg_confirm) {
-            EpdRect dialog = {68, 435, 548, 306};
-            ui_fill_round_rect(fb, dialog, 26, UI_GRAY_WHITE);
-            ui_draw_control_frame(fb, dialog, 26, 0x50);
-            ui_text_box(fb, (EpdRect){85,468,514,70}, 31, "使用阅读背景？", EPD_DRAW_ALIGN_CENTER, false);
-            ui_text_box(fb, (EpdRect){88,536,508,58}, 20, "确认后，阅读正文以它为底，文字自动加深", EPD_DRAW_ALIGN_CENTER, false);
-            EpdRect cancel = {94, 643, 232, 68}, confirm = {358, 643, 232, 68};
-            ui_fill_round_rect(fb, cancel, 18, 0xe0);
-            ui_fill_round_rect(fb, confirm, 18, 0x30);
-            ui_text_vc(fb, 210, 677, 24, "取消", EPD_DRAW_ALIGN_CENTER, false);
-            ui_text_vc(fb, 474, 677, 24, "确认", EPD_DRAW_ALIGN_CENTER, true);
-        }
-        ui_nav_draw(fb, 3);
+        ui_reader_bg_settings_render(fb);
         return;
     }
     if (s_page == SETTINGS_TIME) {
@@ -2214,10 +2026,7 @@ static void paint_main_list(uint8_t *fb) {
         app_settings_haptic_intensity()==APP_HAPTIC_STRONG?ui_tr("强"):
         app_settings_haptic_intensity()==APP_HAPTIC_MEDIUM?ui_tr("中"):ui_tr("弱"));
     char background_value[96];
-    const char *background_path=app_settings_book_background_path();
-    const char *background_base=background_path[0]?strrchr(background_path,'/'):NULL;
-    snprintf(background_value,sizeof(background_value),"%s",
-        background_path[0]?(background_base?background_base+1:background_path):ui_tr("无"));
+    ui_reader_bg_settings_summary(background_value, sizeof(background_value));
     const char *personal_values[]={shelf_style_name(app_settings_shelf_style()),
         app_settings_lock_style()==APP_LOCK_STYLE_BOOK_COVER?"书籍封面":
         app_settings_lock_style()==APP_LOCK_STYLE_CLOCK?"简约时钟":app_settings_lock_style()==4?"日历":app_settings_lock_style()==3?"透明书封":app_settings_lock_style()==2?"书架拼贴":app_settings_lock_style()==1?"壁纸":"阅读票根",
@@ -2283,6 +2092,7 @@ void app_device_settings_request_memory(bool return_to_origin) {
 }
 static void on_enter(app_ctx_t *ctx) {
     ui_lock_style_close();
+    ui_reader_bg_settings_close();
     ui_header_bg_sync();
     (void)ctx;
     pin_setup_close();
@@ -2291,7 +2101,6 @@ static void on_enter(app_ctx_t *ctx) {
     s_main_scroll = s_font_page = s_wallpaper_page = 0;
     list_drag_reset();
     s_scroll_present_pending = false;
-    s_wallpaper_selected = -1;
 
     s_sync_pending = false;
     s_font_sync_confirm = false; s_font_sync_path[0] = 0;
@@ -2475,19 +2284,9 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         return APP_REDRAW_FULL;
     }
 
-    if (s_page == SETTINGS_READING_BG && reading_bg_thumbnail_tick(ctx->touch && ctx->touch->touched))
-        return APP_REDRAW_PAGE;
-
-    // 阅读背景预览：解码上限 50 MB，只能放 tick 里做，render 只画缓存。
-    // Reading-background preview: decoding reads up to 50 MB, so it runs here; render paints
-    // the cache only.
-    if (s_reading_bg_pending && s_page == SETTINGS_READING_BG_PREVIEW) {
-        s_reading_bg_pending = false;
-        s_reading_bg_ready = s_wallpaper_selected >= 0 && s_wallpaper_selected < s_wallpaper_count &&
-            ui_reader_background_prepare(s_wallpapers[s_wallpaper_selected].path);
-        if (!s_reading_bg_ready)
-            snprintf(s_reading_bg_notice, sizeof(s_reading_bg_notice), "%s", ui_tr("图片无法解码或内存不足，请换一张"));
-        return APP_REDRAW_PAGE;
+    if (s_page == SETTINGS_READING_BG) {
+        app_redraw_t redraw = ui_reader_bg_settings_tick(ctx->touch && ctx->touch->touched);
+        if (redraw != APP_REDRAW_NONE) return redraw;
     }
 
     if (s_page == SETTINGS_TEXT_EDIT) {
@@ -2693,6 +2492,21 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return ui_lock_style_gesture(ev)?APP_REDRAW_PAGE:APP_REDRAW_NONE;
     }
+    if (s_page == SETTINGS_READING_BG) {
+        if (ev->type == UI_GESTURE_TAP) {
+            int tab = ui_nav_hit(ev->x0, ev->y0);
+            if (tab >= 0) { ui_reader_bg_settings_close(); s_page = SETTINGS_MAIN; ui_nav_request(ctx, tab); return APP_REDRAW_PAGE; }
+            if (ev->y0 < 156 && ev->x0 < 240) {
+                if (ui_reader_bg_settings_back()) return APP_REDRAW_PAGE;
+                ui_reader_bg_settings_close();
+                s_page = SETTINGS_MAIN;
+                (void)wifi_transfer_get_saved_wifi(s_main_wifi, &s_main_wifi_saved);
+                settings_prepare_profile();
+                return APP_REDRAW_PAGE;
+            }
+        }
+        return ui_reader_bg_settings_gesture(ev);
+    }
     // 快捷栏直达的返回只属于这次访问：回到设置主列表后恢复普通返回。
     // Quick-bar back targets belong to this visit only: once the main list
     // is shown again the ordinary back returns.
@@ -2815,29 +2629,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_AREA;
     }
 
-    if (s_page == SETTINGS_READING_BG_PREVIEW && !s_reading_bg_confirm &&
+    if (s_page == SETTINGS_SYSTEM_FONT &&
         (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
-        int next = s_wallpaper_selected + (ev->type == UI_GESTURE_SWIPE_U ? 1 : -1);
-        if (next < 0 || next >= s_wallpaper_count) return APP_REDRAW_NONE;
-        s_wallpaper_selected = next;
-        s_wallpaper_page = next / READING_BG_THUMB_SLOTS;
-        // 换图要重新解码：ready 只对上一张有效。
-        // A different image needs a fresh decode; ready was only valid for the previous one.
-        s_reading_bg_ready = false;
-        s_reading_bg_pending = true;
-        s_reading_bg_notice[0] = 0;
-        return APP_REDRAW_PAGE;
-    }
-    if ((s_page == SETTINGS_SYSTEM_FONT || s_page == SETTINGS_READING_BG) &&
-        (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
-        int *page = s_page == SETTINGS_SYSTEM_FONT ? &s_font_page : &s_wallpaper_page;
-        int count = s_page == SETTINGS_SYSTEM_FONT ? ttf_font_count() + 1 : s_wallpaper_count;
-        int slots = s_page == SETTINGS_SYSTEM_FONT ? system_font_layout().slots : READING_BG_THUMB_SLOTS;
+        int count = ttf_font_count() + 1;
+        int slots = system_font_layout().slots;
         int pages = count > 0 ? (count + slots - 1) / slots : 1;
-        int old = *page;
-        if (ev->type == UI_GESTURE_SWIPE_U && *page + 1 < pages) ++*page;
-        if (ev->type == UI_GESTURE_SWIPE_D && *page > 0) --*page;
-        if (*page == old) return APP_REDRAW_NONE;
+        int old = s_font_page;
+        if (ev->type == UI_GESTURE_SWIPE_U && s_font_page + 1 < pages) ++s_font_page;
+        if (ev->type == UI_GESTURE_SWIPE_D && s_font_page > 0) --s_font_page;
+        if (s_font_page == old) return APP_REDRAW_NONE;
         s_scroll_present_pending = true;
         return APP_REDRAW_AREA;
     }
@@ -2907,47 +2707,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
 
-    if (s_page == SETTINGS_READING_BG_PREVIEW) {
-        if (y < 190) { s_page = SETTINGS_READING_BG; return APP_REDRAW_PAGE; }
-        if (s_reading_bg_confirm) {
-            if (y >= 643 && y < 711 && ev->x0 >= 358 && ev->x0 < 590) {
-                if (app_settings_set_book_background_path(s_wallpapers[s_wallpaper_selected].path))
-                    snprintf(s_reading_bg_notice, sizeof(s_reading_bg_notice), "%s", ui_tr("已设为阅读背景，下次打开书籍生效"));
-            }
-            // 其余点按一律视为取消。
-            // Any other tap cancels the pending background choice.
-            s_reading_bg_confirm = false;
-            return APP_REDRAW_PAGE;
-        }
-        if (s_reading_bg_ready && y >= 194 && y < 1032) {
-            s_reading_bg_confirm = true;
-            return APP_REDRAW_PAGE;
-        }
-        return APP_REDRAW_NONE;
-    }
-    if (s_page == SETTINGS_READING_BG) {
-        if (y < 190) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
-        if (ui_rect_hit(reading_bg_restore_rect(), ev->x0, y)) {
-            if (!app_settings_set_book_background_path("")) return APP_REDRAW_NONE;
-            snprintf(s_reading_bg_notice, sizeof(s_reading_bg_notice), "%s", ui_tr("已恢复白底"));
-            return APP_REDRAW_PAGE;
-        }
-        for (int slot = 0; slot < READING_BG_THUMB_SLOTS; ++slot) {
-            EpdRect card = reading_bg_card_rect(slot);
-            if (!ui_rect_hit(card, ev->x0, y)) continue;
-            int index = s_wallpaper_page * READING_BG_THUMB_SLOTS + slot;
-            if (index < 0 || index >= s_wallpaper_count) return APP_REDRAW_NONE;
-            s_wallpaper_selected = index;
-            s_reading_bg_confirm = false;
-            s_reading_bg_ready = false;
-            s_reading_bg_pending = true;
-            s_reading_bg_notice[0] = 0;
-            reading_bg_thumbnails_release();
-            s_page = SETTINGS_READING_BG_PREVIEW;
-            return APP_REDRAW_PAGE;
-        }
-        return APP_REDRAW_NONE;
-    }
     if (s_page == SETTINGS_SHELF_STYLE) {
         if (y < 190) { s_page = SETTINGS_MAIN; s_notice[0] = 0; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
         for (int i = 0; i < SHELF_STYLE_CARD_COUNT; ++i) {
@@ -3236,8 +2995,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         else if(row==5){s_page=SETTINGS_GESTURES;s_notice[0]=0;}
         else if(row==6){
-            reading_bg_scan();
-            s_reading_bg_confirm=s_reading_bg_ready=s_reading_bg_pending=false;
+            ui_reader_bg_settings_open();
             s_page=SETTINGS_READING_BG;
         }
         else if(row==7){app_components_open(ctx,false);return APP_REDRAW_NONE;}
@@ -3305,6 +3063,15 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
         if(home){ui_nav_request(ctx,0);return APP_REDRAW_NONE;}
         settings_prepare_profile();return APP_REDRAW_PAGE;
     }
+    if (s_page == SETTINGS_READING_BG) {
+        if (!home && ui_reader_bg_settings_back()) return APP_REDRAW_PAGE;
+        ui_reader_bg_settings_close();
+        s_page = SETTINGS_MAIN;
+        if (home) { ui_nav_request(ctx, 0); return APP_REDRAW_NONE; }
+        (void)wifi_transfer_get_saved_wifi(s_main_wifi, &s_main_wifi_saved);
+        settings_prepare_profile();
+        return APP_REDRAW_PAGE;
+    }
     if (home) { ui_nav_request(ctx, 0); return APP_REDRAW_NONE; }
     if (s_page == SETTINGS_HAPTIC && s_haptics_shortcut_back) {
         s_haptics_shortcut_back = false;
@@ -3323,8 +3090,6 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
         return APP_REDRAW_PAGE;
     }
 
-    if (s_page == SETTINGS_READING_BG_PREVIEW) { s_reading_bg_confirm = false; s_page = SETTINGS_READING_BG; return APP_REDRAW_PAGE; }
-    if (s_page == SETTINGS_READING_BG) { s_page = SETTINGS_MAIN; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_AVATAR) { s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_TEXT_EDIT) { ui_keyboard_end(); s_page = s_editor_signature ? SETTINGS_MAIN : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_PROFILE) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
@@ -3344,13 +3109,8 @@ static void settings_exit(app_ctx_t *ctx) {
     s_config_restore_pending = false;
     s_batt_calibration_confirm = false;
     ui_lock_style_close();
-
-    // 释放预览内存；阅读器按当前路径读取TF成品，缓存失效时才重新解码。
-    // Release preview RAM; the reader loads prepared SD art and decodes only stale/missing caches.
-    ui_reader_background_release();
-    reading_bg_thumbnails_release();
+    ui_reader_bg_settings_close();
     free(s_wallpapers); s_wallpapers = NULL; s_wallpaper_capacity = 0;
-    s_reading_bg_confirm=s_reading_bg_ready=s_reading_bg_pending=false;s_reading_bg_notice[0]=0;
     s_font_sync_confirm=false;s_font_sync_path[0]=0;
     pin_setup_close();
     s_upgrade_job = UPGRADE_JOB_NONE;
@@ -3364,16 +3124,8 @@ static void on_before_lock(app_ctx_t *ctx) {
     s_config_restore_pending = false;
     s_batt_calibration_confirm = false;
     if(s_page==SETTINGS_LOCK_STYLE){ui_lock_style_close();s_page=SETTINGS_MAIN;}
+    if(s_page==SETTINGS_READING_BG){ui_reader_bg_settings_close();s_page=SETTINGS_MAIN;}
     s_font_sync_confirm=false;s_font_sync_path[0]=0;
-    // 锁屏唤醒后 tick 不会再补解码，预览页会停在白框：锁屏前退回主列表并释放缓存。
-    // After waking from lock no tick re-runs the decode, so the preview page would sit on a
-    // white frame: drop back to the main list and release the cache before locking.
-    if (s_page == SETTINGS_READING_BG || s_page == SETTINGS_READING_BG_PREVIEW) {
-        s_page = SETTINGS_MAIN;
-        s_reading_bg_confirm=s_reading_bg_ready=s_reading_bg_pending=false;s_reading_bg_notice[0]=0;
-        ui_reader_background_release();
-        reading_bg_thumbnails_release();
-    }
     if (s_page == SETTINGS_PIN_ENTRY) { pin_setup_close(); s_page = SETTINGS_LOCK_PIN; }
     s_upgrade_job = UPGRADE_JOB_NONE;
     (void)ctx; pico_online_cancel_join(); settings_bluetooth_close();
@@ -3384,18 +3136,15 @@ static void settings_media_lost(app_ctx_t *ctx) {
     recovery_interrupt();
     list_drag_reset();
     ui_lock_style_media_lost();
-    // 拔卡后背景图片和列表都失效；退回主列表，避免停留在一个空预览。
-    // Losing the card invalidates the image and the list; fall back to the main list instead
-    // of staying on an empty preview.
-    if (s_page == SETTINGS_READING_BG || s_page == SETTINGS_READING_BG_PREVIEW) {
-        s_page = SETTINGS_MAIN;
-        s_reading_bg_confirm=s_reading_bg_ready=s_reading_bg_pending=false;s_reading_bg_notice[0]=0;
-        ui_reader_background_release();
-        reading_bg_thumbnails_release();
-    }
+    if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_lost();
     (void)ctx; s_avatar_ready=s_avatar_pending=false; s_avatar_path[0]=0;
 }
-static void settings_media_ready(app_ctx_t *ctx) { (void)ctx; ui_lock_style_media_ready(); settings_prepare_profile(); }
+static void settings_media_ready(app_ctx_t *ctx) {
+    (void)ctx;
+    ui_lock_style_media_ready();
+    if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_ready();
+    settings_prepare_profile();
+}
 static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
     if (s_page == SETTINGS_MAIN || config_inputs_blocked(ctx->now_ms) ||
         s_boot_pending || s_local_pending || s_upgrade_restart ||
@@ -3415,10 +3164,6 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
         s_batt_calibration_confirm = false;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
-    if (s_page == SETTINGS_READING_BG_PREVIEW && s_reading_bg_confirm) {
-        s_reading_bg_confirm = false;
-        return (app_back_result_t){APP_REDRAW_PAGE, true};
-    }
     if (s_page == SETTINGS_NETWORK && s_network_shortcut_back) {
         s_network_shortcut_back = false; ctx->request_return = true; return (app_back_result_t){APP_REDRAW_NONE, true};
     }
@@ -3427,6 +3172,7 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
 static app_horizontal_zone_t settings_zone(app_ctx_t *ctx, int x, int y) {
     (void)ctx;
     if (s_page == SETTINGS_TEXT_EDIT) return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
+    if (s_page == SETTINGS_READING_BG) return ui_reader_bg_settings_zone(x, y);
     return s_page == SETTINGS_LOCK_STYLE ? ui_lock_style_zone(x, y) : APP_HORIZONTAL_DEFAULT;
 }
 static app_redraw_t settings_step_tab(app_ctx_t *ctx, int delta) {
@@ -3506,10 +3252,16 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
             display_rect_to_epd(memory_area_hint(ctx)), DISPLAY_REFRESH_DEFAULT));
         return true;
     }
+    if (redraw == APP_REDRAW_AREA && s_page == SETTINGS_READING_BG &&
+        ui_reader_bg_settings_take_scroll_pending()) {
+        render(ctx, ctx->fb);
+        EpdRect area = {0, 600, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - 600};
+        guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_SCROLL, area, DISPLAY_REFRESH_DEFAULT));
+        return true;
+    }
     if (redraw == APP_REDRAW_AREA && s_scroll_present_pending &&
         (s_page == SETTINGS_SHELF_STYLE || s_page == SETTINGS_SYSTEM_FONT ||
-         s_page == SETTINGS_AVATAR ||
-         s_page == SETTINGS_READING_BG)) {
+         s_page == SETTINGS_AVATAR)) {
         s_scroll_present_pending = false;
         render(ctx, ctx->fb);
         int top = s_page == SETTINGS_SHELF_STYLE ? 242 : 190;

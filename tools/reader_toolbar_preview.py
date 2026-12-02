@@ -113,6 +113,7 @@ static bool bookmark_is_current(void){return false;}
 #define BOOK_PX_MAX BOOK_READER_PX_MAX
 static bool reader_chapter_jump_available(int index){return index == 1;}
 static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s","第 1 章 目录与排版");}
+static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(buf,cap,"%s","方格");return buf;}
 '''
     code += host.enum_block(BOOK, 'READER_PANEL_NONE', 'reader_panel_t')
     code += host.enum_block(ROOT / 'main/settings/settings.h', 'APP_BOOK_TITLE_STYLE_EMBLEM', 'app_book_title_style_t')

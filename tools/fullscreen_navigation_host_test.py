@@ -27,6 +27,8 @@ static bool s_bookmark_edit,s_reader_tools_toggle,s_landscape_notice_open,landsc
 static struct {bool active;} s_dictionary_selection;
 static void cancel_auto_resume(void){} static void reader_indent_hold_cancel(void){}
 static void invalidate_prep(void){} static void clear_selection(void){} static void bookmark_selection_clear(void){}
+static unsigned bg_sheet_closed;
+static void ui_reader_bg_sheet_close(void){++bg_sheet_closed;}
 static bool book_shelf_categories_menu_is_open(bool *v){return *v;}
 static void book_shelf_categories_menu_close(bool *v){*v=false;}
 static void set_reader_view(book_view_t v){s_view=v;}
@@ -58,6 +60,8 @@ int main(void) {
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_bookmark_delete_confirm && s_bookmark_edit);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_bookmark_edit && s_reader_panel==READER_PANEL_BOOKMARKS);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_STATS);
+    s_reader_panel=READER_PANEL_BACKGROUND;bg_sheet_closed=0;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_MORE && bg_sheet_closed==1);
     s_view=TOC;s_toc_jump_open=s_toc_jump_drag=s_text=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_toc_jump_open && !s_toc_jump_drag && s_view==TOC);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_view==READING && s_reader_panel==READER_PANEL_TOOLS);

@@ -265,8 +265,15 @@ esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
         return ESP_OK;
     }
     if(!strcmp(key,NVS_KEY_VERTICAL_TURN))loaded_vertical=value; for(unsigned i=0;i<2;++i)if(!strcmp(key,i?NVS_KEY_CHROME_FOOTER_H:NVS_KEY_CHROME_HEADER_H))loaded_chrome_heights[i]=value; for(unsigned i=0;i<2;++i)if(!strcmp(key,i?NVS_KEY_CHROME_FOOTER_VISIBLE:NVS_KEY_CHROME_HEADER_VISIBLE))loaded_chrome_visible[i]=value; (void)h; if(!strcmp(key,NVS_KEY_SHUTDOWN_MODE)){loaded_shutdown=value;has_shutdown=true;} if(!strcmp(key,NVS_KEY_AUTO_LOCK)){loaded_idle=value;has_idle=true;} if(!strcmp(key,NVS_KEY_BOOK_PARA)){loaded_para=value;has_para=true;} if(!strcmp(key,NVS_KEY_BOOK_TRACK)){loaded_tracking=value;has_tracking=true;} if(!strcmp(key,NVS_KEY_BOOK_WEIGHT_FINE)){loaded_fine=value;has_fine=true;} if(!strcmp(key,NVS_KEY_OPEN_FULL)){loaded_open_full=value;has_open_full=true;} if(!strcmp(key,NVS_KEY_BOOK_AA)){loaded_aa=value;has_aa=true;} if(!strcmp(key,NVS_KEY_READER_KEYS_V2))keys_v2=value==1; if(!strcmp(key,NVS_KEY_BOOK_WEIGHT)){loaded_weight=value;has_weight=true;} if(!strcmp(key,NVS_KEY_BOOK_INDENT_ADJUST)){loaded_adjust=value;has_adjust=true;} if(!strcmp(key,NVS_KEY_SHELF_STYLE))loaded_shelf=value; if(!strcmp(key,NVS_KEY_SHELF_V22))loaded_shelf_v22=value==1; if(!strcmp(key,NVS_KEY_LOCK_STYLE))loaded_lock=value; if(!strcmp(key,NVS_KEY_HOLD_ACTION)){loaded_hold=value;has_hold=true;} if(!strcmp(key,NVS_KEY_DOUBLE_ACTION)){loaded_double=value;has_double=true;} for(unsigned i=0;i<3;++i) if(!strcmp(key,s_reader_key_names[i])){loaded_keys[i]=value;has_keys[i]=true;} if (!strcmp(key, NVS_KEY_MAIN_REFRESH)) {has_main_mode=true;loaded_main_mode=value;} if (!strcmp(key, NVS_KEY_WALLPAPER_MODE)) loaded_wallpaper_mode=value; if (!strcmp(key, NVS_KEY_BOOKMARK_MODE)) loaded_bookmark_mode=value; if (!strcmp(key, "ui_fast")) test_loaded_fast=value; return ESP_OK; }
+static char loaded_book_background[288];
+static bool has_book_background;
 esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *value, size_t *size) {
  (void)h;
+ if(!strcmp(key,NVS_KEY_BOOK_BACKGROUND)&&has_book_background) {
+  size_t bytes=strlen(loaded_book_background)+1;
+  if(*size<bytes)return ESP_FAIL;
+  memcpy(value,loaded_book_background,bytes);*size=bytes;return ESP_OK;
+ }
  if(!strcmp(key,NVS_KEY_DEVICE_NAME)&&loaded_device_name) {
   size_t bytes=strlen(loaded_device_name)+1;
   if(*size<bytes)return ESP_FAIL;
@@ -280,6 +287,7 @@ esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *value, size_t *size
  return ESP_FAIL;
 }esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *value) {
  (void)h;
+ if(!strcmp(key,NVS_KEY_BOOK_BACKGROUND)){strlcpy(loaded_book_background,value,sizeof(loaded_book_background));has_book_background=true;}
  if(!strcmp(key,NVS_KEY_DEVICE_NAME))strlcpy(written_device_name,value,sizeof(written_device_name));
  return ESP_OK;
 }
@@ -2336,6 +2344,15 @@ int main(void) {
     keys_v2=false;
     assert(app_settings_set_book_background_path("/sdcard/pictures/bg.png"));
     assert(!app_settings_set_book_background_path("/sdcard/pictures/../bad.png"));
+    assert(!app_settings_set_book_background_path("builtin:unknown"));
+    assert(app_settings_book_background_is_builtin(APP_BOOK_BACKGROUND_BUILTIN_GRID));
+    assert(app_settings_book_background_is_builtin(APP_BOOK_BACKGROUND_BUILTIN_DOTS));
+    assert(!app_settings_book_background_is_builtin("/sdcard/pictures/bg.png"));
+    assert(app_settings_set_book_background_path(APP_BOOK_BACKGROUND_BUILTIN_GRID));
+    assert(!strcmp(app_settings_book_background_path(), APP_BOOK_BACKGROUND_BUILTIN_GRID));
+    assert(app_settings_set_book_background_path(APP_BOOK_BACKGROUND_BUILTIN_DOTS));
+    assert(!strcmp(app_settings_book_background_path(), APP_BOOK_BACKGROUND_BUILTIN_DOTS));
+    assert(app_settings_set_book_background_path("/sdcard/pictures/bg.png"));
     has_hold=true;loaded_hold=APP_READER_KEY_REFRESH;
     has_keys[0]=has_keys[1]=has_keys[2]=true;
     loaded_keys[0]=APP_READER_KEY_PREV;loaded_keys[1]=APP_READER_KEY_TOOLS;loaded_keys[2]=APP_READER_KEY_NEXT;
@@ -3393,6 +3410,27 @@ int main(void) {
     test_shelf_titles();
     test_portable_backup();
     test_cover_wallpaper_backup();
+    // 验证内置方格与点阵随配置备份导出与无卡文件恢复，且透明书封拒绝内置标识。
+    // Verify built-in Grid and Dots survive backup/restore without an SD file while bookmark rejects them.
+    for (int bi = 0; bi < 2; ++bi) {
+        const char *token = bi == 0 ? APP_BOOK_BACKGROUND_BUILTIN_GRID : APP_BOOK_BACKGROUND_BUILTIN_DOTS;
+        assert(app_settings_set_book_background_path(token));
+        assert(app_settings_backup_save() == ESP_OK);
+        assert(app_settings_set_book_background_path(""));
+        assert(app_settings_backup_restore() == ESP_OK);
+        assert(!strcmp(app_settings_book_background_path(), token));
+        s_book_background[0] = 0;
+        app_settings_init();
+        assert(!strcmp(app_settings_book_background_path(), token));
+    }
+    {
+        settings_backup_background_t bm = {0};
+        strlcpy(bm.path, APP_BOOK_BACKGROUND_BUILTIN_GRID, sizeof(bm.path));
+        uint32_t h = backup_background_checksum(&bm);
+        for (unsigned i = 0; i < 4; ++i) bm.checksum[i] = (uint8_t)(h >> (8 * i));
+        assert(backup_background_valid(&bm, true));
+        assert(!backup_background_valid(&bm, false));
+    }
     test_compact_settings();
     return 0;
 }

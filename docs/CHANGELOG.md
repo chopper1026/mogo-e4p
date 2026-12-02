@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 重设计阅读背景设置页，新增内置「方格」与「点阵」背景（无 TF 卡也可用并支持备份恢复），阅读底栏「更多」新增半屏「阅读背景」入口可实时预览切换；开启阅读背景时自动隐藏页眉底线，并修复关闭面板或快捷栏后覆盖区与未覆盖区文字边缘深浅不一的问题。/ Redesign Reading Background settings with built-in Grid and Dots patterns (usable offline and preserved in backups), add a live half-sheet "Reading background" entry under Reader → More, hide the header bottom hairline while a reading background is active, and fix uneven antialiased glyph edges after closing panels or the quick bar over a background.
 - 修复书架无法删除子文件夹中的书籍。批量操作区分文件未删、文件已删但进度待清理和隐藏失败；移出书架仍保留文件与进度。/ Fix deletion of books in shelf subfolders. Batch results distinguish files not deleted, progress cleanup still pending, and hide failures. Removing a book from the shelf still keeps its file and progress.
 
 ## v1.2.6 · 2026-12-02

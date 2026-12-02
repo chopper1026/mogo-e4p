@@ -29,7 +29,8 @@ static bool reader_orientation_sync(void){return false;}
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,READER_PANEL_FONT_PICKER};
+enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND};
+static void ui_reader_bg_sheet_close(void){}
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
 enum EpdDrawError {EPD_DRAW_SUCCESS,EPD_DRAW_ERROR,EPD_DRAW_INVALID_CROP,EPD_DRAW_NO_PHASES_AVAILABLE};
 #define APP_PAGE_REFRESH_MODE MODE_GL16
@@ -265,6 +266,7 @@ shelf += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", (root/"main/ap
 for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
              "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
+shelf += function("main/apps/app_book.c", "normalize_hold_gray").replace("normalize_hold_gray(", "actual_normalize_hold_gray(") + "\n"
 shelf += r'''
 int main(void){
  uint8_t fb=0;app_ctx_t ctx={.fb=&fb};s_view=s_presented_view=SHELF;
@@ -561,6 +563,17 @@ int main(void){
  test_push_error=0;trace_count=0;present(&ctx,APP_REDRAW_PAGE);
  assert(!s_reader_notice_presented&&trace_count==1&&trace_route[0]==LOCAL_FULL&&trace_wave[0]==normalize_wave);
  trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(trace_route[0]!=LOCAL_FULL);
+ // 真实 normalize_hold_gray：阅读背景正文走完整归一（false），仅插图页保护灰阶（true）。
+ // Actual normalize_hold_gray: background text pages run full normalization (false); only image pages hold gray (true).
+ s_view=READING;s_text="text";s_dictionary_view.open=false;test_types[0][0]=0;
+ assert(!actual_normalize_hold_gray(&ctx));
+ s_reader_panel=READER_PANEL_NONE;s_presented_panel=READER_PANEL_BACKGROUND;
+ test_hold_gray=actual_normalize_hold_gray(&ctx);trace_count=0;present(&ctx,APP_REDRAW_PAGE);
+ assert(trace_count==1&&trace_route[0]==LOCAL_FULL&&trace_wave[0]==normalize_wave);
+ test_types[0][0]=1;assert(actual_normalize_hold_gray(&ctx));
+ s_dictionary_view.open=true;assert(!actual_normalize_hold_gray(&ctx));
+ s_dictionary_view.open=false;s_view=SHELF;assert(!actual_normalize_hold_gray(&ctx));
+ s_view=READING;test_types[0][0]=0;
  puts("PASS: notice dismissal normalizes the complete screen once, protects image/background gray, retries display failures and does not repeat");
  puts("PASS: text/mixed/image/hidden-image combinations with both footer visibility states, bidirectional chapter transitions, failed image/display/load guards and actual cleanup/water turns");
 }

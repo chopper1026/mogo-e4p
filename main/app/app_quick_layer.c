@@ -144,11 +144,11 @@ void app_quick_layer_present(app_ctx_t *ctx, const app_desc_t *current, bool ful
     const int quick_height = ui_quick_menu_rect(&s_quick).height;
     const int area_height = quick_height > s_quick_height ? quick_height : s_quick_height;
     s_quick_height = quick_height;
-    // 收起后整屏归一，统一覆盖区内外的字芯驱动；展开仍只推快捷栏覆盖带。
-    // 是否保护图片灰阶由当前页面决定：只有阅读背景正文需要，其他页面完整归一。
-    // Normalize the whole screen on close so covered and uncovered glyph cores share the
-    // same drive history; opening pushes only the quick band. The visible page decides
-    // whether to protect picture grays: only a background reading body does.
+    // 收起后整屏归一，统一覆盖区内外的字芯与抗锯齿边缘驱动；展开仍只推快捷栏覆盖带。
+    // 是否保护插图灰阶由当前页面决定：仅正文插图页需要，其余视图（含阅读背景正文）走完整归一。
+    // Normalize the whole screen on close so covered and uncovered glyph cores and antialiased
+    // edges share the same drive history; opening pushes only the quick band. The visible page
+    // decides whether to hold grays: only illustration pages do; reading-background text runs full.
     display_refresh_intent_t intent = DISPLAY_REFRESH_OVERLAY;
     unsigned flags = DISPLAY_REFRESH_DEFAULT;
     EpdRect area = {0, 0, epd_rotated_display_width(), area_height};

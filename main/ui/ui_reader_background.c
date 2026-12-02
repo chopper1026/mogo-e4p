@@ -141,6 +141,62 @@ static void background_pack(const uint8_t *plane, uint8_t *out, unsigned w, unsi
     if (((size_t)w * h) & 1) out[at >> 1] |= 0xf0;
 }
 
+ui_reader_bg_pattern_t ui_reader_background_pattern(const char *path) {
+    if (!path) return UI_READER_BG_PATTERN_NONE;
+    if (!strcmp(path, UI_READER_BG_BUILTIN_GRID)) return UI_READER_BG_PATTERN_GRID;
+    if (!strcmp(path, UI_READER_BG_BUILTIN_DOTS)) return UI_READER_BG_PATTERN_DOTS;
+    return UI_READER_BG_PATTERN_NONE;
+}
+
+uint8_t ui_reader_background_pattern_pixel(ui_reader_bg_pattern_t pattern, int x, int y, int width, int height) {
+    // 沿用原厂 Metalio-E-INK4-Plus 方格/点阵公式：24px 方格（1/3 点线）与 32px 点阵（4×4 棋盘点）。
+    // Matches the factory Metalio-E-INK4-Plus formula: 24px dotted grid and 32px 4x4 checkered dots.
+    enum { GRID_PITCH = 24, DOT_PITCH = 32 };
+    if (x < 0 || x >= width || y < 0 || y >= height) return 255;
+    if (pattern != UI_READER_BG_PATTERN_GRID && pattern != UI_READER_BG_PATTERN_DOTS) return 255;
+    const bool dots = pattern == UI_READER_BG_PATTERN_DOTS;
+    const int size = dots ? 4 : 1;
+    const int pitch = dots ? DOT_PITCH : GRID_PITCH;
+    const int bottom = height > 2 ? height - 2 : 0;
+    if (!dots && y > bottom) return 255;
+    const int span_x = width > size ? width - size : 1;
+    const int span_y_raw = dots ? height - size : bottom;
+    const int span_y = span_y_raw > 1 ? span_y_raw : 1;
+    const int shorter = span_x < span_y ? span_x : span_y;
+    const int cells_raw = (shorter + pitch / 2) / pitch;
+    const int cells = cells_raw > 1 ? cells_raw : 1;
+    const int columns = span_x <= span_y ? cells : (span_x * cells + shorter / 2) / shorter;
+    const int rows = span_y <= span_x ? cells : (span_y * cells + shorter / 2) / shorter;
+    const bool vertical = (x * columns) % span_x < columns * size;
+    const bool horizontal = (y * rows) % span_y < rows * size;
+    if (dots) return (vertical && horizontal && ((x + y) & 1) == 0) ? 0 : 255;
+    const bool corner = (x == 0 || x == width - 1) && (y == 0 || y == bottom);
+    return ((vertical && y % 3 == 0) || (horizontal && x % 3 == 0) || corner) ? 0 : 255;
+}
+
+static void background_pack_pattern(ui_reader_bg_pattern_t pattern, uint8_t *out,
+                                    unsigned w, unsigned h, int rotation) {
+    const int pw = epd_width(), ph = epd_height();
+    size_t at = 0;
+    // 内置底纹直接按面板扫描序落成 4bpp 成品，无需 8 位临时缓冲也不写 TF 卡。
+    // Pack built-in patterns directly in panel scan order without an 8-bit scratch plane or SD I/O.
+    for (int py = 0; py < ph; ++py) {
+        int x = 0, y = py, dx = 1, dy = 0;
+        switch (rotation) {
+            case EPD_ROT_PORTRAIT: x = py; y = pw - 1; dx = 0; dy = -1; break;
+            case EPD_ROT_INVERTED_LANDSCAPE: x = pw - 1; y = ph - py - 1; dx = -1; break;
+            case EPD_ROT_INVERTED_PORTRAIT: x = ph - py - 1; y = 0; dx = 0; dy = 1; break;
+            default: break;
+        }
+        for (int px = 0; px < pw; ++px, ++at, x += dx, y += dy) {
+            const unsigned nib = ui_reader_background_pattern_pixel(pattern, x, y, (int)w, (int)h) ? 15u : 0u;
+            if (at & 1) out[at >> 1] |= (uint8_t)(nib << 4);
+            else out[at >> 1] = (uint8_t)nib;
+        }
+    }
+    if (((size_t)w * h) & 1) out[at >> 1] |= 0xf0;
+}
+
 void ui_reader_background_release(void) {
     free(s_gray); s_gray = NULL; s_path[0] = 0; s_width = s_height = 0; s_rotation = -1;
 }
@@ -161,6 +217,30 @@ static size_t panel_nibble(int x, int y) {
     return (size_t)py * epd_width() + px;
 }
 bool ui_reader_background_prepare(const char *path) {
+    const ui_reader_bg_pattern_t pattern = ui_reader_background_pattern(path);
+    if (pattern != UI_READER_BG_PATTERN_NONE) {
+        const unsigned w = epd_rotated_display_width(), h = epd_rotated_display_height();
+        const int rotation = (int)epd_get_rotation();
+        if (!w || !h || w > 1216 || h > 1216 || (uint64_t)w * h > 684u * 1216u ||
+            (uint64_t)epd_width() * epd_height() != (uint64_t)w * h ||
+            rotation < EPD_ROT_LANDSCAPE || rotation > EPD_ROT_INVERTED_PORTRAIT) {
+            ui_reader_background_release(); return false;
+        }
+        if (!strcmp(path, s_path) && s_gray && s_width == w && s_height == h && s_rotation == rotation)
+            return true;
+        ui_reader_background_release();
+        const size_t pixels = (size_t)w * h, packed = (pixels + 1) / 2;
+        const unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        if (heap_caps_get_free_size(caps) < packed + 1024u * 1024u ||
+            heap_caps_get_largest_free_block(caps) < packed) return false;
+        uint8_t *out = heap_caps_malloc(packed, caps);
+        if (!out) return false;
+        background_pack_pattern(pattern, out, w, h, rotation);
+        s_gray = out;
+        s_width = w; s_height = h; s_rotation = rotation; s_size = 0; s_mtime = 0;
+        strcpy(s_path, path);
+        return true;
+    }
     struct stat st;
     if (!path || !path[0] || strncmp(path, "/sdcard/pictures/", 17) ||
         strnlen(path, sizeof(s_path)) >= sizeof(s_path) || stat(path, &st) ||
@@ -278,6 +358,60 @@ void ui_reader_background_paint(uint8_t *fb, EpdRect area, bool blend) {
             const unsigned ink = (*byte >> sh) & 15;
             if (!ink) continue; // 纯黑文字保持原样。/ Pure-black ink stays untouched.
             const unsigned bg = (s_gray[at >> 1] >> sh) & 15;
+            *byte = (uint8_t)((*byte & (sh ? 0x0F : 0xF0)) |
+                              ((unsigned)s_blend_lut[(bg << 4) | ink] << sh));
+        }
+    }
+}
+
+void ui_reader_background_paint_preview(uint8_t *fb, EpdRect area, bool blend) {
+    if (!s_gray || !fb || area.x < 0 || area.y < 0 || area.width <= 0 || area.height <= 0 ||
+        area.x + area.width > (int)epd_rotated_display_width() ||
+        area.y + area.height > (int)epd_rotated_display_height()) return;
+    if (blend && !s_blend_lut_ready) blend_lut_init();
+    const ui_reader_bg_pattern_t pattern = ui_reader_background_pattern(s_path);
+    if (pattern != UI_READER_BG_PATTERN_NONE) {
+        // 内置方格/点阵按 1:1 物理像素采样，避免缩采样造成 1px 点线缺失或摩尔纹。
+        // Sample built-in grid/dots at 1:1 physical pixels so 1px dotted lines never alias away.
+        for (int y = 0; y < area.height; ++y) {
+            for (int x = 0; x < area.width; ++x) {
+                const uint8_t px = ui_reader_background_pattern_pixel(pattern, x, y, (int)s_width, (int)s_height);
+                if (!blend) {
+                    epd_draw_pixel(area.x + x, area.y + y, px ? 0xf0 : 0x00, fb);
+                } else if (!px) {
+                    epd_draw_pixel(area.x + x, area.y + y, 0x00, fb);
+                }
+            }
+        }
+        return;
+    }
+    // 自定义图片按保持比例的居中裁切采样，避免宽预览卡把竖屏底图拉扁。
+    // Cover-crop custom photos symmetrically so landscape preview boxes never squash portrait art.
+    unsigned crop_w = s_width, crop_h = s_height;
+    if ((uint64_t)s_width * (uint64_t)area.height > (uint64_t)s_height * (uint64_t)area.width) {
+        crop_w = (unsigned)(((uint64_t)s_height * (uint64_t)area.width) / (uint64_t)area.height);
+        if (!crop_w) crop_w = 1;
+    } else if ((uint64_t)s_width * (uint64_t)area.height < (uint64_t)s_height * (uint64_t)area.width) {
+        crop_h = (unsigned)(((uint64_t)s_width * (uint64_t)area.height) / (uint64_t)area.width);
+        if (!crop_h) crop_h = 1;
+    }
+    const unsigned ox = (s_width - crop_w) / 2u;
+    const unsigned oy = (s_height - crop_h) / 2u;
+    for (int y = 0; y < area.height; ++y) {
+        const unsigned sy = oy + (unsigned)((uint64_t)y * crop_h / (unsigned)area.height);
+        for (int x = 0; x < area.width; ++x) {
+            const unsigned sx = ox + (unsigned)((uint64_t)x * crop_w / (unsigned)area.width);
+            const size_t src = panel_nibble((int)sx, (int)sy);
+            const unsigned bg = (s_gray[src >> 1] >> ((src & 1) * 4)) & 15u;
+            if (!blend) {
+                epd_draw_pixel(area.x + x, area.y + y, (uint8_t)(bg << 4), fb);
+                continue;
+            }
+            const size_t dst = panel_nibble(area.x + x, area.y + y);
+            uint8_t *const byte = fb + (dst >> 1);
+            const unsigned sh = (dst & 1) * 4;
+            const unsigned ink = (*byte >> sh) & 15u;
+            if (!ink) continue;
             *byte = (uint8_t)((*byte & (sh ? 0x0F : 0xF0)) |
                               ((unsigned)s_blend_lut[(bg << 4) | ink] << sh));
         }

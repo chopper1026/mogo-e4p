@@ -23,7 +23,8 @@ unit = position_state(page=0) + r'''
 #include "book_reader_input.h"
 #include "settings.h"
 #include "ui_reader_tap_grid.h"
-enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_TURN_SETTINGS,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TAP_GRID};
+enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_TURN_SETTINGS,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TAP_GRID,READER_PANEL_BACKGROUND};
+static void ui_reader_bg_sheet_close(void){}
 typedef struct {int64_t now_ms;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw;bool accepted;} app_back_result_t;

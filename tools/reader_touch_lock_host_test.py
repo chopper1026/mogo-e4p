@@ -24,7 +24,8 @@ typedef struct {int64_t now_ms; bool user_activity,request_return;app_touch_t *t
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
-enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE};
+enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND};
+static void ui_reader_bg_sheet_close(void){}
 #define ESP_OK 0
 typedef enum {APP_KEY_SINGLE,APP_KEY_DOUBLE,APP_KEY_HOLD} app_key_gesture_t;
 #define APP_KEY_UP 3

@@ -19,7 +19,8 @@ unit = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int64_t now_ms;int leaf;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
-enum {READING,TOC,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS};
+enum {READING,TOC,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};
+static void ui_reader_bg_sheet_close(void){}
 #define READER_WIDTH 684
 #define READER_HEIGHT 1216
 #define BOOK_TOC_ROWS 7

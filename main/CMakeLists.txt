@@ -194,6 +194,7 @@ idf_component_register(
         "ui/ui_avatar.c"
         "ui/ui_header_bg.c"
         "ui/ui_reader_background.c"
+        "ui/ui_reader_bg_settings.c"
         "apps/app_book.c"
         "apps/book_toc.c"
         "apps/app_dashboard.c"

@@ -127,6 +127,7 @@ int64_t ui_nav_clock_minute(void){return fake_now/60;}
     # preview only needs the layout.
     unit+=r'''
 static bool title_uses_active_font(const char *s){(void)s;return false;}
+static const char *app_settings_book_background_path(void){return "";}
 static bool ui_font_has_text(const char *s){(void)s;return true;}
 static int ui_font_title_px(int preferred,const char *s){(void)s;return preferred;}
 bool ui_font_title_uses_supplement(const char *s){(void)s;return false;}

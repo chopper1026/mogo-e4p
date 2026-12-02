@@ -294,6 +294,7 @@
 #include "ui_keyboard.h"
 #include "ui_image_dither.h"
 #include "ui_reader_background.h"
+#include "ui_reader_bg_settings.h"
 #include "ui_gesture.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
@@ -346,6 +347,7 @@ typedef enum {
     READER_PANEL_TITLE_STYLE,
     READER_PANEL_NOTE,
     READER_PANEL_MORE,
+    READER_PANEL_BACKGROUND,
 } reader_panel_t;
 typedef book_shelf_entry_t shelf_entry_t;
 
@@ -2586,10 +2588,18 @@ static void draw_font_settings(uint8_t* fb) {
 }
 
 static void draw_reader_more(uint8_t *fb) {
+    char bg_summary[64];
     draw_sheet(fb, 804, "更多");
     draw_sheet_back(fb, 804);
     draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页");
     draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置");
+    draw_font_pair(fb, reader_more_rect(2), "阅读背景", ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)));
+}
+
+static void draw_reader_background_sheet(uint8_t *fb) {
+    draw_sheet(fb, UI_READER_BG_SHEET_TOP, "阅读背景");
+    draw_sheet_back(fb, UI_READER_BG_SHEET_TOP);
+    ui_reader_bg_sheet_render(fb);
 }
 
 static EpdRect reader_weight_rect(int index) { return (EpdRect){index?542:56,909,86,86}; }
@@ -3767,6 +3777,7 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_CHROME_PICKER) draw_chrome_picker(fb);
     else if (s_reader_panel == READER_PANEL_TITLE_STYLE) draw_title_style_picker(fb);
     else if (s_reader_panel == READER_PANEL_NOTE) draw_note_sheet(fb);
+    else if (s_reader_panel == READER_PANEL_BACKGROUND) draw_reader_background_sheet(fb);
     ui_text_set_system_scale(false);
 }
 
@@ -3816,13 +3827,15 @@ static uint32_t reader_chrome_fingerprint(void) {
 
 static void draw_reader_header(uint8_t *fb) {
     if (!s_chrome_visible[0]) return;
-    // 信息居中，分隔线固定在信息栏下沿；默认高度保留原位置。
-    // Center the slots and keep the rule at the bar's bottom; the default preserves original positions.
+    // 信息居中，分隔线固定在信息栏下沿；开启阅读背景时隐藏底部分隔线，避免破坏方格/点阵及底图观感。
+    // Center the slots and keep the rule at the bar's bottom; hide the bottom rule when a reading
+    // background is active so it does not clash with grids, dots or wallpaper artwork.
     const int top = app_settings_reader_statusbar() ? 80 : 0;
     reader_chrome_data_t data;
     reader_chrome_data(&data);
     reader_chrome_draw_header(fb, &data, top + s_chrome_height[0] / 2 + 1);
-    ui_hairline(fb, top + s_chrome_height[0] - 2, 36, READER_WIDTH - 72, UI_GRAY_LIGHT);
+    if (!app_settings_book_background_path()[0])
+        ui_hairline(fb, top + s_chrome_height[0] - 2, 36, READER_WIDTH - 72, UI_GRAY_LIGHT);
 }
 // 竖排章节题头：右列是编号（第三章），左列是章名，读序依旧自右向左；两列整体留出列宽，
 // 排版用同一个宽度在首页右边缘预留，绘制与预留因此不会错位。
@@ -4340,11 +4353,10 @@ static bool reader_status_prepare(app_ctx_t *ctx, app_redraw_t redraw, int64_t m
     return true;
 }
 // 正文是否是纯文字画面：插图页保留原来的整页差分，不让归一表的字芯推黑改动图片灰阶。
-// 阅读背景不再排除：归一表把非黑相等对清成保持，整屏 pass 只重驱字芯，背景灰阶不动。
+// 阅读背景正文不再排除，关闭面板/快捷栏时与其他文字页一样走完整归一，统一字芯与抗锯齿边缘。
 // Whether the body is a plain text frame: image pages keep the ordinary page differential
-// so the normalize pass's black pushes cannot shift their picture grays. A reading
-// background is no longer excluded: the normalize table holds every non-black equal pair,
-// so the whole-screen pass re-drives only glyph cores and leaves background grays alone.
+// so the normalize pass's black pushes cannot shift their picture grays. Reading-background
+// text pages run full normalization on close so glyph cores and antialiased edges stay uniform.
 static bool reader_text_body(void) {
     return book_layout_page_image_count(s_reader_session.position.page) == 0;
 }
@@ -4692,6 +4704,7 @@ static void reader_bind_chapter(void) {
 }
 static void free_book(void) {
     const bool had_book = s_reader_session.book.path[0] != 0;
+    ui_reader_bg_sheet_close();
     bookmark_snapshot_replace(NULL);
     book_ticket_set_live(NULL);
     dictionary_cancel();
@@ -6065,10 +6078,23 @@ static bool reader_turn_chrome(app_ctx_t *ctx) {
     // Turns collapse panels and sliders while preserving status, header and footer visibility.
     (void)ctx;
     bool changed = s_reader_panel != READER_PANEL_NONE || s_reader_slider >= 0;
+    if (s_reader_panel == READER_PANEL_BACKGROUND) ui_reader_bg_sheet_close();
     s_reader_panel = READER_PANEL_NONE;
     s_reader_slider = -1;
     if (changed) { invalidate_prep(); s_reader_text_frame = false; }
     return changed;
+}
+
+static void reader_background_changed(void) {
+    // 切换背景后清掉旧背景的翻页预绘，并同步插图满宽规则；切回纯白时释放底图缓存。
+    // Invalidate prefetched pages after switching background, sync image bleed width, and free RAM on white.
+    const bool has_bg = app_settings_book_background_path()[0] != '\0';
+    lock_draw();
+    invalidate_prep();
+    book_layout_set_image_bleed_width(has_bg ? 0 : READER_WIDTH);
+    if (!has_bg) ui_reader_background_release();
+    unlock_draw();
+    s_reader_text_frame = false;
 }
 static bool reader_turn_load(void *context, size_t chapter, bool last) {
     return load_chapter(context, chapter, 0, last);
@@ -7151,6 +7177,10 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_bookmark_parent = s_reader_panel;
             s_reader_panel = READER_PANEL_BOOKMARKS;
         }
+        else if (ui_rect_hit(reader_more_rect(2), x, y)) {
+            ui_reader_bg_sheet_open();
+            s_reader_panel = READER_PANEL_BACKGROUND;
+        }
         else return APP_REDRAW_NONE;
         invalidate_prep();
         return APP_REDRAW_PAGE;
@@ -8185,6 +8215,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     s_reader_slider = -1;
     save_progress();
     s_reader_return_home = false;
+    ui_reader_bg_sheet_close();
     ui_reader_background_release();
     free_book();
     reader_prefetch_release();
@@ -8758,6 +8789,27 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     // 触摸全程压制晃动翻页，抬手后留一个短窗口吸收点按与翻页回弹。
     // Suppress shake turns throughout touch; keep a short post-release window to absorb taps and turn rebounds.
     if (s_view == READING) s_shake_touch_ms = ctx->now_ms;
+    if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND) {
+        if (ev->type == UI_GESTURE_PRESS) return APP_REDRAW_NONE;
+        if (ev->type == UI_GESTURE_TAP) {
+            if (ev->y0 < UI_READER_BG_SHEET_TOP) {
+                ui_reader_bg_sheet_close();
+                s_reader_panel = READER_PANEL_NONE;
+                invalidate_prep();
+                return APP_REDRAW_PAGE;
+            }
+            if (ui_rect_hit(reader_sheet_back_rect(UI_READER_BG_SHEET_TOP), ev->x0, ev->y0)) {
+                ui_reader_bg_sheet_close();
+                s_reader_panel = READER_PANEL_MORE;
+                invalidate_prep();
+                return APP_REDRAW_PAGE;
+            }
+        }
+        bool bg_changed = false;
+        app_redraw_t res = ui_reader_bg_sheet_gesture(ev, &bg_changed);
+        if (bg_changed) reader_background_changed();
+        return res;
+    }
     if (s_view == READING && s_reader_panel == READER_PANEL_FONT_PICKER &&
         (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
         int count = ttf_font_count();
@@ -8821,6 +8873,7 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
 // card and must keep the page-wide differential.
 static void toggle_reader_tools_panel(void) {
     const bool pure = s_reader_panel == READER_PANEL_NONE || s_reader_panel == READER_PANEL_TOOLS;
+    if (s_reader_panel == READER_PANEL_BACKGROUND) ui_reader_bg_sheet_close();
     s_reader_panel = s_reader_panel == READER_PANEL_TOOLS ? READER_PANEL_NONE : READER_PANEL_TOOLS;
     if (pure) s_reader_tools_toggle = true;
 }
@@ -8985,12 +9038,15 @@ static bool screen_touch_disabled(app_ctx_t *ctx) {
     (void)ctx;
     return s_view == READING && app_settings_reader_touch_disabled();
 }
-// 只有阅读背景正文需要保护图片灰阶；书架、搜索、输入等视图让快捷栏收起走完整归一。
-// Only a background reading body needs picture grays protected; the shelf, search and input
-// views let the quick-layer close run the full normalization pass.
+// 仅在阅读插图页保留非黑等灰保护；阅读背景正文（内置方格/点阵与自定义图片）关闭面板或
+// 快捷栏时走完整归一，避免覆盖区（13 拍推黑）与未覆盖区（背景表 9 拍推黑）字边深浅割裂。
+// Hold non-black equal pairs only on book illustration pages; reading-background text pages
+// (built-in Grid/Dots and custom photos) run full normalization on close so covered (13-push)
+// and uncovered (9-push bg-table) antialiased glyph edges stay uniform.
 static bool normalize_hold_gray(app_ctx_t* ctx) {
     (void)ctx;
-    return s_view == READING && s_text && !s_dictionary_view.open && app_settings_book_background_path()[0] != '\0';
+    return s_view == READING && s_text && !s_dictionary_view.open &&
+        book_layout_page_image_count(s_reader_session.position.page) > 0;
 }
 static app_redraw_t shelf_turn_page(app_ctx_t *ctx, int direction) {
     int next = ctx->leaf + direction;
@@ -9289,6 +9345,12 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     if (shake != APP_REDRAW_NONE) return shake;
     app_redraw_t notice = reader_notice_tick(ctx);
     if (notice != APP_REDRAW_NONE) return notice;
+    if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND) {
+        bool bg_changed = false;
+        app_redraw_t bg = ui_reader_bg_sheet_tick(ctx->touch && ctx->touch->touched, &bg_changed);
+        if (bg_changed) reader_background_changed();
+        if (bg != APP_REDRAW_NONE) return bg;
+    }
     const app_redraw_t progress = reader_progress_tick(ctx);
     if (progress != APP_REDRAW_NONE) return progress;
     if (s_requested_resume && s_view == SHELF && !ctx->request_app && !ctx->request_menu && !ctx->request_return &&
@@ -9373,6 +9435,10 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 }
 static void before_lock(app_ctx_t* ctx) {
     dictionary_cancel();
+    if (s_reader_panel == READER_PANEL_BACKGROUND) {
+        ui_reader_bg_sheet_close();
+        s_reader_panel = READER_PANEL_NONE;
+    }
     s_reader_slider = -1;
     if(s_view==CATEGORIES || (s_view==SEARCH&&s_search_parent==CATEGORIES) || s_shelf_selecting){
         ui_keyboard_end();book_category_ui_suspend(&s_category_ui);category_reset();s_view=SHELF;s_shelf_selecting=false;clear_selection();sort_shelf(ctx);shelf_category_restore(ctx);
@@ -9445,6 +9511,8 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
     }
     if (s_view == SEARCH || s_view == EDIT || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
         return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
+    if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND)
+        return ui_reader_bg_sheet_zone(x, y);
     if (s_view == READING && s_reader_panel == READER_PANEL_REFRESH_SETTINGS && y >= reading_settings_top())
         return APP_HORIZONTAL_TABS;
     return APP_HORIZONTAL_DEFAULT;
@@ -9495,6 +9563,10 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             else s_reader_panel = s_bookmark_parent;
             break;
         case READER_PANEL_STATS: s_reader_panel = READER_PANEL_MORE; break;
+        case READER_PANEL_BACKGROUND:
+            ui_reader_bg_sheet_close();
+            s_reader_panel = READER_PANEL_MORE;
+            break;
         case READER_PANEL_FONT_SETTINGS: case READER_PANEL_REFRESH_SETTINGS: case READER_PANEL_MORE:
             s_reader_panel = READER_PANEL_TOOLS; break;
     }

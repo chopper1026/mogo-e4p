@@ -243,7 +243,12 @@ bool app_settings_set_book_antialias(bool enabled);
 uint8_t app_settings_book_px(void);
 /// 无效字号恢复 48。/ Invalid sizes fall back to 48.
 void app_settings_set_book_px(uint8_t px);
-/// Reading backgrounds are selected from /sdcard/pictures; empty means white.
+/// 内置阅读背景标识（与 /sdcard/pictures/ 路径共用 bk_bg 键）。
+/// Built-in reading-background identifiers sharing the bk_bg key with /sdcard/pictures/ paths.
+#define APP_BOOK_BACKGROUND_BUILTIN_GRID "builtin:grid"
+#define APP_BOOK_BACKGROUND_BUILTIN_DOTS "builtin:dots"
+/// Reading backgrounds are built-in presets or images from /sdcard/pictures; empty means white.
+bool app_settings_book_background_is_builtin(const char *path);
 const char *app_settings_book_background_path(void);
 bool app_settings_set_book_background_path(const char *path);
 /// 阅读时每 5/10/15/30 页全刷；0 关闭周期全刷，手动全刷仍可用。

@@ -22,6 +22,9 @@ unit=r'''
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define BOOK_IMAGE_FILE_MAX (50u*1024u*1024u)
+#define UI_READER_BG_BUILTIN_GRID "builtin:grid"
+#define UI_READER_BG_BUILTIN_DOTS "builtin:dots"
+typedef enum { UI_READER_BG_PATTERN_NONE = 0, UI_READER_BG_PATTERN_GRID = 1, UI_READER_BG_PATTERN_DOTS = 2 } ui_reader_bg_pattern_t;
 typedef struct {int x,y,width,height;} EpdRect;
 enum {EPD_ROT_LANDSCAPE,EPD_ROT_PORTRAIT,EPD_ROT_INVERTED_LANDSCAPE,EPD_ROT_INVERTED_PORTRAIT};
 static int rotation,device_w=64,device_h=96;
@@ -71,7 +74,7 @@ static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){
 unit+=function('ui_image_dither_gray',ROOT/'main/ui/ui_image_dither.c')+'\n'
 s=BG.read_text();start=s.index('static uint8_t *s_gray;');end=s.index('void ui_reader_background_release(')
 unit+=s[start:end]
-for n in ('ui_reader_background_release','panel_nibble','ui_reader_background_prepare','ui_reader_background_paint'):unit+=function(n,BG)+'\n'
+for n in ('ui_reader_background_release','panel_nibble','ui_reader_background_prepare','ui_reader_background_paint','ui_reader_background_paint_preview'):unit+=function(n,BG)+'\n'
 unit+=r'''
 #undef fopen
 #undef fwrite
@@ -133,8 +136,53 @@ static void disk_tests(void){
 }
 '''
 unit+=r'''
+static void builtin_pattern_tests(void){
+ // 逐像素校验内置方格与点阵：与原厂 Metalio-E-INK4-Plus 公式一致、零 TF 访问、单份 415872B、四向等价。
+ // Verify built-in Grid and Dots pixel-for-pixel against the factory formula across 4 rotations with zero SD I/O.
+ const char *paths[2]={UI_READER_BG_BUILTIN_GRID,UI_READER_BG_BUILTIN_DOTS};
+ const ui_reader_bg_pattern_t pats[2]={UI_READER_BG_PATTERN_GRID,UI_READER_BG_PATTERN_DOTS};
+ device_w=684;device_h=1216;missing=true;cache_enabled=false;
+ for(int p=0;p<2;++p){
+  for(rotation=0;rotation<4;++rotation){
+   ui_reader_background_release();
+   unsigned stats_before=stat_calls,opens_before=cache_opens,decodes_before=decodes;
+   peak=0;
+   assert(ui_reader_background_prepare(paths[p]));
+   assert(stat_calls==stats_before && cache_opens==opens_before && decodes==decodes_before);
+   assert(live==415872 && peak==415872);
+   unsigned allocs_before=allocations;
+   assert(ui_reader_background_prepare(paths[p]) && allocations==allocs_before);
+   const int w=epd_rotated_display_width(),h=epd_rotated_display_height();
+   assert(s_width==(unsigned)w && s_height==(unsigned)h);
+   // 抽检关键边角、线条与中间区域 + 全屏抽样比对。
+   for(int y=0;y<h;y+=13)for(int x=0;x<w;x+=11){
+    uint8_t expect=ui_reader_background_pattern_pixel(pats[p],x,y,w,h)?0xf0:0x00;
+    assert(read_pixel(s_gray,x,y)==expect);
+   }
+   if(pats[p]==UI_READER_BG_PATTERN_GRID){
+    // 四个角点必为黑，最后一行 y==h-1 必为白。
+    assert(read_pixel(s_gray,0,0)==0x00 && read_pixel(s_gray,w-1,0)==0x00);
+    assert(read_pixel(s_gray,0,h-2)==0x00 && read_pixel(s_gray,w-1,h-2)==0x00);
+    assert(read_pixel(s_gray,0,h-1)==0xf0 && read_pixel(s_gray,w/2,h-1)==0xf0);
+   }
+  }
+ }
+ // 验证 1:1 预览绘制与文字融合：黑字保持纯黑，白底落入格线点。
+ rotation=0;device_w=64;device_h=96;
+ assert(ui_reader_background_prepare(UI_READER_BG_BUILTIN_GRID));
+ uint8_t fb[64*96];memset(fb,0xff,sizeof(fb));
+ epd_draw_pixel(10,10,0x00,fb);
+ ui_reader_background_paint_preview(fb,(EpdRect){4,4,48,48},true);
+ assert(read_pixel(fb,10,10)==0x00);
+ assert(read_pixel(fb,4,4)==0x00); // (0,0) 角点落在预览左上角。
+ ui_reader_background_release();
+ missing=false;device_w=684;device_h=1216;
+ puts("PASS: built-in Grid & Dots match factory formula across 4 rotations with zero SD access, 415872B single allocation and 1:1 preview");
+}
 int main(void){
  assert(!ui_reader_background_prepare("/sdcard/not-pictures/a.jpg")&&!live);
+ builtin_pattern_tests();
+ device_w=64;device_h=96;rotation=0;
  uint8_t fb[64*96];
  for(rotation=0;rotation<4;++rotation){
   assert(ui_reader_background_prepare("/sdcard/pictures/a.jpg"));

@@ -31,7 +31,7 @@ static unsigned app_settings_gesture_width(void){return preset;}
 static recovery_view_t s_recovery;
 static bool s_recovery_automatic, s_recovery_return;
 static bool s_config_confirm,s_config_restore_pending,s_boot_pending,s_local_pending,s_upgrade_restart,s_upgrade_confirm;
-static bool s_batt_calibration_confirm,s_reading_bg_confirm,s_network_shortcut_back;
+static bool s_batt_calibration_confirm,s_network_shortcut_back;
 static int64_t s_config_ignore_through_ms;
 static struct {bool busy;} s_update;
 static int s_upgrade_job; enum {UPGRADE_JOB_NONE};

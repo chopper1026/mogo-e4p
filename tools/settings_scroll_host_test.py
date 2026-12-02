@@ -96,6 +96,8 @@ unit += source[source.index('enum { LIST_TOP'):source.index('static void list_dr
 unit += r'''
 // 主列表滚动夹具不打开存储恢复确认。/ Main-list scrolling never opens storage recovery confirmation.
 static bool recovery_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool s_rbg_scroll_pending;
+static bool ui_reader_bg_settings_take_scroll_pending(void){bool p=s_rbg_scroll_pending;s_rbg_scroll_pending=false;return p;}
 static bool has_rules=true;
 static void paint_main_list(uint8_t *fb){(void)fb;++paints;paint_mode=selected_mode;}
 bool display_list_paint(EpdiyHighlevelState *hl,EpdRect a,void (*paint)(uint8_t *)){
@@ -156,11 +158,13 @@ int main(void){
   reset(SETTINGS_MAIN,0);feed(300,800,true,true,0);feed(300,500,false,false,20);assert(!settings_present(&ctx,APP_REDRAW_PAGE));tick();assert(cleans==c);
   reset(SETTINGS_MAIN,100);feed(300,800,true,true,0);feed(300,800,true,false,600);feed(300,760,true,false,700);tick();
   assert(s_main_scroll==140);feed(300,760,false,false,710);ctx.last_input_ms=720;tick();assert(!s_drag.dragging&&cleans==c);
-  const int pages[]={SETTINGS_SHELF_STYLE,SETTINGS_SYSTEM_FONT,SETTINGS_READING_BG,SETTINGS_AVATAR};
+  const int pages[]={SETTINGS_SHELF_STYLE,SETTINGS_SYSTEM_FONT,SETTINGS_AVATAR};
   for(unsigned i=0;i<sizeof(pages)/sizeof(pages[0]);++i){
    s_page=pages[i];s_scroll_present_pending=true;assert(settings_present(&ctx,APP_REDRAW_AREA));
    assert(pushed_mode==MODE_GL16&&pushed.y==(s_page==SETTINGS_SHELF_STYLE?242:190)&&pushed.y+pushed.height==UI_NAV_TOP);
   }
+  s_page=SETTINGS_READING_BG;s_rbg_scroll_pending=true;assert(settings_present(&ctx,APP_REDRAW_AREA));
+  assert(pushed_mode==MODE_GL16&&pushed.y==600&&pushed.y+pushed.height==UI_NAV_TOP&&!s_rbg_scroll_pending);
   s_page=SETTINGS_MEMORY;s_memory_present_pending=true;
   int memory_before=memory_paints;before=pushes;
   assert(settings_present(&ctx,APP_REDRAW_AREA)&&!s_memory_present_pending);
