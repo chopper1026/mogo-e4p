@@ -32,7 +32,8 @@ typedef enum {
 
 typedef struct {
     unsigned done; ///< 成功数量 / Successful count
-    unsigned failed; ///< 失败数量 / Failed count
+    unsigned failed; ///< 未完成数量，含已删待清理 / Incomplete count, including removed files awaiting cleanup
+    unsigned cleanup_pending; ///< 已删待清理数量 / Removed files awaiting progress cleanup
 } book_shelf_batch_result_t;
 
 /// 只读借用节点；节点被成功清理后失效。/ Borrow a node read-only until successful cleanup removes it.
@@ -44,8 +45,8 @@ const book_shelf_retry_t *book_shelf_retry_find(const book_shelf_retry_t *retrie
 book_shelf_manage_result_t book_shelf_manage_one(const book_shelf_management_t *management,
     const book_shelf_entry_t *entry, bool delete_file, bool *removed,
     void (*after_removed)(void *ctx, const char *path), void *ctx);
-/// 原地压紧条目；失败项保留选择和重试，隐藏操作不交还书源或改进度。
-/// Compact entries in place; failures retain selection/retry, and hiding neither closes sources nor changes progress.
+/// 原地压紧条目；失败项保留选择和重试。隐藏不改进度、不丢弃已删待清理条目。
+/// Compact entries in place; keep failures selected and retryable. Hiding never alters progress or drops pending cleanup.
 book_shelf_batch_result_t book_shelf_manage_batch(const book_shelf_management_t *management,
     book_shelf_entry_t *entries, int *count, book_shelf_manage_kind_t kind,
-    bool (*hide)(const char *path, bool hidden));
+    esp_err_t (*hide)(const char *path, bool hidden));

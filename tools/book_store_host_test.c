@@ -49,6 +49,7 @@ static bool sd_exists = true, flash_exists = true;
 static bool legacy_dir;
 static bool backup_exists;
 static int backup_mode = S_IFREG, backup_unlink_error, rename_error;
+static int child_dir_mode = S_IFDIR, child_dir_error;
 static char forgotten[BOOK_STORE_PATH_MAX];
 const char* app_settings_books_dir(void) { return "/sdcard/books"; }
 static int mock_mkdir(const char* path, mode_t mode) {
@@ -56,13 +57,19 @@ static int mock_mkdir(const char* path, mode_t mode) {
     errno = sd_mkdir_error && !strncmp(path, "/sdcard/", 8) ? sd_mkdir_error : mkdir_error;
     return errno ? -1 : 0;
 }
-static int mock_stat(const char* path, struct stat* out) {
+static int mock_lstat(const char* path, struct stat* out) {
     if (!strcmp(path, "/sdcard/book")) {
         if (!legacy_dir) { errno = ENOENT; return -1; }
         out->st_mode = S_IFDIR; return 0;
     }
     if (!strcmp(path, "/sdcard/books") || !strcmp(path, "/flash/books")) {
         out->st_mode = is_directory ? S_IFDIR : S_IFREG; return 0;
+    }
+    if (!strcmp(path, "/sdcard/books/分类") || !strcmp(path, "/sdcard/books/分类/第二层") ||
+        !strcmp(path, "/sdcard/book/旧目录") || !strcmp(path, "/flash/books/子目录")) {
+        bool nested_parent = !strcmp(path, "/sdcard/books/分类/第二层");
+        if (nested_parent && child_dir_error) { errno = child_dir_error; return -1; }
+        out->st_mode = nested_parent ? child_dir_mode : S_IFDIR; return 0;
     }
     if (strstr(path, ".rename-backup")) {
         if (!backup_exists) { errno = ENOENT; return -1; }
@@ -72,6 +79,12 @@ static int mock_stat(const char* path, struct stat* out) {
     bool exists = !strncmp(path, "/sdcard/", 8) ? sd_exists : flash_exists;
     if (!exists) { errno = ENOENT; return -1; }
     out->st_mode = file_mode; return 0;
+}
+static int mock_stat(const char* path, struct stat* out) {
+    int rc = mock_lstat(path, out);
+    if (!rc && S_ISLNK(out->st_mode))
+        out->st_mode = !strcmp(path, "/sdcard/books/分类/第二层") ? S_IFDIR : S_IFREG;
+    return rc;
 }
 static int mock_unlink(const char* path) {
     if (!strcmp(path, "/flash/MOGOTEST.TMP")) return unlink(probe_path);
@@ -95,7 +108,7 @@ esp_err_t book_progress_forget(const char* path) {
 #define open probe_open
 #define mkdir mock_mkdir
 #define stat(path, out) mock_stat(path, out)
-#define lstat(path, out) mock_stat(path, out)
+#define lstat(path, out) mock_lstat(path, out)
 #define unlink mock_unlink
 #define rename mock_rename
 #include "../main/book/book_store.c"
@@ -296,11 +309,25 @@ int main(void) {
     const char* path = "/sdcard/books/同名.TXT";
     bool removed = true;
     unsigned revision = book_store_revision();
-    const char* invalid[] = {"/sdcard/books/../escape.txt", "/sdcard/books2/x.txt", "/sdcard/books/sub/x.txt",
+    const char* invalid[] = {"/sdcard/books/../escape.txt", "/sdcard/books2/x.txt", "/sdcard/books/分类/../x.txt",
+        "/sdcard/books/分类/./x.txt", "/sdcard/books/分类//x.txt", "/sdcard/books/.. /x.txt",
+        "/sdcard/books/分类/", "/sdcard/books//x.txt", "/sdcard/books/分类:x/x.txt", "/sdcard/books/分类\\x/x.txt",
         "/flash/books/..\\x.epub", "/flash/books/x.bin", "/sdcard/books/", "/other/books/x.txt"};
     for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i) {
-        assert(book_store_delete(invalid[i], &removed) != ESP_OK && !removed);
+        assert(book_store_delete(invalid[i], &removed) == ESP_ERR_INVALID_ARG && !removed);
     }
+    const char* nested = "/sdcard/books/分类/第二层/同名.TXT";
+    child_dir_mode = S_IFLNK;
+    assert(book_store_delete(nested, &removed) == ESP_ERR_INVALID_ARG && !removed);
+    child_dir_mode = S_IFREG;
+    assert(book_store_delete(nested, &removed) == ESP_ERR_INVALID_ARG && !removed);
+    child_dir_mode = S_IFDIR;
+    child_dir_error = ENOENT;
+    assert(book_store_delete(nested, &removed) == ESP_ERR_INVALID_STATE && !removed);
+    child_dir_error = EIO;
+    assert(book_store_delete(nested, &removed) == ESP_FAIL && !removed);
+    child_dir_error = 0;
+    assert(!unlinks && !forgets);
     file_mode = S_IFDIR;
     assert(book_store_delete(path, &removed) != ESP_OK && !removed);
     file_mode = S_IFLNK;
@@ -318,6 +345,16 @@ int main(void) {
     assert(book_store_delete("/flash/books/同名.epub", &removed) == ESP_OK && removed && !flash_exists);
     assert(!strcmp(forgotten, "/flash/books/同名.epub"));
     assert(book_store_revision() == revision);
+    // 子目录与旧根沿用原来的覆盖恢复和进度清理。/ Nested paths and the legacy root retain backup recovery and progress cleanup.
+    sd_exists = false; backup_exists = true;
+    assert(book_store_delete(nested, &removed) == ESP_OK && removed && !sd_exists && !backup_exists);
+    assert(!strcmp(forgotten, nested));
+    legacy_dir = sd_exists = true;
+    assert(book_store_delete("/sdcard/book/旧目录/同名.epub", &removed) == ESP_OK && removed && !sd_exists);
+    assert(!strcmp(forgotten, "/sdcard/book/旧目录/同名.epub"));
+    legacy_dir = false; flash_exists = true;
+    assert(book_store_delete("/flash/books/子目录/同名.mobi", &removed) == ESP_OK && removed && !flash_exists);
+    assert(!strcmp(forgotten, "/flash/books/子目录/同名.mobi"));
     // 模拟下次启动恢复条件：删除成功不得留可复活的备份。/ Successful deletion must leave no backup eligible for startup restoration.
     sd_exists = backup_exists = true;
     backup_unlink_error = EACCES;
@@ -354,7 +391,7 @@ int main(void) {
     assert(book_store_delete(NULL, &removed) == ESP_ERR_INVALID_ARG && !removed);
     assert(book_store_delete(path, NULL) == ESP_ERR_INVALID_ARG);
     puts("book store: mount fallback, precedence, capacity, lazy init and directory errors passed");
-    puts("book delete: path bounds, symlinks, unlink failure, partial cleanup, retry and root isolation passed");
+    puts("book delete: nested roots, path bounds, symlinks, unlink failure, partial cleanup, retry and root isolation passed");
     test_verified_blank_mount();
     test_manual_recovery();
 }

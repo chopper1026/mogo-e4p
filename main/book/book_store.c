@@ -20,8 +20,10 @@
  * User revision: a post-boot check may offer confirmation. It must not format or treat blank/unreadable media as eligible.
  * 冻结：有卡但挂载失效时不把上传静默切换到内置存储；拔卡不复用旧容量。
  * Frozen: present but invalid media must not silently redirect uploads to flash; never reuse removed-card capacity.
- * 冻结：用户确认后仅删已挂载根内的直接普通书籍；文件与进度部分失败必须返回，不通知 UI 版本。
- * Frozen: after user confirmation, delete only direct regular books in mounted roots; report partial failures without notifying UI revision.
+ * 冻结：书架已列出子目录书籍，确认后仅删已挂载书根内含子目录的普通书籍文件；拒绝越界、目录与链接。
+ * 文件与进度部分失败必须返回，不通知 UI 版本。
+ * Frozen: shelf scans include subdirectories, so confirmed deletion accepts regular book files below mounted book roots.
+ * Reject escapes, directories and links; report partial failures without notifying UI revision.
  * 冻结：删除前清除同名普通覆盖备份；仅有备份时先恢复，失败保留可恢复的原书。
  * Frozen: clear a matching regular replacement backup before deletion; restore backup-only books first and preserve recovery on failure.
  */
@@ -359,6 +361,30 @@ done:
     return result;
 }
 
+static int delete_stat(const char* path, struct stat* st) {
+    // FAT 不支持符号链接；宿主逐级用 lstat 拒绝链接。/ FAT has no symlinks; use lstat at each level on hosts.
+#ifdef ESP_PLATFORM
+    return stat(path, st);
+#else
+    return lstat(path, st);
+#endif
+}
+
+static bool delete_component_valid(const char* part, size_t len) {
+    // FAT 会折叠段尾点号和空格；只接受无歧义的路径。/ FAT trims trailing dots and spaces; require unambiguous paths.
+    if (!len || len > 255 || part[len - 1] == '.' || part[len - 1] == ' ') return false;
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)part[i];
+        if (c < 32 || c == 127 || c == '\\' || c == ':') return false;
+    }
+    return true;
+}
+
+static esp_err_t delete_io_error(const char* stage, int error) {
+    ESP_LOGW(TAG, "[DIAG/SHELF] delete stage=%s errno=%d", stage, error);
+    return ESP_FAIL;
+}
+
 esp_err_t book_store_delete(const char* path, bool* removed) {
     if (!removed) return ESP_ERR_INVALID_ARG;
     *removed = false;
@@ -376,24 +402,38 @@ esp_err_t book_store_delete(const char* path, bool* removed) {
         root = "/flash/books"; name = path + 13;
         if (!book_store_flash_ready()) return ESP_ERR_INVALID_STATE;
     } else return ESP_ERR_INVALID_ARG;
-    size_t len = strlen(name);
-    if (!len || len > 255) return ESP_ERR_INVALID_ARG;
-    for (const unsigned char* p = (const unsigned char*)name; *p; ++p) {
-        if (*p < 32 || *p == 127 || *p == '/' || *p == '\\' || *p == ':') return ESP_ERR_INVALID_ARG;
+    const char* relative = name;
+    const char* slash;
+    while ((slash = strchr(name, '/')) != NULL) {
+        if (!delete_component_valid(name, (size_t)(slash - name))) return ESP_ERR_INVALID_ARG;
+        name = slash + 1;
     }
+    size_t len = strlen(name);
+    if (!delete_component_valid(name, len)) return ESP_ERR_INVALID_ARG;
     const char* ext = strrchr(name, '.');
     if (!ext || (strcasecmp(ext, ".txt") && strcasecmp(ext, ".epub") && strcasecmp(ext, ".mobi") && strcasecmp(ext, ".azw3"))) return ESP_ERR_INVALID_ARG;
     struct stat st;
-    if (stat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return ESP_ERR_INVALID_STATE;
-    // FAT 没有符号链接；主机测试用 lstat，确保不会跟随主机链接删其他文件。
-    // FAT has no symlinks; host builds use lstat to reject host links rather than follow them.
-#ifdef ESP_PLATFORM
-    int result = stat(path, &st);
-#else
-    int result = lstat(path, &st);
-#endif
+    if (delete_stat(root, &st) != 0) {
+        if (errno == ENOENT) return ESP_ERR_INVALID_STATE;
+        return delete_io_error("root_stat", errno);
+    }
+    if (!S_ISDIR(st.st_mode)) return ESP_ERR_INVALID_STATE;
+    if (relative != name) {
+        char parent[BOOK_STORE_PATH_MAX];
+        for (slash = strchr(relative, '/'); slash; slash = strchr(slash + 1, '/')) {
+            size_t prefix = (size_t)(slash - path);
+            memcpy(parent, path, prefix);
+            parent[prefix] = '\0';
+            if (delete_stat(parent, &st) != 0) {
+                if (errno == ENOENT) return ESP_ERR_INVALID_STATE;
+                return delete_io_error("parent_stat", errno);
+            }
+            if (!S_ISDIR(st.st_mode)) return ESP_ERR_INVALID_ARG;
+        }
+    }
+    int result = delete_stat(path, &st);
     bool exists = result == 0;
-    if (!exists && errno != ENOENT) return ESP_FAIL;
+    if (!exists && errno != ENOENT) return delete_io_error("file_stat", errno);
     if (exists && !S_ISREG(st.st_mode)) return ESP_ERR_INVALID_ARG;
     // 显式删除也处理覆盖备份，避免下次传书启动恢复已删图书。
     // Explicit deletion handles replacement backups so transfer startup cannot resurrect deleted books.
@@ -401,27 +441,23 @@ esp_err_t book_store_delete(const char* path, bool* removed) {
     if (len + sizeof(suffix) - 1 <= 255) {
         char backup[BOOK_STORE_PATH_MAX + sizeof(suffix)];
         snprintf(backup, sizeof(backup), "%s%s", path, suffix);
-#ifdef ESP_PLATFORM
-        result = stat(backup, &st);
-#else
-        result = lstat(backup, &st);
-#endif
+        result = delete_stat(backup, &st);
         if (result != 0) {
-            if (errno != ENOENT) return ESP_FAIL;
+            if (errno != ENOENT) return delete_io_error("backup_stat", errno);
         } else {
             if (!S_ISREG(st.st_mode)) return ESP_ERR_INVALID_ARG;
             if (exists) {
-                if (unlink(backup) != 0 && errno != ENOENT) return ESP_FAIL;
+                if (unlink(backup) != 0 && errno != ENOENT) return delete_io_error("backup_unlink", errno);
             } else {
                 // 未完成覆盖先恢复旧书；后续删除失败时仍保留可见原书。
                 // Restore an interrupted replacement first, keeping the old book visible if deletion fails.
-                if (rename(backup, path) != 0) return ESP_FAIL;
+                if (rename(backup, path) != 0) return delete_io_error("backup_restore", errno);
                 exists = true;
             }
         }
     }
     if (exists) {
-        if (unlink(path) != 0 && errno != ENOENT) return ESP_FAIL;
+        if (unlink(path) != 0 && errno != ENOENT) return delete_io_error("file_unlink", errno);
     }
     *removed = true;
     return book_progress_forget(path);

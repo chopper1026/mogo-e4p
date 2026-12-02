@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "book_store.h"
 #include "book_progress.h"
 
@@ -69,7 +70,7 @@ book_shelf_manage_result_t book_shelf_manage_one(const book_shelf_management_t *
 
 book_shelf_batch_result_t book_shelf_manage_batch(const book_shelf_management_t *management,
     book_shelf_entry_t *entries, int *count, book_shelf_manage_kind_t kind,
-    bool (*hide)(const char *path, bool hidden)) {
+    esp_err_t (*hide)(const char *path, bool hidden)) {
     book_shelf_batch_result_t result = {0};
     int write = 0;
     const bool unshelf = kind == BOOK_SHELF_HIDE;
@@ -77,18 +78,27 @@ book_shelf_batch_result_t book_shelf_manage_batch(const book_shelf_management_t 
         book_shelf_entry_t item = entries[i];
         bool discard = false;
         if (item.selected) {
+            if (unshelf && item.removed) {
+                // 文件已删时没有书可移出，也不能抹掉清理重试。/ An already-deleted book cannot be hidden or lose its cleanup retry.
+                ++result.failed;
+                ++result.cleanup_pending;
+                entries[write++] = item;
+                continue;
+            }
             esp_err_t err;
+            const char *stage;
             if (unshelf) {
                 // 隐藏只改书架记录，文件与进度保持原样。
                 // Hiding changes shelf records only; files and progress remain intact.
-                discard = hide(item.path, true);
-                err = discard ? ESP_OK : ESP_FAIL;
-                if (err == ESP_OK) delete_retry_discard(management->retries, item.path);
+                err = hide(item.path, true);
+                stage = "hide_record";
+                discard = err == ESP_OK;
             } else {
                 book_shelf_manage_result_t applied = book_shelf_manage_one(management, &item,
                     kind == BOOK_SHELF_DELETE, &item.removed, NULL, NULL);
-                if (applied.reserve_failed) { ++result.failed; entries[write++] = item; continue; }
                 err = applied.error;
+                stage = applied.reserve_failed ? "reserve_retry" :
+                    kind == BOOK_SHELF_DELETE && !item.removed ? "remove_file" : "forget_progress";
             }
             if (err == ESP_OK) {
                 ++result.done; item.selected = false;
@@ -97,7 +107,12 @@ book_shelf_batch_result_t book_shelf_manage_batch(const book_shelf_management_t 
                     item.chapter = 0; item.recent = 0;
                 }
                 discard = discard || item.removed;
-            } else ++result.failed;
+            } else {
+                ++result.failed;
+                if (item.removed) ++result.cleanup_pending;
+                ESP_LOGW("book_shelf", "[DIAG/SHELF] stage=%s source=%s err=%d",
+                         stage, item.is_flash ? "flash" : "sd", (int)err);
+            }
         }
         if (!discard) entries[write++] = item;
     }

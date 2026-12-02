@@ -65,12 +65,12 @@ typedef enum {
 } book_recovery_action_t;
 /// 维护页专用；先验证产品布局，不能替代普通数据访问。/ Maintenance page only; verify product layout before I/O.
 book_recovery_result_t book_store_recover(book_recovery_action_t action);
-/// 仅删除已挂载书根内的直接 TXT/EPUB/MOBI/AZW3 普通文件，然后清对应进度及 last。
-/// Delete only a direct regular TXT/EPUB/MOBI/AZW3 file in a mounted book root, then forget its progress and last path.
+/// 仅删除已挂载书根内（含子目录）的普通 TXT/EPUB/MOBI/AZW3 文件，拒绝越界，再清对应进度及 last。
+/// Delete only a regular TXT/EPUB/MOBI/AZW3 file below a mounted book root, reject escapes, then forget progress and last path.
 /// 先清同名普通覆盖备份；仅有备份时先恢复再删除，失败不声称文件已删。
 /// Clear matching regular replacement backups first; restore backup-only files before deletion and report failures as not removed.
-/// removed 为文件已删或已不存在；此时 NVS 仍可能失败，可再次调用清理。调用方负责关闭句柄及通知版本。
-/// removed means deleted or already absent; NVS may still fail and cleanup can be retried. Caller closes handles and notifies revision.
+/// removed 为文件已删或已不存在；此时进度清理仍可能失败，可单独重试。调用方负责关闭句柄及通知版本。
+/// removed means deleted or already absent; failed progress cleanup can be retried separately. Caller closes handles and notifies revision.
 esp_err_t book_store_delete(const char* path, bool* removed);
 /// 上传结束后由UI线程通知书架重扫；不修改已保存的阅读进度。
 /// Notify a shelf rescan from the UI thread after upload without changing saved progress.

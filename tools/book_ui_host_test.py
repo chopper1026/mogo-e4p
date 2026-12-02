@@ -61,6 +61,7 @@ typedef enum { UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GE
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NVS_NOT_FOUND -2
+#define ESP_ERR_NVS_NOT_ENOUGH_SPACE 0x1105
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_NOT_FINISHED 7
 #define ESP_ERR_NO_MEM 0x101
@@ -141,9 +142,16 @@ typedef int nvs_handle_t;
 #define SHELF_HIDDEN_NS "rp_shelf"
 typedef struct {char key[11],path[BOOK_STORE_PATH_MAX];} test_hidden_t;
 static test_hidden_t test_hidden[16];
-static int test_hidden_count,test_hidden_error;
+static int test_hidden_count,test_hidden_error,test_hidden_open_error,test_hidden_commit_error;
+static bool test_flash_blocked,test_flash_held;
+static bool epd_flash_begin(void){assert(!test_flash_held);return test_flash_held=!test_flash_blocked;}
+static void epd_flash_end(void){assert(test_flash_held);test_flash_held=false;}
 static char test_favorite_key[11];
-static int nvs_open(const char* ns,int mode,nvs_handle_t* out){(void)mode;*out=!strcmp(ns,SHELF_HIDDEN_NS)?2:1;return ESP_OK;}
+static int nvs_open(const char* ns,int mode,nvs_handle_t* out){
+    *out=!strcmp(ns,SHELF_HIDDEN_NS)?2:1;
+    if(*out==2&&mode==NVS_READWRITE){assert(test_flash_held);return test_hidden_open_error;}
+    return ESP_OK;
+}
 static void nvs_close(nvs_handle_t h){(void)h;}
 static int nvs_get_u8(nvs_handle_t h,const char* key,uint8_t* out){if(h==1&&!strcmp(key,test_favorite_key)){*out=1;return ESP_OK;}return ESP_ERR_NVS_NOT_FOUND;}
 static int test_favorite_set_error;
@@ -172,7 +180,14 @@ static int nvs_erase_key(nvs_handle_t h,const char* key){
     }
     return ESP_ERR_NVS_NOT_FOUND;
 }
-static int nvs_commit(nvs_handle_t h){assert(h==1||h==2);return ESP_OK;}
+static int nvs_commit(nvs_handle_t h){assert(h==1||h==2);if(h==2){assert(test_flash_held);return test_hidden_commit_error;}return ESP_OK;}
+static char test_shelf_stage[32];
+static int test_shelf_error;
+static void test_shelf_log(const char* tag,const char* fmt,const char* stage,const char* medium,int error){
+    assert(!strcmp(tag,"book_shelf")&&strstr(fmt,"[DIAG/SHELF]")&&(!strcmp(medium,"sd")||!strcmp(medium,"flash")));
+    snprintf(test_shelf_stage,sizeof(test_shelf_stage),"%s",stage);test_shelf_error=error;
+}
+#define ESP_LOGW test_shelf_log
 static shelf_entry_t* s_shelf;
 static size_t s_shelf_capacity;
 static int s_count,s_visible_count;
@@ -1012,22 +1027,31 @@ int main(void) {
     EpdRect dismiss=ui_row_rect(0,2,620,UI_BTN_H);
     batch_action(&ctx,dismiss.x+1,dismiss.y+1);
     assert(!s_batch_confirm&&!shelf_hidden_load(outside)&&selected_count()==1);
-    test_hidden_error=ESP_FAIL;batch_apply(&ctx);
-    assert(s_count==66&&selected_count()==1&&!shelf_hidden_load(outside));
+    unsigned hide_revision=book_store_revision();
+    test_flash_blocked=true;batch_apply(&ctx);test_flash_blocked=false;
+    assert(s_count==66&&selected_count()==1&&test_shelf_error==ESP_ERR_NOT_FINISHED&&!test_flash_held);
+    test_hidden_open_error=ESP_FAIL;batch_apply(&ctx);test_hidden_open_error=ESP_OK;
+    assert(selected_count()==1&&test_shelf_error==ESP_FAIL&&!test_flash_held);
+    test_hidden_error=ESP_ERR_NVS_NOT_ENOUGH_SPACE;batch_apply(&ctx);
+    assert(s_count==66&&selected_count()==1&&!shelf_hidden_load(outside)&&!test_flash_held);
+    assert(test_shelf_error==ESP_ERR_NVS_NOT_ENOUGH_SPACE&&!strcmp(test_shelf_stage,"hide_record"));
+    assert(!strcmp(s_batch_message,"移出 0 · 隐藏失败 1，可重试")&&book_store_revision()==hide_revision);
+    test_hidden_error=ESP_OK;test_hidden_commit_error=ESP_FAIL;batch_apply(&ctx);test_hidden_commit_error=ESP_OK;
+    assert(selected_count()==1&&test_shelf_error==ESP_FAIL&&!test_flash_held&&book_store_revision()==hide_revision);
     test_hidden_error=ESP_OK;batch_apply(&ctx);
     assert(s_count==65&&!selected_count()&&shelf_hidden_load(outside)&&test_delete_calls==removal_delete_calls);
     struct stat outside_stat;assert(stat(outside,&outside_stat)==0&&outside_stat.st_size==1);
     book_progress_t retained;
     assert(book_progress_load(outside,1,&retained)&&retained.pct==42&&retained.byte_off==17);
     scan_shelf(&ctx);refresh_cached_progress(&ctx);assert(s_count==65&&shelf_hidden_load(outside));
-    assert(shelf_hidden_save(outside,false));book_progress_bump();refresh_cached_progress(&ctx);
+    assert(shelf_hidden_save(outside,false)==ESP_OK);book_progress_bump();refresh_cached_progress(&ctx);
     assert(s_count==66&&!shelf_hidden_load(outside));
-    assert(shelf_hidden_save(test_progress[3].path,true));scan_shelf(&ctx);assert(s_count==65);
-    assert(shelf_hidden_save(test_progress[3].path,false));book_progress_bump();
+    assert(shelf_hidden_save(test_progress[3].path,true)==ESP_OK);scan_shelf(&ctx);assert(s_count==65);
+    assert(shelf_hidden_save(test_progress[3].path,false)==ESP_OK);book_progress_bump();
     char hidden_key[11];shelf_hidden_key(outside,hidden_key);
     assert(nvs_set_str(2,hidden_key,changed)==ESP_OK);
-    assert(!shelf_hidden_save(outside,true)&&!shelf_hidden_load(outside));
-    assert(!shelf_hidden_save(outside,false));
+    assert(shelf_hidden_save(outside,true)==ESP_ERR_INVALID_STATE&&!shelf_hidden_load(outside));
+    assert(shelf_hidden_save(outside,false)==ESP_ERR_INVALID_STATE&&!test_flash_held);
     assert(nvs_erase_key(2,hidden_key)==ESP_OK);
     test_progress_count=0;test_recent_path[0]=test_favorite_key[0]=0;
     assert(unlink(outside)==0&&unlink(changed)==0&&rmdir(outside_dir)==0);
@@ -1129,7 +1153,15 @@ int main(void) {
     assert(s_view==CATEGORIES&&!strcmp(s_category_ui.query,"新搜索")&&!s_category_ui.review&&!s_category_ui.page&&selected_count()==classified_count);
     strcpy(s_query,"");refresh_search_matches();sort_shelf(&ctx);clear_selection();s_view=BULK;toggle_selection(0);toggle_selection(1);
     s_batch_confirm=true;calls=test_delete_calls;EpdRect bc=ui_row_rect(0,2,620,UI_BTN_H);batch_action(&ctx,bc.x+1,bc.y+1);assert(!s_batch_confirm&&test_delete_calls==calls);
-    s_batch_kind=BATCH_DELETE;test_removed=true;test_delete_error=-1;batch_apply(&ctx);assert(selected_count()==2);
+    s_batch_kind=BATCH_DELETE;test_removed=false;test_delete_error=ESP_FAIL;batch_apply(&ctx);assert(selected_count()==2);
+    assert(!strcmp(s_batch_message,"完成 0 · 未删 2 · 待清进度 0")&&!strcmp(test_shelf_stage,"remove_file"));
+    test_removed=true;batch_apply(&ctx);assert(selected_count()==2);
+    assert(!strcmp(s_batch_message,"完成 0 · 未删 0 · 待清进度 2")&&!strcmp(test_shelf_stage,"forget_progress"));
+    calls=test_delete_calls;hide_revision=book_store_revision();
+    s_batch_kind=BATCH_UNSHELF;batch_apply(&ctx);
+    assert(!strcmp(s_batch_message,"移出 0 · 隐藏失败 0 · 待清进度 2")&&selected_count()==2&&s_delete_retries);
+    assert(calls==test_delete_calls&&hide_revision==book_store_revision());
+    s_batch_kind=BATCH_DELETE;
     calls=test_delete_calls;test_forget_error=0;batch_apply(&ctx);assert(!selected_count()&&test_delete_calls==calls&&s_count==63);
     scan_shelf(&ctx);clear_selection();toggle_selection(0);toggle_selection(1);test_mixed=true;
     batch_apply(&ctx);assert(s_count==64&&selected_count()==1&&s_shelf[0].removed);

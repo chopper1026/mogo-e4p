@@ -1821,7 +1821,9 @@ static void draw_bulk(uint8_t* fb, int leaf) {
     ui_draw_icon(fb, 620, 107, 38, UI_ICON_FOLDER_INPUT, UI_GRAY_BLACK);
     char summary[96];
     snprintf(summary, sizeof(summary), ui_tr("%d 本图书 · 已选 %u 本"), s_visible_count, (unsigned)selected_count());
-    ui_text(fb, 36, 166, 20, s_batch_message[0] ? s_batch_message : summary, EPD_DRAW_ALIGN_LEFT, false);
+    if (s_batch_message[0])
+        ui_text_box(fb, (EpdRect){36, 154, 612, 46}, 20, s_batch_message, EPD_DRAW_ALIGN_LEFT, false);
+    else ui_text(fb, 36, 166, 20, summary, EPD_DRAW_ALIGN_LEFT, false);
     ui_hairline(fb, 200, 36, 612, 0x70);
     const char *filters[] = {s_filter == 0 ? "全部来源" : s_filter == 1 ? "TF 卡" : "内置",
                              shelf_query().recent_sort ? "按最近" : "按名称", s_query[0] ? "搜索中" : "搜索"};
@@ -1843,8 +1845,12 @@ static void draw_bulk(uint8_t* fb, int leaf) {
         ui_text_vc(fb, r.x + 22, r.y + 31, 26, title, EPD_DRAW_ALIGN_LEFT, false);
         char detail[48];
         snprintf(detail, sizeof(detail), "%s · %s", s_shelf[index].is_flash ? ui_tr("内置") : ui_tr("TF 卡"),
+                 s_shelf[index].removed ? ui_tr("文件已删，待清进度") :
                  s_shelf[index].has_progress ? ui_tr("已有阅读进度") : ui_tr("未开始阅读"));
-        ui_text_vc(fb, r.x + 22, r.y + 62, 20, detail, EPD_DRAW_ALIGN_LEFT, false);
+        if (s_shelf[index].removed)
+            ui_text_box(fb, (EpdRect){r.x + 22, r.y + 42, r.width - 76, 40},
+                        20, detail, EPD_DRAW_ALIGN_LEFT, false);
+        else ui_text_vc(fb, r.x + 22, r.y + 62, 20, detail, EPD_DRAW_ALIGN_LEFT, false);
         epd_draw_circle(r.x + r.width - 37, r.y + 42, 12, UI_GRAY_BLACK, fb);
         if (selected) epd_fill_circle(r.x + r.width - 37, r.y + 42, 7, UI_GRAY_BLACK, fb);
     }
@@ -2007,15 +2013,21 @@ static bool shelf_hidden_load(const char *path) {
     nvs_close(h);
     return hidden;
 }
-static bool shelf_hidden_save(const char *path, bool hidden) {
+static esp_err_t shelf_hidden_save(const char *path, bool hidden) {
+    // NVS 打开读写命名空间也可能写 Flash。/ Opening a writable NVS namespace can itself write flash.
+    if (!epd_flash_begin()) return ESP_ERR_NOT_FINISHED;
     nvs_handle_t h;
-    if (nvs_open(SHELF_HIDDEN_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_open(SHELF_HIDDEN_NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        epd_flash_end();
+        return err;
+    }
     char key[11];
     shelf_hidden_key(path, key);
     char stored[BOOK_STORE_PATH_MAX];
     size_t len = sizeof(stored);
     esp_err_t existing = nvs_get_str(h, key, stored, &len);
-    esp_err_t err = existing == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : existing;
+    err = existing == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : existing;
     if (existing == ESP_OK && strcmp(stored, path) != 0) err = ESP_ERR_INVALID_STATE;
     // 恢复上架也校验路径，避免擦掉碰撞键属于另一书的隐藏记录。
     // Check ownership when unhiding too, so a collision cannot erase a different book removal.
@@ -2026,8 +2038,9 @@ static bool shelf_hidden_save(const char *path, bool hidden) {
     }
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
-    if(err==ESP_OK){book_lock_collage_invalidate();book_store_notify_changed();}
-    return err == ESP_OK;
+    epd_flash_end();
+    if (err == ESP_OK) { book_lock_collage_invalidate(); book_store_notify_changed(); }
+    return err;
 }
 static reader_bookmarks_unbounded_t *bookmark_alloc(uint32_t count) {
     size_t bytes = 0;
@@ -7648,15 +7661,22 @@ static void batch_apply(app_ctx_t* ctx) {
         s_batch_kind == BATCH_DELETE ? BOOK_SHELF_DELETE : BOOK_SHELF_CLEAR;
     book_shelf_batch_result_t result = book_shelf_manage_batch(&management, s_shelf, &s_count,
                                                              kind, shelf_hidden_save);
-    unsigned done = result.done, failed = result.failed;
+    unsigned done = result.done, failed = result.failed, pending = result.cleanup_pending;
     refresh_capacity();
     int leaf = ctx->leaf;
     sort_shelf(ctx);
     ctx->leaf = leaf < leaves() ? leaf : leaves() - 1;
     s_batch_confirm = false;
-    if (unshelf)
-        snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("已移出书架 %u 本，失败 %u 本%s"),
-                 done, failed, failed ? ui_tr("；所选可重试") : "");
+    if (unshelf && pending)
+        snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("移出 %u · 隐藏失败 %u · 待清进度 %u"),
+                 done, failed - pending, pending);
+    else if (unshelf && failed)
+        snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("移出 %u · 隐藏失败 %u，可重试"), done, failed);
+    else if (unshelf)
+        snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("已移出书架 %u 本"), done);
+    else if (kind == BOOK_SHELF_DELETE && failed)
+        snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("完成 %u · 未删 %u · 待清进度 %u"),
+                 done, failed - pending, pending);
     else
         snprintf(s_batch_message, sizeof(s_batch_message), ui_tr("成功 %u 本，失败 %u 本%s"),
                  done, failed, failed ? ui_tr("；所选可重试") : "");

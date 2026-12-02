@@ -212,7 +212,7 @@ bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(vo
 static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool end){(void)ctx;assert(!end);event('L');loaded_chapter=chapter;loaded_offset=offset;if(load_fails)return false;s_reader_session.content.utf8=malloc(8);strcpy(s_reader_session.content.utf8,"text");reader_bind_chapter();s_reader_session.position.chapter=chapter;s_reader_session.position.page=2;s_page_images=(void*)1;return true;}
 static void skip_hidden_image_pages(app_ctx_t *ctx,int direction){(void)ctx;assert(direction==1);event('H');if(skip_loses){reader_session_release_chapter(&s_reader_session);reader_bind_chapter();}}
 static bool shelf_hidden_load(const char *path){assert(!strcmp(path,s_reader_session.book.path));event('B');return hidden;}
-static bool shelf_hidden_save(const char *path,bool hide){(void)path;assert(!hide);hidden=false;event('b');return true;}
+static esp_err_t shelf_hidden_save(const char *path,bool hide){(void)path;assert(!hide);hidden=false;event('b');return ESP_OK;}
 static void copy_text(char *dst,size_t cap,const char *src);
 static pending_progress_t *pending_find(const char *path);
 static void pending_discard(const char *path);

@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复书架无法删除子文件夹中的书籍。批量操作区分文件未删、文件已删但进度待清理和隐藏失败；移出书架仍保留文件与进度。/ Fix deletion of books in shelf subfolders. Batch results distinguish files not deleted, progress cleanup still pending, and hide failures. Removing a book from the shelf still keeps its file and progress.
+
 ## v1.2.6 · 2026-12-02
 
 - 加快阅读字体和系统字体预览加载，移除阅读字体预览灰底。/ Speed up reading and system font previews, and remove the gray background from reading font previews.
