@@ -5,6 +5,11 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+## v1.2.6 · 2026-12-02
+
+- 加快阅读字体和系统字体预览加载，移除阅读字体预览灰底。/ Speed up reading and system font previews, and remove the gray background from reading font previews.
+- 重新设计天气组件背景，支持在线下载新背景。/ Redesign weather widget backgrounds and make the new backgrounds available for online download.
+- Wi-Fi 传输网页支持下载 TF 卡文件。/ Download TF card files from the Wi-Fi transfer page.
 - 按键控制仅为上键新增「锁屏」，可绑定单击、双击或长按；浅睡时用同一手势唤醒，已设密码仍需验证。/ Add Lock to Up only. Bind single, double or hold, use the same gesture to wake from light sleep, and enter the PIN if configured.
 - 天气背景同步优先访问主站；主站连接或传输失败时可改从备用站下载已签名或已校验的背景，不影响预报和 OTA。/ Weather background sync tries the main server first and can use the backup for authenticated backgrounds when the main connection or transfer fails. Forecasts and OTA are unchanged.
 
