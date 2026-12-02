@@ -158,6 +158,7 @@ static void display_present_end(bool held){assert(held&&in_ink_group);in_ink_gro
 static int input_intent;
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool reader_font_picker_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static enum EpdDrawError display_refresh_area(display_state_t *hl,int intent,EpdRect area,unsigned flags){
     (void)hl;assert(flags==DISPLAY_REFRESH_DEFAULT);assert(area.width&&area.height);
     if(hl)assert(in_ink_group&&intent==DISPLAY_REFRESH_FEEDBACK);

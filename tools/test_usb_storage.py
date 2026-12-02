@@ -77,6 +77,7 @@ bool book_cover_jobs_quiesce(unsigned timeout_ms);
 void book_lock_collage_invalidate(void);
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return true;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void);

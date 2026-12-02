@@ -12,7 +12,7 @@
 static char events[64];
 static size_t used;
 static int tab, save_error, ble_error;
-static bool images_ok;
+static bool images_ok, weather_ok;
 static bool prefetch_ready;
 static bool reader, fullscreen, ota, cover_ok, avatar_ok, transfer_ok;
 static bool page_flushed, page_persisted;
@@ -27,7 +27,7 @@ static void expect(const char *value) { assert(!strcmp(events, value)); }
 static void reset(void) {
     used = 0; events[0] = 0; save_error = ble_error = 0;
     ota = page_flushed = page_persisted = reader = fullscreen = false;
-    images_ok = cover_ok = avatar_ok = transfer_ok = true;
+    images_ok = cover_ok = avatar_ok = transfer_ok = weather_ok = true;
     prefetch_ready = true;
     memset(&saved, 0xa5, sizeof(saved));
 }
@@ -57,6 +57,7 @@ void pico_ota_auto_cancel(void) { event('U'); }
 bool pico_online_busy(void) { event('O'); return ota; }
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);event('H');return weather_ok;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms) { assert(timeout_ms==2000 || timeout_ms == 250); event('G'); return images_ok; }
 bool home_library_quiesce(unsigned timeout){assert(timeout==2000||timeout==250);return true;}
@@ -120,24 +121,28 @@ int main(void) {
         transfer_ok = bits & 8; ble_error = bits & 16 ? ESP_FAIL : ESP_OK;
         bool admitted = app_lifecycle_prepare_poweroff();
         if (ota) { expect("UTO"); assert(!admitted); }
-        else if (!cover_ok) { expect("UTOGC"); assert(!admitted); }
-        else if (!avatar_ok) { expect("UTOGCA"); assert(!admitted); }
-        else if (!transfer_ok) { expect("UTOGCAW"); assert(!admitted); }
-        else { expect("UTOGCAWB"); assert(admitted); }
+        else if (!cover_ok) { expect("UTOHGC"); assert(!admitted); }
+        else if (!avatar_ok) { expect("UTOHGCA"); assert(!admitted); }
+        else if (!transfer_ok) { expect("UTOHGCAW"); assert(!admitted); }
+        else { expect("UTOHGCAWB"); assert(admitted); }
     }
     for (unsigned bits = 0; bits < 8; ++bits) {
         reset(); cover_ok = bits & 1; avatar_ok = bits & 2; ble_error = bits & 4 ? ESP_FAIL : ESP_OK;
         app_lifecycle_light_t handoff = app_lifecycle_prepare_light();
         assert(handoff.jobs_ready == (cover_ok && avatar_ok));
         assert(handoff.ble_stopped == (cover_ok && avatar_ok && ble_error == ESP_OK));
-        if (!cover_ok) expect("GC"); else if (!avatar_ok) expect("GCA"); else expect("GCAWL");
+        if (!cover_ok) expect("HGC"); else if (!avatar_ok) expect("HGCA"); else expect("HGCAWL");
     }
-    reset();images_ok=false;assert(!app_lifecycle_prepare_poweroff());expect("UTOG");
-    reset();images_ok=false;assert(!app_lifecycle_prepare_light().jobs_ready);expect("G");
+    reset();images_ok=false;assert(!app_lifecycle_prepare_poweroff());expect("UTOHG");
+    reset();images_ok=false;assert(!app_lifecycle_prepare_light().jobs_ready);expect("HG");
     for (unsigned i = 0; i < 100; ++i) {
         reset(); transfer_ok = i & 1;
-        assert(app_lifecycle_pause_for_lock() == transfer_ok); expect("UTW");
+        assert(app_lifecycle_pause_for_lock() == transfer_ok); expect("UTHW");
     }
+    reset();
+    weather_ok=false; assert(!app_lifecycle_pause_for_lock()); expect("UTH");
+    reset(); weather_ok=false; assert(!app_lifecycle_prepare_poweroff()); expect("UTOH");
+    reset(); weather_ok=false; assert(!app_lifecycle_prepare_light().jobs_ready); expect("H");
     reset();
     assert(app_lifecycle_memory_clean(MM_CLEAN_USER_SHORTCUT));
     expect("OQFKV");

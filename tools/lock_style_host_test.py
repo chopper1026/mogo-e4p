@@ -105,8 +105,9 @@ static void epd_hl_set_all_white(void *h){(void)h;memset(pixels,255,FRAME_BYTES)
 static enum EpdDrawError epd_hl_update_screen_from_white(void *h,int mode,int temp){(void)h;assert(mode==MODE_GC16&&temp==25&&frame_ready&&panel[0]==255);assert(pixels[0]==(draw_ok?0x10+style:0xfe));memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;}
 static void app_font_begin_lock(app_lock_font_t *s){assert(panel[0]==(feedback_seen?0xff:current_background));s->active=true;++font_begin;}
 static void app_font_end_lock(app_lock_font_t *s){assert(s->active);++font_end;}
-static bool theme_idle = true;
+static bool theme_idle = true, weather_idle = true;
 static bool theme_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return theme_idle;}
+static bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000&&theme_idle);return weather_idle;}
 static bool network_service_pause_for_sleep(void){
     ++pause;
     if (!transfer_ok) return false;
@@ -172,6 +173,8 @@ int main(void){
  ticket_background=0;
  reset();theme_idle=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);
  assert(!pause&&!presents&&!lock_commits&&lock_cancels==1&&key_sampling);theme_idle=true;
+ reset();weather_idle=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);
+ assert(!pause&&!presents&&!lock_commits&&lock_cancels==1&&key_sampling);weather_idle=true;
  reset();transfer_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);assert(!presents&&!auths&&!font_begin&&clear_resume==1&&!lock_commits&&lock_cancels==1&&live_clears==1&&!resume);
  assert(key_sampling&&!key_consumes);
  assert(!cellular_pause&&!cellular_resume);

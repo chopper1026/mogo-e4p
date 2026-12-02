@@ -10,11 +10,12 @@
 static bool shutdown_ok, image_ok, cover_ok, avatar_ok, library_ok;
 static unsigned expected_timeout, calls;
 
-static bool font_ok=true, theme_bg_ok=true;
+static bool font_ok=true, theme_bg_ok=true, weather_bg_ok=true;
 bool font_download_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout);return font_ok;}
 bool theme_bg_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout);return theme_bg_ok;}
+bool weather_bg_quiesce(unsigned timeout_ms) {assert(timeout_ms==expected_timeout && font_ok && theme_bg_ok);return weather_bg_ok;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms) {
-    assert(timeout_ms==expected_timeout && calls++==0);return shutdown_ok;
+    assert(timeout_ms==expected_timeout && calls++==0 && weather_bg_ok);return shutdown_ok;
 }
 
 bool lock_images_quiesce(unsigned timeout_ms) {
@@ -57,5 +58,6 @@ int main(void) {
     }
     calls=0;font_ok=false;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
     font_ok=true;theme_bg_ok=false;calls=0;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
+    theme_bg_ok=true;weather_bg_ok=false;calls=0;assert(!storage_jobs_quiesce(expected_timeout) && !calls);
     puts("PASS: shutdown art and lock images before cover, avatar and mini-library, short-circuit failure, repeated handoffs and per-job timeout propagation");
 }

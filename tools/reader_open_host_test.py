@@ -162,6 +162,7 @@ static int64_t s_resume_next_ms, s_resume_deadline_ms;
 #define memory_peak_snapshot() peak_heap
 #define memory_peak_finish(token) (assert((token)==1),++peak_finishes)
 static size_t ttf_font_cache_clear_all(void){assert(locked&&!prefetch_borrowed);event('g');peak_heap=after_glyphs;return 4096;}
+static size_t ttf_font_preview_cache_clear(void){assert(locked&&!prefetch_borrowed);event('v');return 0;}
 static size_t heap_caps_get_free_size(int caps){(void)caps;return 10000;}
 static size_t heap_caps_get_largest_free_block(int caps){(void)caps;return 8000;}
 static void *test_malloc(size_t n){return fail_alloc?NULL:malloc(n);}
@@ -294,12 +295,12 @@ int main(void){
     reset(); peak_heap.psram_block=after_covers.psram_block=40000; assert(open_checked(&ctx,b));
     assert(!strncmp(events,"c[p]",4)&&!strchr(events,'g'));
     reset(); peak_heap.psram_block=after_covers.psram_block=after_prefetch.psram_block=40000;
-    assert(open_checked(&ctx,b)); assert(!strncmp(events,"c[p][g]",7)&&source_opens==1);
+    assert(open_checked(&ctx,b)); assert(!strncmp(events,"c[p][gv]",8)&&source_opens==1);
     for(int fragmented=0;fragmented<2;++fragmented){
         reset(); peak_heap.psram_free=fragmented?1000000:40000; peak_heap.psram_block=40000;
         after_covers=after_prefetch=after_glyphs=peak_heap; assert(!open_checked(&ctx,b));
         assert(peak_finishes==1);
-        assert(!strcmp(events,"c[p][g]")&&!checkpoints&&!reserve_calls&&!source_opens);
+        assert(!strcmp(events,"c[p][gv]")&&!checkpoints&&!reserve_calls&&!source_opens);
     }
     reset(); peak_heap.psram_block=after_covers.psram_block=60000; draw_busy=true;
     assert(open_checked(&ctx,b)); assert(events[0]=='c'&&!strchr(events,'[')&&checkpoints==1);

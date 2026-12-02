@@ -669,7 +669,7 @@ def sleep_source(diagnostics=True):
     defines = '\n'.join(line for line in text.splitlines() if line.startswith('#define APP_LOCK_'))
     code = '#define CONFIG_APP_SLEEP_DIAGNOSTICS ' + str(int(diagnostics)) + '\n'
     code += '#include "' + str(ROOT/'components/sc7a20h/sc7a20h.c') + '"\n' + defines + '\n'
-    code += '#include "fca9555.h"\n'
+    code += '#include "fca9555.h"\n#include "up_key_gesture.h"\n'
     tca = ROOT/'components/fca9555/fca9555.c'
     tca_text = tca.read_text()
     start = tca_text.index('struct fca9555_dev_t {')
@@ -753,10 +753,9 @@ static bool system_log_flush(uint32_t ms) { (void)ms; return true; }
 static void system_log_note_wake(int wake_source, int64_t sleep_ms) { (void)wake_source; (void)sleep_ms; }
 static void system_log_critical(const char *cat, const char *fmt, ...) { (void)cat; (void)fmt; }
 typedef struct {int unused;} EpdiyHighlevelState;
-#define APP_LOCK_STYLE_CLOCK 5
 static bool clock_style;
 static unsigned clock_ticks, clock_refreshes;
-static uint8_t app_settings_lock_style(void){return clock_style?APP_LOCK_STYLE_CLOCK:0;}
+uint8_t app_settings_lock_style(void){return clock_style?APP_LOCK_STYLE_CLOCK:0;}
 static bool key_sampling=true;
 static void device_power_key_sampler_pause_for_sleep(void){key_sampling=false;}
 static bool lock_clock_tick(EpdiyHighlevelState *hl){
@@ -772,8 +771,15 @@ static app_lifecycle_light_t app_lifecycle_prepare_light(void){return (app_lifec
 static void cache_wake_restore_snapshot(void){}
 static void cache_wake_restore_apply(void){++cache_restores;}
 static void display_notify_sleep_wake(void){++pclk_wake_resets;}
-static bool app_settings_pickup_wake(void){return pickup_setting;}
-static void app_settings_set_last_wake(uint8_t value){last_wake=value;}
+bool app_settings_pickup_wake(void){return pickup_setting;}
+// 共享 IOE 测试保持上键不绑定；上键手势由 sleep_power 套件单测。
+// Leave Up unbound in shared IOE tests; sleep_power exercises Up gestures separately.
+app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t gesture){
+    assert(key==APP_KEY_UP&&gesture<APP_KEY_GESTURES);return APP_READER_KEY_NONE;
+}
+static esp_err_t board_read_up_key(bool *pressed){*pressed=false;return ESP_OK;}
+static esp_err_t board_set_up_key_wakeup(bool enable){assert(!enable);return ESP_OK;}
+void app_settings_set_last_wake(uint8_t value){last_wake=value;}
 static void periph_suspend(bool off){assert(!off&&!key_sampling);++suspend_count;parked=true;}
 static void periph_resume(void){assert(log_locks==1 && log_wakes==1);++resume_count;parked=false;now_us+=30000;}
 static int board_ioe_wake(void){assert(log_locks==1 && log_wakes==1);++ioe_wake_count;parked=false;now_us+=30000;return ESP_OK;}
@@ -818,7 +824,7 @@ static uint32_t esp_sleep_get_wakeup_causes(void){return wake_causes;}
 """
     code += '#if CONFIG_APP_SLEEP_DIAGNOSTICS\n' + function('sleep_trace_log', path) + '\n#endif\n'
     for name in ['sleep_trace_replay','sleep_trace_record','sleep_trace_finish','lock_capture_power_key',
-                 'lock_arm_ioe_wakeup','pickup_ack','pickup_ia','pickup_wait_quiet','light_sleep_wait_until','app_light_sleep_wait']:
+                 'lock_arm_ioe_wakeup','pickup_ack','pickup_ia','pickup_wait_quiet','lock_up_key_tick','light_sleep_wait_until','app_light_sleep_wait']:
         code += function(name,path)+'\n'
     return code
 
@@ -1030,7 +1036,7 @@ def main():
             path = work / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        includes = ['-I'+str(work),'-I'+str(ROOT/'components/device_power')] + ['-I'+str(ROOT/'components'/component/'include') for component in ['board_i2c','fca9555','cst836u','sc7a20h','device_power']]
+        includes = ['-I'+str(work),'-I'+str(ROOT/'components/device_power'), '-I'+str(ROOT/'main/platform'), '-I'+str(ROOT/'main/settings')] + ['-I'+str(ROOT/'components'/component/'include') for component in ['board_i2c','fca9555','cst836u','sc7a20h','device_power']]
         bus = '#include "' + str(ROOT/'components/board_i2c/board_i2c.c') + '"\n'
         cases = [('bus', '', BUS_TEST),
                  ('tca', '#include "'+str(ROOT/'components/fca9555/fca9555.c')+'"\n', IO_TEST),
