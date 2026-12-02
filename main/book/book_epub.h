@@ -16,7 +16,8 @@
 #include "html_text.h"
 
 typedef struct book_epub book_epub_t;
-/// 打开 EPUB；失败时 out 置空，成功后由 close 释放。/ Open EPUB; clear out on failure, close owns successful cleanup.
+/// 打开 EPUB 并准备恢复书缺失的目录；失败时 out 置空，成功后由 close 释放。
+/// Open EPUB and prepare missing TOCs for recovered books; clear out on failure and close on success.
 esp_err_t book_epub_open(const char *path, book_epub_t **out);
 /// 关闭 ZIP 并释放目录，可传 NULL。/ Close ZIP and free the index; NULL is allowed.
 void book_epub_close(book_epub_t *book);

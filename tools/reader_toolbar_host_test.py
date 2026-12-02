@@ -197,9 +197,15 @@ static int last_skip_dir;
 static size_t loaded_chapter,loaded_source;
 static const char *loaded_anchor;
 static bool fail_load,drop_text_on_load,drop_text_on_skip;
+static bool nav_uncached,txt_nav;
+static unsigned toc_lookups;
 static size_t book_chapter_count(void){return ch_count;}
-static size_t book_navigation_count(void){return nav_count;}
-static size_t current_toc_position(void){return cur_toc;}
+static size_t book_navigation_count(void){++toc_lookups;return nav_count;}
+static size_t current_toc_position(void){++toc_lookups;return cur_toc;}
+static size_t reader_page_offset(size_t page){return page;}
+static bool book_navigation_txt_position(size_t chapter,size_t off,size_t *pos){
+ (void)chapter;(void)off;if(!txt_nav)return false;*pos=cur_toc;return true;
+}
 static size_t book_navigation_chapter(size_t i){assert(i<nav_count);return nav_items[i].chapter;}
 static const char *book_navigation_anchor(size_t i){assert(i<nav_count);return nav_items[i].anchor;}
 static size_t book_navigation_source_offset(size_t i){assert(i<nav_count);return nav_items[i].source_offset;}
@@ -211,7 +217,12 @@ static esp_err_t book_chapter_title(size_t i,char *out,size_t cap){
  if(i>=ch_count||!raw_ch_titles[i][0])return ESP_FAIL;
  snprintf(out,cap,"%s",raw_ch_titles[i]);return ESP_OK;
 }
+static esp_err_t book_navigation_title_cached(size_t i,char *out,size_t cap){
+ return nav_uncached?ESP_FAIL:book_navigation_title(i,out,cap);
+}
+static esp_err_t book_chapter_title_cached(size_t i,char *out,size_t cap){return book_chapter_title(i,out,cap);}
 static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s",src);}
+static void reader_footer_strip_number(char *dst,size_t cap,const char *src){copy_text(dst,cap,src);}
 static void save_progress(void){++saves;}
 static void invalidate_prep(void){++invalidates;}
 static void reader_excerpt_reposition(void){++repositions;}
@@ -226,7 +237,7 @@ static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){
  (void)ctx;++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;
 }
 '''
-for name in ('reader_chapter_jump_target', 'reader_chapter_jump_available',
+for name in ('reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
              'reader_chapter_bar_title', 'reader_jump_chapter'):
     jump_unit += function(name, BOOK) + '\n'
 jump_unit += r'''
@@ -239,7 +250,7 @@ static void reset_jump(void){
  memset(&s_reader_session,0,sizeof(s_reader_session));
  saves=invalidates=repositions=loads=skips=0;last_skip_dir=0;
  loaded_chapter=SIZE_MAX;loaded_source=SIZE_MAX;loaded_anchor=NULL;
- fail_load=drop_text_on_load=drop_text_on_skip=false;
+ fail_load=drop_text_on_load=drop_text_on_skip=nav_uncached=txt_nav=false;toc_lookups=0;
 }
 int main(void){
  app_ctx_t ctx={.now_ms=1000};
@@ -281,6 +292,19 @@ int main(void){
  assert(reader_chapter_jump_available(0)&&reader_chapter_jump_available(1));
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loaded_chapter==2&&loaded_source==SIZE_MAX&&!loaded_anchor);
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&loaded_chapter==1&&last_skip_dir==1);
+
+ // 正文首屏不为冷目录查询触发扫描；TXT 仍使用当前位置的导航标题。
+ // First paint never prepares a cold TOC; TXT retains position-based labels.
+ reset_jump();s_reader_session.position.chapter=1;s_selected_toc=SIZE_MAX;
+ nav_uncached=true;
+ reader_footer_chapter_name(title,sizeof(title));assert(!strcmp(title,"物理第二章")&&!toc_lookups);
+ s_selected_toc=0;reader_footer_chapter_name(title,sizeof(title));assert(!strcmp(title,"物理第二章")&&!toc_lookups);
+ nav_uncached=false;nav_count=1;cur_toc=0;txt_nav=true;
+ nav_items[0]=(nav_entry_t){0,42,NULL,"TXT 当前标题"};
+ reader_footer_chapter_name(title,sizeof(title));assert(!strcmp(title,"TXT 当前标题")&&!toc_lookups);
+ txt_nav=false;nav_items[0].chapter=1;reader_footer_chapter_name(title,sizeof(title));
+ assert(!strcmp(title,"TXT 当前标题")&&!toc_lookups);
+ nav_count=0;
 
  // 3. 加载失败：保留正文时提示错误，正文丢失时回书架并关面板。
  // 3. Load failure: toast error when body remains, return to shelf if body was lost.

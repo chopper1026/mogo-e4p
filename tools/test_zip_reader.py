@@ -9,6 +9,7 @@ import struct
 import subprocess
 import tempfile
 import warnings
+import zlib
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ def main():
                         "-lz", "-o", str(exe)], check=True)
         cases = 0
 
-        def run(mode, data, name="entry.txt", expected=None):
+        def run(mode, data, name="entry.txt", expected=None, cache=None):
             nonlocal cases
             path = work / "test.zip"
             path.write_bytes(data)
@@ -53,15 +54,19 @@ def main():
                 payload = work / "expected"
                 payload.write_bytes(expected)
                 command.append(str(payload))
+            if cache is not None:
+                command.append(str(cache))
             subprocess.run(command, check=True)
             cases += 1
 
-        def archive(content, method=zipfile.ZIP_DEFLATED, comment=b"", stream=False):
+        def archive(content, method=zipfile.ZIP_DEFLATED, comment=b"", stream=False, epub=False):
             class Streaming(io.BytesIO):
                 def seekable(self): return False
                 def seek(self, *args): raise OSError("stream")
             buffer = Streaming() if stream else io.BytesIO()
             with zipfile.ZipFile(buffer, "w", compression=method) as z:
+                if epub:
+                    z.writestr("mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED)
                 z.writestr("entry.txt", content)
                 z.comment = comment
             return buffer.getvalue()
@@ -173,6 +178,92 @@ def main():
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("正文/第一章.xhtml", payload)
         run("read", buffer.getvalue(), name="正文/第一章.xhtml", expected=payload)
+        epub = archive(payload, zipfile.ZIP_STORED, epub=True)
+        with zipfile.ZipFile(io.BytesIO(epub)) as z:
+            epub_cd = z.start_dir
+            chapter = z.getinfo("entry.txt").header_offset
+        epub_eocd = epub.rindex(b"PK\x05\x06")
+        run("epub-read", epub, expected=payload)
+        for cut in (epub_cd, epub_cd + 23, epub_eocd):
+            run("reject-open", epub[:cut])
+            run("recover-read", epub[:cut], expected=payload)
+        cache = work / "recovery-index.bin"
+        cold = epub[:epub_cd]
+        run("cache-miss-read", cold, expected=payload, cache=cache)
+        run("cache-write-read", cold, expected=payload, cache=cache)
+        saved = cache.read_bytes()
+        run("cache-use-read", cold, expected=payload, cache=cache)
+        run("cache-ignore-read", epub, expected=payload, cache=cache)
+        run("cache-ignore-reject-open", epub[:epub_eocd + 9], cache=cache)
+        for invalid in (saved[:-1], saved + b"extra", saved[:-1] + bytes([saved[-1] ^ 1])):
+            cache.write_bytes(invalid)
+            run("cache-miss-read", cold, expected=payload, cache=cache)
+        for field, value in ((12, 0xFFFFFFFF), (16, 8193), (20, 2), (40, 1025)):
+            invalid = bytearray(saved)
+            struct.pack_into("<I", invalid, field, value)
+            struct.pack_into("<I", invalid, len(invalid) - 4, zlib.crc32(invalid[:-4]))
+            cache.write_bytes(invalid)
+            run("cache-miss-read", cold, expected=payload, cache=cache)
+        cache.write_bytes(saved)
+        run("cache-miss-read", epub[:epub_cd + 23], expected=payload, cache=cache)
+
+        large = b"a" * 160_000
+        large_epub = archive(large, zipfile.ZIP_STORED, epub=True)
+        with zipfile.ZipFile(io.BytesIO(large_epub)) as z:
+            large_cd = z.start_dir
+            entry = z.getinfo("entry.txt").header_offset
+        large_cold = large_epub[:large_cd]
+        run("cache-write-read", large_cold, expected=large, cache=cache)
+        run("cache-use-read", large_cold, expected=large, cache=cache)
+        text_at = entry + 30 + len("entry.txt")
+        # 首尾同长更换应使缓存失效；中段正文仍由实际提取的 CRC 把关。
+        # Same-size replacements at either end invalidate the cache; extraction CRC guards the middle.
+        for no, mode in ((0, "cache-miss-reject-extract"), (-1, "cache-miss-reject-extract"),
+                         (10_000, "cache-use-reject-extract")):
+            changed = bytearray(large_cold)
+            changed[text_at + no if no >= 0 else no] ^= 1
+            run(mode, changed, cache=cache)
+        run("recover-reject-open", good[:cd])
+        run("recover-reject-open", epub[:epub_eocd + 9])
+        run("recover-reject-open", epub[:epub_cd - 1])
+        damaged = bytearray(epub[:epub_eocd])
+        struct.pack_into("<H", damaged, epub_cd + 34, 1)
+        run("recover-reject-open", damaged)
+        damaged = bytearray(epub[:epub_eocd])
+        struct.pack_into("<I", damaged, epub_cd + 42, chapter)
+        run("recover-reject-open", damaged)
+        damaged = bytearray(epub)
+        struct.pack_into("<H", damaged, epub_eocd + 4, 1)
+        run("epub-reject-open", damaged)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            z.writestr("mimetype", b"application/epub+zip")
+            info = zipfile.ZipInfo("entry.txt")
+            info.extra = struct.pack("<HHQQ", 1, 16, 0, 0)
+            z.writestr(info, b"")
+            end = buffer.tell()
+        run("recover-reject-open", buffer.getvalue()[:end])
+        for flags in (1, 8):
+            damaged = bytearray(epub[:epub_cd])
+            struct.pack_into("<H", damaged, chapter + 6, flags)
+            run("recover-reject-open", damaged)
+        damaged = bytearray(epub[:epub_cd])
+        damaged[-1] ^= 1
+        run("recover-reject-extract", damaged)
+        damaged = bytearray(epub[:epub_cd])
+        damaged[38] ^= 1
+        run("recover-reject-open", damaged)
+        damaged = bytearray(epub[:epub_cd])
+        damaged[14] ^= 1
+        run("recover-reject-open", damaged)
+        run("recover-reject-open", epub[:epub_cd] + epub[chapter:epub_cd])
+        for count in (8191, 8192):
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as z:
+                z.writestr("mimetype", b"application/epub+zip")
+                for i in range(count): z.writestr(f"entry{i}.txt", b"")
+                end = buffer.tell()
+            run("recover-empty" if count == 8191 else "recover-reject-open", buffer.getvalue()[:end])
         print(f"ZIP parser: {cases} normal, limit and malformed cases passed (host zlib inflate adapter)")
 
 

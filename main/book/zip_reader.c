@@ -7,6 +7,10 @@
  *
  * 冻结：只读文件，PSRAM 有界；拒绝加密、ZIP64、多磁盘及重复路径。
  * Frozen: read-only files and bounded PSRAM; reject encryption, ZIP64, multiple disks and duplicate paths.
+ * 仅 EPUB 正文打开可在缺失 ZIP 结束记录时从连续本地头重建索引；不放宽完整中央目录校验。
+ * Only EPUB reading may rebuild the index from contiguous local headers when the ZIP end record is absent; intact directories stay strict.
+ * 为避免反复扫描 TF 卡，仅允许将验证过的重建索引写入独立缓存流，不写原书。
+ * To avoid rescanning the card, only the verified rebuilt index may be written to a separate cache stream; never write the book.
  */
 #include "../diagnostics/reader_perf.h"
 #include "../diagnostics/reader_memory.h"
@@ -26,6 +30,9 @@
 #define ARCHIVE_ENTRY_MAX (256U * 1024U * 1024U)
 #define INFLATE_CHUNK 32768U
 #define TRAILING_WHITESPACE_MAX 4096U
+#define RECOVERY_HEAD_BYTES 4096U
+
+static const char epub_mime[] = "application/epub+zip";
 
 typedef struct {
     char* name;
@@ -40,6 +47,8 @@ struct zip_reader {
     uint16_t slot_mask;
     uint32_t size, directory;
     uint16_t count;
+    bool fingerprint_valid, rebuilt;
+    uint32_t head_crc, tail_crc;
     // 中央目录整块缓冲；分配失败时为空，逐条读取回退。
     // Whole central-directory buffer; NULL falls back to per-entry reads.
     uint8_t* dir_buf;
@@ -114,17 +123,224 @@ static bool trailing_whitespace(const uint8_t* data, size_t len) {
     return true;
 }
 
-void zip_close(zip_reader_t* z) {
-    if (!z) return;
-    if (z->file) fclose(z->file);
+static void clear_index(zip_reader_t* z) {
     if (z->entries) for (unsigned i = 0; i < z->count; ++i) free(z->entries[i].name);
     free(z->entries);
     free(z->slots);
+    z->entries = NULL;
+    z->slots = NULL;
+    z->count = 0;
+    z->directory = 0;
+}
+
+void zip_close(zip_reader_t* z) {
+    if (!z) return;
+    if (z->file) fclose(z->file);
+    clear_index(z);
     free(z->dir_buf);
     free(z);
 }
 
-esp_err_t zip_open(const char* path, zip_reader_t** out) {
+static bool allocate_slots(zip_reader_t* z) {
+    unsigned slots = 16;
+    while (slots < (unsigned)z->count * 2) slots *= 2;
+    z->slots = heap_caps_calloc(slots, sizeof(*z->slots), PSRAM);
+    z->slot_mask = (uint16_t)(slots - 1);
+    return z->slots != NULL;
+}
+
+static bool index_entry(zip_reader_t* z, unsigned i) {
+    const char* name = z->entries[i].name;
+    uint16_t slot = (uint16_t)(name_hash(name) & z->slot_mask);
+    while (z->slots[slot]) {
+        if (!strcmp(name, z->entries[z->slots[slot] - 1].name)) return false;
+        slot = (uint16_t)((slot + 1) & z->slot_mask);
+    }
+    z->slots[slot] = (uint16_t)(i + 1);
+    return true;
+}
+
+// 不使用残留目录条目来定位正文；完整记录必须与本地头相符。
+// Never locate body data through the remaining directory; its complete records must match local headers.
+static bool recovery_directory_prefix(zip_reader_t* z, char* name) {
+    static const uint8_t signature[] = {0x50, 0x4b, 0x01, 0x02};
+    uint32_t pos = z->directory;
+    if (z->size - pos > DIRECTORY_MAX) return false;
+    for (unsigned i = 0; pos < z->size; ++i) {
+        uint8_t h[46];
+        uint32_t left = z->size - pos;
+        size_t n = left < sizeof(h) ? left : sizeof(h);
+        if (i >= z->count || !read_at(z, pos, h, n) ||
+            memcmp(h, signature, n < sizeof(signature) ? n : sizeof(signature))) return false;
+        if (n < sizeof(h)) return true;
+        uint16_t len = u16(h + 28), extra = u16(h + 30), comment = u16(h + 32);
+        if (!len || len > NAME_MAX_BYTES || u16(h + 34)) return false;
+        if (left - sizeof(h) < len) return true;
+        if (fread(name, 1, len, z->file) != len || memchr(name, 0, len)) return false;
+        name[len] = 0;
+        int index = zip_find(z, name);
+        if (index < 0) return false;
+        const zip_entry_t* entry = &z->entries[index];
+        if (entry->flags != u16(h + 8) || entry->method != u16(h + 10) || entry->crc != u32(h + 16) ||
+            entry->packed != u32(h + 20) || entry->unpacked != u32(h + 24) || entry->offset != u32(h + 42)) return false;
+        if (left - sizeof(h) - len < extra) return true;
+        if (!extras_valid(z, pos + sizeof(h) + len, extra)) return false;
+        uint32_t step = sizeof(h) + (uint32_t)len + extra + comment;
+        if (step > left) return true;
+        pos += step;
+    }
+    return true;
+}
+
+// 只沿本地头声明的边界前进，不扫描压缩载荷找签名；解压时仍校验 CRC。
+// Follow only the declared local-record boundaries, never search compressed data for signatures; extraction still verifies CRC.
+static esp_err_t rebuild_epub_directory(zip_reader_t* z) {
+    char* name = heap_caps_malloc(NAME_MAX_BYTES + 1U, PSRAM);
+    if (!name) return ESP_ERR_NO_MEM;
+    esp_err_t err = ESP_ERR_INVALID_SIZE;
+    unsigned capacity = 0;
+    uint32_t pos = 0, directory_bytes = 0;
+    bool incomplete_ncx = false;
+    while (pos < z->size) {
+        uint8_t h[30];
+        uint32_t left = z->size - pos;
+        size_t n = left < sizeof(h) ? left : sizeof(h);
+        if (n < 4 || !read_at(z, pos, h, n)) goto done;
+        if (u32(h) == UINT32_C(0x02014b50)) break;
+        if (u32(h) != UINT32_C(0x04034b50) || n < sizeof(h) || z->count == ZIP_ENTRY_MAX) goto done;
+        zip_entry_t entry = { .offset = pos, .flags = u16(h + 6), .method = u16(h + 8),
+                              .crc = u32(h + 14), .packed = u32(h + 18), .unpacked = u32(h + 22) };
+        uint16_t len = u16(h + 26), extra = u16(h + 28);
+        uint32_t header = sizeof(h) + (uint32_t)len + extra;
+        if ((entry.flags & ~UINT16_C(0x0816)) || (entry.method != 0 && entry.method != 8) ||
+            entry.packed > ARCHIVE_ENTRY_MAX || entry.unpacked > ARCHIVE_ENTRY_MAX ||
+            (entry.method == 0 && entry.packed != entry.unpacked) || !len || len > NAME_MAX_BYTES || header > left ||
+            fread(name, 1, len, z->file) != len || memchr(name, 0, len) ||
+            !extras_valid(z, pos + sizeof(h) + len, extra)) goto done;
+        name[len] = 0;
+        if (!z->count) {
+            char value[sizeof(epub_mime) - 1U];
+            if (strcmp(name, "mimetype") || entry.method || extra || entry.packed != sizeof(value) ||
+                entry.packed > left - header || !read_at(z, pos + header, value, sizeof(value)) ||
+                memcmp(value, epub_mime, sizeof(value)) || mz_crc32(MZ_CRC32_INIT, (const uint8_t*)value, sizeof(value)) != entry.crc)
+                goto done;
+        }
+        if (entry.packed > left - header) {
+            // 只丢弃最后一个不完整的 NCX；正文是否齐全由 EPUB spine 校验。
+            // Discard only a final incomplete NCX; EPUB spine validation still requires all body entries.
+            if (len < 4 || strcmp(name + len - 4, ".ncx")) goto done;
+            incomplete_ncx = true;
+            break;
+        }
+        directory_bytes += 46U + len + extra;
+        if (directory_bytes > DIRECTORY_MAX) goto done;
+        if (z->count == capacity) {
+            capacity = capacity ? capacity * 2U : 16U;
+            zip_entry_t* entries = heap_caps_realloc(z->entries, capacity * sizeof(*entries), PSRAM);
+            if (!entries) { err = ESP_ERR_NO_MEM; goto done; }
+            z->entries = entries;
+        }
+        entry.name = heap_caps_malloc((size_t)len + 1U, PSRAM);
+        if (!entry.name) { err = ESP_ERR_NO_MEM; goto done; }
+        memcpy(entry.name, name, (size_t)len + 1U);
+        z->entries[z->count++] = entry;
+        pos += header + entry.packed;
+    }
+    if (!z->count) goto done;
+    z->directory = pos;
+    if (!allocate_slots(z)) { err = ESP_ERR_NO_MEM; goto done; }
+    for (unsigned i = 0; i < z->count; ++i) if (!index_entry(z, i)) goto done;
+    if (incomplete_ncx ? zip_find(z, name) >= 0 : !recovery_directory_prefix(z, name)) goto done;
+    err = ESP_OK;
+done:
+    free(name);
+    return err;
+}
+
+// 小端载荷只存标量与路径，不存指针；CRC 覆盖整个载荷（不含自身）。
+// The little-endian payload stores only scalars and paths; its CRC covers everything but itself.
+static void recovery_put32(uint8_t* p, uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8U * i));
+}
+
+static bool recovery_cache_io(FILE* f, void* data, size_t len, uint32_t* crc, bool write) {
+    if ((write ? fwrite(data, 1, len, f) : fread(data, 1, len, f)) != len) return false;
+    if (crc) *crc = (uint32_t)mz_crc32(*crc, data, len);
+    return true;
+}
+
+bool zip_write_epub_recovery_cache(const zip_reader_t* z, FILE* cache) {
+    if (!z || !z->rebuilt || !z->fingerprint_valid || !cache) return false;
+    uint8_t header[20], record[24], checksum[4];
+    uint32_t crc = MZ_CRC32_INIT;
+    recovery_put32(header, z->size);
+    recovery_put32(header + 4, z->head_crc);
+    recovery_put32(header + 8, z->tail_crc);
+    recovery_put32(header + 12, z->directory);
+    recovery_put32(header + 16, z->count);
+    if (!recovery_cache_io(cache, header, sizeof(header), &crc, true)) return false;
+    for (unsigned i = 0; i < z->count; ++i) {
+        const zip_entry_t* entry = &z->entries[i];
+        size_t len = strlen(entry->name);
+        uint32_t next = i + 1U < z->count ? z->entries[i + 1U].offset : z->directory;
+        recovery_put32(record, next);
+        recovery_put32(record + 4, entry->packed);
+        recovery_put32(record + 8, entry->unpacked);
+        recovery_put32(record + 12, entry->crc);
+        recovery_put32(record + 16, (uint32_t)entry->method | ((uint32_t)entry->flags << 16));
+        recovery_put32(record + 20, (uint32_t)len);
+        if (!recovery_cache_io(cache, record, sizeof(record), &crc, true) ||
+            !recovery_cache_io(cache, entry->name, len, &crc, true)) return false;
+    }
+    recovery_put32(checksum, crc);
+    return recovery_cache_io(cache, checksum, sizeof(checksum), NULL, true);
+}
+
+static bool recovery_cache_load(zip_reader_t* z, FILE* cache) {
+    uint8_t header[20], record[24], checksum[4];
+    uint32_t crc = MZ_CRC32_INIT;
+    if (!recovery_cache_io(cache, header, sizeof(header), &crc, false) ||
+        u32(header) != z->size || u32(header + 4) != z->head_crc || u32(header + 8) != z->tail_crc) return false;
+    uint32_t directory = u32(header + 12), count = u32(header + 16);
+    if (!directory || directory > z->size || !count || count > ZIP_ENTRY_MAX) return false;
+    z->directory = directory;
+    z->count = (uint16_t)count;
+    z->entries = heap_caps_calloc(count, sizeof(*z->entries), PSRAM);
+    if (!z->entries || !allocate_slots(z)) return false;
+    uint32_t pos = 0, directory_bytes = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!recovery_cache_io(cache, record, sizeof(record), &crc, false)) return false;
+        uint32_t next = u32(record), len = u32(record + 20);
+        zip_entry_t* entry = &z->entries[i];
+        *entry = (zip_entry_t){ .offset = pos, .packed = u32(record + 4), .unpacked = u32(record + 8),
+            .crc = u32(record + 12), .method = u16(record + 16), .flags = u16(record + 18) };
+        if (next <= pos || next > directory || !len || len > NAME_MAX_BYTES ||
+            (entry->flags & ~UINT16_C(0x0816)) || (entry->method != 0 && entry->method != 8) ||
+            entry->packed > ARCHIVE_ENTRY_MAX || entry->unpacked > ARCHIVE_ENTRY_MAX ||
+            (entry->method == 0 && entry->packed != entry->unpacked) ||
+            next - pos < 30U + len + entry->packed) return false;
+        uint32_t extra = next - pos - 30U - len - entry->packed;
+        if (extra > UINT16_MAX) return false;
+        directory_bytes += 46U + len + extra;
+        if (directory_bytes > DIRECTORY_MAX) return false;
+        entry->name = heap_caps_malloc(len + 1U, PSRAM);
+        if (!entry->name || !recovery_cache_io(cache, entry->name, len, &crc, false) ||
+            memchr(entry->name, 0, len)) return false;
+        entry->name[len] = 0;
+        if (!i && (extra || entry->method || entry->packed != sizeof(epub_mime) - 1U ||
+                   strcmp(entry->name, "mimetype"))) return false;
+        if (!index_entry(z, i)) return false;
+        pos = next;
+    }
+    if (pos != directory || !recovery_cache_io(cache, checksum, sizeof(checksum), NULL, false) ||
+        u32(checksum) != crc || fgetc(cache) != EOF || ferror(cache)) return false;
+    char mime[sizeof(epub_mime) - 1U];
+    return zip_extract(z, 0, mime, sizeof(mime)) == ESP_OK && !memcmp(mime, epub_mime, sizeof(mime));
+}
+
+static esp_err_t zip_open_impl(const char* path, zip_reader_t** out, zip_epub_open_mode_t* mode,
+                               zip_epub_cache_open_fn open_cache, void* ctx) {
+    if (mode) *mode = ZIP_EPUB_STRICT;
     if (!out) return ESP_ERR_INVALID_ARG;
     *out = NULL;
     if (!path || !*path) return ESP_ERR_INVALID_ARG;
@@ -144,14 +360,44 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
     if (!tail) { err = ESP_ERR_NO_MEM; goto fail; }
     uint32_t tail_pos = z->size - tail_len;
     if (!read_at(z, tail_pos, tail, tail_len)) goto fail;
-    size_t end = tail_len - 22;
+    size_t end = tail_len - 4;
+    bool end_marker_seen = false;
     for (;;) {
         if (u32(tail + end) == UINT32_C(0x06054b50)) {
-            size_t declared_end = end + 22U + u16(tail + end + 20);
-            if (declared_end <= tail_len &&
-                trailing_whitespace(tail + declared_end, tail_len - declared_end)) break;
+            end_marker_seen = true;
+            if (tail_len - end >= 22U) {
+                size_t declared_end = end + 22U + u16(tail + end + 20);
+                if (declared_end <= tail_len &&
+                    trailing_whitespace(tail + declared_end, tail_len - declared_end)) break;
+            }
         }
-        if (!end) goto fail;
+        if (!end) {
+            if (!mode || end_marker_seen) goto fail;
+            // 复用已读尾部；首部采样额外最多读 4 KiB，不通读正文。
+            // Reuse the already-read tail; sampling the head costs at most another 4 KiB, not a body scan.
+            z->tail_crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, tail, tail_len);
+            size_t head_len = z->size < RECOVERY_HEAD_BYTES ? z->size : RECOVERY_HEAD_BYTES;
+            z->fingerprint_valid = !tail_pos || read_at(z, 0, tail, head_len);
+            if (z->fingerprint_valid) z->head_crc = (uint32_t)mz_crc32(MZ_CRC32_INIT, tail, head_len);
+            free(tail); tail = NULL;
+            FILE* cache = z->fingerprint_valid && open_cache ? open_cache(ctx) : NULL;
+            if (cache) {
+                bool ok = recovery_cache_load(z, cache);
+                fclose(cache);
+                if (ok) {
+                    *mode = ZIP_EPUB_CACHED;
+                    *out = z;
+                    return ESP_OK;
+                }
+                clear_index(z);
+            }
+            err = rebuild_epub_directory(z);
+            if (err != ESP_OK) goto fail;
+            z->rebuilt = true;
+            *mode = ZIP_EPUB_REBUILT;
+            *out = z;
+            return ESP_OK;
+        }
         --end;
     }
     const uint8_t* eocd = tail + end;
@@ -166,11 +412,7 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
     free(tail); tail = NULL;
     if (z->count) {
         z->entries = heap_caps_calloc(z->count, sizeof(*z->entries), PSRAM);
-        unsigned slots = 16;
-        while (slots < (unsigned)z->count * 2) slots *= 2;
-        z->slots = heap_caps_calloc(slots, sizeof(*z->slots), PSRAM);
-        z->slot_mask = (uint16_t)(slots - 1);
-        if (!z->entries || !z->slots) { err = ESP_ERR_NO_MEM; goto fail; }
+        if (!z->entries || !allocate_slots(z)) { err = ESP_ERR_NO_MEM; goto fail; }
         // 整块读入中央目录，避免每个条目一次 seek+read；分配失败时逐条回退。
         // Read the whole central directory once instead of one seek+read per entry;
         // a failed allocation falls back to per-entry reads.
@@ -207,12 +449,7 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
         entry->name[name_len] = 0;
         if (entry->method == 0 && entry->packed != entry->unpacked &&
             !empty_directory_size_quirk(z, entry, name_len)) goto fail;
-        uint16_t slot = (uint16_t)(name_hash(entry->name) & z->slot_mask);
-        while (z->slots[slot]) {
-            if (!strcmp(entry->name, z->entries[z->slots[slot] - 1].name)) goto fail;
-            slot = (uint16_t)((slot + 1) & z->slot_mask);
-        }
-        z->slots[slot] = (uint16_t)(i + 1);
+        if (!index_entry(z, i)) goto fail;
         if (!extras_valid(z, pos + 46 + name_len, extra_len)) goto fail;
         pos += record_len;
     }
@@ -225,6 +462,15 @@ fail:
     free(tail);
     zip_close(z);
     return err;
+}
+
+esp_err_t zip_open(const char* path, zip_reader_t** out) {
+    return zip_open_impl(path, out, NULL, NULL, NULL);
+}
+
+esp_err_t zip_open_epub(const char* path, zip_reader_t** out, zip_epub_open_mode_t* mode,
+                        zip_epub_cache_open_fn open_cache, void* ctx) {
+    return zip_open_impl(path, out, mode, open_cache, ctx);
 }
 
 int zip_find(const zip_reader_t* z, const char* name) {
@@ -247,6 +493,10 @@ size_t zip_entry_count(const zip_reader_t* z) { return z ? z->count : 0; }
 
 size_t zip_entry_size(const zip_reader_t* z, int index) {
     return z && index >= 0 && index < z->count ? z->entries[index].unpacked : 0;
+}
+
+uint32_t zip_entry_crc32(const zip_reader_t* z, int index) {
+    return z && index >= 0 && index < z->count ? z->entries[index].crc : 0;
 }
 
 static esp_err_t extract_impl(zip_reader_t* z, int index, void* dst, size_t cap, bool prefix) {

@@ -9,6 +9,8 @@
  * Frozen: Read-only; no external entity resolution; at most 8192 manifest items and chapters; progress uses source HTML bytes.
  * 普通 CSS 清单项允许重 ID，因为正文按路径加载样式；其他清单 ID 仍须唯一。
  * Allow shared IDs only for ordinary CSS manifest items because chapters load styles by path; all other manifest IDs remain unique.
+ * ZIP 尾部截断时仍须读取容器、清单并定位全部正文条目。缺目录的恢复书在开书时准备正文目录，避免首次切章时整书扫描；大书的正文目录与恢复 ZIP 索引分开缓存。
+ * After a truncated ZIP tail, still read the container and manifest and resolve all spine entries. Prepare missing TOCs for recovered books during open to avoid a full scan on chapter jumps; cache large body TOCs separately from the rebuilt ZIP index.
  * 为兼容图片较多的大 EPUB 扩大清单容量，章节仍保持有界。
  * The manifest capacity grows for image-rich EPUBs while chapter allocation remains bounded.
  * 目录兼容 EPUB 3 的 type/role 标记和无标记单导航；正文编号题头优先并写入索引。
@@ -23,6 +25,7 @@
 #include "ttf_font.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "miniz.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +36,7 @@
 #define EPUB_MANIFEST_MAX 8192
 #define EPUB_CHAPTER_MAX 8192
 #define EPUB_NAV_MAX 8192
+#define EPUB_BODY_SCAN_LARGE_THRESHOLD 256U
 #define EPUB_XML_DEPTH 64
 #define EPUB_PATH_CAP 512
 #define EPUB_ID_CAP 128
@@ -43,6 +47,7 @@
 // turned back into pointers, so every older cache has to lapse.
 #define EPUB_CACHE_VERSION 14u
 #define EPUB_META_CACHE_VERSION 2u
+#define EPUB_BODY_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
 #define EPUB_CSS_FILE_MAX (128u * 1024u)
 #define EPUB_CSS_CACHE_MAX (64u * 1024u)
@@ -101,8 +106,9 @@ struct book_epub {
     size_t count; ///< 章节数 / Chapter count
     size_t chapter_capacity;
     uint32_t total; ///< 原始 HTML 字节总量 / Total source HTML bytes
-    char source_path[EPUB_PATH_CAP]; ///< 延迟目录缓存来源 / Source for lazy navigation cache
+    char source_path[EPUB_PATH_CAP]; ///< 目录缓存来源 / Source for navigation caches
     bool comic; ///< OPF 明确标记为漫画 / Explicit comic classification in OPF
+    bool recovered; ///< 恢复书不能使用普通 EPUB 元数据缓存 / Recovery cannot use the regular EPUB metadata cache
     bool headings_dirty; ///< 标题需要写回 / Titles need caching
     bool navigation_ready; ///< 本次打开已筛选目录 / Navigation prepared for this open
     size_t navigation_count; ///< 可见目录条数 / Visible navigation entries
@@ -157,6 +163,7 @@ typedef struct {
     bool failed; ///< 解析错误 / Parse error
 } xml_t;
 static void *psram(size_t n);
+static void navigation_prepare(book_epub_t *book);
 
 /* ---- 标题与锚点池 / Title and anchor pool ---- */
 
@@ -1001,21 +1008,55 @@ static void navigation_merge(book_epub_t *book, book_epub_t *nav_book) {
 
 /* ---- 后端公共接口 / Backend public interface ---- */
 
-esp_err_t book_epub_open(const char *path, book_epub_t **out) {
-    if (!out) return ESP_ERR_INVALID_ARG;
-    *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
+// ZIP 恢复载荷变化时递增版本；与普通 EPUB 元数据缓存隔离。
+// Bump when the ZIP recovery payload changes; separate from the normal EPUB metadata cache.
+#define EPUB_RECOVERY_CACHE_TAG "epub-rzip"
+#define EPUB_RECOVERY_CACHE_VERSION 1U
+
+typedef struct {
+    const char *source;
+    char path[112];
+    book_index_cache_header_t key;
+    bool ready, skip_read;
+} epub_recovery_cache_t;
+
+static FILE *epub_recovery_cache_open(void *ctx) {
+    epub_recovery_cache_t *cache = ctx;
+    cache->ready = book_index_cache_prepare(cache->source, EPUB_RECOVERY_CACHE_TAG,
+        EPUB_RECOVERY_CACHE_VERSION, cache->path, sizeof(cache->path), &cache->key);
+    return cache->ready && !cache->skip_read ? book_index_cache_open_read(cache->path, &cache->key) : NULL;
+}
+
+static void epub_recovery_cache_save(const epub_recovery_cache_t *cache, const zip_reader_t *zip) {
+    char path[112], temp[120];
+    book_index_cache_header_t key;
+    if (!cache->ready || !book_index_cache_prepare(cache->source, EPUB_RECOVERY_CACHE_TAG,
+        EPUB_RECOVERY_CACHE_VERSION, path, sizeof(path), &key) || key.source_size != cache->key.source_size ||
+        key.modified != cache->key.modified || key.path_hash != cache->key.path_hash) return;
+    FILE *file = book_index_cache_open_write(path, &key, temp, sizeof(temp));
+    if (!file) return;
+    bool ok = zip_write_epub_recovery_cache(zip, file);
+    (void)book_index_cache_finish_write(file, temp, path, ok);
+}
+
+static esp_err_t epub_open_attempt(const char *path, book_epub_t **out, bool skip_recovery_cache, bool *retry) {
     book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
     memset(book, 0, sizeof(*book));
     // 内嵌字体默认开启；读设置是阅读页的事，这里只给默认值。
     // Embedded faces are on by default; reading the setting is the reader page's job.
     book->fonts_enabled = true;
-    if (strlen(path) < sizeof(book->source_path)) strcpy(book->source_path, path);
     char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
     if (!paths) { free(book); return ESP_ERR_NO_MEM; }
     memset(paths, 0, 3 * EPUB_PATH_CAP);
     char *opf = paths[0], *ncx = paths[1], *nav = paths[2];
-    esp_err_t err = zip_open(path, &book->zip);
-    if (err == ESP_OK && epub_cache_load(path, book)) {
+    epub_recovery_cache_t cache = { .source = path, .skip_read = skip_recovery_cache };
+    zip_epub_open_mode_t mode;
+    esp_err_t err = zip_open_epub(path, &book->zip, &mode, epub_recovery_cache_open, &cache);
+    if (err == ESP_OK) {
+        book->recovered = mode != ZIP_EPUB_STRICT;
+        if (strlen(path) < sizeof(book->source_path)) strcpy(book->source_path, path);
+    }
+    if (err == ESP_OK && mode == ZIP_EPUB_STRICT && epub_cache_load(path, book)) {
         free(paths);
         *out = book;
         return ESP_OK;
@@ -1060,15 +1101,36 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
                 if (compact) { book->navigation = compact; book->navigation_capacity = book->authored_count; }
             }
         }
-        epub_cache_save(path, book);
+        if (mode == ZIP_EPUB_STRICT) epub_cache_save(path, book);
+        else if (mode == ZIP_EPUB_REBUILT) epub_recovery_cache_save(&cache, book->zip);
     }
     free(paths);
-    if (err != ESP_OK) { book_epub_close(book); return err; }
+    if (err != ESP_OK) {
+        // 源文件中段的改动若未触发采样失效，容器或清单读取失败后也重扫一次。
+        // If a middle edit escaped the samples, retry once when container or package reading fails.
+        *retry = mode == ZIP_EPUB_CACHED && err != ESP_ERR_NO_MEM;
+        book_epub_close(book);
+        return err;
+    }
     *out = book; return ESP_OK;
 }
+
+esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+    if (!out) return ESP_ERR_INVALID_ARG;
+    *out = NULL;
+    if (!path || !*path) return ESP_ERR_INVALID_ARG;
+    bool retry = false;
+    esp_err_t err = epub_open_attempt(path, out, false, &retry);
+    if (retry) err = epub_open_attempt(path, out, true, &retry);
+    // 缺目录的恢复书在进入正文前完成目录准备，首次切章不再等待整书扫描。
+    // Prepare missing TOCs for recovered books before reading so the first chapter jump never scans the book.
+    if (err == ESP_OK && (*out)->recovered && !(*out)->authored_count) navigation_prepare(*out);
+    return err;
+}
+
 void book_epub_close(book_epub_t *book) {
     if (!book) return;
-    if (book->headings_dirty && book->source_path[0]) epub_cache_save(book->source_path, book);
+    if (!book->recovered && book->headings_dirty && book->source_path[0]) epub_cache_save(book->source_path, book);
     // 书内字体装在全局槽里，关书必须还回去，否则下一本书会读到上一本的字形。
     // Embedded faces live in global slots: closing the book must hand them back, or the next
     // book would read the previous one's glyphs.
@@ -1450,15 +1512,97 @@ static bool body_headings_scan(book_epub_t *book, body_headings_t *found) {
     return true;
 }
 
+// 只缓存扫描出的标题及正文位置；每次仍用现有目录规则决定显示哪些条目。
+// Cache only discovered titles and source offsets; existing navigation rules still choose what to show.
+static uint32_t body_headings_spine_crc(const book_epub_t *book) {
+    uint32_t crc = MZ_CRC32_INIT;
+    for (size_t i = 0; i < book->count; ++i) {
+        int index = book->chapters[i].zip_index;
+        const char *name = zip_entry_name(book->zip, index);
+        uint32_t info[] = {(uint32_t)zip_entry_size(book->zip, index), zip_entry_crc32(book->zip, index)};
+        crc = (uint32_t)mz_crc32(crc, (const uint8_t *)info, sizeof(info));
+        crc = (uint32_t)mz_crc32(crc, (const uint8_t *)name, strlen(name) + 1u);
+    }
+    return crc;
+}
+
+static bool body_cache_io(FILE *f, void *data, size_t len, uint32_t *crc, bool write) {
+    if ((write ? fwrite(data, 1, len, f) : fread(data, 1, len, f)) != len) return false;
+    *crc = (uint32_t)mz_crc32(*crc, data, len);
+    return true;
+}
+
+static bool body_headings_cache_read(const book_epub_t *book, body_headings_t *found, FILE *f, uint32_t spine_crc) {
+    uint32_t crc = MZ_CRC32_INIT, header[2], trailer;
+    if (!body_cache_io(f, header, sizeof(header), &crc, false) ||
+        header[0] != spine_crc || header[1] > EPUB_NAV_MAX) return false;
+    uint32_t previous = 0;
+    for (uint32_t i = 0; i < header[1]; ++i) {
+        uint32_t fields[3];
+        char title[EPUB_TITLE_CAP];
+        if (!body_cache_io(f, fields, sizeof(fields), &crc, false)) return false;
+        uint32_t chapter = fields[0], offset = fields[1], length = fields[2];
+        if (chapter < previous || chapter >= book->count ||
+            offset >= zip_entry_size(book->zip, book->chapters[chapter].zip_index) ||
+            !length || length >= sizeof(title) || !body_cache_io(f, title, length, &crc, false) ||
+            memchr(title, 0, length)) return false;
+        title[length] = 0;
+        if (!body_heading_add(found, chapter, offset, title) || found->count != i + 1u) return false;
+        previous = chapter;
+    }
+    return fread(&trailer, sizeof(trailer), 1, f) == 1 && trailer == crc && fgetc(f) == EOF && !ferror(f);
+}
+
+static bool body_headings_cache_write(const body_headings_t *found, FILE *f, uint32_t spine_crc) {
+    uint32_t crc = MZ_CRC32_INIT, header[] = {spine_crc, (uint32_t)found->count};
+    if (!body_cache_io(f, header, sizeof(header), &crc, true)) return false;
+    for (size_t i = 0; i < found->count; ++i) {
+        const nav_entry_t *item = &found->items[i];
+        uint32_t length = (uint32_t)strlen(item->title);
+        uint32_t fields[] = {item->chapter, item->source_offset, length};
+        if (!body_cache_io(f, fields, sizeof(fields), &crc, true) ||
+            !body_cache_io(f, (void *)item->title, length, &crc, true)) return false;
+    }
+    return fwrite(&crc, sizeof(crc), 1, f) == 1;
+}
+
+static void body_headings_free(body_headings_t *found) {
+    free(found->items);
+    text_blocks_free(&found->text_blocks, &found->text_last);
+    *found = (body_headings_t){0};
+}
+
+static bool body_headings_load(book_epub_t *book, body_headings_t *found) {
+    char path[112], temp[120];
+    book_index_cache_header_t key;
+    if (!book->recovered || book->authored_count || book->count <= EPUB_BODY_SCAN_LARGE_THRESHOLD ||
+        !book_index_cache_prepare(book->source_path, "epub-body", EPUB_BODY_CACHE_VERSION, path, sizeof(path), &key))
+        return body_headings_scan(book, found);
+    uint32_t spine_crc = body_headings_spine_crc(book);
+    FILE *f = book_index_cache_open_read(path, &key);
+    if (f) {
+        bool hit = body_headings_cache_read(book, found, f, spine_crc);
+        fclose(f);
+        if (hit) return true;
+        body_headings_free(found);
+    }
+    if (!body_headings_scan(book, found)) return false;
+    f = book_index_cache_open_write(path, &key, temp, sizeof(temp));
+    if (f) {
+        bool ok = body_headings_cache_write(found, f, spine_crc);
+        (void)book_index_cache_finish_write(f, temp, path, ok);
+    }
+    return true;
+}
+
 static void body_headings_prepare(book_epub_t *book) {
     if (book->body_scanned) return;
     // 大书已有正式目录时不在第一次绘制阅读页前解压数千章；当前章节仍按需加载。
     // With a large authored TOC, do not inflate thousands of chapters before the first page.
-    if (book->count > 256 && book->authored_count) return;
+    if (book->count > EPUB_BODY_SCAN_LARGE_THRESHOLD && book->authored_count) return;
     body_headings_t found = {0};
-    if (!body_headings_scan(book, &found)) {
-        free(found.items);
-        text_blocks_free(&found.text_blocks, &found.text_last);
+    if (!body_headings_load(book, &found)) {
+        body_headings_free(&found);
         return;
     }
     for (size_t i = 0; i < found.count; ++i) {
@@ -1518,10 +1662,9 @@ static void body_headings_prepare(book_epub_t *book) {
             }
         }
     }
-    free(found.items);
-    text_blocks_free(&found.text_blocks, &found.text_last);
+    body_headings_free(&found);
     book->body_scanned = true;
-    if (book->source_path[0]) epub_cache_save(book->source_path, book);
+    if (!book->recovered && book->source_path[0]) epub_cache_save(book->source_path, book);
 }
 
 static void navigation_prepare(book_epub_t *book) {

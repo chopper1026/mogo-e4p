@@ -22,6 +22,8 @@
  * 冻结修订：排版滑杆起手优先于侧滑返回，避免边缘重叠处无法拖动；其他侧边内滑仍退一层，纯正文保存后回首页。同一退层动作可绑按键，不改默认映射。
  * Frozen revision: typography rails capture starts before edge Back so their overlapping ends stay draggable. Other edge swipes still unwind one layer; bare text exits to Home. Back bindings and defaults are unchanged.
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
+ * 冻结修订：正文首屏只用当前章或已就绪的选中目录标题；恢复书缺失的目录在开书时准备，避免首次切章等待。
+ * Frozen revision: first paint uses the current chapter or a ready selected TOC title. Prepare missing TOCs for recovered books on open to avoid a wait on the first chapter jump.
  * 冻结修订（2026-12-02）：仅在上键的动作选择器增加「锁屏」，使实体上键可进入锁屏并在待机时唤醒；其余三键与九宫格不增加该项。
  * Frozen revision (2026-12-02): add Lock only to the physical Up key so it can lock and wake from standby; leave the other keys and tap grid unchanged.
  * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。正文可直接换章；为缩短长列表，动作面板用半屏双列，不增加翻页步骤。
@@ -1490,16 +1492,18 @@ static void reader_footer_strip_number(char *dst, size_t cap, const char *source
 }
 static void reader_footer_chapter_name(char *dst, size_t cap) {
     char source[128] = {0};
+    const size_t chapter = s_reader_session.position.chapter;
     size_t toc = SIZE_MAX;
-    if (!book_navigation_txt_position(s_reader_session.position.chapter,
-            reader_page_offset(s_reader_session.position.page), &toc) &&
-        s_selected_toc < book_navigation_count() &&
-        book_navigation_chapter(s_selected_toc) == s_reader_session.position.chapter) toc = s_selected_toc;
-    bool selected = toc != SIZE_MAX &&
-        book_navigation_title(toc, source, sizeof(source)) == ESP_OK && source[0];
+    const bool txt = book_navigation_txt_position(chapter, reader_page_offset(s_reader_session.position.page), &toc);
+    if (!txt) toc = s_selected_toc;
+    // 在核对目录映射前先确认标题已在内存，否则查询会触发整书扫描。
+    // Check for a cached title before resolving its mapping, which could otherwise scan the book.
+    const bool selected = toc != SIZE_MAX &&
+        book_navigation_title_cached(toc, source, sizeof(source)) == ESP_OK && source[0] &&
+        (txt || book_navigation_chapter(toc) == chapter);
     if (!selected) {
         if (s_chapter_heading_title[0]) copy_text(source, sizeof(source), s_chapter_heading_title);
-        else if (book_chapter_title(s_reader_session.position.chapter, source, sizeof(source)) != ESP_OK) source[0] = 0;
+        else if (book_chapter_title_cached(chapter, source, sizeof(source)) != ESP_OK) source[0] = 0;
     }
     reader_footer_strip_number(dst, cap, source);
 }
@@ -2018,6 +2022,9 @@ static void set_reader_view(book_view_t view) {
     }
     lock_draw();
     invalidate_prep();
+    // 目录构建可读写 TF，不在目录页的绘制回调中首次执行。
+    // Prepare the TOC here, not on first paint where card reads and writes do not belong.
+    if (view == TOC) (void)book_navigation_count();
     if (view == READING) app_font_activate_reading();
     else app_font_activate_system();
     s_view = view;

@@ -57,7 +57,7 @@ def make_book(path, change=None, directory_quirk=False):
     if change:
         change(files)
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr('mimetype', 'application/epub+zip')
+        archive.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
         if directory_quirk:
             archive.writestr('META-INF/', b'', compress_type=zipfile.ZIP_STORED)
         for name, content in files.items():
@@ -66,7 +66,67 @@ def make_book(path, change=None, directory_quirk=False):
         path.write_bytes(empty_stored_size_quirk(path.read_bytes(), 'META-INF/'))
 
 
+def test_recovered_toc_cache():
+    # 仅重定向宿主构建的挂载路径，使用真实索引缓存读写。
+    # Relocate only the mount in the host build; exercise the real cache I/O.
+    with tempfile.TemporaryDirectory(prefix='mogo-toc-', dir='/tmp') as temp:
+        work = Path(temp)
+        mount = work / 'card'
+        mount.mkdir()
+        index = mount / '.readpico/index'
+        wrapper = (ROOT / 'main/book/book_index_cache.c').read_text()
+        prefix = 'strncmp(source, "/sdcard/", 8)'
+        assert prefix in wrapper
+        cache_source = work / 'book_index_cache.c'
+        cache_source.write_text(wrapper.replace(prefix, 'strncmp(source, "/sdcard/", sizeof("/sdcard/") - 1)')
+                                .replace('/sdcard', str(mount)))
+        exe = work / 'test'
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
+                        '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
+                        '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
+                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
+                        str(ROOT / 'main/book/html_text.c'), str(cache_source),
+                        str(ROOT / 'main/image/book_image_header.c'), '-lz', '-o', str(exe)], check=True)
+        book = mount / 'no-epub-toc.epub'
+        names = [f'c{i}.xhtml' for i in range(258)]
+        manifest = ''.join(f'<item id="i{i}" href="{name}" media-type="application/xhtml+xml"/>'
+                           for i, name in enumerate(names))
+        spine = ''.join(f'<itemref idref="i{i}"/>' for i in range(len(names)))
+        with zipfile.ZipFile(book, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
+            z.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf" '
+                       'media-type="application/oebps-package+xml"/></rootfiles></container>')
+            z.writestr('book.opf', f'<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>')
+            for i, name in enumerate(names):
+                start = '<h1>第1章 开端</h1><p>正文开始。</p>' if i == 0 else ''
+                title = '同文件' if i == 0 else '后续'
+                z.writestr(name, f'<html><body>{start}<h1>第{i + 2}章 {title}</h1><p>这是正文。</p></body></html>')
+            end = z.fp.tell()
+        data = book.read_bytes()[:end]
+        book.write_bytes(data)
+
+        def run(action):
+            subprocess.run([str(exe), '--recovered-toc', str(book), action], check=True)
+
+        run('open')
+        assert list(index.glob('*-epub-rzip.bin'))
+        body, = index.glob('*-epub-body.bin')
+        good = body.read_bytes()
+        os.utime(body, (1_700_000_000,) * 2)
+        run('jump')
+        assert body.stat().st_mtime == 1_700_000_000 and body.read_bytes() == good
+        body.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+        run('open')
+        assert body.read_bytes() == good and book.read_bytes() == data
+        os.utime(book, (1_800_000_000,) * 2)
+        run('open')
+        assert body.read_bytes() != good and book.read_bytes() == data
+        assert not list(index.glob('*-epub.bin'))
+        print('Recovered EPUB TOC: ready on open; same-file jump, cache hit and CRC fallback passed')
+
+
 def main():
+    test_recovered_toc_cache()
     with tempfile.TemporaryDirectory(prefix='book-epub-') as temp:
         work = Path(temp)
         exe = work / 'test'
@@ -86,6 +146,24 @@ def main():
             return lambda files: files.__setitem__('OPS/pkg/book.opf', files['OPS/pkg/book.opf'].replace(old, new))
 
         case('good_paths')
+
+        def ncx_last(files):
+            files.pop('OPS/toc/nav.xhtml')
+            files['OPS/toc/book.ncx'] = files.pop('OPS/toc/book.ncx')
+
+        for name in ('good_recover_directory', 'good_defaults_recover_ncx', 'bad_recover_spine'):
+            path = work / (name + '.epub')
+            make_book(path, ncx_last if name == 'good_defaults_recover_ncx' else None)
+            with zipfile.ZipFile(path) as archive:
+                if name == 'good_recover_directory':
+                    cut = archive.start_dir + 53
+                elif name == 'good_defaults_recover_ncx':
+                    ncx = archive.getinfo('OPS/toc/book.ncx')
+                    cut = archive.start_dir - ncx.compress_size // 2
+                else:
+                    cut = archive.getinfo('OPS/text/part 4&x.xhtml').header_offset
+            path.write_bytes(path.read_bytes()[:cut])
+            cases.append(path)
 
         def duplicate_css(files, missing_first=False, css_id='main-css', before=False,
                           second_href='../styles/main.css', in_spine=False):

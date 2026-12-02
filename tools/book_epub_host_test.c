@@ -19,8 +19,34 @@ int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
     return -1;
 }
 void ttf_font_close_embedded(void) {}
+static void recovered_toc(const char *path, bool open_only) {
+    book_epub_t *book = NULL;
+    html_text_t text = {0};
+    char title[160];
+    assert(book_epub_open(path, &book) == ESP_OK && book_epub_chapter_count(book) == 258);
+    // 开书后立刻能读到逻辑目录，验证首个跳章动作不会生成目录。
+    // The logical TOC must already be cached on open, before the first jump or other navigation query.
+    assert(book_epub_navigation_title_cached(book, 1, title, sizeof(title)) == ESP_OK && strstr(title, "同文件"));
+    assert(book_epub_chapter_title_cached(book, 0, title, sizeof(title)) == ESP_OK && strstr(title, "开端"));
+    if (!open_only) {
+        assert(book_epub_navigation_count(book) == 259);
+        assert(book_epub_navigation_chapter(book, 0) == 0 && book_epub_navigation_chapter(book, 1) == 0);
+        size_t first = book_epub_navigation_source_offset(book, 0);
+        size_t next = book_epub_navigation_source_offset(book, 1);
+        assert(first < next && next != SIZE_MAX);
+        size_t target = 0;
+        assert(book_epub_load_target(book, 0, NULL, next, &target, &text) == ESP_OK && target > 0);
+        html_text_free(&text);
+    }
+    book_epub_close(book);
+}
+
 int main(int argc, char **argv) {
     assert(argc > 1);
+    if (argc == 4 && !strcmp(argv[1], "--recovered-toc")) {
+        recovered_toc(argv[2], !strcmp(argv[3], "open"));
+        return 0;
+    }
     for (int a = 1; a < argc; ++a) {
         book_epub_t *book = NULL;
         if (strstr(argv[a], "/good_author_")) {
