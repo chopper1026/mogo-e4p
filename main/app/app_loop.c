@@ -135,8 +135,18 @@ void touch_diag_block(const char* src, int64_t t0_us) {
 // 只放宽等待、不改变任何事件语义：一有触摸/按键/切页立刻回到 LOOP_TICK_MS 与最高主频。
 // Poll period for a static page with nothing pending, and the quiet time that enables it.
 // Only the wait changes: any touch, key or transition returns to LOOP_TICK_MS and full speed.
-#define LOOP_TICK_IDLE_MS 20
-#define LOOP_QUIET_MS 900
+// 用户 2026-12-02 要求更激进：静默门槛收到 300ms，一次交互结束后 0.3 秒就让出最高主频。
+// The user asked for a more aggressive gate on 2026-12-02: 300 ms, so the max frequency is
+// released 0.3 s after the last input.
+#define LOOP_TICK_IDLE_MS 30
+// 静止页面的触摸采样节拍与 PMU 取空格间隔：页面静止时不必每 5ms 醒一次采样任务，也不必
+// 每 200ms 读一遍电量寄存器；一有输入立刻回到 5ms，按下沿仍由回放队列保全。
+// Touch sampling period and PMU action poll on a static page: the sampler need not wake every
+// 5 ms and the battery registers need not be read every 200 ms; any input returns to 5 ms at
+// once and replay keeps the edges.
+#define LOOP_TOUCH_IDLE_MS 30
+#define APP_LOCK_POLL_IDLE_MS 500
+#define LOOP_QUIET_MS 300
 // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 750
@@ -1001,8 +1011,13 @@ void app_loop_run(const app_loop_config_t* config) {
 
         // 电源键短按默认锁屏；阅读正文可选择将它用于下一页。
         // A short power press normally locks; the reader body may use it for the next page.
+        // 静止页面按更长的间隔向 PMU 取空格：按键边沿由 10ms 快采任务持有，这里只负责把
+        // 已就绪的动作取走并顺带刷新电量，没必要每 200ms 读一遍电量寄存器。
+        // On a static page the action is taken at a longer interval: the 10 ms key sampler owns the
+        // edges, so this loop only consumes a ready action and refreshes the battery.
+        const bool idle_action_poll = !touch.touched && ctx.now_ms - last_input_ms >= LOOP_QUIET_MS;
         if (quick_lock_requested || (device_power_ready() && !current->holds_pmu && !usb_storage_active()
-            && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS)) {
+            && ctx.now_ms - last_lock_poll_ms >= (idle_action_poll ? APP_LOCK_POLL_IDLE_MS : APP_LOCK_POLL_MS))) {
             last_lock_poll_ms = ctx.now_ms;
             device_power_key_action_t key_action;
             if (quick_lock_requested) {
@@ -1299,8 +1314,10 @@ void app_loop_run(const app_loop_config_t* config) {
             menu_open || power_dialog_open || app_quick_layer_is_open() || usb_storage_active();
         if (!loop_busy && ctx.now_ms - last_input_ms >= LOOP_QUIET_MS) {
             loop_wait_ms = LOOP_TICK_IDLE_MS;
+            touch_sampler_set_period_ms(LOOP_TOUCH_IDLE_MS);
             app_power_policy_idle();
         } else {
+            touch_sampler_set_period_ms(LOOP_TICK_MS);
             app_power_policy_active();
         }
         vTaskDelay(pdMS_TO_TICKS(loop_wait_ms));

@@ -1,9 +1,10 @@
-// F4 触摸采样任务实现。结构：5ms 节拍读 CST836U，帧写入环形队列；主循环排空回放。
+// F4 触摸采样任务实现。结构：默认 5ms 节拍读 CST836U，静止页面放宽到 20ms，
+// 帧写入环形队列；主循环排空回放。
 // 队列采用"序号环 + 读者侧钳制"：写者只发布写序号 wr（release），读者维护私有读
 // 序号 rd，发现 wr - rd 超过容量即钳制到 wr - LEN（等价丢最旧，最新边沿总在队尾
 // 被保全）。err 帧不入队：芯片复位/唤醒窗口的 NACK 不构成输入事件；深睡模式下
 // cst836u_read 早退返回零帧（无 I2C 访问），照常入队无害。
-// / F4 touch sampler implementation: 5ms polling task feeds an SPSC ring built
+// / F4 touch sampler implementation: a 5 ms (idle: wider) polling task feeds an SPSC ring built
 // on a monotonic write sequence with a reader-side clamp (overwrite-oldest, so
 // the newest edges always survive at the tail). Error frames are dropped; the
 // driver's deep-sleep early return yields harmless zero frames.
@@ -19,6 +20,10 @@
 
 #define TS_TAG "touch_sampler"
 #define TS_PERIOD_MS 5
+// 节拍钳制边界：主循环在默认 5ms 与静止档（LOOP_TOUCH_IDLE_MS）之间切换。
+// Period clamp window; the loop switches between the 5 ms default and its idle step.
+#define TS_PERIOD_MIN_MS 5
+#define TS_PERIOD_MAX_MS 50
 // 2 的幂；512 × 16B = 8KB .bss。512 帧 × 5ms = 2.56s，覆盖整刷 ~1528ms 与跨章
 // 排版大部分窗口（方案 §3.1）。/ Power of two; 8KB static. 2.56s of coverage.
 #define TS_QUEUE_LEN 512
@@ -33,6 +38,9 @@ static TaskHandle_t s_task;
 static atomic_uint s_wr;     // 写序号：写者单写（release 发布），读者 acquire 读。
 static unsigned s_rd;        // 读序号：仅读者（主循环）访问，无需原子。
 static touch_frame_t s_queue[TS_QUEUE_LEN];
+// 当前节拍；主循环静止时放宽、有输入时收紧。任务自己读，读写的都是 32 位对齐整数。
+// Current period, widened while idle and tightened on input; the task reads this aligned word.
+static uint32_t s_period_ms = TS_PERIOD_MS;
 
 static void sampler_task(void* arg) {
     (void)arg;
@@ -49,8 +57,14 @@ static void sampler_task(void* arg) {
             // release：保证帧数据先于序号对读者可见。
             atomic_store_explicit(&s_wr, wr + 1, memory_order_release);
         }
-        vTaskDelay(pdMS_TO_TICKS(TS_PERIOD_MS));
+        vTaskDelay(pdMS_TO_TICKS(s_period_ms));
     }
+}
+
+void touch_sampler_set_period_ms(uint32_t period_ms) {
+    if (period_ms < TS_PERIOD_MIN_MS) period_ms = TS_PERIOD_MIN_MS;
+    if (period_ms > TS_PERIOD_MAX_MS) period_ms = TS_PERIOD_MAX_MS;
+    s_period_ms = period_ms;
 }
 
 bool touch_sampler_start(cst836u_handle_t tp) {

@@ -26,8 +26,16 @@
  * User revision: the standby style "staged" is renamed "full off" and locks pulse off factory-style (f326902) right after the lock art with no ten-minute stage; booting afterwards takes a one-second power-key hold.
  * 用户 2026-11-02 新增：独立的 10/30/60 分钟浅睡后关机档，不改变仅浅睡与立即关机；提前唤醒取消本轮倒计时。
  * User addition of 2026-11-02: separate 10/30/60-minute light-sleep-then-off styles preserve light-only and immediate off; an early wake cancels this countdown.
- * 冻结：沿用实际后缓冲，不把圆锁当白色；不增加帧副本，自动休眠/其他样式/失败回退保留原流程。
- * Frozen: Retain true history including the badge, add no frame copy and preserve idle/other-style/failure recovery.
+ * 用户修订：锁屏浅睡的兜底定时从 2 秒退避到 10 秒，时钟档把定时对齐到分钟边界；
+ * 蓝牙拆栈失败改为每 10 秒重试并慢速等按键，不再让整段锁屏醒着空转。
+ * User revision: the locked-wait fallback timer backs off from 2 s to 10 s and the clock style
+ * aligns its wait to the minute boundary; a failed Bluetooth teardown retries every 10 s and
+ * polls slowly instead of spinning awake for the whole lock.
+ * 冻结：沿用实际后缓冲，不把圆锁当白色；不增加帧副本。按键与拿起始终由硬件中断唤醒，
+ * 退避只作用于"漏掉中断"的那条兜底定时，夜间长按与拿起响应不变。
+ * Frozen: Retain true history including the badge and add no frame copy. Keys and pickup always
+ * wake from hardware interrupts; the back-off only touches the missed-interrupt fallback timer,
+ * so press and pickup latency stays unchanged.
  */
 #include "app_lifecycle.h"
 #include "ui_builtin_image.h"
@@ -98,6 +106,22 @@ static bool s_lock_feedback_visible;
 #define APP_LOCK_KEY_POLL_US (2LL * 1000 * 1000)
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
+// 兜底定时从 2 秒退避到 10 秒：按键（IOE_INT，低电平唤醒）与拿起（ACC INT1）都是硬件唤醒，
+// 这条定时只补"漏掉中断"的一路，所以退避不改变正常按键响应；封顶取 10 秒而不是更长，
+// 就是为了让这条兜底最长只盲 10 秒。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
+// 节拍本身就是浅睡之外的一笔固定开销，锁一整夜是上万次。
+// Back off the fallback timer from 2 s to 10 s: keys (IOE_INT, level wake) and pickup (ACC INT1)
+// wake through hardware, so this timer only covers a missed interrupt and the back-off never
+// changes normal key latency; the 10 s cap bounds that blind window to ten seconds. Every wake
+// reads the PMU key and battery and may read the accelerometer, making the cadence a fixed cost
+// outside sleep that runs into five figures across a night.
+#define APP_LOCK_IDLE_POLL_US (10LL * 1000 * 1000)
+// 时钟锁屏只按分钟换字：把定时直接对齐到分钟边界，一次醒一次刷。
+// The clock lock face only changes by the minute, so align the timer to the boundary.
+#define APP_LOCK_CLOCK_ALIGN_MAX_US (70LL * 1000 * 1000)
+// 蓝牙拆栈失败时不再每 2 秒醒着空转：按这个间隔重试拆栈，其间慢速等按键。
+// A failed Bluetooth teardown no longer spins awake every 2 s: retry at this interval.
+#define APP_LOCK_BLE_RETRY_US (10LL * 1000 * 1000)
 // PMU 确认后仍未掉 EN 时恢复调用方，禁止无限等待。/ Restore the caller if EN stays high after acknowledgement instead of waiting forever.
 #define HOST_EN_DROP_WAIT_MS 5000
 
@@ -376,7 +400,9 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     // explicit Bluetooth-off, so the teardown keeps the reconnect target and the main loop
     // restarts the stack after unlock. If the teardown fails, never light-sleep; keep polling
     // awake rather than handing an active controller to the sleep path.
-    const bool ble_stopped = handoff.ble_stopped;
+    // 拆栈失败后仍会重试，成功后本段等待就能真正进浅睡。
+    // The teardown is retried below, so a later success lets this locked wait really sleep.
+    bool ble_stopped = handoff.ble_stopped;
     trace.ble_blocked = !ble_stopped;
     if (!ble_stopped) ESP_LOGW(TAG, "BLE stop before light sleep failed; staying awake");
     // 首次浅睡前抓 CACHE_L1 配置快照；之后每次醒来写回，喂行产能才回得来。
@@ -437,6 +463,10 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     esp_err_t last_sleep_error = ESP_OK;
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
+    // 首次仍按 2 秒兜底，纯定时唤醒逐次加长到 APP_LOCK_IDLE_POLL_US。
+    // The first fallback stays at 2 s; each timer-only wake doubles it up to APP_LOCK_IDLE_POLL_US.
+    int64_t poll_us = APP_LOCK_KEY_POLL_US;
+    int64_t ble_retry_us = esp_timer_get_time();
     for (;;) {
         int64_t now_us = esp_timer_get_time();
         // The PMU event is authoritative even if the IOE edge was missed.
@@ -488,12 +518,36 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             if (refreshed) continue;
         }
         if (!ble_stopped) {
-            // 停栈失败：不睡，按同一轮询节奏等按键，锁屏画面保持不动。
-            // Teardown failed: stay awake and poll at the same cadence; the lock face stays put.
-            vTaskDelay(pdMS_TO_TICKS(APP_LOCK_KEY_POLL_US / 1000));
-            continue;
+            // 停栈失败：绝不把活动控制器送进浅睡，但也不该让整段锁屏醒着空转到早上。
+            // 每 APP_LOCK_BLE_RETRY_US 重试一次拆栈，成功就落到本轮的浅睡；醒着时按键靠轮询，
+            // 等待节奏仍保持 2 秒，这次故障不能把电源键拖慢。
+            // Teardown failed: never hand an active controller to light sleep, and never spin
+            // awake for the whole lock either. Retry the teardown once per retry interval and fall
+            // through to light sleep as soon as it succeeds; awake key detection is polling, so its
+            // 2 s cadence stays and this failure never slows the power key.
+            if (now_us - ble_retry_us >= APP_LOCK_BLE_RETRY_US) {
+                ble_retry_us = now_us;
+                const app_lifecycle_light_t retry = app_lifecycle_prepare_light();
+                if (retry.jobs_ready && retry.ble_stopped) {
+                    ble_stopped = true;
+                    trace.ble_blocked = 0;
+                    ESP_LOGI(TAG, "BLE teardown recovered; entering light sleep");
+                }
+            }
+            if (!ble_stopped) {
+                vTaskDelay(pdMS_TO_TICKS(APP_LOCK_KEY_POLL_US / 1000));
+                continue;
+            }
         }
-        int64_t sleep_us = APP_LOCK_KEY_POLL_US;
+        int64_t sleep_us = poll_us;
+        if (hl && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) {
+            // 时钟档把这一觉直接睡到下一个整分钟：一次唤醒换一次换字，不必每分钟醒 30 次。
+            // Sleep straight to the next whole minute so one wake covers one face update instead
+            // of thirty wakes a minute.
+            const int64_t to_minute_us = lock_clock_next_tick_us();
+            if (to_minute_us > 0 && to_minute_us <= APP_LOCK_CLOCK_ALIGN_MAX_US)
+                sleep_us = to_minute_us + 200000;
+        }
         if (deadline_us) {
             int64_t remaining_us = deadline_us - esp_timer_get_time();
             if (remaining_us <= 0) continue;
@@ -542,6 +596,17 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         ESP_LOGI(TAG, "sleep result=%d causes=0x%lx elapsed_ms=%lld", (int)sleep_error,
                  (unsigned long)esp_sleep_get_wakeup_causes(), (long long)dt_ms);
 #endif
+        if (sleep_error == ESP_OK) {
+            // 纯定时唤醒才延长节拍；GPIO 或其它原因说明还有活动，立刻回到 2 秒兜底。
+            // Back off only on a timer-only wake; a GPIO or other cause means real activity, so
+            // the fallback returns to 2 s at once.
+            const bool timer_only = (causes & ~(1UL << ESP_SLEEP_WAKEUP_TIMER)) == 0;
+            if (!timer_only) poll_us = APP_LOCK_KEY_POLL_US;
+            else if (poll_us < APP_LOCK_IDLE_POLL_US) {
+                poll_us *= 2;
+                if (poll_us > APP_LOCK_IDLE_POLL_US) poll_us = APP_LOCK_IDLE_POLL_US;
+            }
+        }
         const bool key_polled = device_power_take_key_wakeup();
         if (key_latched || key_polled) {
             wake = APP_WAKE_KEY;

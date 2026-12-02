@@ -25,10 +25,19 @@ typedef struct {
     uint8_t touched;
 } touch_frame_t;
 
-// 启动采样任务（core 1 / prio 4 / 5ms 节拍）。false = 创建失败，主循环回退直读。
-// / Start the sampler task (core 1, prio 4, 5ms tick). false = creation failed;
+// 启动采样任务（core 1 / prio 4 / 默认 5ms 节拍）。false = 创建失败，主循环回退直读。
+// / Start the sampler task (core 1, prio 4, 5 ms tick by default). false = creation failed;
 // the main loop falls back to direct cst836u_read.
 bool touch_sampler_start(cst836u_handle_t tp);
+
+// 采样节拍：页面静止且久无输入时放宽到 20ms，回到输入立刻收紧到默认 5ms。
+// 触摸芯片常开扫描与 I2C 事务都按这个节拍发生，静止页面不必每 5ms 醒一次。
+// 值域钳制在 [5, 50] ms；窗口内没有新帧就复用最近帧，边沿语义不变。
+// / Sampling period: widen to 20 ms while the page is static and quiet, tighten back to the
+// default 5 ms on input. The always-on chip scan and its I2C traffic follow this tick, so a
+// static page need not wake every 5 ms. Clamped to [5, 50] ms; an empty window reuses the last
+// frame, so edge semantics are unchanged.
+void touch_sampler_set_period_ms(uint32_t period_ms);
 
 // 任务是否在跑（决定主循环走队列还是直读）。/ Whether the sampler task is live.
 bool touch_sampler_active(void);
