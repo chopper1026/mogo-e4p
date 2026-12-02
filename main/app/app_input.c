@@ -206,8 +206,11 @@ void app_input_dispatch_gesture_frame(app_ctx_t* ctx, const app_desc_t* current,
     const bool capture = new_press && current->gesture_capture_drag &&
         current->gesture_capture_drag(ctx, ctx->touch->x, ctx->touch->y);
     const bool captured = capture || gesture->captured_drag;
+    const uint16_t vertical_slop = new_press && !capture && current->gesture_vertical_slop
+        ? current->gesture_vertical_slop(ctx, ctx->touch->x, ctx->touch->y) : 0;
     if (ui_gesture_feed_drag(gesture, ctx, &event,
-            new_press && !capture && current->gesture_long_drag && current->gesture_long_drag(ctx), capture)) {
+            new_press && !capture && current->gesture_long_drag && current->gesture_long_drag(ctx),
+            capture, vertical_slop)) {
 #if CONFIG_TOUCH_DIAG
         // MOVE 逐帧太多不记；按下与终态全记。MOVE frames are too noisy; log press + terminal.
         if (event.type != UI_GESTURE_MOVE) {
@@ -243,7 +246,8 @@ void app_input_dispatch_gesture_frame(app_ctx_t* ctx, const app_desc_t* current,
         bool horizontal = event.type == UI_GESTURE_SWIPE_L || event.type == UI_GESTURE_SWIPE_R;
         if (owner != ROUTE_PAGE && event.type == UI_GESTURE_MOVE && !vertical) {
             int dy = abs((int)event.y - event.y0), dx = abs((int)event.x - event.x0);
-            if (dy <= dx || dy <= UI_TOUCH_SLOP_PX) return;
+            const int slop = gesture->vertical_slop_px ? gesture->vertical_slop_px : UI_TOUCH_SLOP_PX;
+            if (dy <= dx || dy <= slop) return;
             gesture->vertical_claim = true;
         }
         if (horizontal && owner != ROUTE_PAGE) {

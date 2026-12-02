@@ -113,6 +113,7 @@ enum EpdDrawMode {
     /// USed for testing.
     MODE_FORCE_NO_PIE = 0x800,
     MODE_DIRECT_MODE_PINS = 0x1000, ///< 单帧扫描优先用板上直连模式脚，不改变波形。/ Prefer direct mode pins for this single-frame scan; keep its waveform.
+    MODE_NO_LEADING_SKIP = 0x2000, ///< 调用者保证首相有效，跳过前导相位统计。/ Caller guarantees an active first phase; skip leading-phase analysis.
 };
 
 /** Display software rotation.
@@ -262,6 +263,8 @@ bool epd_power_scan_allowed(void);
 void epd_power_session_begin(void);
 /// 最外层完整显示结束即关电，通信失败仍重试。/ Shut down at the outermost display end, retaining retries on communication failure.
 void epd_power_session_end(void);
+/// 结束显示组但不要求提前于原空闲期限关电。/ End a display group without forcing shutdown before the existing idle deadline.
+void epd_power_session_end_idle(void);
 /// 确认高压关断并阻止扫描；失败不得执行Flash操作；成功须同任务配对end。
 /// Confirm HV off and prevent scanning; failure forbids flash access; pair a successful begin with end on the same task.
 /// 初始化/销毁须与写入互斥；初始化前可用。/ Serialize initialization/teardown with writes; available before initialization.
@@ -581,6 +584,8 @@ int epd_lcd_prefill_lines(void);
 /** 作废上一次差分顺手做的 (from, to) 统计。算了差分却没接着扫描时调，免得被后面
  *  别的绘制误用；`epd_draw_base` 自己用完也会作废。 */
 void epd_leading_skip_discard(void);
+/// 为同一块差分缓冲记录写入的驱动别名，保守保留原有统计。/ Include a scan alias added to this diff buffer, conservatively retaining existing pairs.
+void epd_leading_skip_note_pair(const uint8_t* difference, uint8_t pair);
 
 /// 临时波形释放前作废前导相位缓存。/ Invalidate the leading-phase cache before releasing a temporary waveform.
 void epd_leading_skip_forget_waveform(void);

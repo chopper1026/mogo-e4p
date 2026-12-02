@@ -14,6 +14,8 @@ epdiy waveform tables for the **E0470A01** 4.7" monochrome e-paper panel (684 ×
 | `E0470_FULL_WAVEFORM` | 完整表：GC16 / GL16 各 48 相，DU 20 相，单一 0–50 °C 温度档 / Full tables: GC16 / GL16 48 phases, DU 20 phases, one 0–50 °C temperature range | 对照与 A/B 比较 / Reference and A/B comparison |
 | `E0470_GRAY8_WAVEFORM` | 8 级可分辨灰阶，GC16 / GL16 各 30 相，整屏约 360 ms（默认表约 430 ms） / 8 distinguishable grays, GC16 / GL16 30 phases, about 360 ms per full refresh (default is about 430 ms) | 可选的更快页面模式 / Optional faster page mode |
 | `E0470_FOLLOW_WAVEFORM` | 开机生成的 8 帧短 DU（黑 7 / 白 8），配合 FAST 扫描档使用 / 8-frame short DU (7 black / 8 white) built at boot, meant for the FAST scan profile | 触摸笔迹与实时读数 / Touch ink and live digits |
+| `E0470_SETTINGS_SCROLL_DU6_WAVEFORM` | 共享 FOLLOW 前 6 相，无额外 LUT；沿用 FAST 扫描 / First six FOLLOW phases, no extra LUT, same FAST scan | 仅设置主列表拖动 / Settings root drag only |
+| `e0470_settings_scroll_white_waveform()` | 与默认 GL16 同相数；只把已排除真实迁移的 `FE` 别名改成 6 次推白，不推黑 / Same phase count as default GL16; the collision-checked `FE` alias gets six white pushes and no dark pushes | 仅设置主列表空闲定向补白 / Settings root idle cleanup only |
 
 开机在第一次刷新前调用一次 `e0470_waveform_init()`，它负责生成默认表与跟随表。
 

@@ -5,8 +5,8 @@
  * 中文：由主循环喂入触摸快照的纯状态识别器，不解释页面动作。
  * English: Pure state recognizer fed by loop touch snapshots; no page actions.
  *
- * 冻结：翻页无按下反馈，阈值来自 ui_kit.h；短拖取消仅用于普通手势，显式捕获的连续控件需要区分抬手与取消。
- * Frozen: Turns have no press feedback and use ui_kit.h thresholds; short-drag cancellation is for ordinary gestures, not explicitly captured continuous controls.
+ * 冻结：翻页无按下反馈，普通手势阈值来自 ui_kit.h；短拖取消仅用于普通手势，显式纵拖或捕获的连续控件需区分抬手与取消。
+ * Frozen: Ordinary turns have no press feedback and use ui_kit.h thresholds. Explicit vertical drags and captured continuous controls distinguish lift from cancellation.
  */
 #pragma once
 #include "app.h"
@@ -21,7 +21,7 @@ typedef enum {
     UI_GESTURE_SWIPE_U, ///< 上滑 / Swipe up
     UI_GESTURE_SWIPE_D, ///< 下滑 / Swipe down
     UI_GESTURE_CANCEL, ///< 取消 / Cancel
-    UI_GESTURE_RELEASE, ///< 显式启用的长拖或连续控件正常释放 / Normal release of an opt-in long drag or continuous control
+    UI_GESTURE_RELEASE, ///< 显式拖动正常释放 / Normal release of an opt-in drag
 } ui_gesture_type_t;
 
 typedef struct ui_gesture_event_s {
@@ -43,6 +43,7 @@ typedef struct {
     uint8_t horizontal_owner; ///< 输入层在按下时锁定；识别器本身不解释 / Origin owner, opaque to the recognizer
     uint8_t orientation; ///< 按下时的画面方向 / Orientation at press
     bool deferred_press; ///< 侧边延迟转交按下，避免滑杆等提前生效 / Defer edge presses until local intent is clear
+    uint16_t vertical_slop_px; ///< 起点锁定的纵拖容差；零沿用默认手势。/ Latched vertical slop; zero keeps default gestures.
     bool vertical_claim; ///< 纵向操作已领取本次接触 / A vertical interaction owns this contact
     bool long_fired; ///< 已发出长按 / Long press emitted
 } ui_gesture_t;
@@ -57,7 +58,7 @@ bool ui_gesture_feed(ui_gesture_t *gesture, const app_ctx_t *ctx, ui_gesture_eve
 bool ui_gesture_feed_options(ui_gesture_t *gesture, const app_ctx_t *ctx,
                              ui_gesture_event_t *out, bool long_drag);
 
-/// 在按下时锁定连续控件归属；横坐标变化发 MOVE，正常抬手总发 RELEASE。
-/// Latch a continuous control at press; emit MOVE for changed x and RELEASE for any normal lift.
+/// 起手锁定横向控件捕获或独立纵拖容差；两者均为零时保持默认。
+/// Latch captured horizontal control or opt-in vertical slop at press; zero keeps the default.
 bool ui_gesture_feed_drag(ui_gesture_t *gesture, const app_ctx_t *ctx,
-                          ui_gesture_event_t *out, bool long_drag, bool captured_drag);
+                          ui_gesture_event_t *out, bool long_drag, bool captured_drag, uint16_t vertical_slop_px);

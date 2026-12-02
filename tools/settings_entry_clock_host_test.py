@@ -22,7 +22,7 @@ unit=r'''
 #define UI_GRAY_BLACK 0
 #define SETTINGS_ROW_H settings_main_row_height()
 #define SETTINGS_ICON_PX 32
-enum { LIST_RULE_X=88, LIST_RULE_WIDTH=544 };
+enum { LIST_TOP=160, LIST_RULE_X=88, LIST_RULE_WIDTH=544 };
 #define UI_ICON_CHEVRON_RIGHT 7
 #define EPD_DRAW_ALIGN_RIGHT 1
 #define EPD_DRAW_ALIGN_LEFT 0
@@ -55,7 +55,7 @@ static void settings_card(uint8_t *fb,EpdRect r,int radius,int fill,int edge){(v
 static void settings_divider(uint8_t *fb,int y,int x,int width){(void)fb;(void)y;(void)x;(void)width;}
 '''
 unit+=function('ui_text_value_box',ROOT/'main/ui/ui_kit.c').replace('enum EpdFontFlags','int')+'\n'
-for name in ('settings_main_row_height','settings_pair','row','setting_group'):
+for name in ('settings_main_row_height','settings_pair','row','list_repaint_hits','setting_group'):
  unit+=function(name,settings)+'\n'
 unit+=r'''
 static int s_view=READING;
@@ -137,14 +137,14 @@ int main(void){
  for(scale=100;scale<=200;scale+=10){
   assert(SETTINGS_ROW_H==82);pairs=0;
   text_calls=icons=arrows=measures=0;s_main_scroll=0;
-  setting_group(pixels,1600,"hidden",1649,marks,labels,values,6);
+  setting_group(pixels,1600,"hidden",1649,marks,labels,values,6,(EpdRect){0});
   assert(!text_calls&&!icons&&!arrows&&!measures);
-  setting_group(pixels,300,"visible",349,marks,labels,values,6);
+  setting_group(pixels,300,"visible",349,marks,labels,values,6,(EpdRect){0});
   unsigned visible=(1096-349+SETTINGS_ROW_H-1)/SETTINGS_ROW_H;
   if(visible>6)visible=6;
   assert(icons==visible&&arrows==visible&&text_calls==1+visible*2&&pairs==visible);
   s_main_scroll=1500;text_calls=icons=arrows=measures=0;
-  setting_group(pixels,300,"hidden",349,marks,labels,values,6);
+  setting_group(pixels,300,"hidden",349,marks,labels,values,6,(EpdRect){0});
   assert(!text_calls&&!icons&&!arrows&&!measures);
  }
  scale=100;arrows=0;row(pixels,200,"Network","Saved",true);assert(arrows==1);

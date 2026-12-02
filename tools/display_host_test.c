@@ -8,6 +8,7 @@
  * Frozen: Preserve the requested picture; the white baseline affects only the back buffer.
  */
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,17 @@ static enum EpdRotation rotation = EPD_ROT_INVERTED_PORTRAIT;
 enum EpdRotation epd_get_rotation(void) {return rotation;}
 void* heap_caps_aligned_alloc(size_t a,size_t b,unsigned c) {(void)a;(void)b;(void)c;assert(false);return NULL;}
 void heap_caps_free(void* p) {assert(p);free(p);}
+static bool ghost_oom, ghost_wave_unavailable;
+static unsigned ghost_allocs;
+void* heap_caps_malloc(size_t size, unsigned caps) {
+    assert(caps == 3);
+    ++ghost_allocs;
+    return ghost_oom ? NULL : malloc(size);
+}
+static const EpdWaveform list_white_wave = {.num_modes=1};
+const EpdWaveform *e0470_settings_scroll_white_waveform(void) {
+    return ghost_wave_unavailable ? NULL : &list_white_wave;
+}
 const EpdWaveform* display_main_gray_waveform(void) {return &E0470_WAVEFORM;}
 const EpdWaveform* display_main_shelf_exit_waveform(void) {return &E0470_WAVEFORM;}
 // 本组不注册灰阶内容带；若误入分区呈现，立即失败。/ This suite registers no gray bands; fail on an unexpected regional presentation.
@@ -67,9 +79,17 @@ int epd_rotated_display_width(void) { return rotation & 1 ? 684 : 1216; }
 int epd_rotated_display_height(void) { return rotation & 1 ? 1216 : 684; }
 
 #define FB_BYTES 128
-const EpdWaveform E0470_WAVEFORM = {.num_modes=0}, E0470_FOLLOW_WAVEFORM = {.num_modes=1}, E0470_GRAY8_WAVEFORM = {.num_modes=2}, E0470_FULL_WAVEFORM = {.num_modes=3},
+static const EpdWaveformPhases follow8 = {.phases = 8}, settings6 = {.phases = 6};
+static const EpdWaveformPhases *follow8_ranges[] = {&follow8}, *settings6_ranges[] = {&settings6};
+static const EpdWaveformMode follow8_du = {.type = MODE_DU, .temp_ranges = 1, .range_data = follow8_ranges};
+static const EpdWaveformMode settings6_du = {.type = MODE_DU, .temp_ranges = 1, .range_data = settings6_ranges};
+static const EpdWaveformMode *follow8_modes[] = {&follow8_du}, *settings6_modes[] = {&settings6_du};
+const EpdWaveform E0470_WAVEFORM = {.num_modes=0}, E0470_GRAY8_WAVEFORM = {.num_modes=2}, E0470_FULL_WAVEFORM = {.num_modes=3},
+    E0470_FOLLOW_WAVEFORM = {.num_modes=1, .mode_data=follow8_modes},
+    E0470_SETTINGS_SCROLL_DU6_WAVEFORM = {.num_modes=1, .mode_data=settings6_modes},
     E0470_CAPSULE_DRAG_WAVEFORM = {.num_modes=4}, E0470_CAPSULE_WHITE_WAVEFORM = {.num_modes=5},
     E0470_CAPSULE_GRAY_WAVEFORM = {.num_modes=6}, E0470_APPLY_WAVEFORM = {.num_modes=7};
+static const EpdWaveform *const list_du_wave = &E0470_SETTINGS_SCROLL_DU6_WAVEFORM;
 static uint8_t target[FB_BYTES], presented[FB_BYTES];
 static int clocks, powerons, clears, draws, full_draws, safe_clock, prefill, last_mode, last_scan;
 static int clears_at_draw;
@@ -106,8 +126,37 @@ static const EpdWaveform comic_wave = {.num_modes=1};
 static const uint8_t *comic_front, *comic_back;
 static EpdRect comic_body;
 static unsigned comic_scans;
-static int list_scans;
-static const uint8_t *list_expected;
+static const EpdiyHighlevelState *list_hl;
+static EpdRect list_view;
+static bool list_preview;
+static unsigned list_scans, list_generic_diff_calls;
+static int list_expected_tags[8];
+static unsigned list_tag_count, list_noted_pairs;
+void epd_leading_skip_note_pair(const uint8_t *difference, uint8_t pair) {
+    assert(list_hl && !list_preview && difference==list_hl->difference_fb && pair==E0470_SETTINGS_SCROLL_WHITE_PAIR);
+    ++list_noted_pairs;
+}
+static int list_at(int x, int y);
+static unsigned gray_at(const uint8_t *fb, int i) { return (fb[i/2] >> (4*(i&1))) & 15; }
+
+// 模拟原生差分编码的列对齐外扩，确保护栏由实际显示出口施加。
+// Model outward column alignment so the real display exit must enforce the boundary.
+EpdRect epd_difference_image_cropped(const uint8_t *to, const uint8_t *from, EpdRect area,
+                                    uint8_t *diff, bool *lines, uint8_t *columns) {
+    if (list_hl) ++list_generic_diff_calls;
+    const int w=epd_width(), h=epd_height();
+    const int start=area.x&~31, stop=(area.x+area.width+31)&~31;
+    assert(stop<=w && area.y+area.height<=h);
+    memset(lines,0,h*sizeof(*lines));
+    memset(columns,0,w/2);
+    for (int y=area.y;y<area.y+area.height;++y) for (int x=start;x<stop;++x) {
+        int i=y*w+x;
+        unsigned old=gray_at(from,i), level=gray_at(to,i);
+        diff[i]=(level<<4)|old;
+        if (level!=old) { lines[y]=true; columns[x/2]|=15<<(4*(x&1)); }
+    }
+    return area;
+}
 static bool check_static_black, check_reader_black, check_reader_background, check_joined, full_size_fb;
 static unsigned static_black_scans, forgotten_waveforms;
 static uint8_t test_gl16_lut[8][16][4];
@@ -130,14 +179,50 @@ void epd_leading_skip_forget_waveform(void) { ++forgotten_waveforms; }
 enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t *data, EpdRect crop,
     enum EpdDrawMode mode, int temperature, const bool *lines,
     const uint8_t *columns, const EpdWaveform *waveform) {
-    assert(ota_display_depth && !lines && !columns && temperature == 25);
-    if (waveform == &E0470_APPLY_WAVEFORM && list_expected) {
-        assert(mode == (MODE_PACKING_1PPB_DIFFERENCE | MODE_DU));
-        assert(area.width == 1216 && area.height == 684 && !memcmp(&crop, &area, sizeof(area)));
-        assert(!memcmp(data, list_expected, (size_t)area.width * area.height));
-        physical_scan_power(); ++list_scans;
-        enum EpdDrawError err = next_draw_error; next_draw_error = EPD_DRAW_SUCCESS; return err;
+    assert(ota_display_depth && temperature == 25);
+    if (list_hl) {
+        assert(lines==list_hl->dirty_lines && columns==list_hl->dirty_columns);
+        const EpdWaveform *expected_wave = list_preview ? list_du_wave : &E0470_WAVEFORM;
+        if (!list_preview && list_tag_count) expected_wave = &list_white_wave;
+        assert(waveform==expected_wave);
+        assert(mode==(MODE_PACKING_1PPB_DIFFERENCE|(list_preview?(MODE_DU|MODE_NO_LEADING_SKIP):MODE_GL16)));
+        assert(last_scan==(list_preview?BOARD_EPD_SCAN_FAST:BOARD_EPD_SCAN_FULL));
+        assert(area.width==epd_width()&&area.height==epd_height()&&!memcmp(&area,&crop,sizeof(area)));
+        unsigned white_holds=0;
+        bool ref_lines[684]={0}; uint8_t ref_cols[1216/2]={0};
+        for (int y=0;y<epd_rotated_display_height();++y) for (int x=0;x<epd_rotated_display_width();++x) {
+            const bool inside=x>=list_view.x&&x<list_view.x+list_view.width&&y>=list_view.y&&y<list_view.y+list_view.height;
+            const int i=list_at(x,y), col=i%area.width;
+            const bool enabled=lines[i/area.width] && (columns[col/2] & (15u<<(4*(col&1))));
+            const unsigned old=gray_at(list_hl->back_fb,i), level=gray_at(list_hl->front_fb,i);
+            if (!inside) assert(!enabled);
+            else if (!list_preview || level!=old) assert(enabled);
+            if (list_preview) {
+                assert(data[i]==(inside && lines[i/area.width]?((level<<4)|old):0xa5));
+                if (inside && level!=old) {
+                    ref_lines[i/area.width]=true;
+                    ref_cols[col/2]|=(level^old)<<(4*(col&1));
+                }
+            }
+            if (enabled) {
+                unsigned expected_pair = (level << 4) | old;
+                if (!list_preview) for (unsigned j=0;j<list_tag_count;++j)
+                    if (i==list_expected_tags[j]) {
+                        assert(expected_pair==0xff);
+                        expected_pair=E0470_SETTINGS_SCROLL_WHITE_PAIR;
+                    }
+                assert(data[i]==expected_pair);
+                white_holds+=data[i]==0xff;
+            }
+        }
+        if (list_preview) {
+            assert(!memcmp(lines,ref_lines,sizeof(ref_lines)));
+            assert(!memcmp(columns,ref_cols,sizeof(ref_cols)));
+        } else assert(white_holds);
+        physical_scan_power(); ++list_scans; now_us += 730;
+        enum EpdDrawError err=next_draw_error; next_draw_error=EPD_DRAW_SUCCESS; return err;
     }
+    assert(!lines && !columns);
     if (waveform == &comic_wave) {
         assert(mode == (MODE_PACKING_1PPB_DIFFERENCE | MODE_GC16) && last_scan == BOARD_EPD_SCAN_FULL);
         assert(area.width == 1216 && area.height == 684 && !memcmp(&area, &crop, sizeof(area)));
@@ -255,6 +340,7 @@ bool board_epd_release_drive(void) {
     drive_active = false;
     return true;
 }
+
 void epd_poweroff(void) { actual_power = false; drive_active = false; }
 EpdRect epd_full_screen(void) { return (EpdRect){0,0,1216,684}; }
 void epd_clear(void) { physical_scan_power(); assert(ota_display_depth); assert(powerons > 0); ++clears; }
@@ -482,8 +568,8 @@ static void test_static_black(void) {
     free(diff); free(back); free(front);
 }
 
-// 由测试独立构造旋转后的旧线与目标，核对每个原生像素的物理驱动编码。
-// Construct old lines and targets independently in each rotation; verify drive codes for every native pixel.
+// 独立构造四个方向的预览和定稿目标，核对视口边界和灰阶。
+// Construct preview and settle targets independently in all rotations and check viewport bounds and grays.
 static int list_at(int x, int y) {
     int w = epd_width(), h = epd_height();
     switch (rotation) {
@@ -497,65 +583,222 @@ static void list_ink(uint8_t *fb, int x, int y, int level) {
     int i = list_at(x,y), shift = 4*(i&1);
     fb[i/2] = (fb[i/2] & ~(15u<<shift)) | (level<<shift);
 }
-static void list_overhang(uint8_t *fb) {
-    for (int y=18;y<35;++y) for (int x=30;x<52;++x) list_ink(fb,x,y,3);
+static void list_overhang(uint8_t *fb, EpdRect keep, const void *arg) {
+    assert(!keep.height && !arg);
+    for (int y=18;y<35;++y) for (int x=30;x<62;++x) list_ink(fb,x,y,(x-30)%16);
 }
-static void test_list_rules(void) {
+static void test_list_paint(void) {
     const size_t n = (size_t)epd_width()*epd_height();
-    uint8_t *front=malloc(n/2), *back=malloc(n/2), *diff=malloc(n), *expected=malloc(n), *target_copy=malloc(n/2);
-    assert(front && back && diff && expected && target_copy);
-    EpdiyHighlevelState hl={.front_fb=front, .back_fb=back, .difference_fb=diff};
-    const EpdRect view={24,20,100,12};
+    uint8_t *front=malloc(n/2), *back=malloc(n/2), *diff=malloc(n), *expected=malloc(n/2), *binary=malloc(n/2);
+    assert(front && back && diff && expected && binary);
+    bool lines[684]; uint8_t cols[1216/2];
+    EpdiyHighlevelState hl={.front_fb=front,.back_fb=back,.difference_fb=diff,.dirty_lines=lines,.dirty_columns=cols};
+    const EpdRect view={26,20,98,12};
+    list_hl=&hl;list_view=view;
     for (int rot=0;rot<4;++rot) {
         rotation=rot;
-        display_rule_span_t rows[12]={0};
-        memset(back,0xff,n/2); memset(front,0x77,n/2); memset(expected,0x77,n/2);
-        for (int x=20;x<130;++x) for (int y=19;y<=21;++y) list_ink(back,x,y,0);
-        for (int x=31;x<89;++x) list_ink(back,x,22,0);
-        list_ink(back,51,22,7);
-        assert(display_list_capture_rules(&hl,view,32,86,rows));
-        for (int y=0;y<12;++y) assert(rows[y].end==(y<2?124:0) && rows[y].left==(y<2?24:0));
-        // 合并另一张真实旧帧，部分相交的线段只保留其并集。
-        // Merge another committed position; overlapping spans retain their union.
-        memset(back,0xff,n/2);
-        for (int x=30;x<92;++x) list_ink(back,x,28,0);
-        assert(display_list_capture_rules(&hl,view,32,86,rows));
-        assert(rows[8].left==30 && rows[8].end==92 && rows[1].end==124);
-        for (int y=20;y<32;++y) for (int x=24;x<124;++x) list_ink(expected,x,y,x>=30&&x<52?3:15);
-        assert(display_list_paint(&hl,view,list_overhang));
-        assert(!memcmp(expected,front,n/2));
-        memcpy(back,front,n/2); list_ink(back,56,20,2);
-        memcpy(target_copy,front,n/2);
-        memset(expected,0xff,n);
-        for (int y=20;y<32;++y) for (int x=24;x<124;++x) {
-            if (!(y<=21 || (y==28 && x>=30 && x<92)) || (x>=30&&x<52) || (x==56&&y==20)) continue;
-            expected[list_at(x,y)]=0xf0;
+        const unsigned before=list_scans, generic_before=list_generic_diff_calls;
+        // 视口外 front 与 back 故意不一致，包含对齐后新增的列。
+        // Leave pending differences outside the viewport, including the extra aligned columns.
+        memset(back,0x77,n/2); memset(front,0x22,n/2); memset(binary,0x77,n/2);
+        for (int y=20;y<32;++y) for (int x=26;x<124;++x) {
+            int level=x>=30&&x<62?(x-30)%16:15;
+            list_ink(binary,x,y,level<8?0:15);
         }
-        list_expected=expected;
-        int calls=list_scans;
-        assert(display_list_clean_rules(&hl,view,rows)==EPD_DRAW_SUCCESS && list_scans==calls+1);
-        assert(!memcmp(front,target_copy,n/2)); list_ink(target_copy,56,20,2); assert(!memcmp(back,target_copy,n/2));
+        assert(display_list_paint(&hl,view,list_overhang,NULL,true,0,0,0));
+        memcpy(expected,binary,n/2);
+        for (size_t i=0;i<n/2;++i) {
+            if ((expected[i]&15)==7) expected[i]=(expected[i]&0xf0)|2;
+            if ((expected[i]>>4)==7) expected[i]=(expected[i]&15)|0x20;
+        }
+        assert(!memcmp(expected,front,n/2));
+        bool preview_scanned;
+        list_preview=true;
+        memset(diff,0xa5,n);
+        assert(display_list_refresh(&hl,view,true,&preview_scanned)==EPD_DRAW_SUCCESS&&list_scans==before+1);
+        assert(preview_scanned);
+        assert(!memcmp(back,binary,n/2));
+        assert(display_list_refresh(&hl,view,true,&preview_scanned)==EPD_DRAW_SUCCESS&&list_scans==before+1);
+        assert(!preview_scanned);
+        assert(list_generic_diff_calls==generic_before);
+        for (int y=20;y<32;++y) for (int x=26;x<124;++x)
+            list_ink(expected,x,y,x>=30&&x<62?(x-30)%16:15);
+        assert(display_list_paint(&hl,view,list_overhang,NULL,false,0,0,0));
+        assert(!memcmp(expected,front,n/2));
+        assert(!display_list_paint(&hl,(EpdRect){-4,20,100,12},list_overhang,NULL,true,0,0,0));
+        assert(!memcmp(expected,front,n/2));
+        display_list_ghost_reset();
+        list_preview=false;
         next_draw_error=EPD_DRAW_OTHER_ERROR;
-        assert(display_list_clean_rules(&hl,view,rows)==EPD_DRAW_OTHER_ERROR && list_scans==calls+2);
-        memset(back,0,n/2);
-        assert(display_list_clean_rules(&hl,view,rows)==EPD_DRAW_SUCCESS && list_scans==calls+2);
-        memset(rows,0,sizeof(rows)); memset(back,0xff,n/2);
-        assert(!display_list_capture_rules(&hl,view,32,86,rows));
-        assert(display_list_clean_rules(&hl,view,rows)==EPD_DRAW_SUCCESS && list_scans==calls+2);
-        rows[0].end=500;
-        assert(display_list_clean_rules(&hl,view,rows)==EPD_DRAW_INVALID_CROP && list_scans==calls+2);
-
-        // 卡片横边向左多伸一段，但右端短于分隔线；只用它们共有的内段识别。
-        // Card rules extend farther left but end before dividers; seed inside both.
-        const EpdRect settings_view={0,20,684,12};
-        memset(rows,0,sizeof(rows)); memset(back,0xff,n/2);
-        for (int x=58;x<626;++x) list_ink(back,x,24,0);
-        for (int x=88;x<632;++x) list_ink(back,x,29,0);
-        assert(display_list_capture_rules(&hl,settings_view,88,596,rows));
-        assert(rows[4].left==58 && rows[4].end==626);
-        assert(rows[9].left==88 && rows[9].end==632);
+        assert(display_list_refresh(&hl,view,false,NULL)==EPD_DRAW_OTHER_ERROR&&list_scans==before+2);
+        assert(!memcmp(back,binary,n/2));
+        assert(display_list_refresh(&hl,view,false,&preview_scanned)==EPD_DRAW_SUCCESS&&list_scans==before+3);
+        assert(!preview_scanned);
+        assert(list_generic_diff_calls==generic_before+2);
+        memset(expected,0x77,n/2);
+        for (int y=20;y<32;++y) for (int x=26;x<124;++x)
+            list_ink(expected,x,y,x>=30&&x<62?(x-30)%16:15);
+        assert(!memcmp(back,expected,n/2));
     }
-    list_expected=NULL;free(target_copy);free(expected);free(diff);free(back);free(front);
+    list_hl=NULL;
+    free(binary);free(expected);free(diff);free(back);free(front);
+}
+
+typedef struct { EpdRect view; int offset; bool expect_crop; } list_shift_fixture_t;
+static void list_shift_painter(uint8_t *fb, EpdRect keep, const void *arg) {
+    const list_shift_fixture_t *f=arg;
+    const EpdRect a=f->view;
+    assert((keep.height>0)==f->expect_crop);
+    if (keep.height) {
+        assert(keep.x==a.x && keep.width==a.width && keep.y>a.y && keep.y+keep.height<a.y+a.height);
+    }
+    for (int y=a.y;y<a.y+a.height;++y) {
+        if (keep.height && y>=keep.y && y<keep.y+keep.height) continue;
+        for (int x=a.x;x<a.x+a.width;++x) {
+            unsigned ink=(unsigned)(x*213+(y+f->offset)*103) >> 4;
+            if (ink%5) list_ink(fb,x,y,ink&15);
+        }
+    }
+    // 绘图允许越过视口；这两条不能发布。/ The painter may overhang; never publish these two lines.
+    list_ink(fb,a.x,a.y-1,3);
+    list_ink(fb,a.x,a.y+a.height,3);
+}
+
+static void test_list_overlap(void) {
+    const size_t n=(size_t)epd_width()*epd_height();
+    uint8_t *front=malloc(n/2), *back=malloc(n/2), *diff=malloc(n), *expected=malloc(n/2);
+    assert(front && back && diff && expected);
+    EpdiyHighlevelState hl={.front_fb=front,.back_fb=back,.difference_fb=diff};
+    const EpdRect view={26,20,98,120};
+    for (int rot=0;rot<4;++rot) {
+        rotation=rot;
+        list_shift_fixture_t fixture={.view=view,.offset=230};
+        memset(front,0x25,n/2);
+        assert(display_list_paint(&hl,view,list_shift_painter,&fixture,true,0,10,10));
+        memcpy(back,front,n/2);
+        const int moves[]={1,-1,17,-17,18,-18,38,-38,61,-61,0,INT_MIN,INT_MAX};
+        const int guards[][2]={{10,10},{40,10},{10,40},{100,10},{10,100}};
+        for (unsigned g=0;g<sizeof(guards)/sizeof(guards[0]);++g)
+        for (unsigned i=0;i<sizeof(moves)/sizeof(moves[0]);++i) {
+            const int edge_top=guards[g][0], edge_bottom=guards[g][1];
+            const int delta=moves[i];
+            fixture.offset=230+(delta==INT_MIN || delta==INT_MAX ? 45 : delta);
+            fixture.expect_crop=false;
+            assert(display_list_paint(&hl,view,list_shift_painter,&fixture,true,0,10,10));
+            memcpy(expected,front,n/2);
+            memset(front,0x25,n/2); memset(diff,0x88,n);
+            fixture.expect_crop=delta && delta>=-40 && delta<=40 &&
+                edge_top+edge_bottom+abs(delta)+(delta%2!=0)<=view.height-view.height/6;
+            assert(display_list_paint(&hl,view,list_shift_painter,&fixture,true,delta,edge_top,edge_bottom));
+            assert(!memcmp(expected,front,n/2));
+        }
+        fixture.expect_crop=false;
+        assert(display_list_paint(&hl,view,list_shift_painter,&fixture,false,17,10,10));
+    }
+    rotation=EPD_ROT_LANDSCAPE;
+    free(expected);free(diff);free(back);free(front);
+}
+
+static void test_list_pack_mixed(void) {
+    const size_t n=(size_t)epd_width()*epd_height();
+    uint8_t *front=malloc(n/2+1), *back=malloc(n/2+1), *diff=malloc(n+1), *expected=malloc(n/2);
+    assert(front && back && diff && expected);
+    bool lines[684]; _Alignas(uint32_t) uint8_t cols[1216/2];
+    const EpdRect view={6,12,76,20};
+    list_view=view;
+    list_preview=true;
+    rotation=EPD_ROT_LANDSCAPE;
+    for (int misalign=0;misalign<=1;++misalign) {
+        EpdiyHighlevelState hl={.front_fb=front+misalign,.back_fb=back+misalign,
+            .difference_fb=diff+misalign,.dirty_lines=lines,.dirty_columns=cols};
+        list_hl=&hl;
+        memset(hl.front_fb,0x99,n/2); memset(hl.back_fb,0x3e,n/2); memset(hl.difference_fb,0xa5,n);
+        memcpy(expected,hl.back_fb,n/2);
+        // 遍历 256 种转换，并混入整行干净与纯黑/白长段。
+        // Cover all 256 transitions plus wholly clean rows and long black/white runs.
+        for (int y=0;y<view.height;++y) for (int x=0;x<view.width;++x) {
+            const unsigned pair=(y*view.width+x)%256u;
+            unsigned old=pair&15, level=pair>>4;
+            if (y>=8) {
+                old=level=x<24?0:(x<48?15:pair&15);
+                if (y%2 && x>=54 && x%3==0) level=15-level;
+            }
+            list_ink(hl.front_fb,view.x+x,view.y+y,level);
+            list_ink(hl.back_fb,view.x+x,view.y+y,old);
+            list_ink(expected,view.x+x,view.y+y,level);
+        }
+        const unsigned before=list_scans, generic_before=list_generic_diff_calls;
+        assert(display_list_refresh(&hl,view,true,NULL)==EPD_DRAW_SUCCESS && list_scans==before+1);
+        assert(list_generic_diff_calls==generic_before && !memcmp(expected,hl.back_fb,n/2));
+    }
+    display_list_ghost_reset();
+    list_hl=NULL;
+    free(expected); free(diff); free(back); free(front);
+}
+
+static void test_list_ghost_cleanup(void) {
+    const size_t n=(size_t)epd_width()*epd_height();
+    uint8_t *front=malloc(n/2+1), *back=malloc(n/2+1), *diff=malloc(n+1);
+    assert(front && back && diff);
+    bool lines[684]; _Alignas(uint32_t) uint8_t cols[1216/2];
+    const EpdRect view={6,12,76,20};
+    list_view=view;
+    for (int rot=0;rot<4;++rot) for (int odd=0;odd<=1;++odd) {
+        rotation=rot;
+        EpdiyHighlevelState hl={.front_fb=front+odd,.back_fb=back+odd,.difference_fb=diff+odd,
+                               .dirty_lines=lines,.dirty_columns=cols};
+        list_hl=&hl;
+        // 同一轮记住数帧成功擦除；排除边界、浅灰、当前灰边和当前非白。
+        // Keep successful erases across previews; exclude borders, pale source ink and final ink or its halo.
+        const int points[][3]={{9,16,0},{23,19,7},{34,22,3},{44,22,0},{53,22,8},{6,22,2},{66,26,5}};
+        memset(hl.front_fb,0xff,n/2); memset(hl.back_fb,0xff,n/2); memset(hl.difference_fb,0xa5,n);
+        for (unsigned i=0;i<6;++i) list_ink(hl.back_fb,points[i][0],points[i][1],points[i][2]);
+        list_ink(hl.front_fb,points[6][0],points[6][1],points[6][2]);
+        list_preview=true;
+        const unsigned before=list_scans, notings=list_noted_pairs;
+        bool preview_scanned;
+        assert(display_list_refresh(&hl,view,true,&preview_scanned)==EPD_DRAW_SUCCESS&&preview_scanned);
+        list_ink(hl.front_fb,points[6][0],points[6][1],15);
+        memset(hl.difference_fb,0xa5,n);
+        assert(display_list_refresh(&hl,view,true,NULL)==EPD_DRAW_SUCCESS);
+        assert(display_list_refresh(&hl,view,true,&preview_scanned)==EPD_DRAW_SUCCESS&&!preview_scanned);
+        list_ink(hl.front_fb,35,23,14);
+        list_ink(hl.front_fb,44,22,4);
+        list_expected_tags[0]=list_at(9,16); list_expected_tags[1]=list_at(23,19); list_expected_tags[2]=list_at(66,26);
+        list_preview=false; list_tag_count=3;
+        assert(display_list_refresh(&hl,view,false,&preview_scanned)==EPD_DRAW_SUCCESS&&!preview_scanned);
+        assert(list_noted_pairs==notings+1&&list_scans==before+3&&!memcmp(hl.front_fb,hl.back_fb,n/2));
+        list_tag_count=0;
+        assert(display_list_refresh(&hl,view,false,&preview_scanned)==EPD_DRAW_SUCCESS&&!preview_scanned);
+
+        // 真实 FE、内存不足、失败、换视口、离页或缺少试验表均回到原 GL16，不污染后续历史。
+        // True FE, OOM, failed output, changed viewport, exit and unavailable wave all fall back without stale history.
+        for (int fail_case=0;fail_case<6;++fail_case) {
+            memset(hl.front_fb,0xff,n/2); memset(hl.back_fb,0xff,n/2); memset(hl.difference_fb,0xa5,n);
+            const unsigned allocs=ghost_allocs;
+            ghost_oom=fail_case==1;
+            list_ink(hl.back_fb,9,16,0);
+            list_preview=true;
+            if (fail_case==2) next_draw_error=EPD_DRAW_OTHER_ERROR;
+            const enum EpdDrawError err=fail_case==2 ? EPD_DRAW_OTHER_ERROR : EPD_DRAW_SUCCESS;
+            assert(display_list_refresh(&hl,view,true,NULL)==err);
+            if (ghost_oom) {
+                assert(display_list_refresh(&hl,view,true,NULL)==EPD_DRAW_SUCCESS&&ghost_allocs==allocs+1);
+                ghost_oom=false;
+            }
+            if (fail_case==0) list_ink(hl.back_fb,10,16,14);
+            if (fail_case==3) { list_view.x+=2; list_view.y+=2; }
+            if (fail_case==4) display_list_ghost_reset();
+            ghost_wave_unavailable=fail_case==5;
+            list_preview=false;
+            assert(display_list_refresh(&hl,list_view,false,&preview_scanned)==EPD_DRAW_SUCCESS&&!preview_scanned);
+            list_view=view;
+            assert(list_noted_pairs==notings+1);
+        }
+        ghost_wave_unavailable=false;
+    }
+    list_hl=NULL;
+    free(diff);free(back);free(front);
 }
 
 static void test_comic_regions(void) {
@@ -826,7 +1069,10 @@ int main(void) {
     puts("boot: one clear for a centered start; power rejection defers the baseline rebuild");
     test_static_black();
     test_comic_regions();
-    test_list_rules();
+    test_list_paint();
+    test_list_overlap();
+    test_list_pack_mixed();
+    test_list_ghost_cleanup();
     // 自动恢复回归：冷却+稳定计数、静默恢复、大文件 I/O 抑制、试探失败指数退避、熔断、浅睡唤醒重置、试探确认稳定与 CACHE_L1 补救。
     // Auto-recovery regression: cooldown+ok count, quiet recovery, bulk I/O hold, probe backoff, circuit break, wake reset, probe confirmation, and CACHE_L1 repair.
     {

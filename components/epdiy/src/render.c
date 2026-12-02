@@ -142,6 +142,10 @@ void epd_leading_skip_discard(void) {
     s_present_for = NULL;
 }
 
+void epd_leading_skip_note_pair(const uint8_t* difference, uint8_t pair) {
+    if (difference && s_present_for == difference) s_present[pair] = 1;
+}
+
 void epd_leading_skip_forget_waveform(void) {
     s_first_active_phases = NULL;
 }
@@ -329,7 +333,7 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     // 波形（连续 DU 一次只发一相）没有可跳的，别为它扫一遍差分图。
     int skip = 0;
     if (s_leading_skip_enabled && waveform_phases != NULL && waveform_phases->phases > 1
-        && (mode & MODE_PACKING_1PPB_DIFFERENCE)) {
+        && (mode & MODE_PACKING_1PPB_DIFFERENCE) && !(mode & MODE_NO_LEADING_SKIP)) {
         skip = leading_skip_frames(waveform_phases, data, area);
     }
     s_last_leading_skip = skip;

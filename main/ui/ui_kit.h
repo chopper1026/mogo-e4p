@@ -116,6 +116,9 @@ void ui_text_set_system_scale(bool enabled);
 void ui_setup_text_box(uint8_t *fb, EpdRect box, int px, const char *text, enum EpdFontFlags align, bool inverted);
 void ui_text_set_system_font(bool enabled);
 int ui_text_effective_px(int px);
+/// 已缩放字号的墨迹纵向区间 [top,end)，相对 ui_text 的行顶或 ui_text_fixed_vc 的中心。
+/// Vertical ink bounds [top,end) at an already-scaled size relative to ui_text's line top or ui_text_fixed_vc's center.
+void ui_text_ink_y_px(int px, const char *text, bool centered, int *top, int *end);
 /// 按当前语言和字面收紧已缩放的字号；等价控件可依次取共同字号。
 /// Fit an already-scaled size using the localized face metrics; fold over peers for a shared size.
 int ui_text_fit_px(int px, int width_limit, int height_limit, const char *text);

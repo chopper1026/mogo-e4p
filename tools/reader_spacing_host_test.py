@@ -167,7 +167,7 @@ static app_redraw_t feed(int64_t ms,int contacts,int x,int y){
  drag_ctx.now_ms=ms;drag_ctx.pressed=!was_touched&&touch.touched;drag_ctx.released=was_touched&&!touch.touched;
  ui_gesture_event_t event;
  if(!ui_gesture_feed_drag(&gesture,&drag_ctx,&event,false,
-    drag_ctx.pressed&&reader_slider_capture(&drag_ctx,touch.x,touch.y)))return APP_REDRAW_NONE;
+    drag_ctx.pressed&&reader_slider_capture(&drag_ctx,touch.x,touch.y),0))return APP_REDRAW_NONE;
  bool handled;
  app_redraw_t redraw=reader_slider_gesture(&drag_ctx,&event,&handled);
  if(s_reader_slider>=0||event.type==UI_GESTURE_RELEASE)assert(handled);

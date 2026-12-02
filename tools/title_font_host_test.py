@@ -103,6 +103,7 @@ const char *app_settings_fonts_dir(void){return "/absent";}
 const char *app_settings_font_path(void){return "builtin";}
 bool ui_font_has_text(const char *s){(void)s;return true;}
 int ui_font_title_px(int px,const char *s){(void)s;return px;}
+int ui_font_ascender_px(int px){(void)px;assert(0);return 0;}
 int ui_font_title_uses_supplement(const char *s){(void)s;return false;}
 int ui_font_text_width_px(int px,const char *s){(void)px;(void)s;assert(0);return 0;}
 void ui_font_measure_line_px(int px,const char *s,int *above,int *below){(void)px;(void)s;(void)above;(void)below;assert(0);}
@@ -174,6 +175,22 @@ int main(int argc,char **argv){
    assert(edges);
   }
   ui_scale=100;ui_text_set_system_scale(!face);
+  // 按导入字体实绘像素核对行顶、行中两种基线的墨迹区间。
+  // Check line-top and centered ink bounds against actual imported-font pixels.
+  ui_text_set_system_font(true);ui_text_set_system_scale(false);record_coverage=true;
+  for(int centered=0;centered<2;++centered)for(int px=18;px<=48;px+=15){
+   const char *ink="字体设置 Ágj";int top,end;const int anchor=86;
+   ui_text_ink_y_px(px,ink,centered,&top,&end);assert(top<end);
+   memset(pixels,15,sizeof(pixels));
+   if(centered)ui_text_fixed_vc(pixels,20,anchor,px,ink,EPD_DRAW_ALIGN_LEFT,false);
+   else ui_text(pixels,20,anchor,px-2,ink,EPD_DRAW_ALIGN_LEFT,false);
+   unsigned count=0;
+   for(int y=0;y<200;++y)for(int x=0;x<400;++x)if(pixels[y*400+x]!=15){
+    assert(y>=anchor+top&&y<anchor+end);++count;
+   }
+   assert(count>0);
+  }
+  ui_text_set_system_font(false);ui_text_set_system_scale(!face);record_coverage=false;
   // Static imported faces must respond too, without changing advances or native normal strokes.
   int native_width=ttf_text_width_px(48,text),axis=ttf_get_weight();
   uint8_t native_mask[300*100],weighted[300*100];

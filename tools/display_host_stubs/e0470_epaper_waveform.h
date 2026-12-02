@@ -4,8 +4,12 @@
 #pragma once
 #include "epdiy.h"
 extern const EpdWaveform E0470_WAVEFORM, E0470_FOLLOW_WAVEFORM, E0470_GRAY8_WAVEFORM, E0470_FULL_WAVEFORM;
+extern const EpdWaveform E0470_SETTINGS_SCROLL_DU6_WAVEFORM;
 extern const EpdWaveform E0470_CAPSULE_DRAG_WAVEFORM, E0470_CAPSULE_WHITE_WAVEFORM,
     E0470_CAPSULE_GRAY_WAVEFORM, E0470_APPLY_WAVEFORM;
+
+#define E0470_SETTINGS_SCROLL_WHITE_PAIR 0xfe
+const EpdWaveform *e0470_settings_scroll_white_waveform(void);
 
 static inline const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* w, int mode) {
     for (int i = 0; w && w->mode_data && i < w->num_modes; ++i)

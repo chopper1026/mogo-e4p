@@ -12,8 +12,8 @@
  * Approved revision: Bluetooth uses WiFi-style cards/paging, peer details and inline learning.
  * 中文：分组设置页；网络短时对时后 PMU 持续走时，开机恢复系统时钟。
  * English: Grouped settings; temporary WiFi sync seeds the PMU, whose RTC restores time at boot.
- * 用户修订：设置列表滑动仅差分刷新内容，滑动过程中不周期插入黑白清屏。
- * User revision: settings lists scroll with content-only differentials and no periodic black/white wipe during swipes.
+ * 冻结：设置列表滚动只刷新列表内容，拖动中不周期插入黑白清屏。
+ * Frozen: Settings scrolling updates list content only; never insert periodic black/white wipes during a drag.
  * 用户授权新输入法：资料卡和签名共用九宫格/全键盘及离线词语候选，保存仍由设置页负责。
  * Authorized keyboard revision: profile and signature share T9/QWERTY and offline phrases; this page still owns saving.
  * 用户修订：资料卡与签名输入只画变化区域，不因输入次数触发整屏黑白清屏。
@@ -25,10 +25,18 @@
  * User revision: present feedback before starting online work; append black progress without erasing completed segments or counting page cleanup. Release off-screen cover caches before updating.
  * 用户确认：字号并入系统字体并预览；选择字体后询问同步阅读字体，设置按连接/显示/个性化/升级分组。
  * Approved revision: size and preview live with the UI face; ask before syncing the reading face, and group connection/display/personalization/maintenance.
- * 用户修订：设置题头与列表周围留白保持纯白，普通主页切入/周期整理复用书架同轮分区输出；题头柔和，内容白像素只向白擦除，灰阶保留。普通列表滑动使用柔和差分；手动全刷和水波纹切页节奏保持。
- * User revision: keep setting chrome/list whitespace white. Ordinary root entry/periodic cleanup reuse simultaneous shelf regions with soft chrome, directional white content and preserved grays. Scroll ordinary lists with soft differences; retain manual full refresh and ripple navigation pacing.
- * 用户 2026-11-26 修订：为改善起步迟滞和旧横线残影，仅设置主列表改为按实距跟手；保留原墨色，松手无惯性，至多一次定点补白。子页仍离散翻页。
- * User revision: only the root list tracks actual displacement to reduce lag and old-rule ghosts. Keep original ink, no inertia and at most one targeted release cleanup; selectors retain discrete paging.
+ * 用户修订：设置题头与列表周围留白保持纯白，普通主页切入/周期整理复用书架同轮分区输出；题头柔和，内容白像素只向白擦除，灰阶保留。手动全刷和水波纹切页节奏保持。
+ * User revision: keep setting chrome/list whitespace white. Ordinary root entry/periodic cleanup reuse simultaneous shelf regions with soft chrome, directional white content and preserved grays. Retain manual full refresh and ripple navigation pacing.
+ * 冻结（用户修订）：仅主列表用短 DU 跟手预览；为避免连续滑动被慢刷打断，松手空闲满 0.8 秒才做一次局部 GL16，再触摸则重新计时。主列表纵拖容差仍为 12 px，按实距跟手且无惯性；子页仍离散翻页。
+ * Frozen (user revision): only the root list uses short DU tracking. To avoid stalling consecutive swipes, settle once with local GL16 after 0.8 seconds without touch; a new touch restarts the idle window. Keep 12 px vertical slop, exact displacement, no inertia and discrete selector paging.
+ * 冻结（用户修订）：清理实屏对照开关与采集后，设置主列表短 DU 正式使用 FOLLOW 前 6 相；其他 FOLLOW 用途仍为 8 相。
+ * Frozen (user revision): with comparison flags and instrumentation removed, the Settings root uses the first six FOLLOW phases; all other FOLLOW users retain eight.
+ * 冻结（用户修订）：空闲 GL16 只对旧墨留下的纯白位置做六次推白，不扩大区域、不推黑、不加中间画面或第二遍扫描。
+ * Frozen (user revision): idle GL16 gives six white pushes only to final-white old ink, without a wider mask, dark pushes, an intermediate frame or a second scan.
+ * 用户继续优化持续跟手：仅用同次触摸的可信预览复用重叠像素；交互、波形和灰阶定稿不变。
+ * User requests better sustained tracking: reuse trusted overlap only within the same contact; retain input, waveforms and grayscale settle.
+ * 用户使用自定义字体：以内建或外部字形的实际边界保护复用，不切换字体或改字号。
+ * Support the user's custom face: protect overlap with actual ink bounds without changing the face or size.
  * 用户 2026-10-27 修订：设置「升级和恢复」恢复系统升级入口，BOOT 刷机入口仍撤下。
  * User revision of 2026-10-27: restore system upgrade in maintenance; keep the BOOT flashing entry withdrawn.
  * 用户 2026-11-02 修订：隐藏 TF 卡升级入口；自动 OTA 默认开启，每十二小时只检查清单并提示确认。
@@ -258,18 +266,42 @@ static app_redraw_t pin_setup_tick(app_ctx_t *ctx) {
 }
 static int s_main_scroll;
 static bool s_scroll_present_pending;
-enum { LIST_TOP = 160, LIST_HEIGHT = UI_NAV_REFRESH_END - LIST_TOP, LIST_RULE_X = 88, LIST_RULE_WIDTH = 544 };
+enum { LIST_TOP = 160, LIST_HEIGHT = UI_NAV_REFRESH_END - LIST_TOP, LIST_RULE_X = 88,
+       LIST_RULE_WIDTH = 544, LIST_VERTICAL_SLOP_PX = 12, LIST_REPAINT_EDGE = 48, LIST_SETTLE_IDLE_MS = 800 };
 static const EpdRect s_list_area = {0, LIST_TOP, UI_LOCK_WIDTH, LIST_HEIGHT};
+typedef struct {
+    bool cellular, learning, calibrated;
+    network_route_t route;
+    unsigned charge_ma, scale, contrast;
+    int language;
+} list_live_t;
+typedef struct { int title, profile_bottom, version_top; } list_repaint_bounds_t;
+enum { LIST_CONNECTION, LIST_DISPLAY, LIST_PERSONAL, LIST_MAINTENANCE, LIST_POWER, LIST_GROUP_COUNT };
+static const char *const s_list_title[LIST_GROUP_COUNT] = {"连接与时间", "显示", "个性化功能", "升级和恢复", "电源管理"};
 static struct {
-    bool contact, dragging, released, defer_clean, has_rules;
+    bool contact, dragging, released, rendered, bounds_valid;
     int origin, target, limit;
-    int64_t release_ms;
+    list_live_t shown;
+    list_repaint_bounds_t bounds;
 } s_drag;
-static EXT_RAM_BSS_ATTR display_rule_span_t s_old_rules[LIST_HEIGHT];
+// 新接触或手势取消可以丢弃待提交坐标，但已上屏的预览仍需恢复灰阶。
+// A new contact or canceled gesture drops pending coordinates, but the committed preview still needs grayscale.
+static bool s_list_preview;
+static int64_t s_list_settle_at_ms;
 
 static void list_drag_reset(void) {
-    if (s_drag.has_rules) memset(s_old_rules, 0, sizeof(s_old_rules));
     memset(&s_drag, 0, sizeof(s_drag));
+}
+
+static void list_drag_retouch(void) {
+    list_drag_reset();
+    s_list_settle_at_ms = 0;
+}
+
+static void list_drag_discard(void) {
+    display_list_ghost_reset();
+    list_drag_retouch();
+    s_list_preview = false;
 }
 static int s_font_page, s_wallpaper_page;
 static bool s_sync_pending, s_sync_waiting;
@@ -859,22 +891,32 @@ static void settings_fit_text(char *value, int px, int width) {
 }
 static void fit_value(char *value, int width) { settings_fit_text(value,20,width); }
 
+// 中部已复用时，绘制器只需要生成两端；仍用原来的视口可见性判定。
+// When the middle is reused, the painter only needs the ends; keep the original visibility gates.
+static bool list_repaint_hits(EpdRect keep, int top, int bottom) {
+    return !keep.height || top < keep.y || bottom > keep.y + keep.height;
+}
+
 static void setting_group(uint8_t *fb, int title_y, const char *title,
                           int card_y, const int icons[], const char *const labels[],
-                          const char *const values[], int count) {
+                          const char *const values[], int count, EpdRect keep) {
     const int row_height = SETTINGS_ROW_H;
     title_y -= s_main_scroll;
     card_y -= s_main_scroll;
     // 屏外的行不测字、不生成字形；保留卡片边界与原滚动坐标。
     // Skip off-screen glyph work while preserving card boundaries and scroll coordinates.
     if (card_y + count * row_height <= 160 || title_y >= UI_NAV_TOP) return;
-    if (title_y + ui_text_effective_px(20) > 160 && title_y < UI_NAV_TOP)
+    const int title_px = ui_text_effective_px(20);
+    // 无行框约束的组标题继续完整绘制；可能超出标称字号的部分由保护带覆盖。
+    // Always draw unboxed titles; the repaint guards account for ink beyond their nominal height.
+    if (title_y + title_px > LIST_TOP && title_y < UI_NAV_TOP)
         ui_text(fb, 42, title_y, 20, title, EPD_DRAW_ALIGN_LEFT, false);
-    settings_card(fb, (EpdRect){36, card_y, 612, count * row_height}, 22,
-                  UI_GRAY_WHITE, 0x70);
+    if (list_repaint_hits(keep, card_y, card_y + count * row_height))
+        settings_card(fb, (EpdRect){36, card_y, 612, count * row_height}, 22,
+                      UI_GRAY_WHITE, 0x70);
     for (int i = 0; i < count; ++i) {
         int y = card_y + i * row_height;
-        if (y + row_height <= 160 || y >= UI_NAV_TOP) continue;
+        if (y + row_height <= 160 || y >= UI_NAV_TOP || !list_repaint_hits(keep, y, y + row_height)) continue;
         if (i) settings_divider(fb, y, LIST_RULE_X, LIST_RULE_WIDTH);
         setting_icon(fb, icons[i], 67, y + row_height / 2);
         settings_pair(fb, (EpdRect){100, y+4, 494, row_height-8}, 25, labels[i], 20, values[i]);
@@ -1012,10 +1054,15 @@ static const char *settings_version_text(void) {
 }
 // 系统字号最大 200% 时版本行会顶到两侧白边，按可用宽度收一级字号再画。
 // At the 200% system size the footer would reach the white margins, so step the face down to fit.
-static void draw_settings_version(uint8_t *fb, int center_y) {
-    const char *text = settings_version_text();
+static int settings_version_px(const char *text) {
     int px = ui_text_effective_px(20);
     while (px > 14 && ui_text_fixed_width_px(px, text) > 600) --px;
+    return px;
+}
+
+static void draw_settings_version(uint8_t *fb, int center_y) {
+    const char *text = settings_version_text();
+    const int px = settings_version_px(text);
     ui_text_fixed_vc(fb, 342, center_y, px, text, EPD_DRAW_ALIGN_CENTER, false);
 }
 
@@ -1980,7 +2027,82 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
 }
 
-static void paint_main_list(uint8_t *fb) {
+static list_live_t list_live_read(void) {
+    network_status_t network;
+    network_service_get_status(&network);
+    device_power_batt_calibration_status_t calibration;
+    device_power_get_batt_calibration(&calibration);
+    return (list_live_t){.cellular = network.cellular_capable, .route = network.route,
+        .learning = calibration.enabled, .calibrated = calibration.applied,
+        .charge_ma = device_power_charge_current(), .scale = app_settings_system_font_size(),
+        .contrast = app_settings_system_contrast(), .language = ui_language()};
+}
+
+static bool list_live_equal(const list_live_t *a, const list_live_t *b) {
+    // 其余行值由主循环的设置操作修改，翻页或手势撤销时清除复用资格。
+    // The UI loop owns other row values; page redraw or contact dismissal drops reuse eligibility.
+    return a->cellular == b->cellular && a->route == b->route && a->learning == b->learning &&
+        a->calibrated == b->calibrated && a->charge_ma == b->charge_ma && a->scale == b->scale &&
+        a->contrast == b->contrast && a->language == b->language;
+}
+
+static int list_power_y(const list_live_t *live) {
+    return SETTINGS_WIRELESS_Y + ((live->cellular ? 4 : 3) + SETTINGS_DISPLAY_ROWS +
+        SETTINGS_PERSONAL_ROWS + SETTINGS_MAINTENANCE_ROWS) * SETTINGS_ROW_H + 4 * 78;
+}
+
+static void list_profile_name(char name[64]) {
+    snprintf(name, 64, "%s", app_settings_device_name());
+    const int width = 588 - ui_text_fixed_width_px(ui_text_effective_px(20), "编辑") - 188;
+    while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32), name) > width) {
+        size_t n = strlen(name) - 1;
+        while (n && ((unsigned char)name[n] & 0xc0) == 0x80) --n;
+        name[n] = 0;
+    }
+}
+
+static list_repaint_bounds_t list_measure_repaint_bounds(void) {
+    // 设置行走按真实字形适配的文本框；只有标题、资料卡和版本未限高。每次触摸测一次。
+    // Row text is fitted to measured boxes; only titles, profile and version are unbounded. Measure once per contact.
+    const int title_px = ui_text_effective_px(20);
+    list_repaint_bounds_t b = {.title = LIST_REPAINT_EDGE, .profile_bottom = settings_profile_height()};
+    for (int i = 0; i < LIST_GROUP_COUNT; ++i) {
+        int top, end;
+        ui_text_ink_y_px(title_px, s_list_title[i], false, &top, &end);
+        // 标题越过视口可见门槛时，可能仍有超出标称行高的墨迹需要重画。
+        // A title crossing the viewport visibility gate can still leave ink outside its nominal line.
+        if (2 - top > b.title) b.title = 2 - top;
+        if (end - title_px + 2 > b.title) b.title = end - title_px + 2;
+    }
+    char name[64];
+    list_profile_name(name);
+    int end;
+    ui_text_ink_y_px(ui_text_effective_px(32), name, true, NULL, &end);
+    if (53 + end + 2 > b.profile_bottom) b.profile_bottom = 53 + end + 2;
+    ui_text_ink_y_px(title_px, "编辑", true, NULL, &end);
+    if (53 + end + 2 > b.profile_bottom) b.profile_bottom = 53 + end + 2;
+    const char *version = settings_version_text();
+    ui_text_ink_y_px(settings_version_px(version), version, true, &b.version_top, NULL);
+    b.version_top += title_px / 2 - 2;
+    return b;
+}
+
+static void list_repaint_edges(const list_live_t *live, const list_repaint_bounds_t *bounds,
+                               int previous, int next, int *top, int *bottom) {
+    const int lower_scroll = previous < next ? previous : next;
+    const int higher_scroll = previous > next ? previous : next;
+    const int profile_edge = 180 + bounds->profile_bottom - LIST_TOP - lower_scroll;
+    const int version_edge = UI_NAV_TOP - (list_power_y(live) + SETTINGS_POWER_ROWS * SETTINGS_ROW_H +
+        SETTINGS_VERSION_GAP + bounds->version_top - higher_scroll);
+    // 标题保护两端；头像只扩大顶部保护带，版本只扩大底部保护带。
+    // Titles guard both ends; screen-anchored avatar dithering expands only the top, the version visibility gate only the bottom.
+    *top = *bottom = bounds->title;
+    if (lower_scroll < 180 + settings_profile_height() - LIST_TOP && profile_edge > *top) *top = profile_edge;
+    if (version_edge > *bottom) *bottom = version_edge;
+}
+
+static void paint_main_list_slice(uint8_t *fb, EpdRect keep, const void *arg) {
+    const list_live_t *live = arg;
     const int profile_y=180-s_main_scroll, profile_h=settings_profile_height();
     if (profile_y+profile_h>160) {
         settings_card(fb,(EpdRect){36,profile_y,612,profile_h},24,UI_GRAY_WHITE,0x70);
@@ -1991,18 +2113,13 @@ static void paint_main_list(uint8_t *fb) {
         if (!avatar_ok) {
             ui_builtin_avatar_draw(fb,57,avatar_y,82);
         }
-        char name[64];snprintf(name,sizeof(name),"%s",app_settings_device_name());
-        int width=588-ui_text_fixed_width_px(ui_text_effective_px(20),"编辑")-188;
-        while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32),name)>width) {
-            size_t n=strlen(name)-1;while(n&&((unsigned char)name[n]&0xc0)==0x80)--n;name[n]=0;
-        }
+        char name[64];
+        list_profile_name(name);
         ui_text_vc(fb,164,profile_y+53,32,name,EPD_DRAW_ALIGN_LEFT,false);
         ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
         ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
     char wifi[56];snprintf(wifi,sizeof(wifi),"%s",s_main_wifi_saved?s_main_wifi:ui_tr("未配置"));
-    network_status_t network;
-    network_service_get_status(&network);
     const char *connection_labels[4];
     const char *connection_values[4];
     int connection_icons[4];
@@ -2010,10 +2127,10 @@ static void paint_main_list(uint8_t *fb) {
     connection_labels[connection_rows] = "WiFi";
     connection_values[connection_rows] = wifi;
     connection_icons[connection_rows++] = 0;
-    if (network.cellular_capable) {
+    if (live->cellular) {
         connection_labels[connection_rows] = "移动网络";
-        connection_values[connection_rows] = network.route == NETWORK_ROUTE_CELLULAR ? "4G" :
-            network.route == NETWORK_ROUTE_AUTO ? "自动" : "Wi-Fi";
+        connection_values[connection_rows] = live->route == NETWORK_ROUTE_CELLULAR ? "4G" :
+            live->route == NETWORK_ROUTE_AUTO ? "自动" : "Wi-Fi";
         connection_icons[connection_rows++] = 22;
     }
     connection_labels[connection_rows] = "蓝牙翻页器";
@@ -2022,8 +2139,13 @@ static void paint_main_list(uint8_t *fb) {
     connection_labels[connection_rows] = "日期与时间";
     connection_values[connection_rows] = "设置";
     connection_icons[connection_rows++] = 6;
-    setting_group(fb,SETTINGS_WIRELESS_Y-49,"连接与时间",SETTINGS_WIRELESS_Y,
-                  connection_icons,connection_labels,connection_values,connection_rows);
+    const int wireless_y = SETTINGS_WIRELESS_Y;
+    const int display_y = wireless_y + connection_rows * SETTINGS_ROW_H + 78;
+    const int personal_y = display_y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78;
+    const int maintenance_y = personal_y + SETTINGS_PERSONAL_ROWS * SETTINGS_ROW_H + 78;
+    const int power_y = list_power_y(live);
+    setting_group(fb,wireless_y-49,s_list_title[LIST_CONNECTION],wireless_y,
+                  connection_icons,connection_labels,connection_values,connection_rows,keep);
     char font_name[96],contrast[24],idle[24],signature[96],standby[48];
     snprintf(font_name,sizeof(font_name),"%s · %u%%",ui_tr(system_font_label(app_settings_system_font_path())),app_settings_system_font_size());
     snprintf(contrast,sizeof(contrast),"%u%%",app_settings_system_contrast());
@@ -2038,8 +2160,8 @@ static void paint_main_list(uint8_t *fb) {
         app_settings_home_full_refresh()?"开启":"关闭",idle,
         standby,ui_language_name(ui_language()),""};
     const int display_icons[]={2,7,15,11,14,9,2,9};
-    setting_group(fb,SETTINGS_DISPLAY_Y-49,"显示",SETTINGS_DISPLAY_Y,
-                  display_icons,display_labels,display_values,SETTINGS_DISPLAY_ROWS);
+    setting_group(fb,display_y-49,s_list_title[LIST_DISPLAY],display_y,
+                  display_icons,display_labels,display_values,SETTINGS_DISPLAY_ROWS,keep);
     snprintf(signature,sizeof(signature),"%s",app_settings_status_signature()[0]?app_settings_status_signature():ui_tr("未设置"));
     const char *personal_labels[]={"书架样式","壁纸","锁屏密码","状态栏签名","触摸震动","手势操作","阅读背景","组件库","快捷栏管理"};
     char haptic_value[24];
@@ -2055,30 +2177,34 @@ static void paint_main_list(uint8_t *fb) {
         app_settings_lock_style()==APP_LOCK_STYLE_CLOCK?"简约时钟":app_settings_lock_style()==4?"日历":app_settings_lock_style()==3?"透明书封":app_settings_lock_style()==2?"书架拼贴":app_settings_lock_style()==1?"壁纸":"阅读票根",
         lock_pin_enabled()?"已开启":"已关闭",signature,haptic_value,app_settings_gestures()?"已开启":"已关闭",background_value,"","显示与排序"};
     const int personal_icons[]={4,5,16,10,18,23,19,21,15};
-    setting_group(fb,SETTINGS_PERSONAL_Y-49,"个性化功能",SETTINGS_PERSONAL_Y,
-                  personal_icons,personal_labels,personal_values,SETTINGS_PERSONAL_ROWS);
+    setting_group(fb,personal_y-49,s_list_title[LIST_PERSONAL],personal_y,
+                  personal_icons,personal_labels,personal_values,SETTINGS_PERSONAL_ROWS,keep);
     const char *maintenance_labels[]={"保存与恢复","系统升级"};
     const char *maintenance_values[]={"配置","TF 卡 / 联网"};
     const int maintenance_icons[]={8,12};
-    setting_group(fb,SETTINGS_MAINTENANCE_Y-49,"升级和恢复",SETTINGS_MAINTENANCE_Y,
-                  maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS);
+    setting_group(fb,maintenance_y-49,s_list_title[LIST_MAINTENANCE],maintenance_y,
+                  maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS,keep);
     const bool sys_log_on = app_settings_sys_log();
     const bool batt_log_on = app_settings_batt_log();
     const char *log_debug_value = (sys_log_on && batt_log_on) ? "系统 · 电量" :
                                   sys_log_on ? "系统" :
                                   batt_log_on ? "电量" : "关闭";
-    device_power_batt_calibration_status_t calibration;
-    device_power_get_batt_calibration(&calibration);
     const char *power_labels[]={"自动电量校准(beta)", "日志调试", "充电档位"};
-    const char *power_values[]={calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭", log_debug_value,
-        charge_current_label(device_power_charge_current())};
+    const char *power_values[]={live->learning ? "学习中" : live->calibrated ? "已保留校准" : "关闭", log_debug_value,
+        charge_current_label(live->charge_ma)};
     const int power_icons[]={20,20,20};
-    setting_group(fb,SETTINGS_POWER_Y-49,"电源管理",SETTINGS_POWER_Y,
-                  power_icons,power_labels,power_values,SETTINGS_POWER_ROWS);
+    setting_group(fb,power_y-49,s_list_title[LIST_POWER],power_y,
+                  power_icons,power_labels,power_values,SETTINGS_POWER_ROWS,keep);
     const int version_half = (ui_text_effective_px(20) + 1) / 2;
-    const int version_center_y = settings_version_center_y() - s_main_scroll;
+    const int version_center_y = power_y + SETTINGS_POWER_ROWS * SETTINGS_ROW_H + SETTINGS_VERSION_GAP
+        + ui_text_effective_px(20) / 2 - s_main_scroll;
     if (version_center_y - version_half > 160 && version_center_y + version_half < UI_NAV_TOP)
         draw_settings_version(fb, version_center_y);
+}
+
+static void paint_main_list(uint8_t *fb) {
+    const list_live_t live = list_live_read();
+    paint_main_list_slice(fb, (EpdRect){0}, &live);
 }
 
 static void settings_prepare_profile(void) {
@@ -2122,7 +2248,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_notice[0] = 0;
     s_page = SETTINGS_MAIN;
     s_main_scroll = s_font_page = s_wallpaper_page = 0;
-    list_drag_reset();
+    list_drag_discard();
     s_scroll_present_pending = false;
 
     s_sync_pending = false;
@@ -2230,28 +2356,29 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
 }
 
 static app_redraw_t list_drag_tick(app_ctx_t *ctx) {
-    if (s_drag.released && ((ctx->touch && ctx->touch->touched) || ctx->last_input_ms > s_drag.release_ms))
-        list_drag_reset();
-    if (!s_drag.dragging) return APP_REDRAW_NONE;
-    if (s_drag.target != s_main_scroll) return APP_REDRAW_AREA;
-    if (s_drag.released) {
-        // 最终帧结束后先让下一轮采样取得新触摸。/ Give input another turn after the final synchronous scan.
-        if (s_drag.defer_clean) { s_drag.defer_clean = false; return APP_REDRAW_NONE; }
-        if (s_drag.has_rules) {
-            enum EpdDrawError err = display_list_clean_rules(ctx->hl, s_list_area, s_old_rules);
-            guard_draw_result(ctx->hl, err);
-        }
-        list_drag_reset();
+    const bool touched = ctx->touch && ctx->touch->touched;
+    if (touched) {
+        if (s_drag.released) list_drag_retouch();
+        s_list_settle_at_ms = 0;
+        return s_drag.contact && s_drag.dragging && s_drag.target != s_main_scroll ? APP_REDRAW_AREA : APP_REDRAW_NONE;
     }
+    if (s_drag.contact) list_drag_retouch();
+    if (s_drag.released && s_drag.target != s_main_scroll) return APP_REDRAW_AREA;
+    if (s_list_preview) {
+        // 丢失或被其他控件接管的抬手，用首个已知空闲轮次保守起算。
+        // For a lost or routed-away lift, start conservatively at the first known idle tick.
+        if (!s_list_settle_at_ms) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
+        if (ctx->now_ms >= s_list_settle_at_ms) return APP_REDRAW_AREA;
+    } else if (s_drag.released) list_drag_retouch();
     return APP_REDRAW_NONE;
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (s_page == SETTINGS_CONFIG && s_config_restore_pending) return config_restore_tick(ctx);
     if (s_page == SETTINGS_CONFIG && s_recovery == RECOVERY_PENDING) return recovery_execute();
-    if (s_page == SETTINGS_MAIN && s_drag.dragging) {
+    if (s_page == SETTINGS_MAIN && (s_drag.dragging || s_list_preview)) {
         app_redraw_t motion = list_drag_tick(ctx);
-        if (motion != APP_REDRAW_NONE || s_drag.contact) return motion;
+        if (motion != APP_REDRAW_NONE || s_drag.contact || s_list_preview) return motion;
     }
     if (s_page == SETTINGS_BATT_CALIBRATION && ctx->now_ms >= s_batt_calibration_next_ms) {
         device_power_batt_calibration_status_t next;
@@ -2465,37 +2592,42 @@ save_text:
     return APP_REDRAW_PAGE;
 }
 
-// MOVE 只覆盖目的地。tick 在采样回放排空后提交最新位置；抬手可提交最后一帧。
-// MOVE replaces the destination. The tick presents after input replay drains; release may flush the last position.
-static bool list_drag_event(app_ctx_t *ctx, const ui_gesture_event_t *ev, app_redraw_t *redraw) {
-    *redraw = APP_REDRAW_NONE;
+static uint16_t list_drag_slop(const app_ctx_t *ctx, int x, int y) {
+    (void)ctx; (void)x;
+    return s_page == SETTINGS_MAIN && y >= LIST_TOP && y < UI_NAV_TOUCH_TOP ? LIST_VERTICAL_SLOP_PX : 0;
+}
+
+// 移动和抬手只记录目的地；采样回放排空后再预览或定稿。
+// Moves and lifts only record a destination; preview or settle after input replay drains.
+static bool list_drag_event(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (ev->type == UI_GESTURE_PRESS) {
-        list_drag_reset();
-        s_drag.contact = ev->y0 >= LIST_TOP && ev->y0 < UI_NAV_TOUCH_TOP;
+        list_drag_retouch();
+        s_drag.contact = list_drag_slop(ctx, ev->x0, ev->y0) != 0;
         if (s_drag.contact) {
             s_drag.origin = s_drag.target = s_main_scroll;
             s_drag.limit = SETTINGS_SCROLL_MAX;
         }
         return true;
     }
-    if (!s_drag.contact) return ev->type != UI_GESTURE_TAP;
     const bool lift = ctx->released && !ctx->consumed && ctx->touch && !ctx->touch->touched;
-    // 识别器把不足整划阈值的正常短拖也报 CANCEL；抢占/多指取消绝不提交。
-    // A short lifted drag is also reported as CANCEL; ownership loss and multitouch never commit.
-    if (ev->type == UI_GESTURE_CANCEL && !lift) { list_drag_reset(); return true; }
+    if (lift && s_list_preview) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
+    if (!s_drag.contact) return ev->type != UI_GESTURE_TAP;
+    // 纵拖有明确的 RELEASE；抢占、多指等取消不提交位置。
+    // A claimed vertical drag has an explicit RELEASE; ownership loss or multitouch never commits.
+    if (ev->type == UI_GESTURE_CANCEL) { list_drag_reset(); return true; }
     if (ev->type == UI_GESTURE_TAP) { list_drag_reset(); return false; }
     if (ev->type != UI_GESTURE_MOVE && !lift) return true;
     int dy = (int)ev->y - ev->y0, dx = (int)ev->x - ev->x0;
-    if (!s_drag.dragging && abs(dy) > UI_TOUCH_SLOP_PX && abs(dy) > abs(dx)) s_drag.dragging = true;
+    if (!s_drag.dragging && abs(dy) > LIST_VERTICAL_SLOP_PX && abs(dy) > abs(dx)) s_drag.dragging = true;
     if (s_drag.dragging) {
         int target = s_drag.origin - dy;
-        s_drag.target = target < 0 ? 0 : target > s_drag.limit ? s_drag.limit : target;
+        target = target < 0 ? 0 : target > s_drag.limit ? s_drag.limit : target;
+        s_drag.target = target;
     }
     if (lift) {
         s_drag.contact = false;
-        s_drag.release_ms = ctx->now_ms;
-        s_drag.released = s_drag.defer_clean = s_drag.dragging;
-        if (s_drag.target != s_main_scroll) *redraw = APP_REDRAW_AREA;
+        s_drag.released = s_drag.dragging;
+        if (s_drag.released) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
     }
     return true;
 }
@@ -2638,8 +2770,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return settings_bluetooth_gesture(ev) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_MAIN) {
-        app_redraw_t redraw;
-        if (list_drag_event(ctx, ev, &redraw)) return redraw;
+        if (list_drag_event(ctx, ev)) return APP_REDRAW_NONE;
     }
 
     if (s_page == SETTINGS_AVATAR && (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
@@ -3126,7 +3257,7 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     return settings_navigate(ctx, key == 1);
 }
 static void settings_exit(app_ctx_t *ctx) {
-    list_drag_reset();
+    list_drag_discard();
     s_recovery = RECOVERY_IDLE;
     s_recovery_automatic = s_recovery_return = s_recovery_confirm_visible = false;
     s_config_restore_pending = false;
@@ -3141,7 +3272,7 @@ static void settings_exit(app_ctx_t *ctx) {
 }
 static void on_before_lock(app_ctx_t *ctx) {
     recovery_interrupt();
-    list_drag_reset();
+    list_drag_discard();
     // 锁屏先于 tick 时取消尚未开始的恢复，不在解锁后补做。
     // If locking wins before the tick, cancel the unstarted restore rather than run it on unlock.
     s_config_restore_pending = false;
@@ -3157,7 +3288,7 @@ static void on_before_lock(app_ctx_t *ctx) {
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
 static void settings_media_lost(app_ctx_t *ctx) {
     recovery_interrupt();
-    list_drag_reset();
+    list_drag_retouch();
     ui_lock_style_media_lost();
     if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_lost();
     (void)ctx; s_avatar_ready=s_avatar_pending=false; s_avatar_path[0]=0;
@@ -3204,36 +3335,58 @@ static app_redraw_t settings_step_tab(app_ctx_t *ctx, int delta) {
 }
 static bool main_page_visible(app_ctx_t *ctx) { (void)ctx; return s_page == SETTINGS_MAIN; }
 static bool list_drag_present(app_ctx_t *ctx, app_redraw_t redraw) {
-    if (redraw == APP_REDRAW_FULL || redraw == APP_REDRAW_PAGE) list_drag_reset();
-    if (redraw != APP_REDRAW_AREA || s_page != SETTINGS_MAIN || !s_drag.dragging ||
-        s_main_scroll == s_drag.target) return false;
-    // 从上次真实落屏的 back 捕获长线，不把合并掉的手指位置算作残影。
-    // Read long rules from the committed back buffer, never from skipped input positions.
+    if (redraw == APP_REDRAW_FULL || redraw == APP_REDRAW_PAGE) list_drag_discard();
+    if (redraw != APP_REDRAW_AREA || s_page != SETTINGS_MAIN || list_drag_tick(ctx) != APP_REDRAW_AREA) return false;
+    // 松手只用 DU 提交尚未显示的最终位置；空闲定稿不再改坐标。
+    // A lift only uses DU for an unpublished final position; the idle settle never moves it.
+    const bool preview = s_drag.contact || (s_drag.released && s_drag.target != s_main_scroll);
+    const bool had_preview = s_list_preview;
+    const int previous = s_main_scroll;
     const bool held = display_present_begin();
-#if !CONFIG_SETTINGS_SCROLL_SKIP_CLEANUP
-    // 识别区取分隔线与圆角卡片横边的共同内段；显示层保留实际黑线全长。
-    // Seed inside both dividers and rounded card rules; the display retains the full black run.
-    s_drag.has_rules |= display_list_capture_rules(ctx->hl, s_list_area, LIST_RULE_X,
-                                                  UI_LOCK_WIDTH - LIST_RULE_X, s_old_rules);
-#endif
-    int previous = s_main_scroll;
-    s_main_scroll = s_drag.target;
-    if (!display_list_paint(ctx->hl, s_list_area, paint_main_list)) {
-        display_present_end(held);
+    // 列表出口已裁到题头与底栏之间；先消费主循环为通用区刷挂起的入口，再判断基准是否可信。
+    // The list exit already clips out header and nav; cancel the generic area permission before checking baseline trust.
+    display_main_transition_cancel();
+    if (s_drag.dragging) s_main_scroll = s_drag.target;
+    const list_live_t live = list_live_read();
+    const bool baseline = preview && display_local_feedback_ready();
+    const bool stable = baseline && s_drag.rendered && list_live_equal(&live, &s_drag.shown);
+    if (!stable) s_drag.bounds_valid = false;
+    const int delta = stable ? s_main_scroll - previous : 0;
+    int edge_top = LIST_REPAINT_EDGE, edge_bottom = LIST_REPAINT_EDGE;
+    if (delta) {
+        if (!s_drag.bounds_valid) {
+            s_drag.bounds = list_measure_repaint_bounds();
+            s_drag.bounds_valid = true;
+        }
+        list_repaint_edges(&live, &s_drag.bounds, previous, s_main_scroll, &edge_top, &edge_bottom);
+    }
+    if (!display_list_paint(ctx->hl, s_list_area, paint_main_list_slice, &live, preview, delta, edge_top, edge_bottom)) {
         s_main_scroll = previous;
-        list_drag_reset();
+        list_drag_discard();
+        display_present_end(held);
         return true;
     }
-    enum EpdDrawError err = display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_SCROLL, s_list_area, DISPLAY_REFRESH_DEFAULT);
+    // 仅空闲定稿恢复灰阶；全窗口覆盖让白→白也能接受 GL16 白推。
+    // Restore grays only at idle settle; full coverage lets GL16 drive white→white too.
+    bool preview_scanned;
+    enum EpdDrawError err = display_list_refresh(ctx->hl, s_list_area, preview, &preview_scanned);
+    s_list_preview = preview && (err == EPD_DRAW_SUCCESS || had_preview);
+    s_drag.rendered = baseline && err == EPD_DRAW_SUCCESS && display_local_feedback_ready();
+    if (s_drag.rendered) s_drag.shown = live;
     if (err != EPD_DRAW_SUCCESS) {
-        // 按真实显示基准恢复命中坐标和绘图目标，沿用显示层既有故障恢复。
-        // Restore hit coordinates and the paint target to the committed position before normal recovery.
+        // 失败位置不提交；恢复命中坐标和绘图目标，再走显示层既有恢复。
+        // Do not commit a failed position; restore hit coordinates and paint target before normal display recovery.
         s_main_scroll = previous;
-        display_list_paint(ctx->hl, s_list_area, paint_main_list);
-        list_drag_reset();
+        display_list_paint(ctx->hl, s_list_area, paint_main_list_slice, &live, s_list_preview, 0, 0, 0);
     }
+    if (!preview || err != EPD_DRAW_SUCCESS) list_drag_retouch();
     guard_draw_result(ctx->hl, err);
-    display_present_end(held);
+    // 只沿用成功 DU 扫描留下的空闲期限，不给未扫描或恢复路径保电。
+    // Use the existing idle deadline only for a successful DU scan, never for a skip or recovery.
+    if (preview_scanned && display_local_feedback_ready())
+        display_list_present_end_idle(held);
+    else
+        display_present_end(held);
     return true;
 }
 
@@ -3314,7 +3467,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
 const app_desc_t app_device_settings = {
     .title = "设置 Settings", .detail = "显示、连接与设备", .enter_full = false,
     .owns_keys = true, .menu_handle_enabled = no_menu_handle, .modal_input_owned = settings_modal_input_owned,
-    .on_deferred_press = list_drag_reset, .gesture_long_drag = main_page_visible,
+    .on_deferred_press = list_drag_retouch, .gesture_long_drag = main_page_visible, .gesture_vertical_slop = list_drag_slop,
     .edge_back = settings_edge_back, .horizontal_zone = settings_zone, .step_tab = settings_step_tab,
     .main_page_visible = main_page_visible,
     .on_enter = on_enter, .on_exit = settings_exit, .on_before_lock = on_before_lock, .render = render, .on_tick = on_tick, .on_gesture = on_gesture, .on_key = on_key,

@@ -488,6 +488,7 @@ void epd_poweroff() {
 bool epd_power_scan_allowed(void) { return epd_power_guard_scan_allowed(); }
 void epd_power_session_begin(void) { epd_power_guard_session_begin(); }
 void epd_power_session_end(void) { epd_power_guard_session_end(); }
+void epd_power_session_end_idle(void) { epd_power_guard_session_end_idle(); }
 bool epd_flash_begin(void) { return epd_power_guard_flash_begin(); }
 void epd_flash_end(void) { epd_power_guard_flash_end(); }
 

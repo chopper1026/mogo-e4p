@@ -89,6 +89,18 @@ extern const EpdWaveform E0470_TEXTTURN_WAVEFORM;
 #define E0470_FOLLOW_FRAMES 8
 extern const EpdWaveform E0470_FOLLOW_WAVEFORM;
 
+/// 设置主列表专用：共享 FOLLOW 前 6 相，只改变播放长度。/ Settings root only: share the first six FOLLOW phases without changing their actions.
+#define E0470_SETTINGS_SCROLL_DU6_FRAMES 6
+extern const EpdWaveform E0470_SETTINGS_SCROLL_DU6_WAVEFORM;
+
+/// 驱动专用标记；调用方确认没有真实的 14→15 后，仅为需要补白的 15→15 改码。
+/// Scan-only alias: check for real 14→15 before using it exclusively for marked 15→15 pixels.
+#define E0470_SETTINGS_SCROLL_WHITE_PAIR 0xfe
+#define E0470_SETTINGS_SCROLL_WHITE_PUSHES 6
+/// 已初始化才可用；仅特殊标记借用原表白推，其他转换与相长都不变。
+/// Available after initialization; only the alias borrows white pushes, other transitions and timings match the base.
+const EpdWaveform *e0470_settings_scroll_white_waveform(void);
+
 /// 快捷栏胶囊滑杆专用表：胶囊内部只有底灰 0x30（level 3，取首页最近阅读进度
 /// 条已读段同色，拖动近似落点与之相近、残影随底色隐没）与白 15 互转，其余
 /// (from,to) 全部保持不驱动。拖动表 8 帧走 FAST 扫描保跟手，近似即可；松手

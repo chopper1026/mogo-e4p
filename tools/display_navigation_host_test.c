@@ -18,7 +18,8 @@
 const EpdWaveform E0470_WAVEFORM = {.num_modes=0}, E0470_FOLLOW_WAVEFORM = {.num_modes=1},
     E0470_FULL_WAVEFORM = {.num_modes=2}, E0470_GRAY8_WAVEFORM = {.num_modes=3},
     E0470_CAPSULE_DRAG_WAVEFORM = {.num_modes=4}, E0470_CAPSULE_WHITE_WAVEFORM = {.num_modes=5},
-    E0470_CAPSULE_GRAY_WAVEFORM = {.num_modes=6}, E0470_APPLY_WAVEFORM = {.num_modes=7};
+    E0470_CAPSULE_GRAY_WAVEFORM = {.num_modes=6}, E0470_APPLY_WAVEFORM = {.num_modes=7},
+    E0470_SETTINGS_SCROLL_DU6_WAVEFORM = {.num_modes=8};
 static const EpdWaveform main_gray = {.num_modes=4}, main_exit = {.num_modes=5}, main_water = {.num_modes=6}, main_bw = {.num_modes=7}, main_acrylic = {.num_modes=8}, main_acrylic_clean = {.num_modes=9};
 static const EpdWaveform reader_soft = {.num_modes=10}, reader_water = {.num_modes=11};
 const EpdWaveform* display_reader_text_waveform(void) {return &reader_soft;}
@@ -66,10 +67,14 @@ bool pico_online_display_begin(void) { ++ota_display_depth; return true; }
 void pico_online_display_end(bool held) { assert(held && ota_display_depth); --ota_display_depth; }
 void e0470_page_turn_release(void) {}
 
-void* heap_caps_aligned_alloc(size_t alignment, size_t bytes, unsigned caps) {
-    assert(alignment == 16 && caps == 3);
+void* heap_caps_malloc(size_t bytes, unsigned caps) {
+    assert(caps == 3);
     ++allocations; allocated_bytes = bytes;
     return alloc_fail ? NULL : malloc(bytes);
+}
+void* heap_caps_aligned_alloc(size_t alignment, size_t bytes, unsigned caps) {
+    assert(alignment == 16);
+    return heap_caps_malloc(bytes, caps);
 }
 void heap_caps_free(void* allocation) {assert(allocation); ++frees; free(allocation);}
 int epd_width(void) {return W;}

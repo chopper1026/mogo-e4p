@@ -10,6 +10,12 @@
  * User continues fast responsiveness tuning: normalize eight pixels per 32-bit word when no gray bands exist and avoid rewriting binary PSRAM words; retain phases, cleanup and navigation bounds without extra caches.
  * 用户修订：三种主页模式均固定底栏，仅局部移动横条；普通切页复用柔和灰阶表，黑白端点单向驱动、等灰保持，中灰保留校准相位。取消每三次全像素整理，仍每十二次完整清残影。快刷棋盘格输出、首次进入、解锁及手动全刷不变，不得伪造back。
  * User revision: all main modes retain navigation with local markers; ordinary transitions reuse soft grays with directional BW endpoints, held equal grays and calibrated changed midgrays. Remove third-page full-pixel settling but retain twelfth-page cleanup. Fast checkerboards, initial entry, unlock and manual full output remain; never fabricate back.
+ * 用户继续优化设置跟手：只缩短预览的差分准备，保持短 DU 脉冲、抬手 GL16 和故障恢复不变。
+ * User continues Settings drag tuning: shorten preview preparation only; retain short DU pulses, release GL16 and recovery.
+ * 冻结（用户修订）：设置列表用 6 相 DU，成功的预览沿用既有空闲关电期限；仅在空闲 GL16 定稿内定向补白，不改其他页面与全刷策略。
+ * Frozen (user revision): Settings uses six-phase DU and keeps the existing idle power cutoff after successful previews. Reinforce white only in the idle settle; other pages and full recovery stay unchanged.
+ * 用户继续优化跟手：连续 DU 预览可复用可信基准的重叠区；首次预览、抬手定稿与故障继续完整绘制。
+ * Reuse trusted overlap for sustained DU previews; keep full viewport painting for first preview, settle and recovery.
  * 用户修订：所有推屏及欠载恢复与 OTA 擦写共用递归锁；无升级任务时保持原波形、范围和节奏。
  * User revision: serialize all display output and underrun recovery with OTA flash operations; keep existing waveforms, bounds and cadence outside updates.
  * 用户要求加快主页水波纹：复用阅读的一拍一带调度，以8带37相共44拍、11090us完成；保留主页原灰阶序列、底栏边界、OTA锁及失败恢复。
@@ -214,13 +220,14 @@ static int scan_prefill_lines(void) {
     return (s_bulk_io || s_pclk_probing) ? DISPLAY_PREFILL_BULK_IO_LINES : DISPLAY_PREFILL_NORMAL_LINES;
 }
 
-// 完整 DU 与胶囊定稿保留 FULL 扫描档；FOLLOW 与胶囊拖动保留 FAST 扫描档。
+// 完整 DU 与胶囊定稿保留 FULL；FOLLOW、设置 DU6 及胶囊拖动用 FAST。
 // 扫描档是时序配置选择，实际相周期由板级总线、像素时钟和行消隐共同求解，不能按档名推断耗时。
-// Full DU and capsule settling retain FULL scan; FOLLOW and capsule drag retain FAST scan.
+// Full DU and capsule settling retain FULL; FOLLOW, Settings DU6 and capsule drag use FAST.
 // Scan profiles select timing parameters; bus width, pclk and blanking determine phase duration, not the profile name.
 static void use_scan_for(const EpdWaveform* waveform, enum EpdDrawMode mode) {
-    const bool fast = (mode & 0xF) == MODE_DU &&
-        (waveform == &E0470_FOLLOW_WAVEFORM || waveform == &E0470_CAPSULE_DRAG_WAVEFORM);
+    const bool short_du = waveform == &E0470_FOLLOW_WAVEFORM || waveform == &E0470_CAPSULE_DRAG_WAVEFORM ||
+                          waveform == &E0470_SETTINGS_SCROLL_DU6_WAVEFORM;
+    const bool fast = (mode & 0xF) == MODE_DU && short_du;
     board_epd_use_scan(fast ? BOARD_EPD_SCAN_FAST : BOARD_EPD_SCAN_FULL);
     // 高层刷新保持整屏扫描；常规档统一使用 64 行（8-bit 底层自动夹到双队列满容 62 行），
     // 把抗抖动窗口从约 0.5 ms 提到约 1 ms；大文件 I/O 或升频试探期进一步取 127。
@@ -1095,6 +1102,11 @@ void display_present_end(bool held) {
     pico_online_display_end(held);
 }
 
+void display_list_present_end_idle(bool held) {
+    epd_power_session_end_idle();
+    pico_online_display_end(held);
+}
+
 // 内部推屏包装：独立于外部 display_present_begin() 嵌套计数，确保仅在最外层推屏入口做一次
 // 自动恢复检查与结果记账，不干扰 guard_draw_result() 或内部递归调用。
 // Internal present wrapper with its own nesting depth so auto-recovery and result accounting
@@ -1125,100 +1137,316 @@ bool display_local_feedback_ready(void) {
     return !display_needs_full() && !s_main_fault && !s_main_armed;
 }
 
-// 局刷前隔离绘图：行和圆角可跨过视口边缘，只把视口内像素拷回目标。
-// Isolate painting before a partial scan: rows and round corners may overhang, but only the viewport reaches front.
-bool display_list_paint(EpdiyHighlevelState *hl, EpdRect viewport, void (*paint)(uint8_t *)) {
+static void list_clear_native(uint8_t *fb, EpdRect a, int stride) {
+    for (int y = a.y; y < a.y + a.height; ++y)
+        memset(fb + y * stride + a.x / 2, 0xff, a.width / 2);
+}
+
+static void list_publish_native(EpdiyHighlevelState *hl, EpdRect a, int stride, bool binary) {
+    for (int y = a.y; y < a.y + a.height; ++y) {
+        const int i = y * stride + a.x / 2;
+        uint8_t *target = hl->front_fb + i;
+        const uint8_t *scratch = hl->difference_fb + i;
+        if (!binary) {
+            memcpy(target, scratch, a.width / 2);
+            continue;
+        }
+        // 每个灰阶半字节按 8 阈值变为黑白；back 记录 DU 的端点，定稿才能还原中灰。
+        // Threshold each gray nibble at 8; back then records DU endpoints so settle restores midgrays.
+        int x = 0;
+        for (; x + 4 <= a.width / 2; x += 4) {
+            uint32_t value;
+            memcpy(&value, scratch + x, sizeof(value));
+            value = ((value & UINT32_C(0x88888888)) >> 3) * 15u;
+            memcpy(target + x, &value, sizeof(value));
+        }
+        for (; x < a.width / 2; ++x) target[x] = main_bw_byte(scratch[x]);
+    }
+}
+
+static void list_copy_overlap(EpdiyHighlevelState *hl, EpdRect to, EpdRect from, int stride) {
+    for (int y = 0; y < to.height; ++y) {
+        uint8_t *dst = hl->front_fb + (to.y + y) * stride + to.x / 2;
+        const uint8_t *src = hl->back_fb + (from.y + y) * stride + from.x / 2;
+        if (!(from.x & 1)) {
+            memcpy(dst, src, to.width / 2);
+        } else {
+            // 竖屏奇数位移跨越半字节；位移按真实位置，不取整或制造额外步进。
+            // An odd portrait displacement swaps nibble alignment; keep the exact displacement.
+            uint8_t lo = *src++ >> 4;
+            for (int i = 0; i < to.width / 2; ++i) {
+                uint8_t next = *src++;
+                dst[i] = lo | (next << 4);
+                lo = next >> 4;
+            }
+        }
+    }
+}
+
+// 局刷前隔离绘图：行和圆角可以跨界，只发布视口，可信重叠时仅重绘两端。
+// Isolate overhanging drawing; only publish the viewport and repaint the edges of trusted overlap.
+bool display_list_paint(EpdiyHighlevelState *hl, EpdRect viewport, display_list_painter_t paint,
+                        const void *arg, bool binary, int delta, int edge_top, int edge_bottom) {
     EpdRect a;
     if (!hl || !hl->front_fb || !hl->difference_fb || !paint || !display_static_black_native(viewport, &a) ||
         ((a.x | a.width) & 1)) return false;
     const int stride = epd_width() / 2;
-    for (int y = a.y; y < a.y + a.height; ++y)
-        memset(hl->difference_fb + y * stride + a.x / 2, 0xff, a.width / 2);
-    paint(hl->difference_fb);
-    for (int y = a.y; y < a.y + a.height; ++y) {
-        const int i = y * stride + a.x / 2;
-        memcpy(hl->front_fb + i, hl->difference_fb + i, a.width / 2);
+    if (binary && hl->back_fb && hl->front_fb != hl->back_fb && delta &&
+        delta >= -viewport.height / 3 && delta <= viewport.height / 3 &&
+        edge_top > 0 && edge_top < viewport.height && edge_bottom > 0 && edge_bottom < viewport.height) {
+        const int leading = (delta < 0 ? -delta : 0) + edge_top;
+        const int trailing = (delta > 0 ? delta : 0) + edge_bottom;
+        const int start = (leading + 1) & ~1;
+        const int end = (viewport.height - trailing) & ~1;
+        const EpdRect keep = {viewport.x, viewport.y + start, viewport.width, end - start};
+        const EpdRect source = {keep.x, keep.y + delta, keep.width, keep.height};
+        const EpdRect top = {viewport.x, viewport.y, viewport.width, start};
+        const EpdRect bottom = {viewport.x, viewport.y + end, viewport.width, viewport.height - end};
+        EpdRect d, s, t, b;
+        if (keep.height >= viewport.height / 6 &&
+            display_static_black_native(keep, &d) && display_static_black_native(source, &s) &&
+            display_static_black_native(top, &t) && display_static_black_native(bottom, &b) &&
+            !((d.x | d.width | t.x | t.width | b.x | b.width) & 1)) {
+            list_clear_native(hl->difference_fb, t, stride);
+            list_clear_native(hl->difference_fb, b, stride);
+            paint(hl->difference_fb, keep, arg);
+            list_copy_overlap(hl, d, s, stride);
+            list_publish_native(hl, t, stride, true);
+            list_publish_native(hl, b, stride, true);
+            return true;
+        }
+    }
+    list_clear_native(hl->difference_fb, a, stride);
+    paint(hl->difference_fb, (EpdRect){0}, arg);
+    list_publish_native(hl, a, stride, binary);
+    return true;
+}
+
+static struct {
+    const EpdiyHighlevelState *owner;
+    EpdRect area;
+    enum EpdRotation rotation;
+    uint8_t *bits;
+    int stride;
+    bool touched;
+} s_list_ghost;
+
+void display_list_ghost_reset(void) {
+    if (s_list_ghost.bits) heap_caps_free(s_list_ghost.bits);
+    memset(&s_list_ghost, 0, sizeof(s_list_ghost));
+}
+
+static bool list_ghost_matches(const EpdiyHighlevelState *hl, EpdRect a) {
+    const EpdRect b = s_list_ghost.area;
+    return s_list_ghost.owner == hl && s_list_ghost.rotation == epd_get_rotation() &&
+           a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+static void list_ghost_begin(const EpdiyHighlevelState *hl, EpdRect a) {
+    if (list_ghost_matches(hl, a)) return;
+    display_list_ghost_reset();
+    s_list_ghost.owner = hl;
+    s_list_ghost.area = a;
+    s_list_ghost.rotation = epd_get_rotation();
+    s_list_ghost.stride = (a.x + a.width + 7) / 8 - a.x / 8;
+    const size_t bytes = (size_t)s_list_ghost.stride * a.height;
+    s_list_ghost.bits = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // 分配失败时整次等待窗口保持原波形，不逐帧重试。
+    // On allocation failure keep the original settle for the entire burst; do not retry every frame.
+    if (s_list_ghost.bits) memset(s_list_ghost.bits, 0, bytes);
+}
+
+// 从 4bpp 的一至四个原生字节找深色→纯白，把半字节最高位压成依次排列的位图。
+// Find dark-to-white transitions in one to four native 4bpp bytes and compact each nibble's high bit.
+static inline uint8_t list_ghost_erase_bits(uint32_t target, uint32_t old) {
+    uint32_t bits = (target & (target << 1) & (target << 2) & (target << 3) & ~old) & 0x88888888u;
+    bits >>= 3;
+    bits = (bits | (bits >> 3)) & 0x03030303u;
+    bits = (bits | (bits >> 6)) & 0x000f000fu;
+    return (uint8_t)(bits | (bits >> 12));
+}
+
+static inline void list_ghost_mark(uint8_t *row, int start_group, int x, uint32_t target, uint32_t old) {
+    if (!row) return;
+    const uint8_t mask = list_ghost_erase_bits(target, old);
+    if (!mask) return;
+    row[x / 4 - start_group] |= (uint8_t)(mask << ((x & 3) * 2));
+    s_list_ghost.touched = true;
+}
+
+static bool list_ghost_white_near(const uint8_t *front, int stride, int x) {
+    const int pair = x / 2, neighbor = pair + ((x & 1) ? 1 : -1);
+    const uint8_t mask = (x & 1) ? 0x0f : 0xf0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        const uint8_t *row = front + dy * stride;
+        if (row[pair] != 0xff || (row[neighbor] & mask) != mask) return false;
     }
     return true;
 }
 
-// 逻辑扫描线按旋转后的原生像素步长遍历，避免逐像素查询屏幕几何。
-// Walk logical scanlines with native pixel strides instead of querying geometry per pixel.
-typedef struct { int base, dx, dy; } list_axes_t;
-static list_axes_t list_axes(void) {
-    const int w = epd_width(), h = epd_height();
-    switch (epd_get_rotation()) {
-        case EPD_ROT_PORTRAIT: return (list_axes_t){w - 1, w, -1};
-        case EPD_ROT_INVERTED_PORTRAIT: return (list_axes_t){(h - 1) * w, -w, 1};
-        case EPD_ROT_INVERTED_LANDSCAPE: return (list_axes_t){w * h - 1, -1, -w};
-        default: return (list_axes_t){0, 1, w};
+static bool list_ghost_tag_settle(EpdiyHighlevelState *hl, EpdRect a, int width) {
+    if (!s_list_ghost.touched || !list_ghost_matches(hl, a)) return 0;
+    const int x_end = a.x + a.width, y_end = a.y + a.height, stride = width / 2;
+    // FE 在正常差分可能是真实 14→15，先查整个有效视口，再决定是否可重用编码。
+    // FE can be a real 14→15 transition. Check the whole active viewport before reusing its code.
+    for (int y = a.y; y < y_end; ++y)
+        if (memchr(hl->difference_fb + (size_t)y * width + a.x, E0470_SETTINGS_SCROLL_WHITE_PAIR,
+                   (size_t)a.width)) return 0;
+    bool tagged = false;
+    for (int y = a.y + 1; y < y_end - 1; ++y) {
+        const uint8_t *history = s_list_ghost.bits + (size_t)(y - a.y) * s_list_ghost.stride;
+        const uint8_t *front = hl->front_fb + (size_t)y * stride;
+        uint8_t *diff = hl->difference_fb + (size_t)y * width;
+        for (int j = 0; j < s_list_ghost.stride; ++j) {
+            for (unsigned mask = history[j]; mask; mask &= mask - 1) {
+                const int x = (a.x / 8 + j) * 8 + __builtin_ctz(mask);
+                if (x <= a.x || x >= x_end - 1 || diff[x] != 0xff || !list_ghost_white_near(front, stride, x))
+                    continue;
+                diff[x] = E0470_SETTINGS_SCROLL_WHITE_PAIR;
+                tagged = true;
+            }
+        }
     }
-}
-static unsigned list_pixel(const uint8_t *fb, int i) { return (fb[i / 2] >> (4 * (i & 1))) & 15; }
-
-bool display_list_capture_rules(const EpdiyHighlevelState *hl, EpdRect viewport, int left, int end,
-                                display_rule_span_t *rows) {
-    EpdRect native;
-    if (!hl || !hl->back_fb || !rows || !display_static_black_native(viewport, &native) ||
-        left < viewport.x || end <= left || end > viewport.x + viewport.width) return false;
-    const list_axes_t axis = list_axes();
-    bool found = false;
-    for (int y = 0; y < viewport.height; ++y) {
-        int base = axis.base + (viewport.y + y) * axis.dy;
-        const uint8_t *back = hl->back_fb;
-        if (list_pixel(back, base + left * axis.dx) || list_pixel(back, base + (end - 1) * axis.dx)) continue;
-        int x = left + 1;
-        while (x < end && !list_pixel(back, base + x * axis.dx)) ++x;
-        if (x != end) continue;
-        int lo = left, hi = end;
-        while (lo > viewport.x && !list_pixel(back, base + (lo - 1) * axis.dx)) --lo;
-        while (hi < viewport.x + viewport.width && !list_pixel(back, base + hi * axis.dx)) ++hi;
-        if (!rows[y].end || lo < rows[y].left) rows[y].left = lo;
-        if (hi > rows[y].end) rows[y].end = hi;
-        found = true;
-    }
-    return found;
+    if (tagged) epd_leading_skip_note_pair(hl->difference_fb, E0470_SETTINGS_SCROLL_WHITE_PAIR);
+    return tagged;
 }
 
-enum EpdDrawError display_list_clean_rules(EpdiyHighlevelState *hl, EpdRect viewport, const display_rule_span_t *rows) {
-    EpdRect native;
-    if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb || !rows ||
-        !display_static_black_native(viewport, &native)) return EPD_DRAW_INVALID_CROP;
+// 把四个低/高半字节对按物理像素顺序交织成四个差分字节。
+// Interleave four low/high nibble pairs into four transition bytes in native pixel order.
+static inline uint32_t list_interleave2(uint32_t lo, uint32_t hi) {
+    return (lo & 0xffu) | ((hi & 0xffu) << 8) | ((lo & 0xff00u) << 8) | ((hi & 0xff00u) << 16);
+}
+
+static inline uint8_t list_pack_pair(uint8_t to, uint8_t from, uint8_t *out, uint8_t *columns) {
+    out[0] = ((to & 15u) << 4) | (from & 15u);
+    out[1] = (to & 0xf0u) | (from >> 4);
+    const uint8_t changed = to ^ from;
+    *columns |= changed;
+    return changed;
+}
+
+// FOLLOW 对任意变化从第 0 相即驱动；无需再遍历 PSRAM 统计像素对。这里只编码视口，
+// 每次处理八个像素，同时标记脏行/列；首次预览的真实灰阶也按原值编码。
+// FOLLOW drives every changed pair from phase 0, so omit a second PSRAM walk for presence stats.
+// Pack exactly the viewport, eight pixels at a time with dirty masks; retain initial grayscale history.
+static bool list_pack_preview(EpdiyHighlevelState *hl, EpdRect a, EpdRect full) {
+    const int stride = full.width / 2, start = a.x / 2, stop = (a.x + a.width) / 2;
+    memset(hl->dirty_columns, 0, stride);
+    memset(hl->dirty_lines, 0, (size_t)full.height * sizeof(*hl->dirty_lines));
+    const bool aligned = !((stride | (uintptr_t)hl->front_fb | (uintptr_t)hl->back_fb |
+                            (uintptr_t)hl->difference_fb | (uintptr_t)hl->dirty_columns) & 3u);
+    bool any = false;
+    for (int y = a.y; y < a.y + a.height; ++y) {
+        const size_t offset = (size_t)y * stride;
+        const uint8_t *to = hl->front_fb + offset, *from = hl->back_fb + offset;
+        // LCD 对干净行直接输出保持，不读差分缓冲，故整行相同不用写 PSRAM。
+        // LCD emits hold on a clean row without reading its diff; avoid writing PSRAM for equal rows.
+        if (!memcmp(to + start, from + start, (size_t)(stop - start))) continue;
+        uint8_t *out = hl->difference_fb + offset * 2, *columns = hl->dirty_columns;
+        uint32_t row = 0;
+        uint8_t *history = s_list_ghost.bits ? s_list_ghost.bits + (size_t)(y - a.y) * s_list_ghost.stride : NULL;
+        const int history_group = a.x / 8;
+        int x = start;
+        if (aligned) {
+            for (; x < stop && (x & 3); ++x) {
+                row |= list_pack_pair(to[x], from[x], out + x * 2, columns + x);
+                list_ghost_mark(history, history_group, x, to[x], from[x]);
+            }
+            for (; x + 4 <= stop; x += 4) {
+                uint32_t target, old;
+                memcpy(&target, __builtin_assume_aligned(to + x, 4), sizeof(target));
+                memcpy(&old, __builtin_assume_aligned(from + x, 4), sizeof(old));
+                const uint32_t diff = target ^ old;
+                uint32_t first = target, second = target;
+                if (diff || (target != 0 && target != UINT32_MAX)) {
+                    const uint32_t lo = ((target & 0x0f0f0f0fu) << 4) | (old & 0x0f0f0f0fu);
+                    const uint32_t hi = (target & 0xf0f0f0f0u) | ((old & 0xf0f0f0f0u) >> 4);
+                    first = list_interleave2(lo, hi);
+                    second = list_interleave2(lo >> 16, hi >> 16);
+                }
+                memcpy(__builtin_assume_aligned(out + x * 2, 4), &first, sizeof(first));
+                memcpy(__builtin_assume_aligned(out + x * 2 + 4, 4), &second, sizeof(second));
+                if (diff) {
+                    list_ghost_mark(history, history_group, x, target, old);
+                    uint32_t mask;
+                    memcpy(&mask, __builtin_assume_aligned(columns + x, 4), sizeof(mask));
+                    mask |= diff;
+                    memcpy(__builtin_assume_aligned(columns + x, 4), &mask, sizeof(mask));
+                    row |= diff;
+                }
+            }
+        }
+        for (; x < stop; ++x) {
+            row |= list_pack_pair(to[x], from[x], out + x * 2, columns + x);
+            list_ghost_mark(history, history_group, x, to[x], from[x]);
+        }
+        hl->dirty_lines[y] = row != 0;
+        any |= row != 0;
+    }
+    return any;
+}
+
+enum EpdDrawError display_list_refresh(EpdiyHighlevelState *hl, EpdRect viewport, bool preview,
+                                      bool *preview_scanned) {
+    if (preview_scanned) *preview_scanned = false;
+    EpdRect a;
+    if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb || !hl->dirty_lines || !hl->dirty_columns ||
+        !display_static_black_native(viewport, &a) || ((a.x | a.width) & 1)) {
+        display_list_ghost_reset();
+        return EPD_DRAW_INVALID_CROP;
+    }
     bool held = present_begin();
-    enum EpdDrawError err = EPD_DRAW_SUCCESS;
-    bool scanned = false;
-    // 定点补白是可丢弃的，不消耗已有全刷、转场或恢复请求。
-    // Cosmetic cleanup is disposable; never consume an armed transition or pending full recovery.
-    if (display_local_feedback_ready()) {
-        const list_axes_t axis = list_axes();
-        bool any = false;
-        EpdRect full = epd_full_screen();
-        for (int y = 0; y < viewport.height; ++y) {
-            int base = axis.base + (viewport.y + y) * axis.dy;
-            const int end = rows[y].end;
-            if (!end) continue;
-            if (rows[y].left < viewport.x || end > viewport.x + viewport.width || rows[y].left >= end) {
-                err = EPD_DRAW_INVALID_CROP; break;
-            }
-            for (int x = rows[y].left, i = base + x * axis.dx; x < end; ++x, i += axis.dx) {
-                if (list_pixel(hl->front_fb, i) != 15 || list_pixel(hl->back_fb, i) != 15) continue;
-                if (!any) { memset(hl->difference_fb, 0xff, (size_t)full.width * full.height); any = true; }
-                hl->difference_fb[i] = 0xf0;
-            }
+    enum EpdDrawError err;
+    bool scanned = true;
+    const EpdWaveform *white_wave = NULL;
+    bool recorded_preview = false;
+    if (display_needs_full()) err = update_display_full_unlocked(hl);
+    else if (!main_before_update(hl, &err)) {
+        const EpdRect full = epd_full_screen();
+        const int stride = full.width / 2, start = a.x / 2, count = a.width / 2;
+        if (preview) {
+            list_ghost_begin(hl, a);
+            // 若扫描失败或转入整屏恢复，下面会丢弃整段记录，不认作已擦除。
+            // A failed scan or full recovery drops the entire burst's history, not just its last frame.
+            recorded_preview = true;
+            scanned = list_pack_preview(hl, a, full);
+        } else {
+            // GL16 保持原差分及前导相处理，掩码覆盖精确视口内所有像素。
+            // Keep GL16's original difference and leading-phase handling; drive exactly the entire viewport.
+            epd_difference_image_cropped(hl->front_fb, hl->back_fb, a, hl->difference_fb,
+                                         hl->dirty_lines, hl->dirty_columns);
+            memset(hl->dirty_columns, 0, start);
+            memset(hl->dirty_columns + start, 0xff, count);
+            memset(hl->dirty_columns + start + count, 0, stride - start - count);
+            for (int y = a.y; y < a.y + a.height; ++y) hl->dirty_lines[y] = true;
+            white_wave = e0470_settings_scroll_white_waveform();
+            if (white_wave && !list_ghost_tag_settle(hl, a, full.width)) white_wave = NULL;
         }
-        if (any && err == EPD_DRAW_SUCCESS) {
-            if (!display_power_ready()) err = DISPLAY_DRAW_POWER_NOT_READY;
-            else {
-                // APPLY 的单相 DU：F0 只向白推一次，FF 保持。借用编码，不伪造 back。
-                // Single-phase APPLY DU: F0 pulses white once and FF holds. Encode drive without faking back.
-                use_scan_for(&E0470_APPLY_WAVEFORM, MODE_DU);
-                epd_leading_skip_discard();
-                err = epd_draw_base(full, hl->difference_fb, full, MODE_PACKING_1PPB_DIFFERENCE | MODE_DU,
-                                    25, NULL, NULL, &E0470_APPLY_WAVEFORM);
-                scanned = true;
+        if (!scanned) {
+            epd_leading_skip_discard();
+            err = EPD_DRAW_SUCCESS;
+        } else if (!display_power_ready()) {
+            epd_leading_skip_discard();
+            err = DISPLAY_DRAW_POWER_NOT_READY;
+        } else {
+            const EpdWaveform *wave = preview ? &E0470_SETTINGS_SCROLL_DU6_WAVEFORM : &E0470_WAVEFORM;
+            if (white_wave) wave = white_wave;
+            const enum EpdDrawMode mode = preview ? MODE_DU : MODE_GL16;
+            use_scan_for(wave, mode);
+            const enum EpdDrawMode packed = MODE_PACKING_1PPB_DIFFERENCE | mode |
+                                            (preview ? MODE_NO_LEADING_SKIP : 0);
+            err = epd_draw_base(full, hl->difference_fb, full, packed, 25, hl->dirty_lines, hl->dirty_columns, wave);
+            if (err == EPD_DRAW_SUCCESS) {
+                if (preview_scanned) *preview_scanned = preview;
+                for (int y = a.y; y < a.y + a.height; ++y) {
+                    if (preview && !hl->dirty_lines[y]) continue;
+                    const int i = y * stride + start;
+                    memcpy(hl->back_fb + i, hl->front_fb + i, count);
+                }
             }
         }
     }
+    if (!recorded_preview || err != EPD_DRAW_SUCCESS) display_list_ghost_reset();
     return present_end(held, err, scanned);
 }
 

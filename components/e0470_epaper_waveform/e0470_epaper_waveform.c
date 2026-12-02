@@ -13,6 +13,7 @@
 #include "e0470_epaper_waveform.h"
 
 #include <assert.h>
+#include <stdbool.h>
 #include <string.h>
 
 #include "e0470_waveform_trim.h"
@@ -85,6 +86,29 @@ const EpdWaveform E0470_FOLLOW_WAVEFORM = {
     .num_modes = 1,
     .num_temp_ranges = 1,
     .mode_data = e0470_follow_modes,
+    .temp_intervals = e0470_intervals,
+};
+
+/* ---- 设置主列表拖动 / Settings root drag ---- */
+_Static_assert(E0470_SETTINGS_SCROLL_DU6_FRAMES < E0470_FOLLOW_FRAMES, "Settings DU must be shorter than FOLLOW");
+// 共享前缀而不重新按 6 相分配灰阶迁移；保留每相时序和方向，无新增 LUT 缓冲。
+// Share the prefix rather than recomputing gray travel for six phases; keep phase timing and directions with no extra LUT storage.
+static const EpdWaveformPhases e0470_settings_scroll_du6_phases = {
+    .phases = E0470_SETTINGS_SCROLL_DU6_FRAMES,
+    .phase_times = NULL,
+    .luts = (const uint8_t*)&e0470_follow_data[0],
+};
+static const EpdWaveformPhases* e0470_settings_scroll_du6_ranges[] = { &e0470_settings_scroll_du6_phases };
+static const EpdWaveformMode e0470_settings_scroll_du6_mode = {
+    .type = 1,  // MODE_DU / MODE_DU
+    .temp_ranges = 1,
+    .range_data = e0470_settings_scroll_du6_ranges,
+};
+static const EpdWaveformMode* e0470_settings_scroll_du6_modes[] = { &e0470_settings_scroll_du6_mode };
+const EpdWaveform E0470_SETTINGS_SCROLL_DU6_WAVEFORM = {
+    .num_modes = 1,
+    .num_temp_ranges = 1,
+    .mode_data = e0470_settings_scroll_du6_modes,
     .temp_intervals = e0470_intervals,
 };
 
@@ -330,6 +354,46 @@ const EpdWaveform E0470_WAVEFORM = {
     .temp_intervals = e0470_intervals,
 };
 
+static bool e0470_settings_scroll_white_ready;
+static uint8_t e0470_settings_scroll_white_data[E0470_GL16_FRAMES][16][4];
+static const EpdWaveformPhases e0470_settings_scroll_white_phases = {
+    .phases = E0470_GL16_FRAMES, .luts = (const uint8_t *)e0470_settings_scroll_white_data,
+};
+static const EpdWaveformPhases *e0470_settings_scroll_white_ranges[] = { &e0470_settings_scroll_white_phases };
+static const EpdWaveformMode e0470_settings_scroll_white_mode = {
+    .type = 5, .temp_ranges = 1, .range_data = e0470_settings_scroll_white_ranges,
+};
+static const EpdWaveformMode *e0470_settings_scroll_white_modes[] = { &e0470_settings_scroll_white_mode };
+static const EpdWaveform e0470_settings_scroll_white = {
+    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_settings_scroll_white_modes,
+    .temp_intervals = e0470_intervals,
+};
+
+const EpdWaveform *e0470_settings_scroll_white_waveform(void) {
+    return e0470_settings_scroll_white_ready ? &e0470_settings_scroll_white : NULL;
+}
+
+static void e0470_settings_scroll_white_build(void) {
+    const int to = E0470_SETTINGS_SCROLL_WHITE_PAIR >> 4;
+    const int from = E0470_SETTINGS_SCROLL_WHITE_PAIR & 15;
+    memcpy(e0470_settings_scroll_white_data, e0470_gl16_data, sizeof(e0470_settings_scroll_white_data));
+    unsigned pushes = 0;
+    for (int f = 0; f < E0470_GL16_FRAMES; ++f) {
+        const int white = lut_get(e0470_gl16_data, f, 15, 15) == 2 ? 2 : 0;
+        pushes += white != 0;
+        lut_set(e0470_settings_scroll_white_data, f, to, from, white);
+    }
+    // 保留原白底推白，用黑→白原表的末段相位补足，不加黑推或新相位。
+    // Keep the baseline white tick and borrow late black-to-white slots; never add dark pushes or new phases.
+    for (int f = E0470_GL16_FRAMES - 1; f >= 0 && pushes < E0470_SETTINGS_SCROLL_WHITE_PUSHES; --f) {
+        if (lut_get(e0470_gl16_data, f, 15, 0) == 2 && !lut_get(e0470_settings_scroll_white_data, f, to, from)) {
+            lut_set(e0470_settings_scroll_white_data, f, to, from, 2);
+            ++pushes;
+        }
+    }
+    e0470_settings_scroll_white_ready = pushes == E0470_SETTINGS_SCROLL_WHITE_PUSHES;
+}
+
 static uint8_t e0470_textturn_gl16_data[E0470_GL16_FRAMES][16][4];
 static const EpdWaveformPhases e0470_textturn_gl16_phases = {
     .phases = E0470_GL16_FRAMES,
@@ -451,6 +515,7 @@ void e0470_waveform_init(void) {
     memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
     e0470_gl16_white_tick(e0470_full_gl16_live, E0470_FULL_GL16_FRAMES);
     e0470_gl16_white_tick(e0470_gl16_data, E0470_GL16_FRAMES);
+    e0470_settings_scroll_white_build();
     // 仅文字翻页使用：对齐起点、保持同灰像素，省去非白目标的前导擦白。
     // Text turns only: align starts, hold unchanged grays and omit leading erase for nonwhite targets.
     // 保留上游算法；灰阶与残影表现仍需实屏验收，其他波形不受影响。

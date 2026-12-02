@@ -318,6 +318,22 @@ void ui_text(
     else ttf_draw_text_px(framebuffer, x, y_top + ttf_ascender_px(px), px, text, align, fg, bg);
 }
 
+void ui_text_ink_y_px(int px, const char *text, bool centered, int *top, int *end) {
+    text = ui_tr(text);
+    int above = 0, below = 0, baseline = 0;
+    if (text && *text && px > 0) {
+        // 与 ui_text / ui_text_fixed_vc 使用同一字库和基线公式，不假定自定义字体的标称高度就是墨迹高度。
+        // Match ui_text / ui_text_fixed_vc face and baseline; nominal size does not bound a custom face's ink.
+        const bool builtin = (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text);
+        if (builtin) ui_font_measure_line_px(px, text, &above, &below);
+        else ttf_measure_line_px(px, text, &above, &below);
+        if (above || below)
+            baseline = centered ? (above - below) / 2 : (builtin ? ui_font_ascender_px(px) : ttf_ascender_px(px));
+    }
+    if (top) *top = baseline - above;
+    if (end) *end = baseline + below;
+}
+
 int ui_text_fixed_width_px(int px, const char* text) {
     text = ui_tr(text);
     return ui_text_fixed_context_width_px(px, text, text);

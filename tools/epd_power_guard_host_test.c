@@ -311,5 +311,26 @@ int main(void) {
     epd_power_guard_off();
     epd_power_guard_deinit(); join_worker();
     assert(epd_power_guard_flash_begin()); epd_power_guard_flash_end();
+    // 连续预览不重启供电，最终正式结束立即关断。/ Consecutive previews reuse live rails; the normal finish shuts down promptly.
+    epd_power_guard_init();
+    before_on = on_calls; before_off = off_calls;
+    epd_power_guard_session_begin();
+    epd_power_guard_scan_begin(); epd_power_guard_scan_end();
+    epd_power_guard_session_end_idle(); assert(physical_on && off_calls == before_off);
+    epd_power_guard_session_begin();
+    epd_power_guard_scan_begin(); epd_power_guard_scan_end();
+    assert(on_calls == before_on + 1);
+    epd_power_guard_session_end(); assert(!physical_on && off_calls == before_off + 1);
+
+    // 空闲期限仍从扫描结束计时，且保留期间 Flash 仍先关电。/ The deadline still starts at scan completion, and Flash still forces shutdown first.
+    epd_power_guard_session_begin();
+    epd_power_guard_scan_begin(); start = esp_timer_get_time(); epd_power_guard_scan_end();
+    usleep(40000); epd_power_guard_session_end_idle();
+    wait_off(before_off + 2); assert(last_off_us - start >= 100000 && last_off_us - start < 137000);
+    epd_power_guard_session_begin();
+    epd_power_guard_scan_begin(); epd_power_guard_scan_end();
+    epd_power_guard_session_end_idle(); assert(physical_on);
+    assert(epd_power_guard_flash_begin() && !physical_on); epd_power_guard_flash_end();
+    epd_power_guard_deinit(); join_worker();
     puts("PASS: actual worker deadlines, blocked caller, active/nested scans, stale notices, retry, explicit off and teardown");
 }

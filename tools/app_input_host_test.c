@@ -282,6 +282,10 @@ static bool back_requests_return, back_save_failed, resume_pending;
 static int nav_moves, nav_releases, nav_redraws;
 static void cancel_resume(void) { resume_pending = false; }
 static bool allow_drag(app_ctx_t *c) { (void)c; return true; }
+static uint16_t root_drag_slop(const app_ctx_t *c, int x, int y) {
+    (void)c; (void)x;
+    return is_root && y>=600 && y<900 ? 12 : 0;
+}
 static bool capture_rail(const app_ctx_t *c, int x, int y) {
     (void)c;
     return y == 420 && x >= 36 && x < 648;
@@ -313,7 +317,7 @@ static app_redraw_t nav_event(app_ctx_t *c, const ui_gesture_event_t *e) {
     return APP_REDRAW_NONE;
 }
 static const app_desc_t nav_page = {.on_gesture=nav_event, .on_deferred_press=cancel_resume, .gesture_long_drag=allow_drag,
-    .gesture_capture_drag=capture_rail, .edge_back=nav_back, .step_tab=nav_step, .horizontal_zone=nav_zone};
+    .gesture_capture_drag=capture_rail, .gesture_vertical_slop=root_drag_slop, .edge_back=nav_back, .step_tab=nav_step, .horizontal_zone=nav_zone};
 static void nav_present(app_ctx_t *c, const app_desc_t *p, ui_gesture_t *g, app_redraw_t redraw) {
     (void)c; (void)p; (void)g; assert(redraw == APP_REDRAW_NONE || redraw == APP_REDRAW_PAGE);
     if (redraw == APP_REDRAW_PAGE) ++nav_redraws;
@@ -395,8 +399,27 @@ static void captured_drag(void) {
     assert(!gesture.active && nav_releases == releases+2);
     puts("PASS captured rail owns both overlapping edges and only releases a normal single-finger contact");
 }
+static void early_root_drag(void) {
+    reset(); nav_enabled=true; width_preset=1; is_root=true; root_target=-1;
+    int presses=nav_presses,moves=nav_moves,releases=nav_releases,taps=nav_taps;
+    nav_feed(1,10,700,10); nav_feed(1,10,712,20);
+    assert(gesture.deferred_press && nav_presses==presses && nav_moves==moves);
+    nav_feed(1,10,713,30);
+    assert(!gesture.deferred_press && gesture.vertical_claim && nav_presses==presses+1 && nav_moves==moves+1);
+    nav_feed(1,200,714,40); nav_feed(0,0,0,50);
+    assert(nav_releases==releases+1 && nav_taps==taps && root_target==-1);
+    nav_feed(1,300,700,60); nav_feed(1,300,712,70); nav_feed(0,0,0,80);
+    assert(nav_taps==taps+1 && nav_releases==releases+1);
+    nav_feed(1,300,700,90); nav_feed(1,480,710,100); nav_feed(0,0,0,110);
+    assert(root_target!=-1 && nav_releases==releases+1);
+    root_target=-1;
+    nav_feed(1,300,550,120); nav_feed(1,300,568,130); nav_feed(0,0,0,140);
+    assert(nav_taps==taps+2 && nav_releases==releases+1 && root_target==-1);
+    is_root=false;
+}
 int main(void) {
     full_screen_gestures();
+    early_root_drag();
     captured_drag();
     touch_filter_cases();
     snapshots(); gestures(); ownership_and_cancel(); event_trace();

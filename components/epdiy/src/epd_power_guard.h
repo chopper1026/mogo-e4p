@@ -13,7 +13,7 @@ void epd_power_guard_deinit(void);
 void epd_power_guard_on(void);
 /// 显式关电失败时由任务继续重试。/ Continue retrying a failed explicit shutdown in the worker.
 void epd_power_guard_off(void);
-/// 扫描前持锁并确保上电，必须配对end。/ Lock and ensure power before scanning; pair with end.
+/// 扫描前持锁并确保上电，必须配对 end。/ Lock and ensure power before scanning; pair with end.
 void epd_power_guard_scan_begin(void);
 /// 扫描完成立即释放驱动，从此刻起计时100ms。/ Release drive after scanning and start the 100 ms deadline at completion.
 void epd_power_guard_scan_end(void);
@@ -23,6 +23,8 @@ bool epd_power_guard_scan_allowed(void);
 void epd_power_guard_session_begin(void);
 /// 最外层显示组结束即关电，失败仍由任务重试。/ Shut down at the outermost group end; the worker retries failures.
 void epd_power_guard_session_end(void);
+/// 结束显示组但保留已在运行的空闲关断期限。/ End the display group without changing its active idle-shutdown deadline.
+void epd_power_guard_session_end_idle(void);
 /// 确认关电并持供电锁；失败不得写Flash。/ Confirm off and hold the power lock; never write flash on failure.
 bool epd_power_guard_flash_begin(void);
 /// 同任务释放成功取得的Flash保护。/ Release successful flash protection from the same task.

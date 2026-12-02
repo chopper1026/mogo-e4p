@@ -200,12 +200,16 @@ void epd_power_guard_session_begin(void) {
     unlock();
 }
 
-void epd_power_guard_session_end(void) {
+static void session_end(bool allow_idle) {
     lock();
     assert(session_depth && !scan_depth);
-    if (!--session_depth && powered) shut_down();
+    if (!--session_depth && powered && (!allow_idle || uncertain || idle_deadline_us <= esp_timer_get_time()))
+        shut_down();
     unlock();
 }
+
+void epd_power_guard_session_end(void) { session_end(false); }
+void epd_power_guard_session_end_idle(void) { session_end(true); }
 
 bool epd_power_guard_flash_begin(void) {
     // 启动早期尚未初始化屏幕时没有高压资源；调用方须保证初始化/销毁不与写入并发。

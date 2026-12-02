@@ -11,8 +11,9 @@ Pages and controls submit intent, bounds and frame attributes. Display selects w
 | `display_refresh_policy.c` | 纯解析：意图和属性 → 波形编号、模式、覆盖、脏区膨胀。/ Pure intent/attribute → waveform ID, mode, coverage and dilation. |
 | `display_refresh_context.c` | 每次同步读取现有主页与背景设置，不缓存状态。/ Read existing main/background settings for each call without caching. |
 | `display_refresh.c` | 解析后只调用一次既有物理出口，原样返回错误。/ Resolve and invoke exactly one existing physical exit, returning its error. |
-| `display_waveform_catalog.c` | 24 个稳定编号、来源、主要基底、派生说明和用途；惰性调用原构造器。/ 24 stable IDs with sources, primary bases, recipes and roles; resolve original builders lazily. |
+| `display_waveform_catalog.c` | 26 个稳定编号、来源、主要基底、派生说明和用途；惰性调用原构造器。/ 26 stable IDs with sources, primary bases, recipes and roles; resolve original builders lazily. |
 | `display.c` | 物理执行、导航多段输出、清屏计数、扫描档、OTA 互斥、供电准入与失败恢复。/ Physical execution, staged navigation, counters, scan profiles, OTA exclusion, power admission and recovery. |
+| `display_list.h` | 设置列表预览与定稿的专用入口，驱动和回写严格裁在视口内。/ Dedicated Settings list preview and settle with exact viewport drive and commit. |
 | `display_static_black.c` | 复用差分缓冲同帧合成局刷和区外纯黑补偿，不改源波形。/ Merge the requested update and outside-black reinforcement in the existing difference buffer without modifying source waveforms. |
 | `display_main_waveform.c` / `display_reader_waveform.c` / `display_normalize.c` | 原有派生构造与分配失败回退，不属于页面接口。/ Existing derivation builders and allocation-failure fallbacks, outside the page API. |
 | `components/e0470_epaper_waveform/` | 原始表、基础裁剪及基础短表；生成/供应商表不手改。/ Source tables, base trims and short tables; do not hand-edit generated/vendor data. |
@@ -51,13 +52,24 @@ Only READER_BODY accepts QUICK/IMAGE, READER_LAYOUT accepts QUICK, and RESTORE a
 
 ### 设置主列表滚动 / Settings root list scrolling
 
-主列表越过纵向触摸容差后按起点位移跟手，合并移动中的采样，松手不续滑。绘制借用已有差分缓冲，只将列表窗口复制到目标帧；题头、底栏与子页翻页不变。每步沿用 MAIN_SCROLL 的灰阶差分，不因滚动次数强刷。
-After vertical touch slop, the root tracks displacement from contact, coalesces moves and stops on release. Painting borrows difference scratch and publishes only the list viewport. Header, navigation and selector paging remain unchanged. Motion retains MAIN_SCROLL gray differences without count-based wipes.
+仅从主列表内起手的接触使用 12 px 容差；超过容差且纵向位移大于横向才开始跟手，一旦确认不转成横滑或点按。题头、底栏、子页与其他页面继续使用原手势门槛。触摸回放只更新目标，主循环按最新位置绘制列表窗口并使用 `FOLLOW` 前 6 相执行 DU 差分；预览像素按灰度 8 量化到黑白端点，成功扫描后才更新显示基准。不分配新帧缓冲，题头、底栏与子页刷新保持原样。
+Contacts that begin in the root list use a 12 px slop. Scroll only when vertical displacement exceeds both the slop and horizontal displacement; once claimed, the drag does not become a swipe or tap. Chrome, subpages and other pages retain their usual thresholds. Replay updates the destination only; the loop paints the latest viewport and presents it with the first six `FOLLOW` phases as a DU differential. Preview pixels are quantized to binary endpoints at gray level 8 and committed to the display baseline only after a successful scan. No new framebuffer is allocated. Header, navigation and subpage refresh are unchanged.
 
-松手后可丢弃地补白至多一次：从已呈现的 back 识别旧分隔线与卡片横边，新旧帧均为白的候选像素才接受一相白推，其余保持。不会伪造参考帧、加入惯性或恢复全屏；再触摸、离页或锁屏取消未执行的补白。物理残影仍需真机对照。
-Release permits at most one optional white pulse. Detect old horizontal rules and card edges from committed pixels; only candidates white in both buffers receive drive. Other pixels hold. Never fabricate a baseline or add inertia or a full-screen settle. A new contact, page change or lock cancels pending cleanup. Optical results require panel comparison.
 
-实屏 A/B 使用同起点、同手势、同刷新模式；仅对照构建开启 `CONFIG_SETTINGS_SCROLL_SKIP_CLEANUP`，产品默认关闭。/ Use matched starts, gestures and refresh modes; enable `CONFIG_SETTINGS_SCROLL_SKIP_CLEANUP` only in the comparison build (off by default).
+DU 预览只编码原生视口，单次遍历同时生成行列差分掩码。6 相表对任意不同灰阶都从首相开始驱动，因此预览不统计可省略的前导相。整行一致则跳过差分缓冲写入，LCD 直接输出保持；没有变化就不扫描。成功时只回写变化行的视口。空闲 GL16 保留原差分和前导相处理。
+The DU preview packs only the native viewport and derives both dirty masks in the same pass. The six-phase prefix drives any unequal pair in the first phase, so the preview skips leading-phase analysis. An equal row skips diff-buffer writes because the LCD emits hold directly. An unchanged preview does not scan; a successful scan commits the viewport only on changed rows. Idle GL16 keeps its original diff and leading-phase handling.
+
+同一次触摸的后续 DU 帧可从已成功显示的黑白基准搬移中间重叠区，仅重绘上下露出的边缘和保护带。内置与自定义字体都测量标题、资料卡和版本行的实际墨迹边界，不以标称字号假定字形高度；头像只扩大顶部保护带，版本行只扩大底部保护带。保留实际像素位移（包括竖屏奇数位移），头像等依赖屏上坐标的内容始终重绘。不缓存新画布。首次预览、位移过大、可见状态改变、保护带过宽或基准不可信时完整绘制。列表区刷在检查基准前解除主循环为普通区刷挂起的底栏许可；列表本身按精确视口保护底栏，仍不复用故障或待整屏恢复的基准。
+Later DU frames of the same contact may shift the trusted displayed overlap and repaint only the exposed edges and guard bands. Both built-in and custom faces use measured ink bounds for titles, profile text and the version line rather than nominal sizes. The avatar widens only the top guard, and the version line only the bottom guard. Preserve exact displacement, including odd portrait offsets, and repaint screen-anchored content such as the avatar. No extra framebuffer is cached. The first preview, large jumps, changed visible state, excessive guard bands and untrusted baselines use a full viewport paint. Before checking baseline trust, the list discards the loop’s generic navigation permission: its exact viewport protects navigation independently. A fault or pending full recovery still prevents reuse.
+
+松手时仅在最终位置未上屏时用短 DU 补齐，不插入 GL16。主列表无触摸满 0.8 秒后，至多一次覆盖列表窗口的 GL16 恢复灰阶，允许白→白像素接受白推。期间任何新接触（含轻点）暂停定稿，在再次松手后重新计时；若触摸回放中的新按下抢先到达，丢弃上一手势未上屏的位置，并从已显示的位置开始。无位移且未出现预览时不扫描，无惯性；多指取消不提交新位置，离页、锁屏与整页重绘清除待定稿状态。两阶段均将原生列掩码和成功回写严格裁在视口内，不驱动题头或底栏。已经开始的 GL16 不会被中途打断。
+On release, use short DU only if the final position is still unpublished; do not insert GL16. After 0.8 seconds without touch, restore grayscale with at most one viewport-wide GL16 pass, including the white-to-white pulse. Any new contact, including a tap, defers the settle until another idle window after release. If replay receives a new press before presentation, discard the old unpublished position and start at the last displayed position. Do not scan without movement or a preview, and do not coast. Multitouch cancellation commits no new position; leaving, locking and full-page redraw clear the pending settle. Both passes clip the native column mask and successful commit to the exact viewport, excluding header and navigation. GL16 already in flight is not interrupted.
+
+只有真正完成 DU 扫描且基准仍可信的预览才保留已有 100 ms 空闲关电期限。无变化、扫描失败、恢复与 GL16 定稿使用正常关断；Flash 写入等原有高压互斥仍可立即关电。其他页面、VCOM 与面板供电时序不变。
+Only a completed DU preview with a still-trusted baseline retains the existing 100 ms idle shutdown deadline. No-op, failed or recovery scans and the GL16 settle use normal shutdown. Existing high-voltage exclusion, including immediate shutdown before Flash writes, remains in effect. Other pages, VCOM and panel power sequencing are unchanged.
+
+只记录成功 DU 擦除的深色（0–7）→纯白位置。位图在连续手势间保留，离页、整页重画、失败、整屏恢复和定稿后丢弃。空闲 GL16 仅给视口内、仍为白→白且 3×3 邻域都是纯白的旧墨位置做六次推白（原白底一相 + 原黑→白尾段五相），不推黑、不增加扫描次数或相数；当前文字和灰边不受影响。若存在真实 14→15、无位图或无符合条件的像素，继续使用原 GL16。
+Only successful DU erases from dark (0–7) to pure white contribute to the bitmap. Keep it across consecutive gestures; discard it on exit, full repaint/recovery, failure or settle. Idle GL16 gives six white pushes only to previously erased white-to-white pixels with an all-white 3×3 neighborhood inside the viewport (the original white tick plus five late black-to-white slots). It adds no dark push, phase or scan and preserves current ink and gray edges. A real 14→15 transition, unavailable bitmap or no eligible pixels retains ordinary GL16.
 
 ## 阅读状态与输出顺序 / Reader status and output order
 
@@ -121,13 +133,13 @@ The quick layer uses opaque white; frontlight capsules use black tracks, white f
 
 | 组 / Group | 编号对应的诊断名 / Diagnostic names |
 | --- | --- |
-| 基础 / Base (9) | default, full, gray8, follow, text-base, capsule-drag, capsule-white, capsule-gray, apply |
+| 基础 / Base (11) | default, full, gray8, follow, text-base, capsule-drag, capsule-white, capsule-gray, apply, settings-scroll-du6, settings-scroll-white |
 | 主页 / Main (7) | main-gray, shelf-exit, main-water, main-bw, main-normal, shelf-gl16, shelf-gc16 |
 | 阅读 / Reader (6) | reader-text, reader-ink, reader-water, reader-background, reader-image, reader-comic |
 | 归一 / Normalize (2) | normalize, normalize-gray |
 
-gray8、capsule-white、capsule-gray 是保留的备用表；apply 是错相逐带执行壳，设置主列表定点补白也复用其单相 DU。目录不因为无当前产品调用而删除表，也不合并光学目的不同的派生表。
-gray8, capsule-white and capsule-gray are reserved; apply is the staggered-band execution shell; settings rule cleanup also uses its one-phase DU. The catalog neither removes unused product alternatives nor merges derivatives with different optical purposes.
+gray8、capsule-white、capsule-gray 是保留的备用表；apply 是错相逐带执行壳。两张设置表只用于设置主列表，补白表须配合排除真实迁移的专用标记。目录不因为无当前产品调用而删除表，也不合并光学目的不同的派生表。
+gray8, capsule-white and capsule-gray are reserved; apply is the staggered-band execution shell. The two Settings tables are only for the root list; the whitening table requires a collision-checked alias. The catalog neither removes unused product alternatives nor merges derivatives with different optical purposes.
 
 `parent` 是首要基底，并非完整依赖图。`reader-background` 和 `reader-image` 都从无背景的 `reader-water` 裁出。为应对背景翻页的残影反馈，背景表黑→白连续推白 21 拍，灰→白恢复从主页水波纹借来的单向序列，保留 29 相及末尾 3 相保持；独立插图表继续使用无背景 `reader-water` 白列。黑白闪与擦白余量须实屏确认。归一以 `reader-ink` 为基底。目录 getter 不隐式读取背景设置，原低层兼容 getter 保留设置和回退规则。
 The parent field identifies the primary base, not every dependency. Both `reader-background` and `reader-image` are trimmed from the plain `reader-water` table. In response to background-turn ghosting reports, the background table uses 21 consecutive white pushes from black and restores the one-way gray-to-white sequence from main-page water, retaining 29 phases and three trailing holds. The separate illustration table keeps the plain `reader-water` white column. Flashing and whitening margin require panel validation. Normalize builds on `reader-ink`. Catalog getters do not read background settings implicitly; compatibility getters retain their settings and fallbacks.
@@ -166,16 +178,16 @@ python3 tools/run_reader_baseline.py
 idf.py --preview build
 ```
 
-refresh 专项覆盖 24 表身份与实际驱动统计、1,280 组策略输入、唯一出口、面积/膨胀、错误透传、无效请求和页面呈现边界。结构检查包含拒绝反例。测试中的目录/硬件替身与真实策略分开，阅读/快捷栏原有输出断言继续有效。
-The refresh suite covers 24 table identities/statistics, 1,280 policy inputs, one-exit dispatch, bounds/padding, errors, rejection and page presentation boundaries. Structural checks include rejecting fixtures. Catalog/hardware doubles remain separate from real policy, retaining existing reader/quick-layer output assertions.
+refresh 专项覆盖 26 表身份与实际驱动统计、1,280 组策略输入、唯一出口、面积/膨胀、错误透传、无效请求和页面呈现边界。结构检查包含拒绝反例。测试中的目录/硬件替身与真实策略分开，阅读/快捷栏原有输出断言继续有效。
+The refresh suite covers 26 table identities/statistics, 1,280 policy inputs, one-exit dispatch, bounds/padding, errors, rejection and page presentation boundaries. Structural checks include rejecting fixtures. Catalog/hardware doubles remain separate from real policy, retaining existing reader/quick-layer output assertions.
 
 波形合并或改参数前，用同一设备、温度、VCOM、电源和固定图案，对比黑白文字互换、16 灰阶、背景正文、插图、时钟、输入候选、快捷栏开合。记录残影、白底回灰、字芯黑度、闪烁及实测延迟，包含多次累积和睡眠/失败恢复。宿主与编译结果不能代替这一步。
 Before merging or retuning waveforms, use the same device, temperature, VCOM, power and fixed patterns to compare black/white text reversals, 16 grays, background text, illustrations, clocks, input candidates and overlay open/close. Record ghosting, white drift, glyph darkness, flashing and measured latency, including repeated accumulation and sleep/failure recovery. Host tests and compilation do not replace this step.
 
 ## 高压生命周期 / High-voltage lifecycle
 
-高压生命周期由 epdiy 底层统一管理。产品显示出口只在真实扫描前上电；帧缓冲绘制、图片解码、波形准备、无变化返回均不提前上电。完整显示组通过 `display_present_begin/end()` 配对，最外层结束即主动关电；阅读正文、页脚和顶部属于同一组，内部子输出不逐段关电。显示组可以嵌套，但不会持供电锁等待准备工作，也不会延长空闲期限。
-The epdiy layer owns the HV lifecycle. Product display paths power on only before physical scans; framebuffer drawing, image decoding, waveform preparation and unchanged updates do not power on early. Pair complete display groups with `display_present_begin/end()`; the outermost end immediately requests shutdown. Reader body, footer and header share one group without power cycling at each sub-output. Groups may nest but neither hold the power mutex during preparation nor extend idle deadlines.
+高压生命周期由 epdiy 底层统一管理。产品显示出口只在真实扫描前上电；帧缓冲绘制、图片解码、波形准备、无变化返回均不提前上电。完整显示组通过 `display_present_begin/end()` 配对，最外层结束通常主动关电（设置主列表成功 DU 预览沿用原空闲期限）；阅读正文、页脚和顶部属于同一组，内部子输出不逐段关电。显示组可以嵌套，但不会持供电锁等待准备工作，也不会延长空闲期限。
+The epdiy layer owns the HV lifecycle. Product display paths power on only before physical scans; framebuffer drawing, image decoding, waveform preparation and unchanged updates do not power on early. Pair complete display groups with `display_present_begin/end()`; the outermost end normally requests immediate shutdown (completed Settings root DU previews keep the existing idle deadline). Reader body, footer and header share one group without power cycling at each sub-output. Groups may nest but neither hold the power mutex during preparation nor extend idle deadlines.
 
 独立的微秒绝对定时器唤醒高优先级任务，在最后一次物理扫描结束后100ms发起空闲关断，作为显示组内停顿或直接使用底层输出时的兜底。普通更新、清屏盲推、开机、锁屏和出厂测试共用这条路径；应用循环、图片解码、书籍加载和OTA显示锁不参与计时。独立显式上电而没有扫描也有100ms期限；重复上电请求、无变化刷新、失败返回和过期通知不延后已有期限。
 An absolute microsecond timer wakes an independent high-priority task to request shutdown 100 ms after the last physical scan, covering pauses inside groups and direct low-level output. Normal updates, blind clearing pulses, boot, lock screens and factory tests share this fallback. The application loop, image decoding, book loading and OTA display lock do not own the deadline. Explicit standalone power-on without a scan also expires after 100 ms; repeated on requests, unchanged updates, failed draws and stale notifications do not extend an existing deadline.

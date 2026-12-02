@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 设置主列表更早开始跟手，拖动时用 6 相短 DU；松手后空闲满 0.8 秒才做一次局部 GL16，并定向补白旧文字和分隔线的残影，连续滑动不插入慢刷。/ Start scrolling earlier in the Settings root list with six-phase DU. After 0.8 seconds without touch, one local GL16 pass reinforces white where old text and rules left ghosts; repeated swipes do not start a slow refresh between gestures.
 - 缺目录的恢复 EPUB 在开书时准备目录，避免首次切章等待整书扫描；大型恢复书会在 TF 卡单独缓存生成的目录，下次开书直接复用。/ Prepare missing TOCs for recovered EPUBs during opening so the first chapter jump does not wait for a full scan. Cache generated TOCs for large recovered books separately on the card for reuse.
 - EPUB 尾部 ZIP 索引被截断但正文条目齐全时，尝试只读打开原书；最后一个 NCX 目录丢失时改用可用导航或正文标题，不修改原文件。首次成功打开后在 TF 卡缓存恢复索引，再次打开时无需重扫未变动的书。/ Try opening EPUBs read-only when the ZIP tail index was truncated but all reading-order entries are present. If the final NCX was lost, use available navigation or chapter headings. Cache the recovered index on the card after the first successful open so unchanged books can reopen without a rescan.
 - EPUB 清单里的普通样式表误用同一个 ID 时，仍可打开原书，无需转换；正文和目录的 ID 冲突仍会拒绝。/ Open EPUBs whose ordinary stylesheets share a manifest ID without conversion; still reject ID collisions involving reading order or navigation.
