@@ -8,13 +8,13 @@ User-visible changes by release; see [README](../README.md) for usage.
 - 锁屏浅睡的兜底定时从固定 2 秒改为 2/4/8/10 秒退避，时钟锁屏的等待直接对齐到下一个整分钟；按键与拿起仍由硬件中断唤醒，响应不变。
 - 蓝牙拆栈失败不再让整段锁屏醒着空转：改为每 10 秒重试一次拆栈，成功后立刻进浅睡。
 - 静止页面的触摸采样节拍从固定 5 毫秒放宽到 30 毫秒，一有输入立刻回到 5 毫秒。
-- 静止门槛从 900 毫秒收紧到 300 毫秒，静止轮询同步放宽到 30 毫秒，静止时 PMU 取动作间隔放宽到 500 毫秒。
+- 静止门槛从 900 毫秒收紧到 300 毫秒，静止轮询同步放宽到 30 毫秒。
 - 边界、回退与验证见 [S31 耗电优化](development/guides/POWER.md)。
 
 - The locked-sleep fallback timer now backs off 2/4/8/10 s instead of a fixed 2 s, and the clock lock face aligns its wait to the next whole minute; keys and pickup still wake from hardware interrupts, so press latency is unchanged.
 - A failed Bluetooth teardown no longer keeps the whole lock awake: it retries every 10 s and enters light sleep as soon as it succeeds.
 - Touch sampling on a static page widens from 5 ms to 30 ms and tightens back immediately on input.
-- The idle gate tightens from 900 ms to 300 ms, the idle poll widens to 30 ms and the PMU action poll to 500 ms.
+- The idle gate tightens from 900 ms to 300 ms and the idle poll widens to 30 ms.
 - Boundaries, rollback and verification: [S31 power tuning](development/guides/POWER.md).
 
 ## v1.1.3 本地耗电优化 / Local power tuning · 2026-12-01

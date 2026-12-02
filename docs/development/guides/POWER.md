@@ -13,16 +13,19 @@ rollback. The changes are ported from the S31 branch of
 
 - `CONFIG_PM_ENABLE=y`（`sdkconfig.defaults`），但 **不启用自动浅睡**。
 - 活动时锁 320 MHz；页面静止且静默 ≥300 ms 后释放到 80 MHz，同时把主循环轮询与触摸采样从
-  5 ms 放宽到 30 ms，PMU 取动作间隔从 200 ms 放宽到 500 ms（用户 2026-12-02 要求更激进）。
+  5 ms 放宽到 30 ms（用户 2026-12-02 要求更激进）。PMU 取空格仍是 200 ms：宿主回归把电量采样
+  推进挂在这条路径上，拉长会改动状态栏刷新的既有契约，而省下的是每轮几千字节总线流量。
 - 每次真实输入（触摸、按键、BLE 翻页、待切页/弹窗）立即回到 5 ms 与最高主频。
 - 显示出口 `display_present_begin()` 持推屏锁，面板扫描/推屏期间强制最高主频；嵌套只计数，最外层升频。
 - 浅睡仍由 `main/power/sleep.c` 的显式事务负责（关 LCD、停 SD、断轨、降引脚）；IDF 自动浅睡会绕过
   那套准备，因此保持关闭。
 
 - `CONFIG_PM_ENABLE=y` in `sdkconfig.defaults`, with automatic light sleep **off**.
-- 320 MHz while active; after ≥300 ms of quiet on a static page the CPU drops to 80 MHz, the main loop
-  poll and touch sampling widen from 5 ms to 30 ms, and the PMU action poll from 200 ms to 500 ms
-  (the user asked for a more aggressive gate on 2026-12-02).
+- 320 MHz while active; after ≥300 ms of quiet on a static page the CPU drops to 80 MHz and the main
+  loop poll and touch sampling widen from 5 ms to 30 ms (the user asked for a more aggressive gate on
+  2026-12-02). The PMU action poll stays at 200 ms: the host regression advances battery samples along
+  that path and widening it would change the status-bar refresh contract for a few kilobytes of bus
+  traffic per iteration.
 - Real input (touch, keys, BLE page turns, pending page/dialog work) returns to 5 ms and max frequency
   immediately.
 - `display_present_begin()` holds a render lock across every panel scan/present; nesting is counted and
