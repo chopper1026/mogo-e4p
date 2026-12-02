@@ -31,6 +31,14 @@ with tempfile.TemporaryDirectory(prefix="weather-host-") as directory:
     subprocess.run(compiler + flags + includes + ["tools/weather_bg_model_host_test.c",
         "main/services/weather_bg_model.c", str(cjson), "-o", str(bg_binary)], cwd=ROOT, env=env, check=True)
     subprocess.run([str(bg_binary)], env=env, check=True)
+    sync = (ROOT / "main/services/weather_bg_service.c").read_text()
+    route = sync[sync.index("static bool http_get_manifest("):sync.index("static bool download_item_once(")]
+    route += sync[sync.index("static bool download_item("):sync.index("static bool accept_backup(")]
+    (work / "weather_bg_route_impl.inc").write_text(route)
+    route_binary = work / "bg_route"
+    subprocess.run(compiler + flags + includes + ["-I" + str(work), "tools/weather_bg_route_host_test.c",
+        "-o", str(route_binary)], cwd=ROOT, env=env, check=True)
+    subprocess.run([str(route_binary)], env=env, check=True)
     shutil.copytree(ROOT / "tools/ota_stubs", work / "stubs")
     stubs = work / "stubs"
     (stubs / "nvs.h").write_text((ROOT / "tools/book_storage_stubs/nvs.h").read_text() +

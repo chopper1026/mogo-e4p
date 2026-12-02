@@ -5,9 +5,9 @@
  * 中文：多主题背景的在线目录同步、按包下载、SHA-256 校验、TF 卡缓存与生命周期交还。
  * English: Online catalog sync, per-pack download, SHA-256 verification, TF-card caching and lifecycle handoff for multi-pack header themes.
  *
- * 冻结：为官网跨境不可达提供备用下载。优先官方 HTTPS；仅主题可退到预置 IP 的限时签名快照，不跟随重定向或外链；
+ * 冻结：为官网跨境不可达提供备用下载。优先官方 HTTPS；主题可退到预置 IP 的限时签名快照，不跟随重定向或外链；
  * 下载中不修改用户书籍或设置，休眠/USB/格式化前必须经 quiesce 交还存储与网络。
- * Frozen: Prefer official HTTPS. Only themes may fail over to an expiring signed release on a pinned IP; no redirects or external URLs;
+ * Frozen: Prefer official HTTPS. Themes may fail over to an expiring signed release on a pinned IP; no redirects or external URLs;
  * never alter user books or unrelated settings, and always hand off storage/network via quiesce.
  */
 #include "theme_bg_service.h"

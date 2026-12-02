@@ -1,5 +1,4 @@
-// 只认证主题发布内容，不授予网络目的地或 OTA 信任。/ Authenticate theme releases only, never network destinations
-// or OTA.
+// 只认证公开背景发布内容，不授予网络目的地或 OTA 信任。/ Authenticate public background releases, never network destinations or OTA.
 #include "theme_bg_release.h"
 #include <string.h>
 #include "cJSON.h"
@@ -49,11 +48,10 @@ const char* theme_bg_release_digest(const theme_bg_release_t* r, const char* pac
         if (!strcmp(pack, r->packs[i].code)) return r->packs[i].digest;
     return NULL;
 }
-bool theme_bg_release_verify(
-    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* r) {
+static bool verify_signature(const char* wire, size_t length, size_t limit, const char* key_hex) {
     uint8_t point[65], sig[64], digest[32];
     size_t n = 0;
-    if (!wire || !r || length <= 129 || length > THEME_RELEASE_LIMIT || wire[128] != '\n' ||
+    if (!wire || length <= 129 || length > limit || wire[128] != '\n' ||
         !key_hex || strlen(key_hex) != 130 || !unhex(key_hex, point, 65) || point[0] != 4 ||
         !unhex(wire, sig, 64) || psa_crypto_init() != PSA_SUCCESS ||
         psa_hash_compute(
@@ -72,7 +70,12 @@ bool theme_bg_release_verify(
     if (status != PSA_SUCCESS) return false;
     status = psa_verify_hash(key, PSA_ALG_ECDSA(PSA_ALG_SHA_256), digest, n, sig, sizeof(sig));
     psa_destroy_key(key);
-    if (status != PSA_SUCCESS) return false;
+    return status == PSA_SUCCESS;
+}
+
+bool theme_bg_release_verify(
+    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* r) {
+    if (!r || !verify_signature(wire, length, THEME_RELEASE_LIMIT, key_hex)) return false;
     cJSON* j = cJSON_ParseWithLength(wire + 129, length - 129);
     const cJSON *schema = cJSON_GetObjectItemCaseSensitive(j, "schema"),
                 *packs = cJSON_GetObjectItemCaseSensitive(j, "packs");
@@ -101,9 +104,9 @@ bool theme_bg_release_verify(
     r->version = (uint64_t)version;
     return ok && r->count > 0;
 }
-bool theme_bg_release_accept(uint64_t version) {
+static bool accept_version(const char* ns, uint64_t version) {
     nvs_handle_t h;
-    if (!version || nvs_open("theme_release", NVS_READWRITE, &h) != ESP_OK) return false;
+    if (!version || nvs_open(ns, NVS_READWRITE, &h) != ESP_OK) return false;
     uint64_t floor = 0;
     esp_err_t err = nvs_get_u64(h, "version", &floor);
     bool ok = (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) && version >= floor;
@@ -111,4 +114,32 @@ bool theme_bg_release_accept(uint64_t version) {
         ok = nvs_set_u64(h, "version", version) == ESP_OK && nvs_commit(h) == ESP_OK;
     nvs_close(h);
     return ok;
+}
+
+
+bool theme_bg_release_accept(uint64_t version) {
+    return accept_version("theme_release", version);
+}
+
+bool weather_bg_release_verify(const char* wire, size_t length, const char* key_hex,
+                               int64_t now, weather_bg_release_t* r) {
+    if (!r || !verify_signature(wire, length, WEATHER_RELEASE_LIMIT, key_hex)) return false;
+    cJSON* j = cJSON_ParseWithLength(wire + 129, length - 129);
+    const cJSON* schema = cJSON_GetObjectItemCaseSensitive(j, "schema");
+    const cJSON* packs = cJSON_GetObjectItemCaseSensitive(j, "packs");
+    int64_t version = 0, issued = 0;
+    memset(r, 0, sizeof(*r));
+    bool ok = cJSON_IsString(schema) && !strcmp(schema->valuestring, "mogo-weather-bg-v1") &&
+              cJSON_IsObject(packs) && !packs->child &&
+              number(j, "version", &version) && number(j, "issued", &issued) &&
+              number(j, "expires", &r->expires) && r->expires - issued == 86400 &&
+              issued <= now && now < r->expires &&
+              digest_copy(cJSON_GetObjectItemCaseSensitive(j, "catalog"), r->manifest);
+    cJSON_Delete(j);
+    r->version = (uint64_t)version;
+    return ok;
+}
+
+bool weather_bg_release_accept(uint64_t version) {
+    return accept_version("weather_bg_rel", version);
 }

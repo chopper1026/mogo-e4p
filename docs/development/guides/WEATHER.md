@@ -44,9 +44,9 @@ Fog and Haze use treetops obscured by low mist banks, without region-wide parall
 
 ## 平台接口 / Platform Contract
 
-`CONFIG_PICO_COMPONENT_API_ORIGIN` 配置可信 HTTPS 平台源，默认 `https://mogo.mantake.shop`，不带路径或末尾斜杠。仅访问该源的 `/api/v2/components` 及天气 `locations`、`auto-location`、`forecast` GET 接口。无 Cookie、设备注册或供应商密钥，不直连和风，不改变 OTA 下载源。
+`CONFIG_PICO_COMPONENT_API_ORIGIN` 配置可信 HTTPS 平台源，默认 `https://mogo.mantake.shop`，不带路径或末尾斜杠。预报与地点查询仅访问该源的 `/api/v2/components` 及天气 `locations`、`auto-location`、`forecast` GET 接口。无 Cookie、设备注册或供应商密钥，不直连和风，不改变 OTA 下载源。
 
-`CONFIG_PICO_COMPONENT_API_ORIGIN` is a trusted HTTPS origin, defaulting to `https://mogo.mantake.shop`, without a path/trailing slash. Only catalog and weather GET endpoints are used, without cookies, registration, provider credentials or direct QWeather calls. OTA sources are unchanged.
+`CONFIG_PICO_COMPONENT_API_ORIGIN` is a trusted HTTPS origin, defaulting to `https://mogo.mantake.shop`, without a path/trailing slash. Forecasts and city queries use only the component catalog and weather GET endpoints at that origin, without cookies, registration, provider credentials or direct QWeather calls. OTA sources are unchanged.
 
 产品配置使用系统可信证书束，不内置本地联调 CA；已移除联调用 USB 控制命令、页面/刷屏性能插桩及天气逐请求测时日志。独立开发证书、配置和测试包仅保留在忽略目录，不进入源码或已发布下载。
 
@@ -104,7 +104,7 @@ Home layout uses `read_pico/home_regions`, committing both choices together and 
 
 Preference schema 3 stores official IDs, administrative metadata and the automatic toggle; cache schema 2 stores its forecast. This unreleased feature does not migrate earlier development formats, so select the city again. Writes happen on preference, city or cache changes, never each poll.
 
-`ui_weather_draw()` 纯绘制，无联网、持久化或动态分配，显式接收684×472区域。首页两区从y=168开始，于y=1112直接接导航；公共导航仅绘制y=1112以下区域，不额外清白或保护上方24px内容。进入页面时准备684×472的4bpp暂存（161424字节PSRAM，用于1bpp兜底路径），离页释放该暂存，不另分配整屏缓冲。内存不足则保留清晰白底内容、略去装饰。复用系统字体，不增加内建字库。云端精印天气背景由 `weather_bg_service` 从官方 HTTPS `/api/v2/components/weather/backgrounds` 下载并校验 SHA-256 与 684×472 4/8-bit 灰度 PNG 头后缓存于 TF 卡 `/sdcard/.readpico/weather-backgrounds/`；页面在非绘制路径通过 `ui_weather_sync()` / `ui_weather_ensure_day()` / `ui_weather_prefetch()` / `ui_weather_poll()` 将今日/明日最多两景按列优先解码至 PSRAM 4bpp 槽位并跨页常驻（仅在失卡、移出天气组件或清空缓存时释放），绘制时在显存上原位沿竖屏物理行连续合成柔和护边（11.1 KiB 环缓冲、无除法对称 4-tap 柔化与空列整列拷贝）；无卡、未下载、失卡或内存不足时自动回退至内置 9 景 1bpp 兜底资源（构建时按场景无损 zlib-9 压缩为 23198 字节 Flash，雾霾共图）。天气设置页顶部直接呈现 y=168 实时预览带，下方以统一圆角分组卡提供「所在城市」「自动刷新」「天气背景」（含同步与二次确认清空入口），同步期间启用 bulk I/O 扫描余量，休眠/锁屏/USB 前经 `weather_bg_quiesce()` 交还网络与存储。首页切日只重画并呈现天气所在区域，不重画页眉或最近阅读。分钟时钟仍独立局部更新，不改变波形或电源策略。
+`ui_weather_draw()` 纯绘制，无联网、持久化或动态分配，显式接收684×472区域。首页两区从y=168开始，于y=1112直接接导航；公共导航仅绘制y=1112以下区域，不额外清白或保护上方24px内容。进入页面时准备684×472的4bpp暂存（161424字节PSRAM，用于1bpp兜底路径），离页释放该暂存，不另分配整屏缓冲。内存不足则保留清晰白底内容、略去装饰。复用系统字体，不增加内建字库。云端精印天气背景由 `weather_bg_service` 优先从官方 HTTPS `/api/v2/components/weather/backgrounds` 获取清单，按下文主备规则下载并校验 SHA-256 与 684×472 4/8-bit 灰度 PNG 头后缓存于 TF 卡 `/sdcard/.readpico/weather-backgrounds/`；页面在非绘制路径通过 `ui_weather_sync()` / `ui_weather_ensure_day()` / `ui_weather_prefetch()` / `ui_weather_poll()` 将今日/明日最多两景按列优先解码至 PSRAM 4bpp 槽位并跨页常驻（仅在失卡、移出天气组件或清空缓存时释放），绘制时在显存上原位沿竖屏物理行连续合成柔和护边（11.1 KiB 环缓冲、无除法对称 4-tap 柔化与空列整列拷贝）；无卡、未下载、失卡或内存不足时自动回退至内置 9 景 1bpp 兜底资源（构建时按场景无损 zlib-9 压缩为 23198 字节 Flash，雾霾共图）。天气设置页顶部直接呈现 y=168 实时预览带，下方以统一圆角分组卡提供「所在城市」「自动刷新」「天气背景」（含同步与二次确认清空入口），同步期间启用 bulk I/O 扫描余量，休眠/锁屏/USB 前经 `weather_bg_quiesce()` 交还网络与存储。首页切日只重画并呈现天气所在区域，不重画页眉或最近阅读。分钟时钟仍独立局部更新，不改变波形或电源策略。
 
 内容刷新截止与固定导航起点统一为y=1112，所有页面普通整页/局部差分直接覆盖y=1088–1111，不再把这24px作为固定区或另留白带。32列物理对齐仍由底层处理，固定导航取真实已显示像素。仅全像素清理向内对齐到y=1088并对余下内容补差分，避免驱动固定导航；导航图标及横条位置不变。
 
@@ -115,6 +115,12 @@ Content differences and fixed navigation share y=1112 across all pages, so ordin
 背景原图在 `main/assets/weather/`，资源由 `python3 tools/generate_weather_backgrounds.py` 无损打包；`--check` 校验可复现性，不手改二进制。/ Source masks live in `main/assets/weather/`; losslessly pack them with `python3 tools/generate_weather_backgrounds.py`, or verify with `--check`. Do not hand-edit the binary.
 
 构建由 `tools/compress_builtin_images.py` 将原始位图转换为 `weather_backgrounds.wbr`。WBZ1 头含宽/高/场景数/行字节数及场景边界；各场景独立 zlib-9 压缩并流式逐行解压，解码检查输入、行输出及流尾校验边界。`weather_raster_host_test.py` 对所有场景逐行及整帧比对源像素，覆盖截断、损坏流、无效头及临时解压零泄漏。/ The build converts raw masks to `weather_backgrounds.wbr` with `tools/compress_builtin_images.py`. WBZ1 stores geometry, scene count, row stride and scene boundaries with independent per-scene zlib-9 streams decoded row by row with input, output and trailer bounds checks. Raster tests compare all rows and full frames with source pixels and cover truncation, corrupt streams, invalid headers and zero-leak cleanup.
+
+### 在线背景主备 / Background Download Failover
+
+每次手动同步先访问纽约主站的官方 HTTPS 清单。仅连接、响应传输故障或 HTTP 5xx 才尝试预置的备用 IPv4；主站停用/空清单、证书校验失败、4xx、重定向、格式/校验失败、存储错误或取消不触发备用。备用使用已有主题分发的 IP、端口与公钥配置，但只请求 `/api/v2/weather-background-releases/` 下的签名索引及 SHA-256 对象。主站清单不可达时，设备必须已校时，并核验 24 小时 P-256 签名、独立版本水位、TF 已安装清单修订和清单摘要。主站清单已取到时，断线仅可切换到备用端下载同一摘要，不换清单；备用尚未同步到的图片不能用旧版本代替。两条线路同用会话时限、租约与取消/交还流程，不影响已缓存图片、预报、城市查询或 OTA。
+
+Every manual sync starts with New York's official HTTPS manifest. Only connection/response transport failures or HTTP 5xx permit the pinned IPv4 backup; disabling or an empty manifest, certificate rejection, 4xx, redirects, invalid content, storage errors or cancellation do not. The backup reuses the theme distribution address, port and public key, but fetches only weather-specific signed indexes and digest objects under `/api/v2/weather-background-releases/`. When the primary manifest is unavailable, a synchronized device clock, a fresh 24-hour P-256 signature, an independent release floor, the installed TF manifest revision and the manifest digest are checked. If the primary manifest is already trusted, failover only downloads objects matching that manifest; it never substitutes an older image. Both routes share the deadline, lease and cancellation handoff. Cached images, forecasts, city lookup and OTA are unchanged.
 
 ## 验证入口 / Verification
 

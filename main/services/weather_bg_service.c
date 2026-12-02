@@ -2,22 +2,29 @@
  * SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
  *
- * 中文：天气组件 9 景云端背景的官方 HTTPS 同步、SHA-256 校验、TF 卡原子缓存与生命周期交还。
- * English: Official HTTPS sync, SHA-256 verification, atomic TF caching and lifecycle handoff for weather backgrounds.
+ * 中文：天气组件 9 景云端背景的主备同步、SHA-256 校验、TF 卡原子缓存与生命周期交还。
+ * English: Primary and backup sync, SHA-256 verification, atomic TF caching and lifecycle handoff for weather backgrounds.
  *
- * 冻结：仅访问官方可信 HTTPS 源 CONFIG_PICO_COMPONENT_API_ORIGIN，不跟随重定向或外链；
+ * 冻结：因官方站点可能跨境不可达，天气背景优先官方 HTTPS，传输失败才退到预置 IP；
+ * 备用清单必须有未过期官方签名，图片必须匹配可信清单，不跟随重定向或外链；
  * 下载中不修改用户书籍或设置，失卡不读卡，休眠/USB/格式化前必须经 quiesce 交还存储与网络。
- * Frozen: Access only CONFIG_PICO_COMPONENT_API_ORIGIN over HTTPS without redirects or external URLs;
+ * Frozen: Prefer official HTTPS; use the pinned backup IP only on transport failure for cross-border outages.
+ * Backup manifests require a fresh official signature, images must match a trusted manifest, and redirects and external URLs are refused;
  * never alter user books or settings, never touch TF on media-lost, and always hand off via quiesce.
  */
 #include "weather_bg_service.h"
+#include "theme_bg_release.h"
+#include "../settings/settings.h"
+#include "../time/time_sync_policy.h"
 #include "../ui/ui_locale.h"
 #include "ble_page_turner.h"
 #include "board_sd.h"
+#include "epdiy.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -27,11 +34,13 @@
 #include "network_service.h"
 #include "ota_online.h"
 #include "psa/crypto.h"
+#include <arpa/inet.h>
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef CONFIG_PICO_COMPONENT_API_ORIGIN
@@ -210,7 +219,28 @@ static void scan_local_files(void) {
     lock_give();
 }
 
-static bool build_origin_url(const char *path, char *out, size_t cap) {
+static int64_t verified_clock(void) {
+    time_t now = time(NULL);
+    uint32_t sync = app_settings_time_sync_last();
+    return app_time_sync_clock_valid(sync) && now >= sync && now <= UINT32_MAX ? now : 0;
+}
+
+static bool mirror_configured(void) {
+    struct in_addr addr;
+    return inet_pton(AF_INET, CONFIG_MOGO_THEME_MIRROR_IPV4, &addr) == 1 &&
+           strlen(CONFIG_MOGO_THEME_SIGNER_HEX) == 130u;
+}
+
+static bool build_origin_url(bool mirror, const char *path, char *out, size_t cap) {
+    if (mirror) {
+        size_t prefix = sizeof(WEATHER_RELEASE_OBJECT) - 1u;
+        if (!mirror_configured() || (strcmp(path, WEATHER_RELEASE_INDEX) != 0 &&
+            (strncmp(path, WEATHER_RELEASE_OBJECT, prefix) != 0 || strlen(path + prefix) != 64u ||
+             strspn(path + prefix, "0123456789abcdef") != 64u))) return false;
+        int n = snprintf(out, cap, "http://%s:%u%s", CONFIG_MOGO_THEME_MIRROR_IPV4,
+                         (unsigned)CONFIG_MOGO_THEME_MIRROR_PORT, path);
+        return n > 0 && (size_t)n < cap;
+    }
     const char *origin = CONFIG_PICO_COMPONENT_API_ORIGIN;
     if (!origin || strncmp(origin, "https://", 8) != 0 || !path || path[0] != '/') return false;
     int n = snprintf(out, cap, "%s%s", origin, path);
@@ -224,10 +254,29 @@ static int http_wait_ms(int64_t until) {
     return ms > WEATHER_BG_IO_POLL_MS ? WEATHER_BG_IO_POLL_MS : (int)ms;
 }
 
-static bool http_get_json_once(const char *path, char *body, size_t cap, network_bearer_t bearer, bool *retryable) {
+static esp_http_client_handle_t weather_http_client(esp_http_client_config_t *cfg, bool mirror,
+        network_bearer_t bearer, network_http_session_t *session, esp_err_t *err) {
+    if (!mirror) return network_http_client_init(cfg, bearer, session, err);
+    // 和主题镜像一样，固定 IP 的明文 TCP 使用有界同步建连。/ Like themes, pinned-IP TCP uses a bounded synchronous connect.
+    cfg->is_async = false;
+    cfg->crt_bundle_attach = NULL;
+    cfg->timeout_ms = 1000;
+    return esp_http_client_init(cfg);
+}
+
+static bool can_retry_http(bool mirror, bool transport_err, esp_http_client_handle_t client) {
+    if (!transport_err || is_cancelled()) return false;
+    // TLS 证书错误不是主站不可达。/ Certificate rejection is not an origin outage.
+    int flags = 0;
+    if (!mirror) (void)esp_http_client_get_and_clear_last_tls_error(client, NULL, &flags);
+    return flags == 0;
+}
+
+static bool http_get_json_once(bool mirror, const char *path, char *body, size_t cap,
+                              network_bearer_t bearer, bool *retryable) {
     *retryable = false;
     char url[256];
-    if (is_cancelled() || !build_origin_url(path, url, sizeof(url))) return false;
+    if (is_cancelled() || !build_origin_url(mirror, path, url, sizeof(url))) return false;
 
     const int64_t connect_us = bearer == NETWORK_BEARER_CELLULAR ? WEATHER_BG_CELL_CONNECT_US : WEATHER_BG_CONNECT_US;
     const int64_t response_us = bearer == NETWORK_BEARER_CELLULAR ? WEATHER_BG_CELL_RESPONSE_US : WEATHER_BG_RESPONSE_US;
@@ -244,9 +293,9 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
     };
     network_http_session_t http_session = {0};
     esp_err_t init_err = ESP_OK;
-    esp_http_client_handle_t client = network_http_client_init(&cfg, bearer, &http_session, &init_err);
+    esp_http_client_handle_t client = weather_http_client(&cfg, mirror, bearer, &http_session, &init_err);
     if (!client) {
-        *retryable = !is_cancelled();
+        *retryable = !mirror && !is_cancelled() && init_err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
         return false;
     }
     esp_http_client_set_header(client, "Accept", "application/json");
@@ -284,6 +333,7 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
         goto done;
     }
 
+    if (content_len >= (int64_t)cap) goto done;
     size_t total = 0;
     transport_err = true;
     until = esp_timer_get_time() + response_us;
@@ -295,7 +345,8 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
         if (chunk > 512u) chunk = 512u;
         if (chunk == 0) {
             transport_err = false;
-            goto done;
+            if (!esp_http_client_is_complete_data_received(client)) goto done;
+            break;
         }
         int n = esp_http_client_read(client, body + total, (int)chunk);
         if (n == -ESP_ERR_HTTP_EAGAIN) {
@@ -310,28 +361,38 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
         total += (size_t)n;
         until = esp_timer_get_time() + response_us;
     }
-    if (!is_cancelled() && !transport_err && total > 0) {
+    if (!is_cancelled() && !transport_err && total > 0 && !memchr(body, 0, total)) {
         body[total] = '\0';
         ok = true;
     }
 
 done:
-    *retryable = !ok && !is_cancelled() && transport_err;
-    if (!is_cancelled()) network_http_note_result(&http_session, !transport_err);
+    *retryable = !ok && can_retry_http(mirror, transport_err, client);
+    if (!mirror && !is_cancelled()) network_http_note_result(&http_session, !transport_err);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     return ok;
 }
 
-static bool http_get_json(const char *path, char *body, size_t cap, network_bearer_t bearer) {
-    const unsigned attempts = bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
-    for (unsigned a = 0; a < attempts && !is_cancelled(); ++a) {
-        bool retryable = false;
-        if (http_get_json_once(path, body, cap, bearer, &retryable)) return true;
-        if (!retryable || a + 1u == attempts || is_cancelled()) break;
+static bool http_get_manifest(char *body, size_t cap, network_bearer_t bearer,
+                              weather_bg_release_t *backup) {
+    const char *primary = "/api/v2/components/weather/backgrounds";
+    bool retryable = false;
+    if (http_get_json_once(false, primary, body, cap, bearer, &retryable)) return true;
+    if (!retryable || is_cancelled()) return false;
+    if (!mirror_configured() || verified_clock() == 0) {
+        if (bearer != NETWORK_BEARER_CELLULAR) return false;
         vTaskDelay(pdMS_TO_TICKS(200));
+        return http_get_json_once(false, primary, body, cap, bearer, &retryable);
     }
-    return false;
+    if (!http_get_json_once(true, WEATHER_RELEASE_INDEX, body, WEATHER_RELEASE_LIMIT + 1u, bearer, &retryable) ||
+        !weather_bg_release_verify(body, strlen(body), CONFIG_MOGO_THEME_SIGNER_HEX, verified_clock(), backup)) {
+        return false;
+    }
+    char path[sizeof(WEATHER_RELEASE_OBJECT) + 64u];
+    snprintf(path, sizeof(path), WEATHER_RELEASE_OBJECT "%s", backup->manifest);
+    return http_get_json_once(true, path, body, cap, bearer, &retryable) &&
+           theme_bg_release_hash_matches(body, backup->manifest);
 }
 
 static bool download_item_once(
@@ -339,12 +400,17 @@ static bool download_item_once(
     uint8_t *io_buf,
     size_t io_cap,
     network_bearer_t bearer,
+    bool mirror,
+    int64_t expires,
     bool *retryable
 ) {
     *retryable = false;
     char url[320];
     char final_path[128];
-    if (is_cancelled() || !build_origin_url(item->url, url, sizeof(url)) ||
+    char object[sizeof(WEATHER_RELEASE_OBJECT) + 64u];
+    if (mirror) snprintf(object, sizeof(object), WEATHER_RELEASE_OBJECT "%s", item->sha256);
+    int64_t now = expires ? verified_clock() : 0;
+    if (is_cancelled() || (expires && (now == 0 || now >= expires)) || !build_origin_url(mirror, mirror ? object : item->url, url, sizeof(url)) ||
         !scene_file_path(item->scene_index, final_path, sizeof(final_path))) {
         return false;
     }
@@ -364,9 +430,9 @@ static bool download_item_once(
     };
     network_http_session_t http_session = {0};
     esp_err_t init_err = ESP_OK;
-    esp_http_client_handle_t client = network_http_client_init(&cfg, bearer, &http_session, &init_err);
+    esp_http_client_handle_t client = weather_http_client(&cfg, mirror, bearer, &http_session, &init_err);
     if (!client) {
-        *retryable = !is_cancelled();
+        *retryable = !mirror && !is_cancelled() && init_err == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME;
         return false;
     }
     esp_http_client_set_header(client, "Accept", "image/png");
@@ -404,6 +470,8 @@ static bool download_item_once(
 
     int status = esp_http_client_get_status_code(client);
     if (status != 200) {
+        // 官网清单中的新图片可能还未同步到备用站。/ A new primary-manifest object may not have reached the mirror yet.
+        if (mirror && status == 404 && expires == 0) *retryable = true;
         transport_err = status >= 500 && status < 600;
         goto done;
     }
@@ -484,7 +552,8 @@ static bool download_item_once(
     if (fflush(file) != 0 || fsync(fileno(file)) != 0) goto done;
     int close_err = fclose(file);
     file = NULL;
-    if (close_err != 0 || is_cancelled()) goto done;
+    now = expires ? verified_clock() : 0;
+    if (close_err != 0 || is_cancelled() || (expires && (now == 0 || now >= expires))) goto done;
 
     if (!safe_replace_file(WEATHER_BG_DL_PART, final_path)) goto done;
     own_part = false;
@@ -494,22 +563,46 @@ done:
     if (hash_active) psa_hash_abort(&hash);
     if (file) fclose(file);
     if (own_part) (void)unlink(WEATHER_BG_DL_PART);
-    *retryable = !ok && !is_cancelled() && transport_err;
-    if (!is_cancelled()) network_http_note_result(&http_session, !transport_err);
+    *retryable = !ok && !is_cancelled() && (*retryable || can_retry_http(mirror, transport_err, client));
+    if (!mirror && !is_cancelled()) network_http_note_result(&http_session, !transport_err);
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
     return ok;
 }
 
-static bool download_item(const weather_bg_manifest_item_t *item, uint8_t *io_buf, size_t io_cap, network_bearer_t bearer) {
-    const unsigned attempts = bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
-    for (unsigned a = 0; a < attempts && !is_cancelled(); ++a) {
-        bool retryable = false;
-        if (download_item_once(item, io_buf, io_cap, bearer, &retryable)) return true;
-        if (!retryable || a + 1u == attempts || is_cancelled()) break;
-        vTaskDelay(pdMS_TO_TICKS(200));
+static bool download_item(const weather_bg_manifest_item_t *item, uint8_t *io_buf, size_t io_cap,
+                          network_bearer_t bearer, bool *mirror, int64_t expires) {
+    bool retryable = false;
+    if (*mirror) {
+        if (download_item_once(item, io_buf, io_cap, bearer, true, expires, &retryable)) return true;
+        // 只有官网清单可跨站取同一摘要；不把镜像清单的旧 URL 交给官网。/ Only primary manifests can route the same digest across sites.
+        if (expires || !retryable || is_cancelled() ||
+            !download_item_once(item, io_buf, io_cap, bearer, false, 0, &retryable)) return false;
+        *mirror = false;
+        return true;
     }
-    return false;
+    if (download_item_once(item, io_buf, io_cap, bearer, false, 0, &retryable)) return true;
+    if (!retryable || is_cancelled()) return false;
+    // 不更换清单；只有原图摘要匹配才可切换后续图片。/ Keep the same manifest; switch later images only after a digest match.
+    if (mirror_configured()) {
+        if (!download_item_once(item, io_buf, io_cap, bearer, true, 0, &retryable)) return false;
+        *mirror = true;
+        return true;
+    }
+    if (bearer != NETWORK_BEARER_CELLULAR) return false;
+    vTaskDelay(pdMS_TO_TICKS(200));
+    return download_item_once(item, io_buf, io_cap, bearer, false, 0, &retryable);
+}
+
+static bool accept_backup(const weather_bg_release_t *release, uint32_t revision) {
+    lock_take();
+    uint32_t local_revision = s_index.revision;
+    lock_give();
+    if (revision < local_revision || is_cancelled() || !epd_flash_begin()) return false;
+    int64_t now = verified_clock();
+    bool ok = !is_cancelled() && now > 0 && now < release->expires && weather_bg_release_accept(release->version);
+    epd_flash_end();
+    return ok;
 }
 
 static void set_result(weather_bg_state_t state, const char *notice) {
@@ -587,13 +680,20 @@ static void sync_worker(void *arg) {
         goto done;
     }
 
-    if (!http_get_json("/api/v2/components/weather/backgrounds", json_buf, WEATHER_BG_BODY_LIMIT + 1u, lease.bearer)) {
+    weather_bg_release_t backup = {0};
+    if (!http_get_manifest(json_buf, WEATHER_BG_BODY_LIMIT + 1u, lease.bearer, &backup)) {
         set_worker_result(is_cancelled() ? WEATHER_BG_STATE_CANCELLED : WEATHER_BG_STATE_FAILED,
                           is_cancelled() ? "已取消下载" : "获取天气背景清单失败，请稍后重试");
         goto done;
     }
     if (!weather_bg_manifest_parse(json_buf, strlen(json_buf), manifest)) {
         set_worker_result(WEATHER_BG_STATE_FAILED, "天气背景清单格式异常");
+        goto done;
+    }
+    bool mirror = backup.version != 0;
+    if (mirror && !accept_backup(&backup, manifest->revision)) {
+        set_worker_result(is_cancelled() ? WEATHER_BG_STATE_CANCELLED : WEATHER_BG_STATE_FAILED,
+                          is_cancelled() ? "已取消下载" : "获取天气背景清单失败，请稍后重试");
         goto done;
     }
     if (!manifest->enabled) {
@@ -639,7 +739,7 @@ static void sync_worker(void *arg) {
 
         if (up_to_date) {
             ++skipped;
-        } else if (download_item(item, io_buf, 4096u, lease.bearer)) {
+        } else if (download_item(item, io_buf, 4096u, lease.bearer, &mirror, backup.expires)) {
             local_idx->entries[idx].present = 1u;
             local_idx->entries[idx].size_bytes = item->size_bytes;
             memcpy(local_idx->entries[idx].sha256, item->sha256, 65u);

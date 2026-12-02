@@ -27,3 +27,20 @@ bool theme_bg_release_accept(uint64_t version);
 const char* theme_bg_release_digest(const theme_bg_release_t* release, const char* pack);
 /// 验证原始字节，不重新序列化 JSON。/ Check exact bytes without reserializing JSON.
 bool theme_bg_release_hash_matches(const char* body, const char* hex);
+
+#define WEATHER_RELEASE_ROOT "/api/v2/weather-background-releases/"
+#define WEATHER_RELEASE_INDEX WEATHER_RELEASE_ROOT "index"
+#define WEATHER_RELEASE_OBJECT WEATHER_RELEASE_ROOT "objects/"
+#define WEATHER_RELEASE_LIMIT 4096u
+
+typedef struct {
+    uint64_t version;         ///< 签名版本，不与主题共享水位。/ Signed version, separate from themes.
+    int64_t expires;          ///< 截止 UTC 秒。/ Expiry in UTC seconds.
+    char manifest[65];       ///< 天气清单摘要。/ Weather manifest digest.
+} weather_bg_release_t;
+
+/// 仅接受天气背景协议，验证签名与有效期。/ Verify signature and lifetime only for weather background releases.
+bool weather_bg_release_verify(const char* wire, size_t length, const char* key_hex,
+                               int64_t now, weather_bg_release_t* out);
+/// 持久化天气签名版本的独立水位。/ Persist the independent weather release floor.
+bool weather_bg_release_accept(uint64_t version);

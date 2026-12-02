@@ -11,14 +11,14 @@ menu "Built-in components"
             endpoint or put provider credentials in firmware. Public activation
             requires a configured platform and confirmed attribution/license.
     config MOGO_THEME_MIRROR_IPV4
-        string "Theme-only backup: fixed public IPv4 (empty disables)"
+        string "Public background backup: fixed public IPv4 (empty disables)"
         default ""
     config MOGO_THEME_MIRROR_PORT
-        int "Theme-only backup HTTP port"
+        int "Public background backup HTTP port"
         range 1 65535
         default 8080
     config MOGO_THEME_SIGNER_HEX
-        string "Theme signer P-256 SEC1 public point (130 lowercase hex digits)"
+        string "Public background signer P-256 SEC1 public point (130 lowercase hex digits)"
         default ""
 endmenu
 

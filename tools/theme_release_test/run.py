@@ -28,18 +28,23 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 key = ec.generate_private_key(ec.SECP256R1())
 point = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-data = json.dumps(dict(schema='mogo-theme-v1', version=123, issued=1800000000, expires=1800086400,
-                       catalog=hashlib.sha256(b'catalog').hexdigest(), packs={'city': hashlib.sha256(b'city').hexdigest()})).encode()
-r, s = utils.decode_dss_signature(key.sign(data, ec.ECDSA(hashes.SHA256())))
+def signed(schema, version, catalog, packs):
+    data = json.dumps(dict(schema=schema, version=version, issued=1800000000, expires=1800086400,
+                           catalog=hashlib.sha256(catalog).hexdigest(), packs=packs)).encode()
+    r, s = utils.decode_dss_signature(key.sign(data, ec.ECDSA(hashes.SHA256())))
+    return f'{r:064x}{s:064x}\n'.encode() + data
+
 with tempfile.TemporaryDirectory() as tmp:
     wire = Path(tmp) / 'index'
-    wire.write_bytes(f'{r:064x}{s:064x}\n'.encode() + data)
+    wire.write_bytes(signed('mogo-theme-v1', 123, b'catalog', {'city': hashlib.sha256(b'city').hexdigest()}))
+    weather = Path(tmp) / 'weather-index'
+    weather.write_bytes(signed('mogo-weather-bg-v1', 9, b'weather', {}))
     cjson = ROOT / 'managed_components/espressif__cjson/cJSON'
     subprocess.run(['cc','-std=c11','-fsanitize=address,undefined','-Wno-deprecated-declarations',
                     '-I'+str(PSA/'include'),'-I'+str(PSA/'drivers/builtin/include'),'-I'+str(HERE),'-I'+str(cjson),'-Imain/services',
                     HERE/'check.c', ROOT/'main/services/theme_bg_release.c',ROOT/'main/services/theme_bg_model.c',
                     cjson/'cJSON.c',BUILD/'core/libtfpsacrypto.a','-lm','-o',Path(tmp)/'test'],cwd=ROOT,check=True)
-    subprocess.run([Path(tmp)/'test',wire,point.hex()],check=True)
+    subprocess.run([Path(tmp)/'test',wire, point.hex(), weather],check=True)
     # 只抽取纯选线边界；实际 HTTP 与硬件联网另验。/ Isolate routing decisions; transport requires separate device acceptance.
     service = (ROOT / 'main/services/theme_bg_service.c').read_text()
     (Path(tmp) / 'route_impl.inc').write_text(service[service.index('static bool switch_to_mirror('):

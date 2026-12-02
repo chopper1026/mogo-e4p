@@ -75,10 +75,10 @@ python3 tools/run_reader_baseline.py
 - 构建环境未通过上述版本、路径和目标检查时，不运行完整宿主回归、不启动冷构建、不刷机；报告缺失项后先修复环境。/ If the version, path, or target checks above fail, do not run the full host regression, start a cold build, or flash; report the missing check and fix the environment first.
 
 
-### 首页主题备用线路 / Theme-only backup origin
+### 主题与天气背景备用线路 / Theme and weather background backup origin
 
-默认不配置国内地址，仍只访问官网。部署纽约签名服务、国内只读节点并验证健康状态后，使用真实公网 IPv4、端口和 SEC1 未压缩 P-256 公钥（`04` 开头、130 个小写十六进制字符），分别设置 `MOGO_THEME_MIRROR_IPV4`、`MOGO_THEME_MIRROR_PORT`（默认 8080）、`MOGO_THEME_SIGNER_HEX`。本地 `menuconfig` 可直接配置；也可把同名环境变量传给 `python3 tools/theme_mirror_config.py build/theme-mirror.defaults`，在**新的**构建目录和 sdkconfig 上，将该文件作为 `sdkconfig.defaults` 之后的叠加配置。已有 sdkconfig 会覆盖 defaults。正式 OTA 构建从同名 Actions Variables 读取，勿将签名私钥放入固件、CI 或仓库；未配置不会获得备用下载能力。
-The optional mirror uses public build parameters only. Use a fresh build/config when applying generated defaults. An uncalibrated device uses official HTTPS only. Test Wi-Fi and cellular on hardware before release.
+备用线路只用于首页主题与天气背景。默认不配置国内地址，仍只访问官网。部署纽约签名服务、国内只读节点并验证健康状态后，使用真实公网 IPv4、端口和 SEC1 未压缩 P-256 公钥（`04` 开头、130 个小写十六进制字符），分别设置 `MOGO_THEME_MIRROR_IPV4`、`MOGO_THEME_MIRROR_PORT`（默认 8080）、`MOGO_THEME_SIGNER_HEX`。本地 `menuconfig` 可直接配置；也可把同名环境变量传给 `python3 tools/theme_mirror_config.py build/theme-mirror.defaults`，在**新的**构建目录和 sdkconfig 上，将该文件作为 `sdkconfig.defaults` 之后的叠加配置。已有 sdkconfig 会覆盖 defaults。正式 OTA 构建从同名 Actions Variables 读取，勿将签名私钥放入固件、CI 或仓库；未配置不会获得备用下载能力。
+The optional mirror serves only theme and weather backgrounds and uses public build parameters. Use a fresh build/config when applying generated defaults. A synchronized clock is required to trust a signed backup manifest. Test Wi-Fi and cellular on hardware before release.
 
 ## 改动入口 / Where to work
 
