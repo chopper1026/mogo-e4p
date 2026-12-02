@@ -1180,6 +1180,67 @@ static void draw_shelf_cover(uint8_t* fb, EpdRect card, int row, const char* nam
                                          app_settings_shelf_style() == 5 ? cover->height : BOOK_COVER_H)));
     }
 }
+// 深色书轨与亚克力书架封面右上角贴角圆弧签：紧贴封面右上直角、左下柔和圆弧；未开始不画，读中白底细黑边，已读黑底白字加细白护边。
+// Flush top-right corner tab with bottom-left quarter arc for rail and acrylic covers: hidden when unread, white with 1px black edge while reading, solid black with 1px white rim once finished.
+static bool shelf_corner_tab_inside(int x, int y, int x0, int y1, int cx, int cy, int r) {
+    if (x < x0 || y > y1) return false;
+    if (x < cx && y > cy) {
+        const int dx = cx - x, dy = y - cy;
+        return dx * dx + dy * dy <= r * r + r / 2;
+    }
+    return true;
+}
+static void draw_shelf_progress_badge(uint8_t *fb, EpdRect card, int row, const shelf_entry_t *item) {
+    if (!item || !item->has_progress) return;
+    EpdRect image = shelf_cover_image(row);
+    image.y += card.y - row_rect(row).y;
+    if (image.width < 96 || image.height < 48) return;
+    const unsigned pct = item->pct > 100 ? 100 : item->pct;
+    const bool finished = pct >= 100;
+    char pct_text[8];
+    if (!finished) snprintf(pct_text, sizeof(pct_text), "%u%%", pct);
+    const char *label = finished ? "已读" : pct_text;
+    const int pad_x = 9, tab_h = 32, r = 10;
+    const int max_w = image.width - 52;
+    int px = 20;
+    int text_w = ui_text_fixed_width_px(px, label);
+    while (px > 14 && text_w + 2 * pad_x > max_w) {
+        --px;
+        text_w = ui_text_fixed_width_px(px, label);
+    }
+    int tab_w = text_w + 2 * pad_x;
+    if (tab_w < 54) tab_w = 54;
+    if (tab_w > max_w) tab_w = max_w;
+    // 保留封面既有的顶边与右边 1px 黑框，角标主体和护边严格绘制于封面内部。
+    // Preserve the cover's existing top/right 1px black frame; keep both tab and halo strictly inside the cover.
+    const int x1 = image.x + image.width - 1;
+    const int x0 = x1 - tab_w + 1;
+    const int y0 = image.y;
+    const int y1 = y0 + tab_h - 1;
+    const int cx = x0 + r, cy = y1 - r;
+    const int start_x = finished ? x0 - 1 : x0;
+    const int end_y = finished ? y1 + 1 : y1;
+    for (int y = y0 + 1; y <= end_y; ++y) {
+        for (int x = start_x; x < x1; ++x) {
+            if (finished) {
+                if (shelf_corner_tab_inside(x, y, x0, y1, cx, cy, r))
+                    epd_draw_pixel(x, y, UI_GRAY_BLACK, fb);
+                else if (shelf_corner_tab_inside(x, y, x0 - 1, y1 + 1, cx, cy, r + 1))
+                    epd_draw_pixel(x, y, UI_GRAY_WHITE, fb);
+            } else if (shelf_corner_tab_inside(x, y, x0, y1, cx, cy, r)) {
+                const bool inner = shelf_corner_tab_inside(x, y, x0 + 1, y1 - 1, cx, cy, r - 1);
+                epd_draw_pixel(x, y, inner ? UI_GRAY_WHITE : UI_GRAY_BLACK, fb);
+            }
+        }
+    }
+    // 使用单次覆盖率加粗提升自定义细字体在小角标里的可读性，画完立即恢复原笔画设置。
+    // Apply bounded coverage dilation so thin custom system fonts stay crisp and bold in the corner tab.
+    const int prior_stroke = ttf_get_stroke_adjust_fine();
+    const int bold_stroke = prior_stroke + 10 > 32 ? 32 : prior_stroke + 10;
+    ttf_set_stroke_adjust_fine_scoped(bold_stroke);
+    ui_text_fixed_vc(fb, (x0 + x1) / 2, (y0 + y1) / 2, px, label, EPD_DRAW_ALIGN_CENTER, finished);
+    ttf_set_stroke_adjust_fine_scoped(prior_stroke);
+}
 static EpdRect paint_list_cover_feedback(app_ctx_t *ctx, int row) {
     EpdRect image = shelf_cover_image(row);
     EpdRect area = image;
@@ -4279,6 +4340,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         if (s_pressed_control == row && !(s_shelf_selecting && show_titles))
             r.y -= style == 5 ? SHELF_LIST_BOUNCE_PX : SHELF_BOOK_LIFT_PX;
         draw_shelf_cover(fb, r, row, s_shelf[i].name, s_shelf[i].favorite);
+        if (style == 1 || style == 2)
+            draw_shelf_progress_badge(fb, r, row, &s_shelf[i]);
         if (style == 5) draw_list_row(fb, row, &s_shelf[i]);
     }
     if (!notepad) draw_shelf_furniture(fb);

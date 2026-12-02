@@ -950,6 +950,29 @@ static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles) {
         ui_hairline(fb, top + 47, x + 28, 60, i == 1 ? 0xc0 : 0xe0);
         ui_hairline(fb, top + 54, x + 39, 38, i == 1 ? 0xc0 : 0xe0);
         ui_hairline(fb, top + 111, x + 44, 28, i == 1 ? 0xc0 : 0xe0);
+        // 示意封面右上角贴角圆弧签：首本阅读中、中本未读留白、末本已读。
+        // Schematic flush top-right corner tabs: reading on cover 0, unread on cover 1, finished on cover 2.
+        if (i == 0 || i == 2) {
+            const bool done = i == 2;
+            const int x1 = x + 115, x0 = x1 - 33, y0 = top, y1 = top + 16, r = 6;
+            const int cx = x0 + r, cy = y1 - r;
+            const int sx = done ? x0 - 1 : x0, ey = done ? y1 + 1 : y1;
+            for (int py = y0 + 1; py <= ey; ++py) {
+                for (int px = sx; px < x1; ++px) {
+                    const int dx = cx - px, dy = py - cy;
+                    const bool in_tab = px >= x0 && py <= y1 && (px >= cx || py <= cy || dx * dx + dy * dy <= r * r + r / 2);
+                    if (done) {
+                        const bool in_halo = px >= x0 - 1 && py <= y1 + 1 && (px >= cx || py <= cy || dx * dx + dy * dy <= (r + 1) * (r + 1) + (r + 1) / 2);
+                        if (in_tab) epd_draw_pixel(px, py, UI_GRAY_BLACK, fb);
+                        else if (in_halo) epd_draw_pixel(px, py, UI_GRAY_WHITE, fb);
+                    } else if (in_tab) {
+                        const bool inner = px >= x0 + 1 && py <= y1 - 1 && (px >= cx || py <= cy || dx * dx + dy * dy <= (r - 1) * (r - 1) + (r - 1) / 2);
+                        epd_draw_pixel(px, py, inner ? UI_GRAY_WHITE : UI_GRAY_BLACK, fb);
+                    }
+                }
+            }
+            ui_fill_rect_fast((EpdRect){x0 + 9, y0 + 8, 16, 2}, done ? UI_GRAY_WHITE : UI_GRAY_BLACK, fb);
+        }
     }
     if (style == 1) {
         ui_fill_rect_fast((EpdRect){left, top + 143, 486, 16}, UI_GRAY_BLACK, fb);

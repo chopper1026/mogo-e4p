@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 深色书轨与亚克力书架的书籍封面右上角新增贴角圆弧阅读进度签：未开始阅读不显示，阅读中显示白底细黑边百分比（`0%`–`99%`），已读完显示黑底白字「已读」（含 1px 白护边并适配三语与系统字号），同步更新「设置 → 书架样式」缩略预览。/ Add a flush top-right rounded corner progress tab on book covers in the Dark Rail and Acrylic shelves: hidden when unread, white with a 1px black edge for reading percentages (`0%`–`99%`), and solid black with a 1px white rim showing localized "Read" once finished, independent of system font scale, with matching Settings → Shelf Style thumbnails.
 - 重设计阅读背景设置页，新增内置「方格」与「点阵」背景（无 TF 卡也可用并支持备份恢复），阅读底栏「更多」新增半屏「阅读背景」入口可实时预览切换；开启阅读背景时自动隐藏页眉底线，并修复关闭面板或快捷栏后覆盖区与未覆盖区文字边缘深浅不一的问题。/ Redesign Reading Background settings with built-in Grid and Dots patterns (usable offline and preserved in backups), add a live half-sheet "Reading background" entry under Reader → More, hide the header bottom hairline while a reading background is active, and fix uneven antialiased glyph edges after closing panels or the quick bar over a background.
 - 修复书架无法删除子文件夹中的书籍。批量操作区分文件未删、文件已删但进度待清理和隐藏失败；移出书架仍保留文件与进度。/ Fix deletion of books in shelf subfolders. Batch results distinguish files not deleted, progress cleanup still pending, and hide failures. Removing a book from the shelf still keeps its file and progress.
 

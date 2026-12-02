@@ -328,11 +328,11 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     code += host.function("book_cover_crop", ROOT / "main/image/image_decode.c") + "\n"
     code += host.function("icon", NAV) + host.function("ui_nav_draw", NAV) + host.function("ui_nav_hit", NAV)
     for name in ("fit_text", "fit_fixed_text", "shelf_label", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
-                 "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
+                 "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "shelf_corner_tab_inside", "draw_shelf_progress_badge", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
         code += host.function(name, BOOK) + "\n"
-    for name in ("settings_card", "shelf_style_card", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style"):
+    for name in ("settings_card", "shelf_style_card", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style", "draw_style_thumbnail"):
         code += host.function(name, SETTINGS) + "\n"
     tail = host.function("render", BOOK)
     tail = tail[tail.index("    ui_clear_page(fb);\n    // 留白保持纯白"):]
@@ -650,6 +650,133 @@ static void shelf_title_checks(app_ctx_t *ctx){
     shelf_titles=3;render(ctx,ctx->fb);assert(!memcmp(before,ctx->fb,bytes));
     shelf_titles=0;free(before);
 }
+static void shelf_progress_badge_checks(app_ctx_t *ctx,const char *output){
+    const size_t bytes=684*1216/2;
+    shelf_entry_t saved[9];memcpy(saved,s_shelf,sizeof(saved));
+    const bool has_prog[9]={false,true,true,true,true,true,true,true,false};
+    const uint8_t pcts[9]={0,0,8,42,99,100,42,100,0};
+    const bool favs[9]={true,true,false,false,true,true,false,false,false};
+    for(int i=0;i<9;++i){
+        s_shelf[i].has_progress=has_prog[i];s_shelf[i].pct=pcts[i];s_shelf[i].favorite=favs[i];
+    }
+    uint8_t *base=malloc(bytes),*scale_ref=malloc(bytes),*solid_black=calloc(176*240,1),*solid_white=malloc(176*240);
+    assert(base&&scale_ref&&solid_black&&solid_white);
+    memset(solid_white,255,176*240);
+    const int prev_style=shelf_style,prev_leaf=ctx->leaf;
+    const bool prev_sel=s_shelf_selecting;
+    ctx->leaf=0;s_shelf_selecting=false;s_pressed_control=-1;font_scale=100;
+    for(int style=1;style<=2;++style){
+        shelf_style=style;
+        shelf_snapshot(ctx,output,style==1?"shelf-rail-badges":"shelf-acrylic-badges");
+        // 未开始阅读的封面不画角标；在纯黑底与纯白底上逐像素验证阅读中与已读完双态。
+        // Unread covers omit the badge; verify reading and finished contrast on solid white/black covers.
+        ui_clear_page(ctx->fb);
+        for(int row=0;row<9;++row){
+            EpdRect card=row_rect(row),image=shelf_cover_image(row);
+            const uint8_t fill=(row==7||row==8)?UI_GRAY_BLACK:UI_GRAY_WHITE;
+            ui_fill_rect_fast(image,fill,ctx->fb);
+            ui_draw_round_rect(ctx->fb,image,0,UI_GRAY_BLACK);
+            memcpy(base,ctx->fb,bytes);
+            draw_shelf_progress_badge(ctx->fb,card,row,&s_shelf[row]);
+            if(!has_prog[row]){
+                assert(!memcmp(base,ctx->fb,bytes));
+                continue;
+            }
+            int min_x=image.x+image.width,max_x=image.x-1,min_y=image.y+image.height,max_y=image.y-1;
+            unsigned ink=0,paper=0;
+            for(int y=image.y;y<image.y+image.height;++y)for(int x=image.x;x<image.x+image.width;++x){
+                const uint8_t px=ui_read_pixel(ctx->fb,x,y);
+                if(px!=ui_read_pixel(base,x,y)){
+                    if(x<min_x)min_x=x;if(x>max_x)max_x=x;
+                    if(y<min_y)min_y=y;if(y>max_y)max_y=y;
+                }
+            }
+            // 贴角圆弧签严格留在封面右上边框之内，且与左上收藏书签/复选框保持至少 16px 净距。
+            // Flush corner tab stays strictly inside the cover top-right frame and >=16px clear of the top-left bookmark/checkbox.
+            assert(min_x>=image.x+52&&max_x<=image.x+image.width-2);
+            assert(min_y>=image.y+1&&max_y<=image.y+32);
+            const int mid_x=(min_x+max_x)/2;
+            if(pcts[row]>=100){
+                // 已读完：纯黑封面上左侧与下侧 1px 外护边为纯白，左下角有圆弧内收，内部黑底白字。
+                // Finished: 1px white halo visible on solid black cover with rounded bottom-left, black fill and white text inside.
+                if(row==7){
+                    assert(ui_read_pixel(ctx->fb,mid_x,image.y+32)==15);
+                    assert(ui_read_pixel(ctx->fb,min_x,image.y+4)==15);
+                    assert(ui_read_pixel(ctx->fb,min_x,image.y+32)==0);
+                    assert(ui_read_pixel(ctx->fb,mid_x,image.y+2)==0);
+                }
+                for(int y=image.y+4;y<image.y+28;++y)for(int x=min_x+5;x<=max_x-4;++x){
+                    const uint8_t px=ui_read_pixel(ctx->fb,x,y);
+                    if(px>=8)++paper; else if(px==0)++ink;
+                }
+                assert(paper>28&&ink>50);
+            } else {
+                // 阅读中：纯白封面上左侧与下侧 1px 黑边、左下圆弧内收、纯白填充与黑色文字清晰可见。
+                // Reading: 1px black left/bottom edges, rounded bottom-left corner, white interior, and black digits on white cover.
+                assert(ui_read_pixel(ctx->fb,mid_x,image.y+31)==0);
+                assert(ui_read_pixel(ctx->fb,min_x,image.y+4)==0);
+                assert(ui_read_pixel(ctx->fb,min_x,image.y+31)==15);
+                for(int y=image.y+3;y<image.y+29;++y)for(int x=min_x+5;x<=max_x-4;++x){
+                    const uint8_t px=ui_read_pixel(ctx->fb,x,y);
+                    if(px==15)++paper; else if(px<8)++ink;
+                }
+                assert(paper>50&&ink>20);
+            }
+        }
+        // 系统字号 100% 与 200% 下角标尺寸和像素完全一致。
+        // Badge size and pixels stay invariant between 100% and 200% system font scales.
+        ui_clear_page(ctx->fb);font_scale=100;
+        draw_shelf_progress_badge(ctx->fb,row_rect(3),3,&s_shelf[3]);
+        draw_shelf_progress_badge(ctx->fb,row_rect(5),5,&s_shelf[5]);
+        memcpy(scale_ref,ctx->fb,bytes);
+        ui_clear_page(ctx->fb);font_scale=200;
+        draw_shelf_progress_badge(ctx->fb,row_rect(3),3,&s_shelf[3]);
+        draw_shelf_progress_badge(ctx->fb,row_rect(5),5,&s_shelf[5]);
+        assert(!memcmp(scale_ref,ctx->fb,bytes));
+        font_scale=100;
+        // 验证画完角标后恢复原始笔画微调值，不影响其他界面文字。
+        // Confirm stroke adjustment is restored after painting the corner tab.
+        const int stroke_before=ttf_get_stroke_adjust_fine();
+        draw_shelf_progress_badge(ctx->fb,row_rect(3),3,&s_shelf[3]);
+        assert(ttf_get_stroke_adjust_fine()==stroke_before);
+        // 按压抬起 16px 时角标同步上移且不超出按压刷新区。
+        // Pressing lifts the badge by 16px inside the press refresh union.
+        EpdRect normal_card=row_rect(4),lifted_card=normal_card,normal_img=shelf_cover_image(4);
+        lifted_card.y-=SHELF_BOOK_LIFT_PX;
+        ui_clear_page(ctx->fb);draw_shelf_progress_badge(ctx->fb,lifted_card,4,&s_shelf[4]);
+        bool lifted_ink=false;
+        for(int y=0;y<1216;++y)for(int x=0;x<684;++x){
+            if(ui_read_pixel(ctx->fb,x,y)==15)continue;
+            assert(x>=normal_img.x+44&&x<normal_img.x+normal_img.width);
+            assert(y>=normal_img.y-SHELF_BOOK_LIFT_PX&&y<normal_img.y-SHELF_BOOK_LIFT_PX+40);
+            lifted_ink=true;
+        }
+        assert(lifted_ink);
+    }
+    // 多选态截图与左上复选框无重叠校验。/ Selection mode snapshot and non-overlap check with top-left checkbox.
+    shelf_style=2;s_shelf_selecting=true;
+    shelf_snapshot(ctx,output,"shelf-acrylic-badges-select");
+    for(int row=0;row<9;++row){
+        if(!has_prog[row])continue;
+        EpdRect card=row_rect(row),check={card.x+12,card.y+10,38,38},image=shelf_cover_image(row);
+        assert(check.x+check.width<=image.x+36);
+    }
+    // 列表书架（style==5）封面右上角不绘制进度角标。/ List shelf covers do not receive the grid progress badge.
+    shelf_style=5;s_shelf_selecting=false;
+    book_shelf_covers_cancel(&s_shelf_covers);book_shelf_covers_release(&s_shelf_covers);
+    render(ctx,ctx->fb);
+    for(int row=0;row<4;++row){
+        EpdRect image=shelf_cover_image(row);
+        assert(image.width==120&&image.height==156);
+        // 占位封面内部底色统一为 UI_GRAY_LIGHT (0x90 -> 4bpp 9)，右上角不得出现白/黑角标像素。
+        // Placeholder covers stay uniform UI_GRAY_LIGHT in the top-right, confirming no badge overlay.
+        for(int y=image.y+6;y<image.y+36;++y)for(int x=image.x+image.width-54;x<image.x+image.width-4;++x)
+            assert(ui_read_pixel(ctx->fb,x,y)==(UI_GRAY_LIGHT>>4));
+    }
+    free(base);free(scale_ref);free(solid_black);free(solid_white);
+    memcpy(s_shelf,saved,sizeof(saved));
+    shelf_style=prev_style;ctx->leaf=prev_leaf;s_shelf_selecting=prev_sel;font_scale=100;
+}
 static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     app_ctx_t ctx={.fb=fb,.now_ms=1000};font_scale=100;adapter_setup(directory);
     // 浏览过的分类保留初始排序，不受其他分类后来改动默认值影响。/ A visited category keeps its initial sort when another changes the default.
@@ -673,6 +800,7 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     assert(shelf_collection_sync(false));shelf_categories_recount();clear_selection();
     shelf_style=2;s_view=SHELF;category_select(&ctx,target);ctx.leaf=0;
     shelf_title_checks(&ctx);
+    shelf_progress_badge_checks(&ctx,output);
     shelf_style=APP_SHELF_STYLE_NOTEPAD;
     const char *notepad_titles[]={"到站请送命","长安的荔枝","我与地坛","冬牧场","且听风吟",
         "一句顶一万句","百年孤独","献给阿尔吉侬的花束","看不见的城市","月亮与六便士"};
@@ -692,8 +820,10 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             for(int j=0;j<4;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
             assert(ui_font_has_text(shelf_style_name(id)));
             settings_card(fb,card,24,id==APP_SHELF_STYLE_NOTEPAD?0xd0:UI_GRAY_WHITE,0x70);
-            if(i>=2)draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
+            if(i<2)draw_style_thumbnail(fb,id,card.y+11,true);
+            else draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
         }
+        if(scale==100){char p[1024];snprintf(p,sizeof(p),"%s/shelf-style-cards-100.raw",output);save(p,fb);}
         assert(shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD);
         assert(!strcmp(shelf_style_name(APP_SHELF_STYLE_NOTEPAD),"便签本")&&ui_font_has_text("无封面 · 每页 10 本"));
         for(int select=0;select<=1;++select){
