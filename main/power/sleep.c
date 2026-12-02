@@ -28,6 +28,8 @@
  * User addition of 2026-11-02: separate 10/30/60-minute light-sleep-then-off styles preserve light-only and immediate off; an early wake cancels this countdown.
  * 用户2026-11-17确认：关机使用独立静态画面；定时浅睡到期切换关机图，下电失败恢复锁屏和密码保护。
  * User-approved 2026-11-17: power-off uses independent static art; timed sleep switches at expiry and failed handoff restores the protected lock.
+ * 冻结修订（2026-12-02）：上键只在配置了「锁屏」后参与浅睡唤醒；匹配绑定手势，不绕过密码或关机策略。
+ * Frozen revision (2026-12-02): Up wakes light sleep only with a matching Lock binding; PIN and shutdown policy still apply.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
  */
@@ -85,6 +87,7 @@
 #include "freertos/task.h"
 #include "pmu_selftest.h"
 #include "board_hardware.h"
+#include "up_key_gesture.h"
 #include "board_buzzer.h"
 #include "ble_page_turner.h"
 #include "device_power.h"
@@ -365,6 +368,14 @@ static bool pickup_wait_quiet(sc7a20h_handle_t acc, int quiet_ms, int timeout_ms
     return false;
 }
 
+static bool lock_up_key_tick(up_key_gesture_state_t *state, const bool lock_gestures[APP_KEY_GESTURES],
+                             bool double_bound) {
+    bool pressed;
+    if (board_read_up_key(&pressed) != ESP_OK) return false;
+    const app_key_gesture_t gesture = up_key_gesture_feed(state, esp_timer_get_time() / 1000, pressed, double_bound);
+    return gesture < APP_KEY_GESTURES && lock_gestures[gesture];
+}
+
 static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t deadline_us, EpdiyHighlevelState *hl) {
     rp_sleep_trace_begin();
 #if CONFIG_APP_LOCK_SLEEP_TRACE
@@ -440,6 +451,21 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         lock_arm_ioe_wakeup();
     }
 
+    bool up_lock[APP_KEY_GESTURES] = {0};
+    bool up_enabled = false;
+    if (hl) {
+        for (unsigned i = 0; i < APP_KEY_GESTURES; ++i) {
+            up_lock[i] = app_settings_key_binding(APP_KEY_UP, i) == APP_READER_KEY_LOCK;
+            up_enabled |= up_lock[i];
+        }
+    }
+    const bool up_double = up_enabled && app_settings_key_binding(APP_KEY_UP, APP_KEY_DOUBLE) != APP_READER_KEY_NONE;
+    bool up_held = false;
+    up_enabled = up_enabled && board_read_up_key(&up_held) == ESP_OK;
+    // 长按锁屏时，这次尚未松开的按键不属于唤醒。/ A still-held lock press does not belong to wake.
+    up_key_gesture_state_t up_key = {.wait_release = up_held};
+    bool up_gpio_ok = up_enabled, up_armed = false;
+
     app_wake_source_t wake = APP_WAKE_NONE;
     sleep_trace_exit_t exit = SLEEP_TRACE_KEY;
     int64_t ioe_low_since_us = 0;
@@ -450,6 +476,10 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     (void)system_log_flush(250);
     for (;;) {
         int64_t now_us = esp_timer_get_time();
+        if (up_enabled && lock_up_key_tick(&up_key, up_lock, up_double)) {
+            wake = APP_WAKE_KEY;
+            break;
+        }
         // The PMU event is authoritative even if the IOE edge was missed.
         // Timer wakeups below provide a bounded fallback poll for that case.
         // 即使漏掉 IOE 中断，也由定时唤醒轮询 PMU 按键事件。
@@ -498,13 +528,21 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             device_power_key_sampler_pause_for_sleep();
             if (refreshed) continue;
         }
-        if (!ble_stopped) {
-            // 停栈失败：不睡，按同一轮询节奏等按键，锁屏画面保持不动。
-            // Teardown failed: stay awake and poll at the same cadence; the lock face stays put.
-            vTaskDelay(pdMS_TO_TICKS(APP_LOCK_KEY_POLL_US / 1000));
-            continue;
+        // 空闲时等 GPIO 低电平唤醒；按住时短定时采样，避免低电平触发连续拒睡。
+        // Wake on GPIO low while idle; use a short timer during a press so a held key cannot reject every sleep.
+        const bool arm_up = up_gpio_ok && !up_key.down && !up_key.wait_release;
+        if (arm_up != up_armed) {
+            if (board_set_up_key_wakeup(arm_up) == ESP_OK) up_armed = arm_up;
+            else up_gpio_ok = false;
         }
         int64_t sleep_us = APP_LOCK_KEY_POLL_US;
+        if (up_enabled && (!up_gpio_ok || up_key.down || up_key.wait_release || up_key.pending || !ble_stopped))
+            sleep_us = UP_KEY_POLL_MS * 1000;
+        if (!ble_stopped || (!arm_up && up_armed)) {
+            // 停栈或关闭唤醒源失败时不进浅睡；锁屏画面保持不动。/ Stay awake if BLE teardown or waking-source disarm failed; leave the face unchanged.
+            vTaskDelay(pdMS_TO_TICKS(sleep_us / 1000));
+            continue;
+        }
         if (deadline_us) {
             int64_t remaining_us = deadline_us - esp_timer_get_time();
             if (remaining_us <= 0) continue;
@@ -546,6 +584,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
 #if CONFIG_APP_LOCK_SLEEP_TRACE
         lock_sleep_trace_mark(LOCK_TRACE_CACHE_RESTORED, (int32_t)sleep_error);
 #endif
+        const bool up_woke = up_enabled && lock_up_key_tick(&up_key, up_lock, up_double);
         const uint32_t causes = sleep_error == ESP_OK ? esp_sleep_get_wakeup_causes() : 0;
         bool key_read_failed = false;
         const bool key_latched = lock_capture_power_key(sleep_error, causes, &key_read_failed);
@@ -558,7 +597,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
                  (unsigned long)esp_sleep_get_wakeup_causes(), (long long)dt_ms);
 #endif
         const bool key_polled = device_power_take_key_wakeup();
-        if (key_latched || key_polled) {
+        if (up_woke || key_latched || key_polled) {
             wake = APP_WAKE_KEY;
             break;
         }
@@ -610,6 +649,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
 #endif
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     gpio_wakeup_disable((gpio_num_t)BOARD_IOE_INT_GPIO);
+    if (up_armed) (void)board_set_up_key_wakeup(false);
     if (acc_armed) {
         gpio_wakeup_disable(sc7a20h_int1_gpio(acc));
         sc7a20h_events_t ev;

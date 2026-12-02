@@ -655,6 +655,18 @@ esp_err_t board_read_up_key(bool* pressed) {
 #endif
 }
 
+esp_err_t board_set_up_key_wakeup(bool enabled) {
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    if (!enabled) return gpio_wakeup_disable(BOARD_UP_KEY);
+    bool pressed;
+    const esp_err_t err = board_read_up_key(&pressed);
+    return err == ESP_OK ? gpio_wakeup_enable(BOARD_UP_KEY, GPIO_INTR_LOW_LEVEL) : err;
+#else
+    (void)enabled;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
 static esp_err_t fill_ioe_status(board_status_t* status, bool refresh_cfg) {
     (void)refresh_cfg;
     if (status == NULL) return ESP_ERR_INVALID_ARG;

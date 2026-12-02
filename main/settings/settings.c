@@ -395,9 +395,15 @@ static uint8_t reader_action_migrate(uint8_t action) {
 static bool reader_key_stored_valid(uint8_t action) {
     return action < APP_READER_KEY_BINDING_COUNT || action == APP_READER_KEY_SCREENSHOT;
 }
-static bool reader_key_binding_valid(uint8_t action) {
-    return reader_key_stored_valid(action) && action != APP_READER_KEY_LEGACY_FULLSCREEN &&
-        action != APP_READER_KEY_LEGACY_BACK;
+static bool up_key_stored_valid(uint8_t action) {
+    return reader_key_stored_valid(action) || action == APP_READER_KEY_LOCK;
+}
+// 存储槽 5、10、11 对应上键单击、双击和长按，锁屏仅在这些槽合法。
+// Slots 5, 10 and 11 hold Up single, double and hold; Lock is legal only in those slots.
+static bool reader_key_binding_valid(unsigned slot, app_reader_key_action_t action) {
+    if (action == APP_READER_KEY_LOCK) return slot == 5 || slot == 10 || slot == 11;
+    return (unsigned)action <= UINT8_MAX && reader_key_stored_valid((uint8_t)action) &&
+        action != APP_READER_KEY_LEGACY_FULLSCREEN && action != APP_READER_KEY_LEGACY_BACK;
 }
 bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
     return ((action >= APP_READER_KEY_PREV && action <= APP_READER_KEY_NONE) ||
@@ -824,12 +830,12 @@ void app_settings_init(void) {
         ? reader_action_migrate(double_action) : APP_READER_KEY_NONE;
     uint8_t up_action = APP_READER_KEY_NONE;
     s_reader_up_action = nvs_get_u8(h, NVS_KEY_UP_ACTION, &up_action) == ESP_OK &&
-            reader_key_stored_valid(up_action) && up_action != APP_READER_KEY_LEGACY_BACK
+            up_key_stored_valid(up_action) && up_action != APP_READER_KEY_LEGACY_BACK
         ? reader_action_migrate(up_action) : APP_READER_KEY_NONE;
     for (unsigned i = 0; i < EXTRA_KEYS; ++i) {
         uint8_t value;
         s_extra_keys[i] = nvs_get_u8(h, s_extra_names[i], &value) == ESP_OK &&
-            reader_key_binding_valid(value) ? value : APP_READER_KEY_NONE;
+            reader_key_binding_valid(i + 6, value) ? value : APP_READER_KEY_NONE;
     }
     uint8_t touch_disabled = 0;
     s_reader_touch_disabled = nvs_get_u8(h, NVS_KEY_TOUCH_DISABLED, &touch_disabled) == ESP_OK &&
@@ -1687,7 +1693,7 @@ app_reader_key_action_t app_settings_key_binding(unsigned key, app_key_gesture_t
     return slot < 12 ? *binding_value(slot) : APP_READER_KEY_NONE;
 }
 static bool binding_allowed(unsigned slot, app_reader_key_action_t action) {
-    if (slot >= 12 || !reader_key_binding_valid((uint8_t)action)) return false;
+    if (slot >= 12 || !reader_key_binding_valid(slot, action)) return false;
     if (!s_reader_touch_disabled || action == APP_READER_KEY_TOUCH) return true;
     for (unsigned i = 0; i < 12; ++i) if (i != slot && *binding_value(i) == APP_READER_KEY_TOUCH) return true;
     return false;
@@ -2388,7 +2394,7 @@ static uint32_t backup_up_checksum(const settings_backup_up_t *up) {
 static bool backup_up_valid(const settings_backup_up_t *up) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)up->checksum[i] << (8 * i);
-    return reader_key_stored_valid(up->action) && stored == backup_up_checksum(up);
+    return up_key_stored_valid(up->action) && stored == backup_up_checksum(up);
 }
 // v27 追加书内字体、竖排正文与完整关机方式；旧备份回落开启、横排与扩展位。
 // V27 appends embedded book fonts, vertical body text and the full shutdown style;
@@ -3326,7 +3332,7 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t extra[EXTRA_KEYS] = EXTRA_DEFAULTS;
     for (unsigned i = 0; ok && version >= 54 && i < EXTRA_KEYS; ++i) {
         uint8_t pair[2];
-        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && reader_key_binding_valid(pair[0]);
+        ok = fread(pair, 1, 2, file) == 2 && (pair[0] ^ pair[1]) == 255 && reader_key_binding_valid(i + 6, pair[0]);
         if (ok) extra[i] = pair[0];
     }
     uint8_t theme_bg[2] = {0, 0xFF};

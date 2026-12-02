@@ -18,6 +18,8 @@
  * Holds suppress taps, active global double clicks wait for a second release, the reader retains its return target, and the menu handle fires on contact.
  * 冻结修订（2026-11-28）：四键共用手势判定，避免双击或长按先触发单击；非阅读页保留未绑定的原生手势。
  * Frozen revision (2026-11-28): share gesture arbitration across all four keys to prevent tap leakage; keep unbound native gestures outside reading.
+ * 冻结修订（2026-12-02）：仅上键可绑定全局「锁屏」，便于用同一实体键锁定与唤醒；继续尊重独占输入与原锁屏流程。
+ * Frozen revision (2026-12-02): only Up may bind global Lock, allowing the same physical key to lock and wake while honoring exclusive input and the existing lock flow.
  * 用户修订：四个主页面底栏作为统一导航路由在按下时报点即响应，模态和阅读手势保持原归属。
  * User revision: root-tab routing commits on initial contact; modal controls and reader gestures retain their owners.
  * 用户修订：系统页面切换使用 GL16，不再每次 GC16 全刷；锁屏、手动强刷和周期清残影仍可全刷。
@@ -78,6 +80,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "board_hardware.h"
+#include "up_key_gesture.h"
 #include "board_crashlog.h"
 #include "device_power.h"
 #include "wifi_transfer.h"
@@ -394,7 +397,8 @@ static bool uses_reader_keys(const app_desc_t *current) {
 
 static bool mapped_gesture(unsigned key, app_key_gesture_t gesture, bool reader) {
     app_reader_key_action_t action = app_settings_key_binding(key, gesture);
-    return reader ? action != APP_READER_KEY_NONE : global_key_action(action);
+    return reader ? action != APP_READER_KEY_NONE :
+        global_key_action(action) || (key == APP_KEY_UP && action == APP_READER_KEY_LOCK);
 }
 
 static app_redraw_t dispatch_key(app_ctx_t *ctx, const app_desc_t *app, unsigned key, app_key_gesture_t gesture) {
@@ -664,7 +668,10 @@ static void power_dialog_sync_pressed(app_ctx_t *ctx, const app_desc_t *current,
 // the home screen). Discard the whole backlog on lock return and zero the last
 // frame and edge state so the reuse path cannot synthesize a stale press edge. A
 // postponed lock loses the taps inside its feedback window, which is acceptable.
-static void discard_lock_input(app_ctx_t* ctx, app_touch_t* latest, bool* was_touched) {
+static void discard_lock_input(app_ctx_t* ctx, app_touch_t* latest, bool* was_touched,
+                               up_key_gesture_state_t *up_key) {
+    // 唤醒按键归锁屏，仍按住的上键不能在恢复页面后再触发。/ A held wake press belongs to the lock, not the resumed page.
+    *up_key = (up_key_gesture_state_t){.wait_release = true};
     touch_frame_t frame;
     while (touch_sampler_pop(&frame)) {}
     memset(&s_last_frame, 0, sizeof(s_last_frame));
@@ -676,50 +683,41 @@ static void discard_lock_input(app_ctx_t* ctx, app_touch_t* latest, bool* was_to
 }
 
 
-// 顶键独立采样；与盖板共用抬手判定，长按只发一次。/ Sample Up independently with shared release arbitration and one hold per press.
-#define UP_KEY_POLL_MS 30
-#define UP_KEY_DEBOUNCE_MS 30
-#define UP_KEY_LONG_MS 1000
+// 顶键独立采样；切换输入归属时丢弃尚未完成的手势。/ Sample Up independently and cancel partial gestures on owner changes.
 typedef struct {
-    int64_t poll_ms, down_ms;
-    bool down, wait_release, reader, main_page;
-    pending_key_t pending;
+    int64_t poll_ms;
+    bool reader, main_page;
+    up_key_gesture_state_t gesture;
 } up_key_state_t;
 static void up_key_cancel(up_key_state_t *state) {
-    if (state->down) state->wait_release = true;
-    state->down = state->pending.active = false;
+    up_key_gesture_cancel(&state->gesture);
 }
-static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_state_t *state) {
+static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_state_t *state,
+                                bool *lock_requested) {
     const bool reader = uses_reader_keys(app);
-    if (!global_keys_allowed(ctx,app) || (!mapped_gesture(APP_KEY_UP,APP_KEY_SINGLE,reader) &&
-        !mapped_gesture(APP_KEY_UP,APP_KEY_DOUBLE,reader) && !mapped_gesture(APP_KEY_UP,APP_KEY_HOLD,reader))) {
+    const bool double_bound = mapped_gesture(APP_KEY_UP, APP_KEY_DOUBLE, reader);
+    if (!global_keys_allowed(ctx, app) || (!double_bound && !mapped_gesture(APP_KEY_UP, APP_KEY_SINGLE, reader) &&
+        !mapped_gesture(APP_KEY_UP, APP_KEY_HOLD, reader))) {
         up_key_cancel(state);
         return APP_REDRAW_NONE;
     }
     const bool main_page = app_navigation_main_page_ready(ctx, app);
     if (state->reader != reader || state->main_page != main_page) up_key_cancel(state);
-    state->reader = reader; state->main_page = main_page;
+    state->reader = reader;
+    state->main_page = main_page;
     if (ctx->now_ms - state->poll_ms < UP_KEY_POLL_MS) return APP_REDRAW_NONE;
     state->poll_ms = ctx->now_ms;
-    bool pressed = false;
+    bool pressed;
     if (board_read_up_key(&pressed) != ESP_OK) { up_key_cancel(state); return APP_REDRAW_NONE; }
-    if (state->wait_release) { if (!pressed) state->wait_release = false; return APP_REDRAW_NONE; }
-    if (pressed && !state->down) { state->down_ms = ctx->now_ms; state->down = true; }
-    if (state->down) {
+    if (!state->gesture.wait_release && (pressed || state->gesture.down)) ctx->user_activity = true;
+    const app_key_gesture_t gesture = up_key_gesture_feed(&state->gesture, ctx->now_ms, pressed, double_bound);
+    if (gesture == APP_KEY_GESTURES || !mapped_gesture(APP_KEY_UP, gesture, reader)) return APP_REDRAW_NONE;
+    if (app_settings_key_binding(APP_KEY_UP, gesture) == APP_READER_KEY_LOCK) {
+        *lock_requested = true;
         ctx->user_activity = true;
-        int64_t elapsed = ctx->now_ms - state->down_ms;
-        if (elapsed >= UP_KEY_LONG_MS) {
-            up_key_cancel(state); state->wait_release = pressed;
-            return mapped_gesture(APP_KEY_UP,APP_KEY_HOLD,reader) ? dispatch_key(ctx,app,APP_KEY_UP,APP_KEY_HOLD) : APP_REDRAW_NONE;
-        }
-        if (!pressed) {
-            state->down = false;
-            if (elapsed >= UP_KEY_DEBOUNCE_MS) return key_release(ctx,app,&state->pending,APP_KEY_UP);
-        }
+        return APP_REDRAW_NONE;
     }
-    if (!pressed && state->pending.active && ctx->now_ms - state->pending.released_ms > KEY_DOUBLE_MS)
-        return pending_single(ctx,app,&state->pending);
-    return APP_REDRAW_NONE;
+    return dispatch_key(ctx, app, APP_KEY_UP, gesture);
 }
 
 static void ble_drain_input(void) {
@@ -1311,7 +1309,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         prepare_lock(&ctx, current, true, true);
                         main_lock_boundary();
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
-                        discard_lock_input(&ctx, &latest, &was_touched);
+                        discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                         display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
@@ -1360,7 +1358,7 @@ void app_loop_run(const app_loop_config_t* config) {
                         main_lock_boundary();
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                              !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
-                        discard_lock_input(&ctx, &latest, &was_touched);
+                        discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                         display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
@@ -1443,44 +1441,43 @@ void app_loop_run(const app_loop_config_t* config) {
         } else {
             if (key_hold.pending.active && !touch.touched && ctx.now_ms - key_hold.pending.released_ms > KEY_DOUBLE_MS)
                 present_page(&ctx, current, &gesture, pending_single(&ctx, current, &key_hold.pending));
+            bool shortcut_lock_requested = false;
             if (!ctx.request_app && !ctx.request_menu && !ctx.request_return) {
-                const app_redraw_t redraw = up_key_tick(&ctx, current, &up_key);
+                const app_redraw_t redraw = up_key_tick(&ctx, current, &up_key, &shortcut_lock_requested);
                 if (redraw != APP_REDRAW_NONE) present_page(&ctx, current, &gesture, redraw);
             }
-            if (!ble_settings_active && !ctx.consumed && !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
+            if (!shortcut_lock_requested && !ble_settings_active && !ctx.consumed &&
+                !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
                 global_keys_allowed(&ctx, current) && app_settings_ble_turner()) {
                 const ble_pt_action_t ble_action = ble_take_action();
                 if (ble_action != BLE_PT_ACTION_NONE) {
-                    bool ble_lock_requested = false;
-                    const app_redraw_t redraw = ble_dispatch_action(&ctx, current, ble_action, &ble_lock_requested);
-                    if (ble_lock_requested) {
-                        panel_key_cancel(&key_hold);
-                        up_key_cancel(&up_key);
-                        app_input_cancel_gesture(&ctx, current, &gesture);
-                        if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
-                        menu_pressed = UI_MENU_HIT_NONE;
-                        prepare_lock(&ctx, current, true, true);
-                        main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
-                                             !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
-                        discard_lock_input(&ctx, &latest, &was_touched);
-                        ble_drain_input();
-                        last_ble_input = ble_pt_input_serial();
-                        display_request_full_refresh();
-                        ctx.now_ms = esp_timer_get_time() / 1000;
-                        last_input_ms = ctx.now_ms;
-                        app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
-                        last_media_poll_ms = ctx.now_ms;
-                        ctx.consumed = true;
-                        ctx.pressed = false;
-                        ctx.released = false;
-                        app_present(&ctx, current, APP_REDRAW_PAGE);
-                    } else if (redraw != APP_REDRAW_NONE) {
+                    const app_redraw_t redraw = ble_dispatch_action(&ctx, current, ble_action, &shortcut_lock_requested);
+                    if (redraw != APP_REDRAW_NONE) {
                         if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) key_hold.key = -1;
                         present_page(&ctx, current, &gesture, redraw);
                         ctx.consumed = true;
                     }
                 }
+            }
+            if (shortcut_lock_requested) {
+                panel_key_cancel(&key_hold);
+                up_key_cancel(&up_key);
+                app_input_cancel_gesture(&ctx, current, &gesture);
+                if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
+                menu_pressed = UI_MENU_HIT_NONE;
+                prepare_lock(&ctx, current, true, true);
+                main_lock_boundary();
+                enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+                                     current == &app_book && app_book_reader_body_visible(), lock_light_only());
+                discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
+                ble_drain_input();
+                last_ble_input = ble_pt_input_serial();
+                display_request_full_refresh();
+                ctx.now_ms = esp_timer_get_time() / 1000;
+                last_input_ms = ctx.now_ms;
+                app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
+                last_media_poll_ms = ctx.now_ms;
+                app_present(&ctx, current, APP_REDRAW_PAGE);
             }
         }
         if (!power_dialog_open && !app_quick_layer_is_open() && !quick_input_owned && !ui_click_feedback_active() && !menu_open && !ctx.request_app && !ctx.request_menu && !ctx.request_return && current->on_tick != NULL) {
@@ -1537,7 +1534,7 @@ void app_loop_run(const app_loop_config_t* config) {
             main_lock_boundary();
             enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
-            discard_lock_input(&ctx, &latest, &was_touched);
+            discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
             display_request_full_refresh();
             ctx.now_ms = esp_timer_get_time() / 1000;
             last_input_ms = ctx.now_ms;
@@ -1568,7 +1565,7 @@ void app_loop_run(const app_loop_config_t* config) {
         if (storage_check_pending && ctx.now_ms >= next_storage_check_ms &&
             shortcuts_uncovered && !just_transitioned && !ctx.consumed && !touch.touched &&
             !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
-            key_hold.key < 0 && !key_hold.pending.active && !up_key.down && !up_key.pending.active &&
+            key_hold.key < 0 && !key_hold.pending.active && !up_key.gesture.down && !up_key.gesture.pending &&
             ctx.now_ms - last_input_ms >= 350 && global_keys_allowed(&ctx, current) &&
             !transfer_busy && !pico_online_busy() && app_navigation_main_page_ready(&ctx, current)) {
             const book_recovery_result_t health = book_store_recover(BOOK_RECOVERY_CHECK);

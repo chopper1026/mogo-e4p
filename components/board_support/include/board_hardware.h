@@ -102,6 +102,8 @@ esp_err_t board_read_volume_keys(uint8_t* pressed);
 /// 机身顶部上键：true 为按下。原板没有这颗键，返回不支持。
 /// / Top-edge up key: true while pressed. The original board has none.
 esp_err_t board_read_up_key(bool* pressed);
+/// 控制上键低电平浅睡唤醒，不改变开机键或关机行为。/ Toggle active-low Up wake from light sleep without changing power-on or shutdown.
+esp_err_t board_set_up_key_wakeup(bool enabled);
 /// 读取低有效卡座 CD；通信失败时不改输出，调用方不得将失败解释为拔卡。
 /// / Read active-low slot CD; leave output untouched on failure, which is not card removal.
 esp_err_t board_sd_detect(bool* present);

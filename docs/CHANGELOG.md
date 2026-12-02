@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 按键控制仅为上键新增「锁屏」，可绑定单击、双击或长按；浅睡时用同一手势唤醒，已设密码仍需验证。/ Add Lock to Up only. Bind single, double or hold, use the same gesture to wake from light sleep, and enter the PIN if configured.
 - 天气背景同步优先访问主站；主站连接或传输失败时可改从备用站下载已签名或已校验的背景，不影响预报和 OTA。/ Weather background sync tries the main server first and can use the backup for authenticated backgrounds when the main connection or transfer fails. Forecasts and OTA are unchanged.
 
 - 修复 1.2.5 阅读退回首页后偶发/必现显示欠载降频的问题：后台书目扫描（`home_books`）或封面任务（`covers`）读取内部 Flash/NVS 期间，首页暂缓其他异步局部刷新与组件推屏，离开首页/书架前限时等待已取消的后台任务退出；同时为后台电量校准日志（`battlog`）的 NVS 检查点读写接入显示 Flash 互斥锁，消除扫描期关缓存打断 LCD GDMA 导致的短帧欠载。/ Fix display underrun and clock fallback triggered after returning from reading to Home in 1.2.5: defer Home async redraws and widget presents while background catalog (`home_books`) or cover (`covers`) workers run, briefly quiesce cancelled workers on Home/Shelf exit, and guard background battery-log (`battlog`) NVS checkpoints with the display flash exclusion lock so cache-off flash accesses never interrupt LCD GDMA scans.

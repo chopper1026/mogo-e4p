@@ -56,8 +56,12 @@ bool home_library_quiesce(unsigned timeout){assert(timeout==0);return true;}
 bool book_cover_jobs_quiesce(unsigned timeout_ms) { assert(timeout_ms == 0); event('Q'); return quiesce_ok; }
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool weather_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void theme_bg_on_media_lost(void){}
 void theme_bg_on_media_ready(void){}
+void weather_bg_on_media_lost(void){}
+void weather_bg_on_media_ready(void){}
+void ui_weather_release_backgrounds(void){}
 void ui_header_bg_release(void){}
 size_t ttf_font_preview_cache_clear(void){return 0;}
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}

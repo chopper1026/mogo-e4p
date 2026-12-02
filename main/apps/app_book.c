@@ -22,6 +22,8 @@
  * 冻结修订：排版滑杆起手优先于侧滑返回，避免边缘重叠处无法拖动；其他侧边内滑仍退一层，纯正文保存后回首页。同一退层动作可绑按键，不改默认映射。
  * Frozen revision: typography rails capture starts before edge Back so their overlapping ends stay draggable. Other edge swipes still unwind one layer; bare text exits to Home. Back bindings and defaults are unchanged.
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
+ * 冻结修订（2026-12-02）：仅在上键的动作选择器增加「锁屏」，使实体上键可进入锁屏并在待机时唤醒；其余三键与九宫格不增加该项。
+ * Frozen revision (2026-12-02): add Lock only to the physical Up key so it can lock and wake from standby; leave the other keys and tap grid unchanged.
  * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。正文可直接换章；为缩短长列表，动作面板用半屏双列，不增加翻页步骤。
  * Frozen revision (2026-11-28): select Middle, Left, Right or Up, then assign tap, double tap and hold independently; retain existing bindings and volume switches. Body keys may jump chapters directly; a half-height paired picker avoids a long list or extra paging.
  * 用户2026-11-27修订：横屏阅读提示改为带「今后不再提示」选项与「确认」按钮的确认卡；按键控制增加「音量键反向」开关（五行首屏同显）；阅读工具栏上方增加悬浮式「上一章 / 下一章」快捷跳转栏，工具栏开关差分带向上扩展以覆盖悬浮栏。
@@ -2784,6 +2786,7 @@ static const char *reader_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_OPEN_TOC] = "打开目录",
         [APP_READER_KEY_TOGGLE_BOOKMARK] = "切换书签",
         [APP_READER_KEY_SCREENSHOT] = "截屏",
+        [APP_READER_KEY_LOCK] = "锁屏",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -2875,28 +2878,35 @@ static const app_reader_key_action_t s_reader_key_order[] = {
     APP_READER_KEY_TOOLS, APP_READER_KEY_REFRESH,
     APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH,
     APP_READER_KEY_SCREENSHOT, APP_READER_KEY_NONE,
+    APP_READER_KEY_LOCK,
 };
 #define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
-#define KEY_PICKER_TOP (UI_LOCK_HEIGHT / 2)
+
+static int reader_key_action_count(void) {
+    return KEY_ACTION_COUNT - (s_reader_key_slots[s_key_tab] != APP_KEY_UP);
+}
+static int reader_key_picker_top(void) {
+    return UI_LOCK_HEIGHT / 2 - (s_reader_key_slots[s_key_tab] == APP_KEY_UP ? 56 : 0);
+}
 // 同一矩形用于绘制与点击；分组留白和列间距不接受点击。
 // Share paint and hit bounds; gutters and group spacing are not tap targets.
 static EpdRect reader_key_action_card(int index) {
     const int row = index / 2;
-    const int y = KEY_PICKER_TOP + 100 + row * 72 + (row >= 2 ? 14 : 0);
+    const int y = reader_key_picker_top() + 100 + row * 72 + (row >= 2 ? 14 : 0);
     const int margin = 36, gap = 16, width = UI_LOCK_WIDTH - 2 * margin;
     const int column = (width - gap) / 2;
-    const bool full_row = (KEY_ACTION_COUNT & 1) && index == KEY_ACTION_COUNT - 1;
+    const bool full_row = s_reader_key_order[index] == APP_READER_KEY_LOCK;
     return (EpdRect){margin + (index % 2) * (column + gap), y, full_row ? width : column, 64};
 }
 static void draw_key_picker(uint8_t *fb) {
     char title[96];
     snprintf(title, sizeof(title), "%s · %s", ui_tr(s_key_names[s_key_tab]), ui_tr(s_key_gestures[s_key_gesture]));
-    draw_sheet(fb, KEY_PICKER_TOP, title);
-    draw_sheet_back(fb, KEY_PICKER_TOP);
+    draw_sheet(fb, reader_key_picker_top(), title);
+    draw_sheet_back(fb, reader_key_picker_top());
     const app_reader_key_action_t current = app_settings_key_binding(s_reader_key_slots[s_key_tab], s_key_gesture);
     const ui_icon_t directions[] = {UI_ICON_CHEVRON_LEFT, UI_ICON_CHEVRON_RIGHT,
                                     UI_ICON_PAGER_CHEVRON_FIRST, UI_ICON_PAGER_CHEVRON_LAST};
-    for (int i = 0; i < KEY_ACTION_COUNT; ++i) {
+    for (int i = 0; i < reader_key_action_count(); ++i) {
         const app_reader_key_action_t action = s_reader_key_order[i];
         const EpdRect r = reader_key_action_card(i);
         const int cy = r.y + r.height / 2;
@@ -7215,12 +7225,12 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         return reading_settings_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_KEY_SETTINGS || s_reader_panel == READER_PANEL_KEY_PICKER) {
         bool picker = s_reader_panel == READER_PANEL_KEY_PICKER;
-        int top = picker ? KEY_PICKER_TOP : KEY_SETTINGS_TOP;
+        int top = picker ? reader_key_picker_top() : KEY_SETTINGS_TOP;
         if (y < top) s_reader_panel = READER_PANEL_NONE;
         else if (ui_rect_hit(reader_sheet_back_rect(top), x, y))
             s_reader_panel = picker ? READER_PANEL_KEY_SETTINGS : READER_PANEL_REFRESH_SETTINGS;
         else if (picker) {
-            for (int i = 0; i < KEY_ACTION_COUNT; ++i) if (ui_rect_hit(reader_key_action_card(i), x, y)) {
+            for (int i = 0; i < reader_key_action_count(); ++i) if (ui_rect_hit(reader_key_action_card(i), x, y)) {
                 app_reader_key_action_t action = s_reader_key_order[i];
                 unsigned key = s_reader_key_slots[s_key_tab];
                 bool saved = app_settings_set_key_binding(key, s_key_gesture, action);

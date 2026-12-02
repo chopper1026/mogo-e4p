@@ -59,6 +59,7 @@ static bool home_library_quiesce(unsigned ms){assert(ms==2000);return true;}
 static bool book_cover_jobs_quiesce(unsigned ms) { assert(ms == 2000); return cover_ok; }
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return true;}
 static bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 static bool ui_avatar_quiesce(unsigned ms) { assert(ms == 2000); return avatar_ok; }
@@ -484,10 +485,68 @@ int main(void){
     puts("PASS: actual three standby modes, conditional inline durations, persisted selection, default entry and visible/hidden control hit boundaries");
 }
 '''
+up_unit = r'''
+#include <assert.h>
+#include <stdio.h>
+#include "up_key_gesture.h"
+static bool up_pressed;
+static int64_t time_ms;
+static int64_t esp_timer_get_time(void) { return time_ms * 1000; }
+static esp_err_t board_read_up_key(bool *pressed) { *pressed = up_pressed; return ESP_OK; }
+'''
+up_unit += function('lock_up_key_tick', sleep) + r'''
+static bool sample(up_key_gesture_state_t *s, const bool lock[APP_KEY_GESTURES], bool dbl,
+                   int64_t ms, bool down) {
+    time_ms = ms;
+    up_pressed = down;
+    return lock_up_key_tick(s, lock, dbl);
+}
+int main(void) {
+    const bool single[] = {true, false, false};
+    const bool double_only[] = {false, true, false};
+    const bool hold[] = {false, false, true};
+    up_key_gesture_state_t s = {.wait_release = true};
+    assert(!sample(&s, hold, false, 0, true));
+    assert(!sample(&s, hold, false, 1200, true));
+    assert(!sample(&s, hold, false, 1300, false));
+    assert(!sample(&s, hold, false, 1500, true));
+    assert(!sample(&s, hold, false, 2499, true));
+    assert(sample(&s, hold, false, 2500, true));
+    assert(!sample(&s, hold, false, 4000, true));
+    assert(!sample(&s, hold, false, 4200, false));
+
+    s = (up_key_gesture_state_t){0};
+    assert(!sample(&s, single, false, 0, true));
+    assert(!sample(&s, single, false, 20, false));
+    assert(!sample(&s, single, false, 60, true));
+    assert(sample(&s, single, false, 120, false));
+
+    s = (up_key_gesture_state_t){0};
+    assert(!sample(&s, double_only, true, 0, true));
+    assert(!sample(&s, double_only, true, 60, false));
+    assert(!sample(&s, double_only, true, 401, false));
+    assert(!sample(&s, double_only, true, 500, true));
+    assert(!sample(&s, double_only, true, 560, false));
+    assert(!sample(&s, double_only, true, 700, true));
+    assert(sample(&s, double_only, true, 800, false));
+
+    s = (up_key_gesture_state_t){0};
+    assert(!sample(&s, single, true, 0, true));
+    assert(!sample(&s, single, true, 60, false));
+    assert(!sample(&s, single, true, 150, true));
+    assert(!sample(&s, single, true, 210, false));
+    assert(!sample(&s, single, true, 551, false));
+    assert(!sample(&s, single, true, 560, true));
+    assert(!sample(&s, single, true, 620, false));
+    assert(sample(&s, single, true, 961, false));
+    puts("PASS: actual locked Up gesture filter, hold release guards, debounce and double window");
+}
+'''
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     env, _ = toolchain(Path(folder))
-    for name, source in (('handoff', unit), ('shutdown', shutdown_unit), ('timed', timed_unit), ('standby-ui', ui_unit)):
+    for name, source in (('handoff', unit), ('shutdown', shutdown_unit), ('timed', timed_unit), ('standby-ui', ui_unit), ('up-wake', up_unit)):
         c, exe = Path(folder) / (name + '.c'), Path(folder) / name
         c.write_text(source)
-        subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True, env=env)
+        subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-Imain/platform', '-Imain/settings', '-Itools/settings_backup_stubs',
+                        str(c), '-o', str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, env=env)

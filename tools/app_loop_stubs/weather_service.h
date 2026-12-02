@@ -4,6 +4,8 @@
  */
 #pragma once
 #include <stdbool.h>
+typedef struct app_weather_view app_weather_view_t;
+#include "weather_model.h"
 static inline bool app_weather_busy(void) {return false;}
 static inline void app_weather_reap_cancelled(void) {}
 static inline void app_weather_cancel_join(void) {}

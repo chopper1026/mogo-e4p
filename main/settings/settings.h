@@ -343,6 +343,7 @@ typedef enum {
     APP_READER_KEY_OPEN_TOC = APP_READER_KEY_BINDING_COUNT, ///< 打开目录 / Open the table of contents
     APP_READER_KEY_TOGGLE_BOOKMARK, ///< 仅九宫格：添加或取消当前页书签（编号 14）。/ Tap-grid only: toggle current-page bookmark (ID 14).
     APP_READER_KEY_SCREENSHOT, ///< 截屏（编号 15，按键控制与九宫格共用）。/ Screenshot (ID 15, shared by keys and tap grid).
+    APP_READER_KEY_LOCK, ///< 仅实体上键（编号 16）：锁屏及待机唤醒。/ Physical Up only (ID 16): lock and wake from standby.
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 

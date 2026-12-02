@@ -67,22 +67,30 @@ int main(void){
    allow=true;hit(&ctx,pick.x+1,pick.y+1);assert(strstr(s_reader_key_error,"保存失败"));
    save=true;hit(&ctx,pick.x+1,pick.y+1);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&s_key_tab==t&&seen[order[t]][g]==1);
    assert(picked==(index==2?APP_READER_KEY_PREV_CHAPTER:APP_READER_KEY_NEXT_CHAPTER));
+   EpdRect lock=reader_key_action_card(KEY_ACTION_COUNT-1);
+   s_reader_panel=READER_PANEL_KEY_PICKER;
+   assert(reader_key_action_count()==12+(t==3));
+   assert(hit(&ctx,lock.x+1,lock.y+1)==(t==3?APP_REDRAW_PAGE:APP_REDRAW_NONE));
+   if(t==3) assert(picked==APP_READER_KEY_LOCK&&seen[APP_KEY_UP][g]==2);
+   s_reader_panel=READER_PANEL_KEY_SETTINGS;
   }
  }
- // 两栏的全部动作、间隙与返回热区。/ All twelve actions, gutters and Back.
- assert(KEY_ACTION_COUNT==12 && KEY_PICKER_TOP>=UI_LOCK_HEIGHT/2);
- for(int i=0;i<KEY_ACTION_COUNT;++i){
-  s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect r=reader_key_action_card(i);
-  assert(r.y>reader_sheet_back_rect(KEY_PICKER_TOP).y+64 && r.y+r.height<=1164);
-  assert(r.height>=64 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
-  if(i%2==0 && i+1<KEY_ACTION_COUNT){EpdRect next=reader_key_action_card(i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
-   assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
+ // 逐键验证动作、间隙与返回热区。/ Check the actions, gutters and Back for each key.
+ for(unsigned tab=0;tab<4;++tab){
+  s_key_tab=tab;
+  for(int i=0;i<reader_key_action_count();++i){
+   s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect r=reader_key_action_card(i);
+   assert(r.y>reader_sheet_back_rect(reader_key_picker_top()).y+64 && r.y+r.height<=1164);
+   assert(r.height>=64 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
+   if(i%2==0 && i+1<reader_key_action_count()){EpdRect next=reader_key_action_card(i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
+    assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
+  }
  }
  assert(s_reader_key_order[10]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[11]==APP_READER_KEY_NONE);
- s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect back=reader_sheet_back_rect(KEY_PICKER_TOP);
+ s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect back=reader_sheet_back_rect(reader_key_picker_top());
  assert(hit(&ctx,back.x+1,back.y+1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_KEY_SETTINGS);
  s_reader_panel=READER_PANEL_KEY_PICKER;
- assert(hit(&ctx,342,KEY_PICKER_TOP-1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE);
+ assert(hit(&ctx,342,reader_key_picker_top()-1)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE);
  s_reader_panel=READER_PANEL_KEY_SETTINGS;
  for(int i=3;i<5;++i){EpdRect r=reader_key_row_rect(i);assert(r.y+r.height<=1216);hit(&ctx,r.x+1,r.y+1);}assert(volume&&reverse);
  puts("PASS: physical tab order, all twelve hit targets, failure stays in picker, contextual return and volume controls");

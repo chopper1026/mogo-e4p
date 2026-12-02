@@ -1607,6 +1607,23 @@ int main(void) {
         run();
         for (unsigned which=0;which<3;++which) assert(gestures_seen[k][which]==(which==g));
     }
+    // 上键锁屏在普通页及阅读走同一生命周期；长按保持到恢复也只锁一次。
+    // Up Lock uses the same lifecycle in ordinary pages and reading; holding through wake does not lock again.
+    for (unsigned reader = 0; reader < 2; ++reader) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g) {
+        reset(); start_book = reader_body = reader; time_step = 100000;
+        first.on_before_lock = before_lock;
+        if (g == APP_KEY_SINGLE) up_key_action = APP_READER_KEY_LOCK;
+        else extras[APP_KEY_UP][g-1] = APP_READER_KEY_LOCK;
+        for (int frame = 0; frame < 30; ++frame) {
+            up_key_steps[frame+1] = frame == 2 || (g == APP_KEY_DOUBLE && frame == 4) ||
+                (g == APP_KEY_HOLD && frame >= 2 && frame <= 26);
+            add(0, 0, 0, 0);
+        }
+        run();
+        assert(idle_locks == 1 && wake_clean_requests == 1 && before_locks == !reader);
+        assert(!gestures_seen[APP_KEY_UP][g]);
+    }
+    puts("PASS: Up Lock routes single, double and hold through the shared lock lifecycle without replay");
     // 换键不构成双击；采样中断后的抬手也不能提交短按或长按。
     // Taps on distinct keys never pair; an interrupted release commits neither tap nor hold.
     for (int interrupted=0;interrupted<2;++interrupted) {
@@ -1745,8 +1762,12 @@ bool network_service_pause_for_sleep(void) { return true; }
 void network_service_resume_after_sleep(void) {}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+bool weather_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void theme_bg_on_media_lost(void){}
 void theme_bg_on_media_ready(void){}
+void weather_bg_on_media_lost(void){}
+void weather_bg_on_media_ready(void){}
+void ui_weather_release_backgrounds(void){}
 void ui_header_bg_release(void){}
 bool ui_header_bg_active(void){return false;}
 void ui_header_bg_apply(uint8_t *fb, EpdRect area, const ui_header_bg_protect_t *protect){(void)fb;(void)area;(void)protect;}
