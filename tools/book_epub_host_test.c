@@ -36,6 +36,19 @@ int main(int argc, char **argv) {
         }
         assert(book_epub_open(argv[a], &book) == ESP_OK && book);
         assert(book_epub_is_comic(book) == (strstr(argv[a], "/good_comic_") != NULL));
+        if (strstr(argv[a], "/good_duplicate_css")) {
+            assert(book_epub_chapter_count(book) == 4);
+            assert(book_epub_navigation_count(book) == 4);
+            html_text_t text = {0};
+            assert(book_epub_load(book, 0, &text) == ESP_OK && text.count == 2);
+            bool missing_first = strstr(argv[a], "missing_first") != NULL;
+            assert(text.blocks[0].align == (missing_first ? 0 : 1));
+            assert(text.blocks[1].align == 2);
+            html_text_free(&text);
+            book_epub_close(book);
+            printf("epub duplicate stylesheet IDs fixture passed: %s\n", argv[a]);
+            continue;
+        }
         if (strstr(argv[a], "good_cross_chapter_opt")) {
             assert(book_epub_chapter_count(book) == 4);
             // 先关书内字体加载 ch0，再启用字体验证命中 CSS 缓存时仍补装字体，且不重复尝试已失败字体。

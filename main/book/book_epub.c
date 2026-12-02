@@ -7,6 +7,8 @@
  *
  * 冻结：只读；不解析外部实体；最多 8192 个清单项与章节；累计原始 HTML 字节用于进度。
  * Frozen: Read-only; no external entity resolution; at most 8192 manifest items and chapters; progress uses source HTML bytes.
+ * 普通 CSS 清单项允许重 ID，因为正文按路径加载样式；其他清单 ID 仍须唯一。
+ * Allow shared IDs only for ordinary CSS manifest items because chapters load styles by path; all other manifest IDs remain unique.
  * 为兼容图片较多的大 EPUB 扩大清单容量，章节仍保持有界。
  * The manifest capacity grows for image-rich EPUBs while chapter allocation remains bounded.
  * 目录兼容 EPUB 3 的 type/role 标记和无标记单导航；正文编号题头优先并写入索引。
@@ -137,7 +139,7 @@ typedef struct {
 typedef struct {
     char id[EPUB_ID_CAP]; ///< manifest 标识 / Manifest identifier
     int zip_index; ///< 借用 ZIP 条目名称，不为每个项目保存 512 字节路径 / Borrow ZIP name
-    bool nav, ncx, html; ///< 媒体用途 / Media roles
+    bool nav, ncx, html, stylesheet; ///< 媒体用途 / Media roles
 } item_t;
 typedef struct { const char *p; size_t n; } span_t;
 typedef enum { XML_OPEN, XML_CLOSE, XML_TEXT } xml_kind_t;
@@ -689,9 +691,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
         item_t *item = &items[count]; memset(item, 0, sizeof(*item));
         char href[EPUB_PATH_CAP], media[80], properties[256];
         char resolved[EPUB_PATH_CAP];
-        if (!attribute(t, "id", item->id, sizeof(item->id)) || !attribute(t, "href", href, sizeof(href)) || !attribute(t, "media-type", media, sizeof(media)) || !attribute(t, "properties", properties, sizeof(properties)) || !item->id[0] || !href[0] || item_find(items, slots, slot_count - 1, item->id) >= 0 || !resolve_path(opf, href, resolved)) { err = ESP_ERR_INVALID_ARG; break; }
+        if (!attribute(t, "id", item->id, sizeof(item->id)) || !attribute(t, "href", href, sizeof(href)) ||
+            !attribute(t, "media-type", media, sizeof(media)) ||
+            !attribute(t, "properties", properties, sizeof(properties)) ||
+            !item->id[0] || !href[0] || !resolve_path(opf, href, resolved)) { err = ESP_ERR_INVALID_ARG; break; }
+        item->nav = word(properties, "nav");
+        item->stylesheet = !item->nav && !strcmp(media, "text/css");
+        int previous = item_find(items, slots, slot_count - 1, item->id);
+        if (previous >= 0) {
+            // 只忽略重复的样式表索引项；正文仍按各自的 ZIP 路径加载 CSS。
+            // Skip only the repeated stylesheet index entry; chapters still load CSS by each ZIP path.
+            if (item->stylesheet && items[previous].stylesheet) continue;
+            err = ESP_ERR_INVALID_ARG; break;
+        }
         item->zip_index = zip_find(book->zip, resolved);
-        item->nav = word(properties, "nav"); item->ncx = !strcmp(media, "application/x-dtbncx+xml");
+        item->ncx = !strcmp(media, "application/x-dtbncx+xml");
         item->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html");
         size_t slot = item_hash(item->id) & (slot_count - 1);
         while (slots[slot]) slot = (slot + 1) & (slot_count - 1);

@@ -86,6 +86,32 @@ def main():
             return lambda files: files.__setitem__('OPS/pkg/book.opf', files['OPS/pkg/book.opf'].replace(old, new))
 
         case('good_paths')
+
+        def duplicate_css(files, missing_first=False, css_id='main-css', before=False,
+                          second_href='../styles/main.css', in_spine=False):
+            css = (f'<item id="{css_id}" href="../styles/font.css" media-type="text/css"/>'
+                   f'<item id="{css_id}" href="{second_href}" media-type="text/css"/>')
+            opf = files['OPS/pkg/book.opf']
+            opf = opf.replace('<manifest>', '<manifest>' + css) if before else opf.replace(
+                '</manifest>', css + '</manifest>')
+            if in_spine:
+                opf = opf.replace('idref="c1"', f'idref="{css_id}"')
+            files['OPS/pkg/book.opf'] = opf
+            if not missing_first:
+                files['OPS/styles/font.css'] = '.first{text-align:center;}'
+            files['OPS/styles/main.css'] = '.second{text-align:right;}'
+            files['OPS/text/part 1&x.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../styles/font.css"/>'
+                '<link rel="stylesheet" href="../styles/main.css"/></head>'
+                '<body><p class="first">First</p><p class="second">Second</p></body></html>')
+
+        case('good_duplicate_css', duplicate_css)
+        case('good_duplicate_css_missing_first', lambda f: duplicate_css(f, missing_first=True))
+        case('bad_css_collides_with_chapter', lambda f: duplicate_css(f, css_id='c1'))
+        case('bad_chapter_collides_with_css', lambda f: duplicate_css(f, css_id='c1', before=True))
+        case('bad_css_collides_with_ncx', lambda f: duplicate_css(f, css_id='toc'))
+        case('bad_duplicate_css_escape', lambda f: duplicate_css(f, second_href='../../../escape.css'))
+        case('bad_duplicate_css_in_spine', lambda f: duplicate_css(f, in_spine=True))
         for suffix, fields in [('empty', '<dc:title>Book</dc:title><dc:creator/><dc:publisher>Publisher</dc:publisher>'),
                                ('creator_only', '<dc-metadata><dc:creator>Writer</dc:creator></dc-metadata>')]:
             case('good_author_' + suffix, replace_opf('<manifest>', '<metadata>' + fields + '</metadata><manifest>'))
