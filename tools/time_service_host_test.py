@@ -3,7 +3,7 @@
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
-import subprocess, tempfile
+import shutil, subprocess, tempfile
 from home_cover_cache_host_test import function
 root=Path(__file__).resolve().parents[1]
 common=r'''
@@ -244,8 +244,10 @@ int main(void){uint32_t utc=0;
  puts("PASS: actual SNTP helper has one init/deinit, valid UTC only,100ms cancellation checkpoints and20s bounded timeout; failed init never tears down an unowned singleton");
 }
 '''
-with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-',dir='/private/tmp') as folder:
+# 部分 runner 没有 /private/tmp（如 Windows），改用系统临时目录。
+# Some runners have no /private/tmp (Windows); use the system temp directory instead.
+with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-') as folder:
  for name,unit in [('restore',restore),('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
   c=Path(folder)/(name+'.c');binary=Path(folder)/name;c.write_text(unit)
-  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
+  subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
   subprocess.run([str(binary)],check=True)

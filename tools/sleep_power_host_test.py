@@ -4,7 +4,7 @@
 # English: Exercise S31 board parking and application power-off, including peripheral restore and failure boundaries.
 from pathlib import Path
 import re
-import subprocess
+import subprocess, shutil
 import tempfile
 from home_cover_cache_host_test import function
 from run_reader_baseline import toolchain
@@ -448,5 +448,5 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     for name, source in (('handoff', unit), ('shutdown', shutdown_unit), ('timed', timed_unit), ('standby-ui', ui_unit)):
         c, exe = Path(folder) / (name + '.c'), Path(folder) / name
         c.write_text(source)
-        subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True, env=env)
+        subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', str(c), '-o', str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, env=env)

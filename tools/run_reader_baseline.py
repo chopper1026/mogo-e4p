@@ -197,6 +197,13 @@ def toolchain(folder):
                            if Path(compiler[0]).is_absolute() else
                            "#!/bin/sh\nexec " + shlex.join(compiler) + ' "$@"\n')
         wrapper.chmod(0o755)
+        # Windows 的 CreateProcess 不认 shebang 包装器，旧测试用 shlex 调 "cc" 会直接失败；
+        # 因此额外写一份 .cmd 转发器（同一编译器、同一参数）。
+        # CreateProcess cannot run the shebang wrappers above, so add a .cmd forwarder with the
+        # same compiler and arguments for the tests that shell out to "cc".
+        if os.name == "nt":
+            quote = subprocess.list2cmdline(compiler)
+            (folder / (name + ".cmd")).write_text("@echo off\r\n" + quote + " %*\r\n")
     # 默认 cc 先解析为绝对路径，避免包装器再次找到自己。/ Resolve a default compiler before its wrapper can find itself.
     env["PATH"] = str(folder) + os.pathsep + env["PATH"]
     return env, compiler

@@ -45,7 +45,11 @@ static int wifi_marker, cell_marker;
 static void *default_netif;
 static int64_t esp_timer_get_time(void) { return now_us; }
 #define ESP_LOGI(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
+#ifndef ESP_LOGW
+// OTA 子模型会定义自己的 ESP_LOGW；这里给个兜底，避免重复定义（clang 视为 -Werror）。
+// The OTA sub-model defines its own ESP_LOGW; this fallback must not collide with it.
 #define ESP_LOGW(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
+#endif
 // 与被测源码同名的补跑队列状态：fixture 直接抽取函数体，必须由模型提供这些文件级静态量。
 // Catch-up state with the same names as the source: the fixture extracts function bodies, so the
 // model supplies these file-scope statics.
@@ -429,6 +433,9 @@ static time_t ota_test_time(time_t *out) {
     return clock_utc;
 }
 #define time ota_test_time
+// OTA 用例要数告警次数，因此先去掉主模型的兜底宏再定义计数版（同一翻译单元内不允许重定义）。
+// This OTA case counts warnings, so drop the base-model fallback macro before redefining it.
+#undef ESP_LOGW
 #define ESP_LOGW(tag, format, error) ((void)(tag), (void)(format), (void)(error), ++warnings)
 static const char *esp_err_to_name(esp_err_t error) { (void)error; return "test-error"; }
 static void state(pico_update_state_t value, const char *message) {
