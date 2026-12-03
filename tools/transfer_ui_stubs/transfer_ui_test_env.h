@@ -139,6 +139,7 @@ static inline bool network_service_request_wifi_close(void) {
     return wifi_transfer_try_stop_if_idle();
 }
 static inline void wifi_transfer_stop(void) { ++test_stop_count; test_wifi_running=false; }
+static inline void wifi_transfer_reset_request_count(void) { test_status.request_count = 0; }
 static inline void wifi_transfer_get_status(wifi_transfer_status_t* s) {*s=test_status;}
 static inline int wifi_transfer_get_saved_wifi(char* s,bool* c) {
     *c=test_multi_profiles?test_profile_count!=0:test_configured;

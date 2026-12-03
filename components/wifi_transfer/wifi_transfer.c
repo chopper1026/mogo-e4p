@@ -2127,6 +2127,16 @@ void wifi_transfer_resume_after_sleep(void) {
     if (err != ESP_OK) ESP_LOGW("transfer", "resume after sleep: %s", esp_err_to_name(err));
 }
 
+// 网页通讯计数由转发器累加，这里给它一个显式清零口：会话停止或重建时调用，
+// 否则新建会话的计数从 0 重来，而调用方的镜像值还停在旧数字，会把"清零"误读成"有通讯"。
+// The trampoline only increments this counter, so give it one explicit clear point: a rebuilt
+// session restarts at zero, and without the clear a caller's mirror would read that jump as traffic.
+void wifi_transfer_reset_request_count(void) {
+    portENTER_CRITICAL(&s_lock);
+    s_status.request_count = 0;
+    portEXIT_CRITICAL(&s_lock);
+}
+
 void wifi_transfer_stop(void) {
     if (!cancel_time_sync(false)) return;
     portENTER_CRITICAL(&s_lock); s_stopping = true; portEXIT_CRITICAL(&s_lock);
@@ -2144,6 +2154,9 @@ void wifi_transfer_stop(void) {
     portENTER_CRITICAL(&s_lock);
     s_status.state = WIFI_TRANSFER_STOPPED; s_status.sta_count = 0;
     s_status.network_ready = false; s_status.url[0] = 0;
+    // 停服同时清掉通讯计数：会话结束后任何旧计数都不再代表"当前还有人在传"。
+    // Clear the request counter with the session: a stale count must never read as live traffic.
+    s_status.request_count = 0;
     s_upload_active = false;
     memset(&s_connection, 0, sizeof(s_connection));
     portEXIT_CRITICAL(&s_lock);

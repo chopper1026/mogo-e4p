@@ -196,6 +196,11 @@ static bool idle_stop_due(const wifi_transfer_status_t *status, int64_t now_ms) 
         return false;
     }
     const unsigned requests = status->request_count;
+    // 会话被停掉又重建时计数会回退（新会话从 0 开始）：先把镜像值跟上，
+    // 否则这次"清零"会被当成一次通讯，把 10 分钟空闲计时白白重置。
+    // A rebuilt session restarts the counter at zero; follow it here so the drop is not mistaken
+    // for one more request and does not reset the ten-minute idle timer.
+    if (requests < s_last_request_count) s_idle_armed = false;
     if (!s_idle_armed || requests != s_last_request_count) {
         s_idle_armed = true;
         s_last_request_count = requests;

@@ -82,6 +82,11 @@ void wifi_transfer_stop(void);
 void wifi_transfer_memory_usage(size_t *internal_bytes, size_t *psram_bytes);
 /// 原子拒绝文件操作期间的停止；成功则已停服，由同一控制任务调用。/ Atomically refuse stopping during file operations; true means stopped. Owner task only.
 bool wifi_transfer_try_stop_if_idle(void);
+
+/// 清空网页通讯计数：会话停止或重建时调用，避免调用方把旧计数当成新通讯。
+/// Clear the web request counter; call it when a session stops or is rebuilt so a caller never
+/// mistakes a stale count for fresh traffic.
+void wifi_transfer_reset_request_count(void);
 /// 锁屏浅睡前停用射频；唤醒后按原会话配置恢复。上传中返回 false。
 bool wifi_transfer_pause_for_sleep(void);
 void wifi_transfer_resume_after_sleep(void);
