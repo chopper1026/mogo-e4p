@@ -63,8 +63,10 @@ assert root_render.index('if(s_notice[0])') > root_render.index(
 
 rows = re.search(r'^#define SETTINGS_MAINTENANCE_ROWS \d+$', SETTINGS.read_text(), re.M).group()
 main_list = function('paint_main_list', SETTINGS)
-assert 'maintenance_labels[]={"保存与恢复","系统升级"}' in main_list
-assert 'maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS);' in main_list
+assert 'paint_main_list_slice(fb, (EpdRect){0}, &live);' in main_list
+list_slice = function('paint_main_list_slice', SETTINGS)
+assert 'maintenance_labels[]={"保存与恢复","系统升级"}' in list_slice
+assert 'maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS,keep);' in list_slice
 
 ACTIONS = r'''
 #include <assert.h>
