@@ -20,6 +20,10 @@
 #define AUTO_CLOCK_MIN 1704067200ULL
 #define AUTO_CLOCK_MAX 4102444799ULL
 static bool s_loaded, s_checking, s_pending, s_attempted;
+// 本轮是补跑：结算时按查询结果重置内置的 12 小时节奏（失败才用 5 分钟冷却）。
+// This round is a catch-up: settlement resets the built-in twelve-hour cadence from the result,
+// falling back to the five-minute cooldown only on failure.
+static bool s_catchup_running;
 static uint64_t s_last_attempt;
 static int64_t s_next_us = 15000000, s_attempt_us;
 
@@ -40,6 +44,23 @@ static void collect_result(void) {
     pico_online_get_status(&status);
     s_checking = false;
     s_pending = status.state == PICO_UPDATE_AVAILABLE && app_settings_auto_ota();
+    if (s_catchup_running) {
+        s_catchup_running = false;
+        // 查到清单（已是最新或有可用更新）就算补跑成功：12 小时节奏从现在重新计时；
+        // 查询失败才落 5 分钟短重试，额度不烧。
+        // A completed manifest read (up to date or update available) counts as a successful
+        // catch-up: the twelve-hour cadence restarts now; only a failed check takes the
+        // five-minute retry without spending the cycle.
+        const bool done = status.state == PICO_UPDATE_AVAILABLE || status.state == PICO_UPDATE_LATEST;
+        const int64_t now_us = esp_timer_get_time();
+        network_service_catchup_finish(NETWORK_USE_OTA, done);
+        s_next_us = now_us + (done ? AUTO_INTERVAL_US : (5LL * 60 * 1000000));
+        if (done) {
+            s_attempted = true;
+            s_attempt_us = now_us;
+            if (clock_valid(time(NULL))) save_attempt((uint64_t)time(NULL));
+        }
+    }
 }
 void pico_ota_auto_cancel(void) {
     collect_result();
@@ -116,12 +137,15 @@ void pico_ota_auto_poll(bool idle) {
         return;
     }
 #endif
-    // 升级只补这一次清单查询，不重置 12 小时额度，也不占用开机后的首次尝试记录。
-    // The catch-up reads the manifest once; it neither resets the twelve-hour credit nor counts as
-    // a fresh boot attempt.
+    // 补跑的结算放在 collect_result 里：查到清单就把内置 12 小时节奏从这次查询起重新计时，
+    // 失败才落 5 分钟短重试。
+    // The catch-up is settled in collect_result: a completed manifest read restarts the built-in
+    // twelve-hour cadence from this check, and only a failure falls back to the five-minute retry.
     const bool catchup_run = network_service_catchup_wants(NETWORK_USE_OTA, true);
-    if (catchup_run) s_next_us = monotonic + (5LL * 60 * 1000000);
-    else {
+    if (catchup_run) {
+        s_catchup_running = true;
+        s_next_us = monotonic + (5LL * 60 * 1000000);
+    } else {
         s_next_us = monotonic + AUTO_INTERVAL_US;
         s_attempted = true;
     }

@@ -108,8 +108,13 @@ static int network_service_sync_time(uint32_t *v,bool automatic){
 }
 static void network_service_cancel_time_sync(void){}
 static bool network_service_auto_wifi_allowed(void){return true;}
+// 补跑队列的宿主替身：桩里必须自带 use 枚举，否则被测函数认不出 NETWORK_USE_TIME。
+// Host stand-ins for the catch-up queue: the fixture must declare the use enum itself,
+// or the extracted function cannot resolve NETWORK_USE_TIME.
+typedef enum {NETWORK_USE_TIME=0,NETWORK_USE_WEATHER,NETWORK_USE_OTA} network_use_t;
 static bool test_catchup_wants, test_catchup_finish_called;
-static bool network_service_catchup_wants(network_use_t use,bool can_run){(void)use;(void)can_run;return test_catchup_wants;}
+static network_use_t test_catchup_use;
+static bool network_service_catchup_wants(network_use_t use,bool can_run){(void)can_run;test_catchup_use=use;return test_catchup_wants;}
 static void network_service_catchup_finish(network_use_t use,bool got_valid){(void)use;(void)got_valid;test_catchup_finish_called=true;}
 static void network_service_catchup_note(network_use_t use,bool pending){(void)use;(void)pending;}
 static bool network_service_take_time_sync(uint32_t *v){return wifi_transfer_take_time_sync(v);}

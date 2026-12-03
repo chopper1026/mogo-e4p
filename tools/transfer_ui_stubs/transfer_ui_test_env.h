@@ -129,7 +129,7 @@ static inline bool wifi_transfer_try_stop_if_idle(void) {return !test_busy;}
 static int test_stop_count;
 static bool test_wifi_running;
 static inline esp_err_t network_service_prepare_wifi(void) { return ESP_OK; }
-typedef enum { NETWORK_USE_TIME = 0, NETWORK_USE_WEATHER, NETWORK_USE_OTA } network_use_t;
+#include "network_policy.h"
 static bool test_catchup_waiting;
 static int test_deferred_close_count;
 static inline void network_service_catchup_note(network_use_t use, bool pending) {(void)use;(void)pending;}

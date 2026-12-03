@@ -144,8 +144,14 @@ void app_time_service_poll(bool idle) {
         uint32_t utc = 0;
         const esp_err_t err = network_service_sync_time(&utc, true);
         network_service_catchup_finish(NETWORK_USE_TIME, err == ESP_OK);
+        // 补跑成功就重置本服务的内置计时器：按"刚校准"记账（6 小时节奏从头算、清开机尝试预算），
+        // 不再落 5 分钟冷却；失败才用冷却兜住下一次重试。
+        // A successful catch-up resets this service's own timers: the record counts as fresh (the
+        // six-hour cadence restarts and the per-boot budget clears) with no five-minute cooldown;
+        // only a failure falls back to the cooldown.
+        if (err == ESP_OK && app_time_sync_clock_valid(utc)) app_time_service_note_success(utc);
+        else s_next_attempt_us = esp_timer_get_time() + CLOCK_RETRY_US;
         ESP_LOGI("clock", "catch-up calibration: %s", esp_err_to_name(err));
-        s_next_attempt_us = esp_timer_get_time() + CLOCK_RETRY_US;
     }
     if (atomic_load(&s_running) || monotonic < s_next_attempt_us) return;
     // 用户开关优先；关着就不做任何后台联网，也不推进尝试预算。

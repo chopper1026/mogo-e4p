@@ -44,19 +44,17 @@ static int64_t now_us;
 static int wifi_marker, cell_marker;
 static void *default_netif;
 static int64_t esp_timer_get_time(void) { return now_us; }
-#define ESP_LOGI(tag, format, ...) ((void)(tag), (void)(format), 0)
+#define ESP_LOGI(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
 // 与被测源码同名的补跑队列状态：fixture 直接抽取函数体，必须由模型提供这些文件级静态量。
 // Catch-up state with the same names as the source: the fixture extracts function bodies, so the
 // model supplies these file-scope statics.
 #define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
 #define NETWORK_CATCHUP_USES 3
-#define NETWORK_CATCHUP_CLOSE_GRACE_US (30LL * 1000 * 1000)
 static bool s_catchup_pending[NETWORK_CATCHUP_USES];
 static int s_catchup_active = -1;
 static int64_t s_catchup_next_us;
 static bool s_ready_seen;
 static atomic_bool s_wifi_close_pending;
-static int64_t s_wifi_close_deadline_us;
 #define pdMS_TO_TICKS(ms) (ms)
 static void vTaskDelay(unsigned ms) {
     now_us += (int64_t)ms * 1000;
@@ -123,7 +121,7 @@ static void reset(network_route_t route, network_auto_priority_t priority) {
     wifi_starts = wifi_stops = cell_starts = cell_stops = 0; default_netif = NULL;
     memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
     s_catchup_active = -1; s_catchup_next_us = 0; s_ready_seen = false;
-    atomic_store(&s_wifi_close_pending, false); s_wifi_close_deadline_us = 0;
+    atomic_store(&s_wifi_close_pending, false);
 }
 '''
 
@@ -363,16 +361,16 @@ int main(void) {
     network_service_catchup_finish(NETWORK_USE_OTA, true);
     network_service_poll();
     assert(wifi_stops == 1);
-    // 延后不等于不关：补跑一直没跑完时，窗口到期也必须在 poll 里关掉射频，未跑完的任务留到下次。
-    // Deferring never means never closing: an expired window still stops the radio on poll and
-    // keeps the unfinished entry for the next live bearer.
+    // 延后不等于不关：链路一掉就关射频，未补到的任务留着等下次连上。
+    // Deferring never means never closing: a dropped bearer stops the radio at once and the
+    // unfinished entry waits for the next live bearer.
     reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
     cellular.enabled = false;
     wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
     network_service_catchup_note(NETWORK_USE_TIME, true);
     wifi_stops = 0;
     assert(!network_service_request_wifi_close() && !wifi_stops);
-    now_us += 30000000;
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_STARTING, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=false};
     network_service_poll();
     assert(wifi_stops == 1);
     assert(network_service_catchup_waiting());

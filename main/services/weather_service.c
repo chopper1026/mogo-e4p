@@ -425,6 +425,10 @@ static bool collect_result(void) {
     if (s_catchup_running) {
         s_catchup_running = false;
         network_service_catchup_finish(NETWORK_USE_WEATHER, s_result.has_forecast);
+        // 重置本服务的内置计时器：成功按新数据重新起算 6 小时刷新；失败给一次 5 分钟冷却兜底。
+        // Reset this service's own timer: success restarts the six-hour refresh from the new data,
+        // failure gets one five-minute cooldown as a backstop.
+        s_next_attempt = s_result.has_forecast ? 0 : esp_timer_get_time() + WEATHER_RETRY_US;
     }
     if (s_request == APP_WEATHER_SEARCH && s_requested_search_generation != s_search_generation) {
         search_free_batches(&s_result.batches);
@@ -590,10 +594,16 @@ bool app_weather_poll(bool automatic) {
     if (weather_due && !network_service_auto_wifi_allowed() && !catchup_turn)
         network_service_catchup_note(NETWORK_USE_WEATHER, true);
     if (weather_due && (network_service_auto_wifi_allowed() || catchup_turn)) {
-        s_next_attempt = esp_timer_get_time() + WEATHER_RETRY_US;
-        // 补跑这一轮先认领槽位，等 worker 回收结果时按"拿到有效数据"清位。
-        // Catch-up claims the slot now; the result collection clears it once a forecast arrives.
-        if (catchup_turn) s_catchup_running = true;
+        // 补跑这一轮不落 5 分钟冷却：结束后由 collect_result 按结果重置内置计时器
+        // （拿到有效预报就按新数据重新起算 6 小时刷新，失败才用冷却兜住）。
+        // A catch-up round takes no five-minute cooldown: collect_result resets the service's own
+        // timers from the outcome (fresh forecast restarts the six-hour refresh, failure cools down).
+        if (catchup_turn) {
+            // 补跑这一轮不落冷却，也不推迟内置节奏：结束时按结果重置。
+            // No cooldown or extra delay for a catch-up round; the outcome resets the timer.
+            s_catchup_running = true;
+            s_next_attempt = 0;
+        } else s_next_attempt = esp_timer_get_time() + WEATHER_RETRY_US;
         (void)app_weather_request(APP_WEATHER_FETCH, NULL);
     }
     return revision != s_view.revision;
