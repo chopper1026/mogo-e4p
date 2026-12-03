@@ -178,6 +178,7 @@ static void save_progress(void){++saves;}
 static void refresh_chapter_lead(void){bool fail=build_attempt<2&&(fail_mask&(1u<<build_attempt));++build_attempt;book_layout_set_chapter_lead(0,fail?10000:0);}
 static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++rendered;}
 static void dictionary_cancel(void){}
+static void ui_reader_bg_sheet_close(void){}
 static int book_excerpt_flush(const char *path){(void)path;return 0;}
 static void book_excerpt_reset(void){}
 static void flush_ticket_stats(void){}
@@ -220,16 +221,23 @@ int main(void){
  size_t anchor=reader_page_offset(s_reader_session.position.page)+11;s_jump_offset=anchor;s_jump_page=s_reader_session.position.page;
  // 多次换向及临时系统竖屏往返不漂移字节锚点，覆盖横排/竖排、全屏/窗口及状态栏。
  // Repeated rotation and temporary system portrait preserve the byte anchor across writing modes, fullscreen and status-bar modes.
- for(int vertical=0;vertical<2;++vertical)for(int full=0;full<2;++full)for(int status=0;status<2;++status){
+ for(int vertical=0;vertical<2;++vertical)for(int full=0;full<2;++full)for(int status=0;status<2;++status)for(int progress=0;progress<2;++progress){
   book_layout_set_vertical(vertical);s_chrome_visible[0]=s_chrome_visible[1]=!full;statusbar=status;
+  s_reader_progress_bar=progress;
   for(int d=1;d<=4;++d){
    display_orientation_t next=(display_orientation_t)(d%4);assert(reader_orientation_apply(next));s_orientation.locked=next;
    bool landscape=next==DISPLAY_ORIENTATION_LEFT||next==DISPLAY_ORIENTATION_RIGHT;
    assert(landscape?(s_landscape_notice_open&&!s_landscape_notice_mute&&!s_reader_notice[0]):(!s_landscape_notice_open&&!s_reader_notice[0]));
    assert(!locks&&reader_page_offset(s_reader_session.position.page)==anchor);
    size_t page=s_reader_session.position.page;assert(book_layout_page_start_offset(page)<=anchor&&book_layout_page_start_offset(page+1)>anchor);
-   in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());in_screen(progress_rect());
-   if(full)assert(progress_rect().y==READER_HEIGHT-12&&progress_rect().height==12);in_screen(reader_tools_area());
+   in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());
+   if(!full||progress)in_screen(progress_rect());
+   if(full){
+    const int height=progress?12:0;
+    assert(progress_rect().y==READER_HEIGHT-height&&progress_rect().height==height);
+    EpdRect area=reader_area();assert(area.y+area.height==READER_HEIGHT-height);
+   }
+   in_screen(reader_tools_area());
    if(next){int before=rendered,saves_before=saves;on_system_overlay_opts(&ctx,false);assert(direction==0&&rendered==before+1&&saves==saves_before&&s_orientation.locked==next&&s_orientation.automatic&&!s_landscape_notice_open);
     assert(reader_orientation_sync()&&direction==next&&reader_page_offset(s_reader_session.position.page)==anchor);
     assert(!s_landscape_notice_open&&!s_reader_notice[0]);}

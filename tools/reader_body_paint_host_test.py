@@ -270,7 +270,8 @@ int main(void){
     assert(ink_bytes(fb,(size_t)(with_progress.y+with_progress.height)*row_bytes,
                        (size_t)(without_progress.y+without_progress.height)*row_bytes)==19*row_bytes);free(fb);
     puts("PASS: footer bar is 6px at all heights; hidden progress preserves footer text and all 19 reclaimed body rows");
-    // The bare three-row strip is independent of the in-footer setting; it must not touch body ink.
+    // 页脚关闭时，开关控制屏底三行细线；绘制不得覆盖正文。
+    // With the footer off, the switch controls the three-row line; painting must not touch body ink.
     s_chrome_visible[1]=false;
     for(int progress=0;progress<2;++progress)for(int height=57;height<=121;height+=8)
     for(size_t page=0;page<=10;page+=5){
@@ -281,16 +282,16 @@ int main(void){
         const int strip_y=UI_LOCK_HEIGHT-9;
         assert(ink_bytes(fb,0,(size_t)strip_y*row_bytes)==0);
         for(int y=strip_y;y<strip_y+3;++y)
-            assert(ink_bytes(fb,(size_t)y*row_bytes,(size_t)(y+1)*row_bytes)==306);
+            assert(ink_bytes(fb,(size_t)y*row_bytes,(size_t)(y+1)*row_bytes)==(progress?306:0));
         assert(ink_bytes(fb,(size_t)(strip_y+3)*row_bytes,(size_t)UI_LOCK_HEIGHT*row_bytes)==0);
-        assert(fb[(size_t)(strip_y+1)*row_bytes+100]==(page?0x00:0x99));
-        assert(fb[(size_t)(strip_y+1)*row_bytes+250]==(page==10?0x00:0x99));
+        assert(fb[(size_t)(strip_y+1)*row_bytes+100]==(!progress?0xff:(page?0x00:0x99)));
+        assert(fb[(size_t)(strip_y+1)*row_bytes+250]==(!progress?0xff:(page==10?0x00:0x99)));
         book_layout_draw_page(fb,page,body_rect(),s_px);
         draw_reader_outer(fb,page);
         assert(body_ink(fb)==body_rect().height*row_bytes);
         free(fb);
     }
-    puts("PASS: hidden footer draws only the three-row progress line at 0/50/100%, independent of the in-footer setting");
+    puts("PASS: hidden footer draws the three-row line at 0/50/100% only when progress is enabled");
     // 填满正文排版带后仍留有9行白，预绘补画外框也必须保留这些边界。
     // Even a fully painted text band leaves nine white rows; prefetched chrome preserves them.
     for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)
@@ -307,7 +308,7 @@ int main(void){
             assert(ink_bytes(fb,(size_t)(body.y+body.height)*row_bytes,
                                (size_t)(area.y+area.height)*row_bytes)==0);
             assert(body_ink(fb)==body.height*row_bytes);
-            if(!s_chrome_visible[1])assert(body.y+body.height==UI_LOCK_HEIGHT-12-9);
+            if(!s_chrome_visible[1])assert(body.y+body.height==UI_LOCK_HEIGHT-(progress?12:0)-9);
             if(!status&&!s_chrome_visible[0])assert(body.y==9);
             free(fb);
         }

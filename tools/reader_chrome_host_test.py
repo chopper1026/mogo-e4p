@@ -184,8 +184,9 @@ int main(void){
  assert(chrome_row_visible(progress,CHROME_ROW_TOP,CHROME_ROW_VIEW_HEIGHT));
  const int points[4][2]={{progress.x,progress.y},{progress.x+progress.width-1,progress.y},
   {progress.x,progress.y+progress.height-1},{progress.x+progress.width-1,progress.y+progress.height-1}};
- for(unsigned full=0;full<2;++full)for(unsigned fail=0;fail<2;++fail)for(unsigned i=0;i<4;++i){
-  statusbar=full;save_ok=!fail;progress_bar=s_reader_progress_bar=true;s_chrome_error[0]=0;
+ for(unsigned footer=0;footer<2;++footer)for(unsigned status=0;status<2;++status)
+ for(unsigned fail=0;fail<2;++fail)for(unsigned i=0;i<4;++i){
+  statusbar=status;s_chrome_visible[1]=footer;save_ok=!fail;progress_bar=s_reader_progress_bar=true;s_chrome_error[0]=0;
   unsigned old_builds=builds,old_invalidates=invalidates;
   assert(action(&ctx,points[i][0],points[i][1])==APP_REDRAW_PAGE);
   assert(progress_bar==(bool)fail&&s_reader_progress_bar==progress_bar);
@@ -295,21 +296,23 @@ int main(void){
   s_margin[0]=18;s_margin[1]=30;s_margin[2]=12;s_margin[3]=24;
   EpdRect body=body_rect_for_tracking(0),area=reader_area(),footer_rect=progress_rect();
   int expected_top=(status?80:0)+(s_chrome_visible[0]?header:0);
-  int expected_bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?UI_BAR_MARGIN+footer-(progress?0:19):12);
+  int expected_bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?UI_BAR_MARGIN+footer-(progress?0:19):(progress?12:0));
   assert(area.y==expected_top&&area.y+area.height==expected_bottom);
   assert(body.x==18&&body.width==READER_WIDTH-48&&body.y==expected_top+9+12);
   assert(body.y+body.height+24+9==expected_bottom);
-  assert(footer_rect.height==(s_chrome_visible[1]?footer-(progress?0:19):12));
+  assert(footer_rect.height==(s_chrome_visible[1]?footer-(progress?0:19):(progress?12:0)));
   assert(expected_bottom==footer_rect.y);
  }
- // Hidden-bar height/progress changes persist without needless layout or anchor updates.
+ // 隐藏栏高度不重排，但切换屏底进度线须重排并映射阅读锚点。
+ // Hidden bar heights skip reflow; toggling the bottom line reflows and remaps the reading anchor.
  s_chrome_visible[0]=s_chrome_visible[1]=false;save_ok=true;build_failures=0;
  s_chrome_height[0]=80;s_chrome_height[1]=57;s_reader_progress_bar=true;
  builds=maps=progress_saves=0;s_reader_session.position.page=3;
  apply_reader_chrome_heights(96,73,false);
  assert(builds==0&&maps==0&&progress_saves==0&&s_reader_session.position.page==3);
  apply_reader_chrome_layout(96,73,false,false);
- assert(builds==0&&maps==0&&progress_saves==0&&s_reader_session.position.page==3);
+ assert(!s_reader_progress_bar&&builds==1&&maps==1&&progress_saves==1);
+ assert(s_reader_session.position.page==300/80);
  s_chrome_visible[0]=s_chrome_visible[1]=true;
  progress_bar=s_reader_progress_bar=true;statusbar=true;
  save_ok=true;statusbar=true;s_chrome_height[0]=APP_READER_HEADER_HEIGHT_MAX;s_chrome_height[1]=57;

@@ -97,7 +97,7 @@ int main(void){
   statusbar=status;s_chrome_visible[0]=visible&1;s_chrome_visible[1]=visible&2;
   s_reader_progress_bar=progress;
   const int outer_top=(status?80:0)+(s_chrome_visible[0]?80:0);
-  const int outer_bottom=screen_height-(s_chrome_visible[1]?24+57-(progress?0:19):12);
+  const int outer_bottom=screen_height-(s_chrome_visible[1]?24+57-(progress?0:19):(progress?12:0));
   const int top=outer_top+9,bottom=outer_bottom-9;
   const int lefts[]={0,12,24,48,96},rights[]={0,24,48,96};
   const int tops[]={0,18,48,96},bottoms[]={0,30,48,96};
@@ -113,7 +113,7 @@ int main(void){
     assert(a.y-outer_top==9+s_margin[MARGIN_TOP]);
     assert(outer_bottom-a.y-a.height==9+s_margin[MARGIN_BOTTOM]);
     if(!s_chrome_visible[0]&&!status)assert(a.y==9+s_margin[MARGIN_TOP]);
-    if(!s_chrome_visible[1])assert(screen_height-a.y-a.height==12+9+s_margin[MARGIN_BOTTOM]);
+    if(!s_chrome_visible[1])assert(screen_height-a.y-a.height==(progress?12:0)+9+s_margin[MARGIN_BOTTOM]);
    }
  }
  for(int i=-100;i<=100;++i){app_settings_set_book_indent_adjust(i);assert(app_settings_book_indent_adjust()==i&&s_book_indent_adjust<=200);}

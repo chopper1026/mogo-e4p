@@ -132,7 +132,9 @@ static void test_reader_edges(app_ctx_t *ctx){
  const int widths[]={684,1216},left[]={0,24,0,96,12,96},right[]={0,24,96,0,96,12};
  unsigned checks=0;
  image_slots=false;link_at=-1;s_dictionary_selection.active=false;
- for(unsigned orientation=0;orientation<2;++orientation)for(unsigned margin=0;margin<6;++margin)for(unsigned bars=0;bars<8;++bars){
+ for(unsigned orientation=0;orientation<2;++orientation)for(unsigned margin=0;margin<6;++margin)for(unsigned bars=0;bars<8;++bars)
+ for(unsigned progress=0;progress<2;++progress){
+  s_reader_progress_bar=progress;
   screen_width=widths[orientation];int height=widths[1-orientation];
   screen_height=height; status_bar=bars&1; s_chrome_visible[0]=bars&2; s_chrome_visible[1]=bars&4;
   EpdRect area=reader_area();
@@ -192,7 +194,7 @@ static void test_reader_edges(app_ctx_t *ctx){
    assert(reader_tap_grid_action(ctx,x,y)==APP_REDRAW_PAGE&&s_tap_picker&&s_tap_selected==(int)(row*3+(side?2:0)));++checks;
   }
  }
- printf("PASS: %u edge/interior dispatch checks across both widths, asymmetric margins, eight independent chrome configurations, three modes and RTL; edge swipes and grid editing\n",checks);
+ printf("PASS: %u edge/interior dispatch checks across both widths, asymmetric margins, independent chrome and progress switches, three modes and RTL; edge swipes and grid editing\n",checks);
 }
 int main(void){
  app_ctx_t ctx={.now_ms=123};

@@ -78,7 +78,7 @@ static unsigned status_paints,background_paints,header_paints;
 // The top band combines only visible status/header heights.
 static bool app_settings_reader_statusbar(void){return statusbar;}
 static int s_chrome_height[2]={80,57};
-static bool s_chrome_visible[2]={true,true};
+static bool s_chrome_visible[2]={true,true},s_reader_progress_bar=true;
 typedef struct {uint32_t value;} reader_chrome_data_t;
 static unsigned chrome_data_reads;
 static void reader_chrome_data(reader_chrome_data_t *data){++chrome_data_reads;data->value=chrome;}
@@ -233,10 +233,10 @@ int main(void){
  assert(fb[20*684+36]==110&&fb[160*684]==15&&fb[159*684]==255&&s_area.y==160);
  assert(reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));
  frame_ack(OK,APP_REDRAW_AREA,false,true,minute,reader_status_power());
- for(int footer=0;footer<2;++footer){
-  s_chrome_visible[1]=footer;
+ for(int footer=0;footer<2;++footer)for(int progress=0;progress<2;++progress){
+  s_chrome_visible[1]=footer;s_reader_progress_bar=progress;
   assert(paint_reading(&ctx,MODE_GL16)==APP_REDRAW_AREA);
-  assert(s_reader_footer_pending);
+  assert(s_reader_footer_pending==(footer||progress));
  }
  s_chrome_visible[1]=true;
  s_view=SHELF;++minute;assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));

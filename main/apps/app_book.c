@@ -115,8 +115,11 @@
  * User revision: adopt PR9's book_layout unchanged; callers only adapt bitmap caching and context lifetimes.
  * Authorized keyboard revision: titles and search share T9/QWERTY, bilingual offline phrase candidates; body layout stays intact.
  * 用户修订：输入不重画题头、封面或正文，只刷新输入变化区域，退出后释放查字缓存。
- * 状态栏、页眉、页脚独立显隐，不恢复全屏模式。关闭页脚时恢复屏底 3px 细线，不显示页脚文字，也不受栏内进度条开关影响。
- * Status, header and footer visibility remain independent, without a full-screen mode. Hiding the footer shows a 3px bottom line with no footer text, regardless of the in-footer progress switch.
+ * 状态栏、页眉、页脚独立显隐，不恢复全屏模式。按用户修订，「页脚进度条」只控制当前样式：
+ * 页脚开启时控制栏顶 6px 进度条，关闭时控制屏底 3px 细线；关闭进度条回收对应预留带。
+ * Status, header and footer visibility remain independent, without a full-screen mode. Per user
+ * revision, the footer progress switch controls only the current style: the 6px bar at the top of
+ * a visible footer or the 3px bottom line when hidden. Turning it off reclaims that strip.
  * 正文与可见栏位、屏幕边缘或细线预留带保留 9px 基础间距，用户边距另加。
  * Keep a 9px base gap from visible bars, the screen edge, or the bottom progress strip, plus user margins.
  * 翻页收起工具栏与滑块，不改变显隐；重排以已选目标页的文字位置为锚，不跳过未读文字。
@@ -194,8 +197,8 @@
  * User revision 2026-11-02: independent bar heights retain default geometry; body, chrome and refresh bounds reflow together, reserving no height for hidden bars.
  * 用户 2026-11-14 修订：页眉页脚独立显示/隐藏，隐藏整栏后回收正文空间并保持阅读位置；显隐与高度同行，设置主面板一屏显示。
  * User revision 2026-11-14: independently hide each bar and reclaim its body space around the reading anchor; inline visibility and height controls keep the settings on one sheet.
- * 用户 2026-11-07 修订：页脚进度条从12px减为6px；显隐开关默认显示，进度归属页脚。实屏反馈后改为隐藏时回收进度带并按当前文字位置重排，保留页脚文字位置和用户边距。
- * User revision 2026-11-07: halve the footer bar to 6px with default-on visibility within the footer. After screen feedback, hiding reclaims the progress band and reflows around the current text position, preserving footer text placement and user margins.
+ * 用户 2026-11-07 修订：栏内进度条从12px减为6px；进度条开关默认开启。实屏反馈后改为隐藏时回收进度带并按当前文字位置重排，保留页脚文字位置和用户边距。
+ * User revision 2026-11-07: halve the in-footer bar to 6px and default the progress switch to on. After screen feedback, hiding reclaims the progress band and reflows around the current text position, preserving footer text placement and user margins.
  * 用户 2026-10-21 修订：工具栏开关恢复为带内 GL16 差分；此前改 GC16 只因实心进度条擦除后留轮廓，
  * 差分脏区膨胀已补推边缘邻行/邻列，不再需要整块全像素驱动。
  * User revision 2026-10-21: the tools toggle returns to a band GL16 differential. GC16 was only
@@ -756,12 +759,14 @@ static int reader_footer_height(void) {
     if (!s_chrome_visible[1]) return 0;
     return s_chrome_height[1] - (s_reader_progress_bar ? 0 : READER_FOOTER_PROGRESS_SPACE);
 }
-// 正文绘制与清理带包含基础留白，边界随信息栏显隐变化。
-// The body paint/clear band includes its gaps and follows bar visibility.
+// 正文绘制与清理带包含基础留白，边界随信息栏与屏底细线显隐变化。
+// The body paint/clear band includes its gaps and follows chrome and bottom-line visibility.
 static EpdRect reader_area(void) {
     const int top = (app_settings_reader_statusbar() ? 80 : 0) +
         (s_chrome_visible[0] ? s_chrome_height[0] : 0);
-    const int bottom = READER_HEIGHT - (s_chrome_visible[1] ? UI_BAR_MARGIN + reader_footer_height() : READER_EDGE_PROGRESS_SPACE);
+    const int footer_space = s_chrome_visible[1] ? UI_BAR_MARGIN + reader_footer_height()
+        : (s_reader_progress_bar ? READER_EDGE_PROGRESS_SPACE : 0);
+    const int bottom = READER_HEIGHT - footer_space;
     return (EpdRect){0, top, READER_WIDTH, bottom - top};
 }
 // 状态栏只影响排版；无页眉时九格轻点可穿过它，滑动与编辑器仍用原阅读区域。
@@ -769,7 +774,7 @@ static EpdRect reader_area(void) {
 static EpdRect reader_grid_tap_area(void) {
     EpdRect area = reader_area();
     // 裸露的细线没有按钮，屏底仍归九宫格末行。/ The bare progress line has no controls; the bottom edge still maps to the last grid row.
-    if (!s_chrome_visible[1]) area.height += READER_EDGE_PROGRESS_SPACE;
+    if (!s_chrome_visible[1]) area.height = READER_HEIGHT - area.y;
     if (!s_chrome_visible[0]) {
         area.height += area.y;
         area.y = 0;
@@ -814,8 +819,10 @@ static int reader_margin_value(int level) {
     return BOOK_MARGIN_MIN + level * BOOK_MARGIN_STEP;
 }
 static EpdRect progress_rect(void) {
-    if (!s_chrome_visible[1])
-        return (EpdRect){36, READER_HEIGHT - READER_EDGE_PROGRESS_SPACE, READER_WIDTH - 72, READER_EDGE_PROGRESS_SPACE};
+    if (!s_chrome_visible[1]) {
+        const int height = s_reader_progress_bar ? READER_EDGE_PROGRESS_SPACE : 0;
+        return (EpdRect){36, READER_HEIGHT - height, READER_WIDTH - 72, height};
+    }
     // 固定底边与左右边距，增高时向正文方向扩展；进度条和文字随上沿移动。
     // Keep the bottom and side insets fixed; growth expands toward the body, moving the bar and text with its top.
     const int height = reader_footer_height();
@@ -4163,7 +4170,7 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
         reader_chrome_data(&data);
         const int text_top = track.y + 27 - (s_reader_progress_bar ? 0 : READER_FOOTER_PROGRESS_SPACE);
         reader_chrome_draw_footer_row(fb, &data, text_top, 28, track.x, track.x + track.width);
-    } else {
+    } else if (s_reader_progress_bar) {
         EpdRect bar = {track.x, track.y + 3, track.width, 3};
         ui_fill_round_rect(fb, bar, 1, 0x90);
         bar.width = bar.width * (int)percent(page) / 100;
@@ -4710,7 +4717,7 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
     unlock_draw();
     ESP_LOGI(TAG, "paint cached=%d ms=%lld", cached, (esp_timer_get_time() - started) / 1000);
     s_area = reader_area();
-    s_reader_footer_pending = true;
+    s_reader_footer_pending = s_chrome_visible[1] || s_reader_progress_bar;
     s_mode = mode;
     return APP_REDRAW_AREA;
 }
@@ -6764,7 +6771,7 @@ static app_redraw_t apply_reader_chrome_layout(int header, int footer, bool prog
     const int previous[2] = {s_chrome_height[0], s_chrome_height[1]};
     const bool previous_visible[2] = {s_chrome_visible[0], s_chrome_visible[1]};
     const bool previous_progress = s_reader_progress_bar;
-    const bool reflow = (previous_visible[1] && progress != previous_progress) ||
+    const bool reflow = progress != previous_progress ||
         (previous_visible[0] && header != previous[0]) ||
         (previous_visible[1] && footer != previous[1]) ||
         (reset && (!previous_visible[0] || !previous_visible[1]));
