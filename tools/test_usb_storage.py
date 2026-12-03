@@ -164,5 +164,8 @@ with tempfile.TemporaryDirectory() as d:
         header=p/name;header.parent.mkdir(parents=True,exist_ok=True);header.write_text('#include "usb_stub.h"\n')
     (p/'test.c').write_text(UNIT)
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
-                    '-fno-omit-frame-pointer',f'-I{p}',f'-I{ROOT / "main/services"}',f'-I{ROOT / "main"}',str(p/'test.c'),'-o',str(p/'test')],check=True)
+                    '-fno-omit-frame-pointer',f'-I{p}',f'-I{ROOT / "main/services"}',f'-I{ROOT / "main"}',
+                    # usb_storage.c 现在引用 power_policy.h（USB 读卡期间持最高主频），这里补上该目录。
+                    # usb_storage.c now includes power_policy.h (max frequency while the card is exposed).
+                    f'-I{ROOT / "main/power"}',str(p/'test.c'),'-o',str(p/'test')],check=True)
     subprocess.run([str(p/'test')],check=True)
