@@ -107,6 +107,7 @@ static int network_service_sync_time(uint32_t *v,bool automatic){
  return wifi_transfer_sync_time_auto(v);
 }
 static void network_service_cancel_time_sync(void){}
+static bool network_service_auto_wifi_allowed(void){return true;}
 static bool network_service_take_time_sync(uint32_t *v){return wifi_transfer_take_time_sync(v);}
 static int manual_error,write_error,read_error,pmu_offset;
 static bool pmu_absent;

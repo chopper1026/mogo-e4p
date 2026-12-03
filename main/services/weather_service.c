@@ -563,7 +563,10 @@ bool app_weather_poll(bool automatic) {
     if (day != s_display_day || valid != s_display_valid) {
         s_display_day = day; s_display_valid = valid; ++s_view.revision;
     }
-    if (automatic && s_view.auto_refresh && (s_view.has_city||!s_auto_attempted) && !s_pending && esp_timer_get_time() >= s_next_attempt &&
+    // 自动刷新同样受"自动开 Wi-Fi"约束：没有已联通承载就不自行联网。
+    // Automatic refresh obeys the same auto-Wi-Fi switch and never networks without a live bearer.
+    if (automatic && s_view.auto_refresh && network_service_auto_wifi_allowed() &&
+        (s_view.has_city||!s_auto_attempted) && !s_pending && esp_timer_get_time() >= s_next_attempt &&
         s_view.state != APP_WEATHER_CITY_REQUIRED &&
         (!valid || now >= s_view.forecast.fetched + WEATHER_REFRESH_SECONDS || !weather_day_for(&s_view.forecast, now, true))) {
         s_next_attempt = esp_timer_get_time() + WEATHER_RETRY_US;

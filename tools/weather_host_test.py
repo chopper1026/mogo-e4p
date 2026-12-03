@@ -52,6 +52,7 @@ typedef int esp_err_t;
 #include "network_policy.h"
 typedef struct { int bearer; bool owns_wifi, owns_cellular, active; } network_lease_t;
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease);
+bool network_service_auto_wifi_allowed(void);
 bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms);
 void network_service_release(network_lease_t *lease);
 """)
@@ -79,6 +80,7 @@ esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease) {
     if (wifi_transfer_start(&cfg) != ESP_OK) return ESP_ERR_NOT_FOUND;
     lease->bearer = NETWORK_BEARER_WIFI; lease->owns_wifi = true; lease->active = true; return ESP_OK;
 }
+bool network_service_auto_wifi_allowed(void) { return true; }
 bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms) {
     (void)timeout_ms;
     if (!lease || !lease->active) return false;

@@ -3,6 +3,18 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## v1.1.3 本地自动开 Wi-Fi 开关 / Local auto-Wi-Fi switch · 2026-12-03
+
+- 无线网络页头右侧新增「高级」入口（与左侧返回图标同高、留白对称），高级页内提供「自动打开 Wi-Fi」开关，默认开启并即时保存。
+- 关闭后，自动对时、天气自动刷新与自动升级检查不再自己把 Wi-Fi 拉起来，只在已连通的 WiFi 或 4G 上联网；这些后台任务的计时节奏不变。
+- 手动路径不受影响：快捷栏开关、传书页、手动对时与手动检查更新照常。
+- 本机无编译器与固件环境，宿主回归与编译由 CI 验证，真机未验证。
+
+- The wireless page header gains a "高级" entry on the right, mirrored to the back icon's height and margin; the advanced page holds an "自动打开 Wi-Fi" switch that defaults on and saves immediately.
+- With it off, automatic time sync, weather refresh and update checks never raise Wi-Fi themselves and use only an already connected Wi-Fi or cellular bearer; their cadence is unchanged.
+- Manual paths are untouched: the quick switch, the transfer page, manual time sync and manual update checks behave as before.
+- No compiler or firmware toolchain locally, so host regressions and the build are verified by CI; nothing is verified on the device yet.
+
 ## v1.1.3 本地耗电优化（续）/ Local power tuning, continued · 2026-12-02
 
 - 锁屏浅睡的兜底定时从固定 2 秒改为 2/4/8/10 秒退避，时钟锁屏的等待直接对齐到下一个整分钟；按键与拿起仍由硬件中断唤醒，响应不变。

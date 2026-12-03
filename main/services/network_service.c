@@ -212,6 +212,13 @@ void network_service_get_status(network_status_t *out) {
     out->active_bearer = resolve_ready_bearer(out);
 }
 
+bool network_service_auto_wifi_allowed(void) {
+    if (app_settings_auto_wifi()) return true;
+    network_status_t status;
+    network_service_get_status(&status);
+    return status.wifi_ready || status.cellular_ready;
+}
+
 esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
     if (bearer != NETWORK_BEARER_WIFI && bearer != NETWORK_BEARER_CELLULAR)
         return ESP_ERR_INVALID_ARG;

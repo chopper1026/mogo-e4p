@@ -47,6 +47,11 @@ esp_err_t network_service_set_route(network_route_t route, network_auto_priority
 network_route_t network_service_route(void);
 network_auto_priority_t network_service_auto_priority(void);
 
+/// 自动任务是否可以自行开射频：开关关闭时只有已联通的承载才算可用。
+/// Whether automatic work may raise a radio: with the switch off, only an already connected
+/// bearer counts as available.
+bool network_service_auto_wifi_allowed(void);
+
 /// Acquire the user-selected bearer. Forced routes fail closed; AUTO follows priority.
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease);
 bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms);

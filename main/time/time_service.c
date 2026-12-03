@@ -163,6 +163,11 @@ void app_time_service_poll(bool idle) {
     int percent = pmu_battery_percent(pmu);
     if (percent >= 0 && percent < CLOCK_MIN_BATTERY_PERCENT && !pmu_battery_charging(pmu)) return;
     s_next_attempt_us = monotonic + CLOCK_RETRY_US;
+    // 自动开 Wi-Fi 关闭时不自行拉起射频：没有已联通承载就放弃本轮，冷却已在上方给出，
+    // 既不每轮询读状态，也不占用开机尝试预算。
+    // Cooldown is armed above. With auto Wi-Fi off the radio is never raised here: without a live
+    // bearer this round stands down instead of reading status on every poll or spending budget.
+    if (!network_service_auto_wifi_allowed()) return;
     atomic_store(&s_running, true);
     // 仅对时期间保留任务栈；不创建常驻无线任务或页面缓存。
     // Keep a task stack only during calibration; no permanent radio task or page cache.

@@ -188,5 +188,8 @@ static inline bool book_progress_set_last_path(const char* path) {(void)path;ret
 
 static char test_signature[96];
 static bool test_signature_fail;
+static bool test_auto_wifi = true;
+static inline bool app_settings_auto_wifi(void){return test_auto_wifi;}
+static inline void app_settings_set_auto_wifi(bool on){test_auto_wifi = on;}
 static inline const char *app_settings_status_signature(void){return test_signature;}
 static inline void app_settings_set_status_signature(const char *text){if(!test_signature_fail)snprintf(test_signature,sizeof(test_signature),"%s",text);}

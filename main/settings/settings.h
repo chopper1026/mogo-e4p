@@ -102,6 +102,11 @@ void app_settings_set_auto_time_sync(bool on);
 /// 自动 OTA 检查默认开启；设备本地保存，不随配置备份迁移。/ Automatic OTA checks default on; device-local, excluded from config backups.
 bool app_settings_auto_ota(void);
 void app_settings_set_auto_ota(bool on);
+/// 后台业务是否可自行打开 Wi-Fi（默认开）。只约束主动拉射频，不改变对时/天气/更新的节拍。
+/// Whether background work may raise Wi-Fi itself, on by default. It only gates the radio; the
+/// cadence of time sync, weather and update checks is unchanged.
+bool app_settings_auto_wifi(void);
+void app_settings_set_auto_wifi(bool on);
 /// 4G 模组开关；统一固件按运行时能力决定是否生效，并与 Wi-Fi 互斥。
 /// Cellular modem switch; effective only after runtime capability detection and mutually exclusive with Wi-Fi.
 bool app_settings_cellular_enabled(void);

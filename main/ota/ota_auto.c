@@ -102,6 +102,13 @@ void pico_ota_auto_poll(bool idle) {
     if (percent >= 0 && percent < 10 && !pmu_battery_charging(pmu)) return;
     // 启动失败也消耗本轮，不能每个 poll 重试；UTC 记录跨重启，单调时钟兜底本次开机。
     // A failed start consumes this cycle too; persist UTC across boots and bound this boot monotonically.
+#ifdef ESP_PLATFORM
+    // 自动开 Wi-Fi 关闭时不为查清单开射频：只等已联通的承载，并保留本轮 12 小时额度，
+    // 用 5 分钟短重试代替，避免既不开射频又把整轮算掉。
+    // With auto Wi-Fi off, never raise the radio just to read a manifest. The twelve-hour credit
+    // stays unspent; a five-minute retry stands in so the cycle is not burned without a radio.
+    if (!network_service_auto_wifi_allowed()) { s_next_us = monotonic + (5LL * 60 * 1000000); return; }
+#endif
     s_next_us = monotonic + AUTO_INTERVAL_US;
     s_attempted = true;
     s_attempt_us = monotonic;

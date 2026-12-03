@@ -170,7 +170,7 @@ static void prepare_qr(void) {
         : ui_wifi_qr_prepare(s_status.ssid, WIFI_TRANSFER_PASSWORD);
 }
 
-typedef enum { TRANSFER_METHODS, TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD } transfer_view_t;
+typedef enum { TRANSFER_METHODS, TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD, TRANSFER_ADVANCED } transfer_view_t;
 #define NETWORK_ROWS 6
 #define PASSWORD_MAX 64
 static transfer_view_t s_view;
@@ -190,10 +190,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb);
 static void stop_session(void);
 static bool stop_upload_if_idle(void);
 
-static void transfer_header(uint8_t *fb, const char *title, const char *subtitle) {
+// 右侧动作与左侧返回图标中心等高、左右留白对称：返回图标中心 x=58(684-626)，中心 y=79+35=114。
+// The header action mirrors the back icon: the icon centers on x=58, so the action centers on
+// 684-58=626, and both share the center height y=79+35=114.
+static void transfer_header(uint8_t *fb, const char *title, const char *subtitle, const char *action) {
     ui_nav_status(fb);
     ui_nav_back(fb, 36, 79);
     ui_text_vc(fb, 342, 107, 34, title, EPD_DRAW_ALIGN_CENTER, false);
+    if (action && action[0])
+        ui_text_vc(fb, 626, 114, 26, action, EPD_DRAW_ALIGN_CENTER, false);
     if (subtitle && subtitle[0]) ui_text(fb, 36, 153, 20, subtitle, EPD_DRAW_ALIGN_LEFT, false);
     if (subtitle && subtitle[0]) ui_hairline(fb, 190, 36, 612, UI_GRAY_LIGHT);
 }
@@ -207,7 +212,7 @@ static EpdRect method_control_rect(int id) {
 static void draw_methods(uint8_t *fb) {
     ui_clear_page(fb);
     ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
-    transfer_header(fb, "Wifi/热点传书", NULL);
+    transfer_header(fb, "Wifi/热点传书", NULL, NULL);
     ui_text(fb, 42, 180, 21, "选择方式", EPD_DRAW_ALIGN_LEFT, false);
     EpdRect card = {36, 224, 612, 224};
     ui_fill_round_rect(fb, card, 24, UI_GRAY_WHITE);
@@ -271,6 +276,11 @@ static EpdRect network_control_rect(int id) {
     return (EpdRect){0};
 }
 
+// 「高级」入口与「自动打开 Wi-Fi」卡片共用一组坐标：绘制与命中测试读同一份数值。
+// The "高级" entry and the auto-Wi-Fi card share one coordinate set for painting and hit tests.
+static EpdRect transfer_advanced_entry_rect(void) { return (EpdRect){576, 84, 100, 60}; }
+static EpdRect transfer_advanced_card_rect(void) { return (EpdRect){36, 232, 612, 126}; }
+
 static EpdRect password_control_rect(int id) {
     if (id == 44) return (EpdRect){36, 434, 278, 68};
     if (id == 45) return (EpdRect){500, 215, 148, 58};
@@ -325,7 +335,7 @@ static void draw_networks(uint8_t* fb) {
     ui_clear_page(fb);
     ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
     if (s_forget_confirm) {
-        transfer_header(fb, "遗忘网络", "仅清除 WiFi 连接信息，不影响图书");
+        transfer_header(fb, "遗忘网络", "仅清除 WiFi 连接信息，不影响图书", NULL);
         char name[33];
         snprintf(name, sizeof(name), "%s", s_forget_ssid);
         fit_label(name, UI_PX_BODY, ui_content_width());
@@ -337,7 +347,7 @@ static void draw_networks(uint8_t* fb) {
         return;
     }
     if (s_saved_detail) {
-        transfer_header(fb, "已保存网络", NULL);
+        transfer_header(fb, "已保存网络", NULL, NULL);
         char name[33]; snprintf(name, sizeof(name), "%s", s_selected.ssid);
         fit_label(name, 29, 600);
         ui_text_box(fb, (EpdRect){42, 200, 600, 60}, 29, name, EPD_DRAW_ALIGN_LEFT, false);
@@ -350,7 +360,7 @@ static void draw_networks(uint8_t* fb) {
         ui_nav_draw(fb, 3);
         return;
     }
-    transfer_header(fb, "无线网络", NULL);
+    transfer_header(fb, "无线网络", NULL, "高级");
     ui_text_box(fb, (EpdRect){42, 161, 600, 36}, 24, "当前网络", EPD_DRAW_ALIGN_LEFT, false);
     EpdRect current = {36, 210, 612, 142};
     ui_fill_round_rect(fb, current, 22, UI_GRAY_WHITE);
@@ -435,9 +445,31 @@ static void draw_networks(uint8_t* fb) {
     ui_nav_draw(fb, 3);
 }
 
+// 高级页：目前只有「自动打开 Wi-Fi」一张卡片；关闭后后台业务只在已连通的承载上联网。
+// Advanced page: one card today. Turning it off keeps background work on an already connected
+// bearer instead of raising the radio itself.
+static void draw_advanced(uint8_t* fb) {
+    ui_clear_page(fb);
+    ui_fill_rect_fast((EpdRect){0, 0, UI_LOCK_WIDTH, UI_NAV_TOP}, UI_GRAY_WHITE, fb);
+    transfer_header(fb, "高级", NULL, NULL);
+    EpdRect card = transfer_advanced_card_rect();
+    ui_fill_round_rect(fb, card, 22, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, card, 22, 0x70);
+    ui_text(fb, card.x + 23, card.y + 24, 27, "自动打开 Wi-Fi", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text(fb, card.x + 23, card.y + 75, 19, "时钟、天气与更新需要时自行联网", EPD_DRAW_ALIGN_LEFT, false);
+    const bool on = app_settings_auto_wifi();
+    EpdRect track = {555, card.y + 43, 69, 39};
+    ui_fill_round_rect(fb, track, 19, on ? 0x58 : 0xc4);
+    const int knob_x = on ? track.x + 49 : track.x + 20;
+    ui_fill_round_rect(fb, (EpdRect){knob_x - 16, track.y + 3, 32, 33}, 16, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, (EpdRect){knob_x - 16, track.y + 3, 32, 33}, 16, UI_GRAY_BLACK);
+    ui_text(fb, 42, card.y + 164, 19, "关闭后只在已连接的 WiFi 上联网。", EPD_DRAW_ALIGN_LEFT, false);
+    ui_nav_draw(fb, 3);
+}
+
 static void draw_password(uint8_t* fb) {
     ui_clear_page(fb);
-    transfer_header(fb, "连接 WiFi", "输入完成后连接，密码只保存在本机");
+    transfer_header(fb, "连接 WiFi", "输入完成后连接，密码只保存在本机", NULL);
     char name[33];
     snprintf(name, sizeof(name), "%s", s_selected.ssid);
     fit_label(name, UI_PX_BODY, ui_content_width());
@@ -873,7 +905,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if (s_usb_entry) {
         ui_clear_page(fb);
         bool active = usb_storage_active();
-        transfer_header(fb, "USB 读卡", NULL);
+        transfer_header(fb, "USB 读卡", NULL, NULL);
         ui_text(fb, 42, 181, 20, "连接状态", EPD_DRAW_ALIGN_LEFT, false);
         EpdRect status = {36, 211, 612, 190};
         ui_fill_round_rect(fb, status, 24, UI_GRAY_WHITE);
@@ -909,8 +941,9 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if (s_view == TRANSFER_METHODS) { draw_methods(fb); return; }
     if (s_view == TRANSFER_NETWORKS) { draw_networks(fb); return; }
     if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
+    if (s_view == TRANSFER_ADVANCED) { draw_advanced(fb); return; }
     ui_clear_page(fb);
-    transfer_header(fb, s_mode == WIFI_TRANSFER_MODE_AP ? "热点传书" : "WiFi 传书", NULL);
+    transfer_header(fb, s_mode == WIFI_TRANSFER_MODE_AP ? "热点传书" : "WiFi 传书", NULL, NULL);
     EpdRect connection = {36, 168, 612, 132};
     ui_fill_round_rect(fb, connection, 24, UI_GRAY_WHITE);
     ui_draw_round_rect(fb, connection, 24, UI_GRAY_BLACK);
@@ -1275,6 +1308,26 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
             ui_nav_request(ctx, tab);
             return APP_REDRAW_NONE;
         }
+    }
+    // 高级页只有一张开关卡片：返回回无线网络，点卡片切换自动开 Wi-Fi。
+    // The advanced page holds one switch card: back returns to the wireless list, a tap toggles it.
+    if (s_view == TRANSFER_ADVANCED) {
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        if (ev->y0 < 160 && ev->x0 < 120) { s_view = TRANSFER_NETWORKS; return APP_REDRAW_PAGE; }
+        if (ui_rect_hit(transfer_advanced_card_rect(), ev->x0, ev->y0)) {
+            app_settings_set_auto_wifi(!app_settings_auto_wifi());
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+    // 无线网络页头右侧「高级」入口，命中区与绘制共用 transfer_advanced_entry_rect()。
+    // The wireless page's header "高级" entry shares its rect with the painted label.
+    if (ev->type == UI_GESTURE_TAP && s_view == TRANSFER_NETWORKS &&
+        !s_forget_confirm && !s_saved_detail &&
+        ui_rect_hit(transfer_advanced_entry_rect(), ev->x0, ev->y0)) {
+        s_pressed = -1;
+        s_view = TRANSFER_ADVANCED;
+        return APP_REDRAW_PAGE;
     }
     if (ev->type == UI_GESTURE_TAP && ev->y0 < 160 && ev->x0 < 120) {
         if (s_usb_entry || usb_storage_active()) return stop_usb_for_navigation(ctx, false);
