@@ -2277,7 +2277,7 @@ esp_err_t wifi_transfer_start(const wifi_transfer_cfg_t *cfg) {
     static route_target_t route_targets[sizeof s_routes / sizeof *s_routes];
     static httpd_uri_t routes[sizeof s_routes / sizeof *s_routes];
     for (size_t i = 0; i < sizeof s_routes / sizeof *s_routes; ++i) {
-        route_targets[i] = s_routes[i];
+        route_targets[i] = (route_target_t){.handler = s_routes[i].handler};
         routes[i] = (httpd_uri_t){.uri = s_routes[i].uri, .method = s_routes[i].method,
                                   .handler = route_trampoline, .user_ctx = &route_targets[i]};
     }
