@@ -61,6 +61,9 @@ static const ttf_font_item_t*ttf_font_item(int i){return i>=0&&i<font_count?&fon
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static uint8_t scale=100;
 static bool write_fail;
+// 切片里的手势分支会重置快捷栏提示串；产品源里它是文件级静态量，这里给个等价替身。
+// The sliced gesture branch clears the quick-bar notice; the product keeps it file-static.
+static char s_quick_notice[96];
 static uint8_t app_settings_system_font_size(void){return scale;}
 static void app_settings_set_system_font_size(uint8_t n){if(!write_fail)scale=n;}
 static char system_path[192]="/sdcard/fonts/Old.ttf",reader_path[192]="/sdcard/fonts/Reader.ttf";
