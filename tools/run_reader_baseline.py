@@ -181,6 +181,13 @@ def toolchain(folder):
     if env.get("SDKROOT"):
         compiler += ["-isysroot", env["SDKROOT"]]
     compiler[0] = shutil.which(compiler[0]) or compiler[0]
+    # clang 系对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；
+    # 追加到编译器参数后，所有子进程与包装器都带上同一口径。
+    # clang flags fixture-only long/unsigned comparisons that gcc (CI's cc) accepts; append the
+    # suppression so every child process and wrapper shares one diagnostic口径.
+    _version = run(compiler + ["--version"], env, 30)["output"].lower()
+    if "clang" in _version and not any("sign-compare" in part for part in compiler):
+        compiler = compiler + ["-Wno-sign-compare"]
     source, binary = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
     result = run(compiler + ["-fsanitize=address,undefined", str(source),

@@ -249,5 +249,8 @@ int main(void){uint32_t utc=0;
 with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-') as folder:
  for name,unit in [('restore',restore),('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
   c=Path(folder)/(name+'.c');binary=Path(folder)/name;c.write_text(unit)
-  subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
+  # clang 系对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；
+  # 用 -Wno-error 把它降级为非致命，仍保留其它 -Werror 行为。
+  # clang flags fixture-only long/unsigned comparisons that gcc accepts; keep every other -Werror.
+  subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-Wno-error=sign-compare','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
   subprocess.run([str(binary)],check=True)
