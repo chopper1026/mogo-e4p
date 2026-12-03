@@ -45,12 +45,15 @@ static int wifi_marker, cell_marker;
 static void *default_netif;
 static int64_t esp_timer_get_time(void) { return now_us; }
 #define ESP_LOGI(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
+#define ESP_LOGW(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
 // 与被测源码同名的补跑队列状态：fixture 直接抽取函数体，必须由模型提供这些文件级静态量。
 // Catch-up state with the same names as the source: the fixture extracts function bodies, so the
 // model supplies these file-scope statics.
 #define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
+#define NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW 3u
 #define NETWORK_CATCHUP_USES 3
 static bool s_catchup_pending[NETWORK_CATCHUP_USES];
+static unsigned s_catchup_attempts[NETWORK_CATCHUP_USES];
 static int s_catchup_active = -1;
 static int64_t s_catchup_next_us;
 static bool s_ready_seen;
@@ -120,6 +123,7 @@ static void reset(network_route_t route, network_auto_priority_t priority) {
     default_calls = cell_status_reads = ready_on_cell_read = 0;
     wifi_starts = wifi_stops = cell_starts = cell_stops = 0; default_netif = NULL;
     memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
+    memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
     s_catchup_active = -1; s_catchup_next_us = 0; s_ready_seen = false;
     atomic_store(&s_wifi_close_pending, false);
 }
@@ -349,7 +353,7 @@ int main(void) {
     // No valid data: keep the flag for the next ready window.
     network_service_catchup_finish(NETWORK_USE_WEATHER, false);
     assert(network_service_catchup_waiting());
-    now_us += 2500000;
+    now_us += 5000000;   // 失败后按 2.5 秒的倍数退避
     assert(network_service_catchup_wants(NETWORK_USE_WEATHER, true));
     network_service_catchup_finish(NETWORK_USE_WEATHER, true);
     assert(!network_service_catchup_waiting());
@@ -361,6 +365,35 @@ int main(void) {
     network_service_catchup_finish(NETWORK_USE_OTA, true);
     network_service_poll();
     assert(wifi_stops == 1);
+    // 失败重试有上限：同一次联网窗口内最多 3 次，用完就不再拉起，pending 留到下次连上。
+    // Failures are capped: at most three attempts per live-bearer window, then the pending flag
+    // waits for the next connection instead of hammering the link.
+    reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = false;
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_poll();
+    network_service_catchup_note(NETWORK_USE_WEATHER, true);
+    now_us += 2500000;
+    unsigned attempts = 0;
+    while (network_service_catchup_wants(NETWORK_USE_WEATHER, true)) {
+        ++attempts;
+        network_service_catchup_finish(NETWORK_USE_WEATHER, false);
+        assert(attempts <= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW);
+        now_us += 12000000;
+    }
+    assert(attempts == NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW);
+    assert(network_service_catchup_waiting());
+    // 重连后是新窗口：重试次数重新给满。
+    // A reconnect opens a new window, so the retry budget refills.
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_STARTING, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=false};
+    network_service_poll();
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_poll();
+    now_us += 2500000;
+    assert(network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    network_service_catchup_finish(NETWORK_USE_WEATHER, true);
+    assert(!network_service_catchup_waiting());
+
     // 延后不等于不关：链路一掉就关射频，未补到的任务留着等下次连上。
     // Deferring never means never closing: a dropped bearer stops the radio at once and the
     // unfinished entry waits for the next live bearer.

@@ -35,8 +35,15 @@ static atomic_bool s_cellular_control;
 // Catch-up queue: one pending bit per use, drained serially in time → weather → update order
 // after a bearer becomes ready, with a gap between runs so one link never takes every request at once.
 #define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
+// 失败重试上限：同一次联网窗口内每个业务最多补跑这么多次，失败后按 2.5→5→10 秒退避；
+// 用完次数就不再尝试，pending 留着等下一次连上（用户 2026-12-03 追问"重试有没有上限"）。
+// Per-window retry cap: each use gets at most this many catch-up attempts in one live-bearer
+// window, backing off 2.5 → 5 → 10 s after failures. Once spent, the pending flag waits for the
+// next connection instead of hammering the link.
+#define NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW 3u
 #define NETWORK_CATCHUP_USES 3
 static bool s_catchup_pending[NETWORK_CATCHUP_USES];
+static unsigned s_catchup_attempts[NETWORK_CATCHUP_USES];
 static int s_catchup_active = -1;
 static int64_t s_catchup_next_us;
 static bool s_ready_seen;
@@ -190,6 +197,7 @@ void network_service_init(void) {
     atomic_store(&s_cellular_leases, 0);
     atomic_store(&s_cellular_control, false);
     memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
+    memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
     s_catchup_active = -1;
     s_catchup_next_us = 0;
     s_ready_seen = false;
@@ -208,6 +216,9 @@ static void network_catchup_poll_ready(bool ready) {
     const int64_t now = esp_timer_get_time();
     if (ready && !s_ready_seen) {
         s_catchup_active = -1;
+        // 新窗口重新给满重试次数：上限按"每次连上"计，不跨连接累计。
+        // A new window refills the retry budget: the cap is per connection, never accumulated.
+        memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
         s_catchup_next_us = now + 1000000;
     } else if (!ready) {
         s_catchup_active = -1;
@@ -241,6 +252,9 @@ bool network_service_catchup_waiting(void) { return catchup_any(); }
 bool network_service_catchup_wants(network_use_t use, bool can_run) {
     if (!can_run || use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return false;
     if (!s_ready_seen || !s_catchup_pending[use]) return false;
+    // 本窗口的重试次数用完了：不再拉起，等下一次连上的新窗口。
+    // The per-window retry budget is spent: wait for the next window instead of retrying again.
+    if (s_catchup_attempts[use] >= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW) return false;
     if (s_catchup_active >= 0) return s_catchup_active == (int)use;
     if (esp_timer_get_time() < s_catchup_next_us) return false;
     // 固定顺序扫描，保证任务多的日子也是 时间→天气→升级 的次序，不按谁先轮询到。
@@ -255,9 +269,23 @@ bool network_service_catchup_wants(network_use_t use, bool can_run) {
 
 void network_service_catchup_finish(network_use_t use, bool got_valid) {
     if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
-    if (got_valid) s_catchup_pending[use] = false;
+    const int64_t now = esp_timer_get_time();
+    if (got_valid) {
+        s_catchup_pending[use] = false;
+        s_catchup_attempts[use] = 0;
+    } else {
+        // 失败：记一次尝试并按 2.5 → 5 → 10 秒退避；用完 NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW
+        // 就不再拉起，pending 留到下一次连上。
+        // Failure: count the attempt and back off 2.5 → 5 → 10 s; once the per-window budget is
+        // spent nothing more is raised and the pending flag waits for the next connection.
+        if (s_catchup_attempts[use] < NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW) ++s_catchup_attempts[use];
+        if (s_catchup_attempts[use] >= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW)
+            ESP_LOGW("network", "catch-up %s gave up for this connection (%u attempts)", use == NETWORK_USE_TIME ? "time" :
+                     use == NETWORK_USE_WEATHER ? "weather" : "update", s_catchup_attempts[use]);
+    }
     s_catchup_active = -1;
-    s_catchup_next_us = esp_timer_get_time() + NETWORK_CATCHUP_GAP_US;
+    const unsigned shift = s_catchup_attempts[use] > 3 ? 3 : s_catchup_attempts[use];
+    s_catchup_next_us = now + (NETWORK_CATCHUP_GAP_US << shift);
 }
 
 bool network_service_request_wifi_close(void) {

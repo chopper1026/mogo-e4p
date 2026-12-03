@@ -139,8 +139,13 @@ void app_time_service_poll(bool idle) {
     // Catch-up runs ahead of the regular cadence: it only uses a live bearer, so it ignores the
     // switch and spends no per-boot attempt budget.
     if (!atomic_load(&s_running) &&
-        network_service_catchup_wants(NETWORK_USE_TIME, app_time_sync_clock_valid((uint32_t)time(NULL)) &&
-                                      pmu_battery_percent(device_power_get()) >= CLOCK_MIN_BATTERY_PERCENT)) {
+        network_service_catchup_wants(NETWORK_USE_TIME,
+            // 补跑同样要等本服务的冷却窗口过去，否则失败补偿跑会每 2.5 秒重来一次。
+            // The catch-up also waits for this service's own cooldown, otherwise a failing rerun
+            // would retry every 2.5 seconds.
+            monotonic >= s_next_attempt_us &&
+            app_time_sync_clock_valid((uint32_t)time(NULL)) &&
+            pmu_battery_percent(device_power_get()) >= CLOCK_MIN_BATTERY_PERCENT)) {
         uint32_t utc = 0;
         const esp_err_t err = network_service_sync_time(&utc, true);
         network_service_catchup_finish(NETWORK_USE_TIME, err == ESP_OK);

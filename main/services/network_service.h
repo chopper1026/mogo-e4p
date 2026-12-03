@@ -61,7 +61,10 @@ void network_service_catchup_note(network_use_t use, bool pending);
 /// Whether any use still needs a catch-up run once a bearer is ready; closers defer on this.
 bool network_service_catchup_waiting(void);
 /// 现在是否轮到该任务补跑；can_run 为假时不占槽位，避免无人的任务把队列卡住。
+/// 同一次联网窗口内每个业务最多补跑 3 次（失败后 2.5→5→10 秒退避），用完就留到下次连上。
 /// Whether this use is next in the catch-up queue; a caller that cannot run now never claims it.
+/// Each use gets at most three attempts per live-bearer window (backing off 2.5 → 5 → 10 s after
+/// failures); once spent it waits for the next connection.
 bool network_service_catchup_wants(network_use_t use, bool can_run);
 /// 结束一次补跑：got_valid 为真则清位；无论成败都释放槽位并留出下一次的间隔。
 /// Finish one catch-up run: clear the flag when valid data arrived, release the slot either way.
