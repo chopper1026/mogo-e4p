@@ -43,6 +43,13 @@ static bool s_ready_seen;
 // 关闭方在有补跑任务时只能延后：射频要留在原地让补跑跑完。
 // Closers may only defer while catch-up is pending: the radio must stay up until the queue drains.
 static atomic_bool s_wifi_close_pending;
+// 延后不等于不关：延后最多等 NETWORK_CATCHUP_CLOSE_GRACE_US，每完成一次补跑就重置这个窗口，
+// 让队列里后面的任务也跑得完；窗口一到，即使还有任务没跑也必须关射频，未跑的任务留到下次连上。
+// Deferring never means never closing: the wait is bounded by NETWORK_CATCHUP_CLOSE_GRACE_US and
+// reset after every finished run so later queue entries still get their turn; when the window
+// expires the radio is closed anyway and unfinished entries wait for the next live bearer.
+#define NETWORK_CATCHUP_CLOSE_GRACE_US (30LL * 1000 * 1000)
+static int64_t s_wifi_close_deadline_us;
 
 static bool time_cancelled(void) {
     return atomic_load(&s_time_cancel);
@@ -194,6 +201,7 @@ void network_service_init(void) {
     s_catchup_next_us = 0;
     s_ready_seen = false;
     atomic_store(&s_wifi_close_pending, false);
+    s_wifi_close_deadline_us = 0;
 }
 
 static bool catchup_any(void) {
@@ -213,17 +221,22 @@ static void network_catchup_poll_ready(bool ready) {
         s_catchup_active = -1;
     }
     s_ready_seen = ready;
-    // 队列排空（或被放弃）后才真正关闭射频，关闭请求本身已经在 enable 路径里被延后。
-    // Stop the radio only once the queue drained; the close request itself was deferred earlier.
-    if (ready && atomic_load(&s_wifi_close_pending) && !catchup_any() && !atomic_load(&s_wifi_leases)) {
+    if (!atomic_load(&s_wifi_close_pending)) return;
+    // 关闭被延后时，两个条件任一满足就真的关：队列已排空，或延后窗口到期。
+    // A deferred close happens as soon as the queue drained or the grace window expired.
+    const bool drained = !catchup_any();
+    const bool expired = s_wifi_close_deadline_us != 0 && now >= s_wifi_close_deadline_us;
+    // 三种情况都关：链路已经掉了、队列排空、延后窗口到期。
+    // Close in all three cases: bearer lost, queue drained, or grace window expired.
+    if ((!ready || drained || expired) && !atomic_load(&s_wifi_leases)) {
+        // 链路已经掉了就不必再等补跑；窗口到期时不再等剩下的任务，未跑的留到下次连上。
+        // With the bearer gone there is nothing left to catch up; an expired window stops waiting
+        // for the rest and keeps those entries for the next live bearer.
         if (wifi_transfer_try_stop_if_idle()) {
             atomic_store(&s_wifi_close_pending, false);
-            ESP_LOGI("network", "deferred wifi close completed");
+            s_wifi_close_deadline_us = 0;
+            ESP_LOGI("network", "deferred wifi close completed %s", expired && !drained ? "on grace expiry" : "after catch-up");
         }
-    } else if (!ready && atomic_load(&s_wifi_close_pending) && !atomic_load(&s_wifi_leases)) {
-        // 链路已经掉了就不必再等补跑；try_stop 只做资源回收。
-        // With the bearer gone there is nothing left to catch up; this only reclaims resources.
-        if (wifi_transfer_try_stop_if_idle()) atomic_store(&s_wifi_close_pending, false);
     }
 }
 
@@ -258,17 +271,29 @@ bool network_service_catchup_wants(network_use_t use, bool can_run) {
 void network_service_catchup_finish(network_use_t use, bool got_valid) {
     if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
     if (got_valid) s_catchup_pending[use] = false;
+    const int64_t now = esp_timer_get_time();
     s_catchup_active = -1;
-    s_catchup_next_us = esp_timer_get_time() + NETWORK_CATCHUP_GAP_US;
+    s_catchup_next_us = now + NETWORK_CATCHUP_GAP_US;
+    // 一次补跑结束就重置延后关闭的计时器：队列里后面的任务还能有完整窗口，窗口到了仍会关。
+    // Reset the deferred-close timer after every finished run so later entries get a full window,
+    // while an expired window still closes the radio.
+    if (atomic_load(&s_wifi_close_pending)) s_wifi_close_deadline_us = now + NETWORK_CATCHUP_CLOSE_GRACE_US;
 }
 
 bool network_service_request_wifi_close(void) {
     if (catchup_any()) {
+        // 第一次请求开窗口；重复请求不延长，避免玩家反复进出页面把等待无限续期。
+        // The first request arms the window; repeats do not extend it, so page churn cannot
+        // postpone the close forever.
+        const int64_t now = esp_timer_get_time();
+        if (!atomic_load(&s_wifi_close_pending)) s_wifi_close_deadline_us = now + NETWORK_CATCHUP_CLOSE_GRACE_US;
         atomic_store(&s_wifi_close_pending, true);
-        ESP_LOGI("network", "wifi close deferred for catch-up");
+        ESP_LOGI("network", "wifi close deferred for catch-up (%lld ms left)",
+                 (long long)(s_wifi_close_deadline_us - now) / 1000);
         return false;
     }
     atomic_store(&s_wifi_close_pending, false);
+    s_wifi_close_deadline_us = 0;
     return wifi_transfer_try_stop_if_idle();
 }
 

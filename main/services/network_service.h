@@ -67,7 +67,11 @@ bool network_service_catchup_wants(network_use_t use, bool can_run);
 /// Finish one catch-up run: clear the flag when valid data arrived, release the slot either way.
 void network_service_catchup_finish(network_use_t use, bool got_valid);
 /// 请求关闭 Wi-Fi：有补跑任务时延后到补跑结束，返回 false 表示已延后。
-/// Ask to close Wi-Fi: deferred until the catch-up queue drains; false means it was deferred.
+/// 延后不等于不关：最多等 30 秒，且每完成一次补跑就重置这个窗口；窗口到期仍会关射频，
+/// 没跑完的任务留到下一次连上再补。
+/// Ask to close Wi-Fi: deferred while catch-up is pending; false means it was deferred.
+/// Deferral never means never closing: the wait is capped at 30 s and reset after every finished
+/// run; on expiry the radio closes anyway and unfinished entries wait for the next live bearer.
 bool network_service_request_wifi_close(void);
 
 /// Acquire the user-selected bearer. Forced routes fail closed; AUTO follows priority.
