@@ -2,7 +2,7 @@
 """并发马达写入不能恢复已关断的高压位。/ A queued motor write must not restore cleared HV bits."""
 from pathlib import Path
 import os
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 
@@ -75,7 +75,7 @@ int main(void) {
 with tempfile.TemporaryDirectory(prefix="board-hv-") as folder:
     source, binary = Path(folder) / "test.c", Path(folder) / "test"
     source.write_text(unit)
-    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-pthread",
+    subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-pthread",
                     "-fsanitize=" + os.environ.get("HOST_TEST_SANITIZER", "address,undefined"),
                     str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=15)

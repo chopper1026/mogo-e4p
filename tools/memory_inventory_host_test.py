@@ -3,7 +3,7 @@
 English: Check the real inventory service and resource visitors across pools, release/handoff and concurrent ownership.
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 
 from home_cover_cache_host_test import function
@@ -199,8 +199,7 @@ def main():
             (work / name).write_text(contents)
         (work / "test.c").write_text(unit)
         binary = work / "test"
-        subprocess.run([
-            "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-g",
+        subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-g",
             "-fsanitize=address,undefined", "-pthread", "-I" + str(work),
             "-I" + str(ROOT / "main/services"), "-I" + str(ROOT / "main/display"),
             str(work / "test.c"), str(ROOT / "main/services/memory_inventory.c"), "-o", str(binary),

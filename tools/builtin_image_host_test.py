@@ -4,7 +4,7 @@
 from io import BytesIO
 from pathlib import Path
 import struct
-import subprocess
+import shutil, subprocess
 import sys
 import tempfile
 import zlib
@@ -168,7 +168,7 @@ int main(void){
 }
 '''
     (work / 'test.c').write_text(unit)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g',
+    subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g',
                     '-fsanitize=address,undefined', '-I' + str(work),
                     '-I' + str(ROOT / 'main/ui'), str(work / 'test.c'),
                     str(work / 'assets.S'), '-lz', '-o', str(work / 'test')], check=True)

@@ -6,6 +6,7 @@ English: Check every scale, layout/touch bounds, and modal isolation without eag
 """
 from pathlib import Path
 import re, subprocess, tempfile
+import shutil
 
 root=Path(__file__).resolve().parents[1]
 s=(root/'main/apps/app_device_settings.c').read_text()
@@ -170,5 +171,5 @@ int main(void){
 with tempfile.TemporaryDirectory() as folder:
     c,b=Path(folder)/'test.c',Path(folder)/'test'
     c.write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(b)],check=True)
+    subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(b)],check=True)
     subprocess.run([str(b)],check=True)

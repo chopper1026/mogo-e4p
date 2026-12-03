@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Mock driver regression for the real SD lifecycle / 实际 SD 生命周期的模拟驱动回归。"""
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 
 root = Path(__file__).resolve().parents[1]
 out = root / 'build/sd-media-test'
@@ -278,7 +278,7 @@ int main(void) {
 }
 '''
 (out / 'test.c').write_text(source, encoding='utf-8')
-subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-variable', '-fsanitize=address,undefined', '-g', '-pthread',
                 '-I'+str(out), '-I'+str(root/'components/board_support/include'),
                 str(out/'test.c'), '-o', str(out/'test')], check=True)

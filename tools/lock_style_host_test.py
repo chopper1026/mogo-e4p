@@ -3,7 +3,7 @@
 # 中文：实际锁屏入口按当前样式绘图；自动/手动、立即断电与密码缓存回退不改选择。
 # English: Actual sleep entries honor the selected artwork for auto/manual locks, immediate power-off and PIN cache fallback.
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 ROOT = Path(__file__).resolve().parents[1]
@@ -183,5 +183,5 @@ int main(void){
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:
     c, exe = Path(folder)/'test.c', Path(folder)/'test'
     c.write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
+    subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

@@ -3,7 +3,7 @@
 # 中文：实际密码锁循环和手势，在取消/错误/多指/低内存/深睡时不能返回页面。
 # English: Actual auth loop and gestures cannot release the app on cancel/errors/multitouch/OOM/deep sleep.
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 ROOT=Path(__file__).resolve().parents[1]
@@ -214,5 +214,5 @@ int main(void){
 }
 '''
  (p/'test.c').write_text(unit)
- subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(p),'-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/lock"), "-I" + str(ROOT / "main/power"), "-I" + str(ROOT / "main/settings"),str(p/'test.c'),str(ROOT/'main/ui/ui_gesture.c'),str(ROOT/'main/platform/s31_input.c'),'-o',str(p/'test')],check=True)
+ subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(p),'-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/lock"), "-I" + str(ROOT / "main/power"), "-I" + str(ROOT / "main/settings"),str(p/'test.c'),str(ROOT/'main/ui/ui_gesture.c'),str(ROOT/'main/platform/s31_input.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

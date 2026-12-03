@@ -3,6 +3,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import subprocess,tempfile
+import shutil
 from home_cover_cache_host_test import function
 ROOT=Path(__file__).resolve().parents[1]
 BG=ROOT/'main/ui/ui_reader_background.c'
@@ -230,5 +231,5 @@ int main(void){
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory:
  for name,code in [('background',unit),('ticket',ticket),('ticket_art',ticket_art)]:
   c=Path(directory)/(name+'.c');exe=Path(directory)/name;c.write_text(code)
-  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
+  subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
   subprocess.run([str(exe)],check=True)

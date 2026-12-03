@@ -4,7 +4,7 @@ English: Exercise production font scanning with large directories, rescans and a
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +129,6 @@ with tempfile.TemporaryDirectory(prefix="font-catalog-") as directory:
         (secondary / name).touch()
     c, binary = work / "test.c", work / "test"
     c.write_text(unit)
-    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+    subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-Wno-misleading-indentation", "-fsanitize=address,undefined", str(c), "-o", str(binary)], check=True)
     subprocess.run([str(binary), str(primary), str(secondary), str(empty), str(work / "missing")], check=True)

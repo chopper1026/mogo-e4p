@@ -3,7 +3,7 @@
 English: Run actual settings-backup regressions with address and undefined-behavior checks.
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from run_reader_baseline import toolchain
 
@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix="settings-backup-") as directory:
     folder = Path(directory)
     env, _ = toolchain(folder)
     binary = folder / "test"
-    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+    subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                     "-Itools/settings_backup_stubs", "-Icomponents/wifi_transfer/include",
                     "-Imain", "-Imain/services", "tools/settings_backup_host_test.c", "-o", str(binary)],

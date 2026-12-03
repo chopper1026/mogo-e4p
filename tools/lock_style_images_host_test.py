@@ -5,6 +5,7 @@
 English: Actual thumbnail worker/cache under deterministic scheduling, source races and cancellation."""
 from pathlib import Path
 import re,subprocess,tempfile
+import shutil
 from run_reader_baseline import toolchain
 ROOT=Path(__file__).resolve().parents[1]
 header=re.sub(r'^#(?:include|pragma)[^\n]*\n','',(ROOT/'main/services/lock_style_images.h').read_text(),flags=re.M)
@@ -128,5 +129,5 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory() as tmp:
     d=Path(tmp);env,_=toolchain(d);(d/'test.c').write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',str(d/'test.c'),'-o',str(d/'test')],env=env,check=True)
+    subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g',str(d/'test.c'),'-o',str(d/'test')],env=env,check=True)
     subprocess.run([str(d/'test')],cwd=d,env=env,check=True)

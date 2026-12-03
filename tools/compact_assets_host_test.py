@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 import re
 import struct
-import subprocess
+import shutil, subprocess
 import tempfile
 import reader_title_style_preview as host
 
@@ -210,7 +210,7 @@ int main(void){
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='compact-assets-') as folder:
         path = Path(folder); (path / 'test.c').write_text(unit())
-        subprocess.run(['cc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
+        subprocess.run([shutil.which("cc") or "cc", '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                         '-I' + str(ROOT / 'main'), '-I' + str(ROOT / 'components/book_search'),
                         str(path / 'test.c'), '-o', str(path / 'test')], check=True)

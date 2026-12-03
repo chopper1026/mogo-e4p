@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate the persistent stable-entry shelf cache with real file IO."""
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +18,6 @@ with tempfile.TemporaryDirectory(prefix="book-shelf-cache-") as directory:
     heap_header.write_text("#pragma once\n#include <stddef.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\nvoid *heap_caps_calloc(size_t,size_t,int);\n", encoding="utf-8")
     (root / "nvs.h").write_text("#pragma once\n#include <stdint.h>\ntypedef int nvs_handle_t;\n", encoding="utf-8")
     binary = root / "test"
-    subprocess.run(["cc", "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-I" + str(root), "-I" + str(ROOT / "main/book"), "-I" + str(ROOT / "main"),
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-Werror", "-I" + str(root), "-I" + str(ROOT / "main/book"), "-I" + str(ROOT / "main"),
                     str(source), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary)], cwd=ROOT, check=True)

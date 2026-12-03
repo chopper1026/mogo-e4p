@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import subprocess,tempfile
+import shutil
 from home_cover_cache_host_test import function
 root=Path(__file__).resolve().parents[1];book=root/'main/apps/app_book.c'
 unit=r'''
@@ -146,5 +147,5 @@ with tempfile.TemporaryDirectory() as d:
                 'freertos/FreeRTOS.h','freertos/semphr.h','freertos/task.h']:
   path=folder/header;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#pragma once\n')
  c=folder/'test.c';exe=folder/'test';c.write_text(unit)
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),str(c),'-o',str(exe)],check=True)
+ subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),str(c),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=30)

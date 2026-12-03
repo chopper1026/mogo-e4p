@@ -3,7 +3,7 @@
 English: Exercise Metalio battery polling, sample validity, charging sources and public snapshots."""
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 
@@ -263,13 +263,13 @@ with tempfile.TemporaryDirectory() as folder:
     (out / 'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\n')
     c, binary = out / 'test.c', out / 'test'
     c.write_text(code)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + folder, '-I' + str(root / 'components/device_power/include'),
                     '-I' + str(root / 'components/device_power'),
                     str(c), str(root / 'components/device_power/battery_log.c'), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
     c.write_text(persist)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + folder, '-I' + str(root / 'components/device_power/include'),
                     str(c), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

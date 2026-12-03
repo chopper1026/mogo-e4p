@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
@@ -344,7 +344,7 @@ with tempfile.TemporaryDirectory() as directory:
     c = Path(directory) / 'shelf.c'
     binary = c.with_suffix('')
     c.write_text(unit)
-    subprocess.run(['cc', '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc", '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(root / 'tools/shelf_categories_host_stubs'), '-I' + str(root / 'main/book'),
                     '-I' + str(root / 'tools/book_storage_stubs'),
                     str(root / 'main/book/book_shelf_model.c'), str(root / 'main/book/book_shelf_category_state.c'),

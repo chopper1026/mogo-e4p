@@ -4,7 +4,7 @@ English: Exercise the actual S31 backend across display, power and sleep boundar
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 from home_cover_cache_host_test import function
@@ -288,7 +288,7 @@ with tempfile.TemporaryDirectory(prefix="s31-board-") as folder:
     c, binary = Path(folder) / "test.c", Path(folder) / "test"
     c.write_text(unit)
     for diag in (0,1):
-        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+        subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-unused-variable", f"-DCONFIG_DISPLAY_POWER_DIAG={diag}",
                         "-fsanitize=address,undefined", str(c), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)

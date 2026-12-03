@@ -3,7 +3,7 @@
 English: Metalio battery filter replay: noise immunity, one-direction stepping, rate
 limit, charge-done snap, boot restore and load compensation."""
 from pathlib import Path
-import subprocess, tempfile, re
+import shutil, subprocess, tempfile, re
 from run_reader_baseline import toolchain
 root=Path(__file__).resolve().parents[1]
 source=(root/'components/device_power/device_power_metalio.c').read_text()
@@ -214,6 +214,6 @@ int main(void) {
     (p/'test.c').write_text(code)
     (p/'toolchain').mkdir()
     env,_=toolchain(p/'toolchain')
-    subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
                     str(p/'test.c'),'-o',str(p/'test')],env=env,check=True)
     subprocess.run([str(p/'test')],env=env,check=True)

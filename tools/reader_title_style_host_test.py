@@ -7,7 +7,7 @@
 # changes nothing on screen.
 import re
 import struct
-import subprocess
+import shutil, subprocess
 import tempfile
 from pathlib import Path
 
@@ -352,7 +352,7 @@ int main(int argc,char **argv){
 }
 '''
     (p / 'test.c').write_text(unit)
-    flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+    flags = [shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-I' + str(p), '-I' + str(ROOT / 'main/ui'), '-I' + str(ROOT / 'main/font'),
              '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/settings")]
     subprocess.run(flags + ['-c', str(ROOT / 'main/font/ttf_font.c'), '-o', str(p / 'ttf.o')], check=True)

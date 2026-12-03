@@ -8,7 +8,7 @@ from home_cover_cache_host_test import function
 root=Path(__file__).resolve().parents[1]
 release='4bd2b9e808c214c7606cb4c31e606af146d48bce'
 full_release='v0.3.3-rc90'
-with tempfile.TemporaryDirectory(dir='/private/tmp') as folder:
+with tempfile.TemporaryDirectory(dir=None) as folder:
     original=Path(folder)/'book.c'
     original.write_bytes(subprocess.check_output(['git','show',release+':main/apps/app_book.c'],cwd=root))
     for name in ('present','turn_page','reader_area','reader_fullscreen_progress_area','reader_clock_tick','reader_manual_refresh'):
@@ -151,7 +151,7 @@ int main(void){
  reset();ctx.request_app=true;present(&ctx,APP_REDRAW_AREA);assert(calls==0);ctx.request_app=false;
  puts("PASS: manual rc90/periodic complete GC16 each use one full output and no footer replay; ordinary turns, ripple, images, clock and cancellation unchanged");}
 '''
-with tempfile.TemporaryDirectory(prefix='mogo-reader-release-',dir='/private/tmp') as folder:
+with tempfile.TemporaryDirectory(prefix='mogo-reader-release-',dir=None) as folder:
  c=Path(folder)/'test.c';binary=Path(folder)/'test';c.write_text(unit)
  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-g',str(c),'-o',str(binary)],check=True)
  subprocess.run([str(binary)],check=True)
