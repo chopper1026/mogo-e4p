@@ -63,7 +63,9 @@ static int ttf_font_count(void){return font_count;}
 static const ttf_font_item_t*ttf_font_item(int i){return i>=0&&i<font_count?&fonts[i]:NULL;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static uint8_t scale=100;
-static bool write_fail;
+static bool write_fail,power_double_lock;
+static bool app_settings_power_double_lock(void){return power_double_lock;}
+static bool app_settings_set_power_double_lock(bool enabled){power_double_lock=enabled;return true;}
 static uint8_t app_settings_system_font_size(void){return scale;}
 static int ui_text_effective_px(int px){return ((px+2)*(int)scale+50)/100;}
 static void app_settings_set_system_font_size(uint8_t n){if(!write_fail)scale=n;}
@@ -130,12 +132,12 @@ int main(void){
    for(int i=0;i<l.slots;++i){EpdRect r=system_font_item_rect(i);assert(r.y+r.height<UI_NAV_TOP);if(i)assert(system_font_item_rect(i-1).y+system_font_item_rect(i-1).height<r.y);}
    assert(SETTINGS_WIRELESS_Y>=180+settings_profile_height()+70);
    assert(SETTINGS_DISPLAY_Y>SETTINGS_WIRELESS_Y+3*SETTINGS_ROW_H);
-   assert(SETTINGS_PERSONAL_Y>SETTINGS_DISPLAY_Y+8*SETTINGS_ROW_H);
+   assert(SETTINGS_PERSONAL_Y>SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H);
    const int tops[]={SETTINGS_WIRELESS_Y,SETTINGS_DISPLAY_Y,SETTINGS_PERSONAL_Y,SETTINGS_MAINTENANCE_Y,SETTINGS_POWER_Y};
-   const int counts[]={3,8,9,2,3};
-   assert(SETTINGS_DISPLAY_ROWS==8&&SETTINGS_MAINTENANCE_ROWS==2&&SETTINGS_POWER_ROWS==3);
+   const int counts[]={3,9,9,2,3};
+   assert(SETTINGS_DISPLAY_ROWS==9&&SETTINGS_MAINTENANCE_ROWS==2&&SETTINGS_POWER_ROWS==3);
    const int destinations[][9]={{-1,SETTINGS_BLUETOOTH,SETTINGS_TIME},
-     {SETTINGS_SYSTEM_FONT,SETTINGS_SYSTEM_CONTRAST,SETTINGS_MAIN_REFRESH,-2,SETTINGS_AUTO_LOCK,SETTINGS_POWER_SLEEP,-6,-7},
+     {SETTINGS_SYSTEM_FONT,SETTINGS_SYSTEM_CONTRAST,SETTINGS_MAIN_REFRESH,-2,SETTINGS_AUTO_LOCK,SETTINGS_POWER_SLEEP,-8,-6,-7},
      {SETTINGS_SHELF_STYLE,SETTINGS_LOCK_STYLE,SETTINGS_LOCK_PIN,-3,SETTINGS_HAPTIC,SETTINGS_GESTURES,SETTINGS_READING_BG,-5,SETTINGS_QUICK_BAR},
      {SETTINGS_CONFIG,SETTINGS_UPGRADE},{SETTINGS_BATT_CALIBRATION,SETTINGS_POWER_LOG,SETTINGS_CHARGE_CURRENT}};
    for(int group=0;group<5;++group)for(int i=0;i<counts[group];++i){
@@ -145,7 +147,12 @@ int main(void){
      else if(destinations[group][i]==-1)assert(ctx.request_app==&app_transfer);
      else if(destinations[group][i]==-2)assert(s_page==SETTINGS_MAIN);
      else if(destinations[group][i]==-5)assert(ctx.request_app==&app_components);
-     else if(destinations[group][i]<=-6)assert(ctx.request_app==&setup && setup_mode==(i==6?APP_SETUP_LANGUAGE_ONLY:APP_SETUP_REPLAY));
+     else if(destinations[group][i]==-8){
+       assert(power_double_lock&&s_page==SETTINGS_MAIN&&!ctx.request_app);
+       assert(main_tap(&ctx,300,500)==APP_REDRAW_PAGE&&!power_double_lock);
+     }
+     else if(destinations[group][i]==-6||destinations[group][i]==-7)
+       assert(ctx.request_app==&setup && setup_mode==(destinations[group][i]==-6?APP_SETUP_LANGUAGE_ONLY:APP_SETUP_REPLAY));
      else assert(profile_edits>0);
      if(destinations[group][i]==SETTINGS_QUICK_BAR)assert(!s_quick_notice[0]);
      if(destinations[group][i]==SETTINGS_BATT_CALIBRATION)assert(!s_batt_calibration_confirm&&s_batt_calibration_status.total_bins==21&&s_batt_calibration_next_ms==ctx.now_ms+1000);

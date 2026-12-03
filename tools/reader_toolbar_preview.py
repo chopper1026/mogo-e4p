@@ -153,11 +153,11 @@ static bool app_settings_reader_volume_reverse(void){return false;}
     code += host.function('reader_key_label', BOOK) + '\n'
     text = BOOK.read_text()
     code += text[text.index('#define KEY_SETTINGS_TOP'):text.index('\n}',text.index('static void draw_key_picker'))+2] + '\n'
-    # Only leaf sheets not shown in this preview are replaced. All new screens use actual production paint.
+    # 只模拟预览未覆盖的子面板；展示的面板使用实际绘制。/ Stub only leaf sheets outside this preview; rendered sheets use production paint.
     for name in ('draw_weight_settings', 'draw_layout_settings', 'draw_font_picker',
                  'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_stats_recent', 'draw_turn_settings',
                  'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
-                 'draw_title_style_picker', 'draw_note_sheet'):
+                 'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
     code += host.function('draw_reader_panel', BOOK) + '\n'

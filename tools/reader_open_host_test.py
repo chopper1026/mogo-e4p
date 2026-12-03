@@ -202,6 +202,7 @@ static void app_reading_journal_record(const char *path,const char *title,uint32
 static void e0470_page_turn_release(void){}
 static void invalidate_prep(void){assert(!prefetch_borrowed);}
 static void dictionary_cancel(void){}
+static void ui_reader_bg_sheet_close(void){}
 static unsigned excerpt_begins;
 static void book_excerpt_begin(const char *path){assert(!prefetch_borrowed&&s_reader_session.content.utf8&&!strcmp(path,s_reader_session.book.path));++excerpt_begins;}
 static bool book_excerpt_flush(const char *path){(void)path;return true;}

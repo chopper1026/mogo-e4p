@@ -17,7 +17,7 @@ unit = r'''
 #include <stdio.h>
 #include <string.h>
 #define ESP_OK 0
-enum {READING,SHELF,CATEGORIES,SEARCH,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS};
+enum {READING,SHELF,CATEGORIES,SEARCH,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_BACKGROUND};
 typedef struct {int64_t now_ms;} app_ctx_t;
 static int s_reader_slider;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
@@ -66,6 +66,8 @@ static void book_shelf_categories_menu_close(int *value){(void)value;}
 static void lock_draw(void){}
 static void invalidate_prep(void){}
 static void dictionary_cancel(void){}
+static unsigned bg_sheet_closes;
+static void ui_reader_bg_sheet_close(void){++bg_sheet_closes;}
 static int s_orientation;
 static void reader_orientation_cancel(int *state){(void)state;}
 static bool on_system_overlay_opts(app_ctx_t *ctx,bool save_after){(void)ctx;++overlay_calls;overlay_saved_after=save_after;return false;}
@@ -78,7 +80,7 @@ unit += r'''
 int main(void){
     app_ctx_t ctx={.now_ms=2000};s_stats_last_ms=s_stats_activity_ms=1000;
     track_ticket_stats(&ctx);assert(journal_ms==1000&&records==1&&s_stats_pending_ms==1000&&s_session_read_ms==1000);
-    for(int panel=READER_PANEL_TOOLS;panel<=READER_PANEL_SETTINGS;++panel){
+    for(int panel=READER_PANEL_TOOLS;panel<=READER_PANEL_BACKGROUND;++panel){
         s_reader_panel=panel;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==1000&&polls==(unsigned)(panel-READER_PANEL_TOOLS+1));
     }
     s_reader_panel=READER_PANEL_NONE;s_stats_activity_ms=ctx.now_ms;
@@ -95,7 +97,9 @@ int main(void){
     // 出图前 before_lock 仅结算内存并发布实时快照，不触发任何写盘或手账轮询；lock_persist 统一提交并同步版本。
     // Pre-present before_lock settles memory and publishes the live snapshot with zero writes/polls; lock_persist commits and syncs revision.
     unsigned polls_before=polls;
+    s_reader_panel=READER_PANEL_BACKGROUND;
     before_lock(&ctx);
+    assert(s_reader_panel==READER_PANEL_NONE&&bg_sheet_closes==1);
     assert(journal_ms==4000&&!saves&&!flushes&&!latest&&polls==polls_before&&!ticket_seconds&&!s_stats_last_ms);
     assert(overlay_calls==1&&!overlay_saved_after);
     assert(live_snapshot.active&&!strcmp(live_snapshot.path,"/book.epub")&&live_snapshot.file_size==500);
