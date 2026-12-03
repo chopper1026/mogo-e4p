@@ -77,6 +77,11 @@ bool book_cover_jobs_quiesce(unsigned timeout_ms);
 void book_lock_collage_invalidate(void);
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void);
+/* USB 读卡期间持最高主频的电源钩子：宿主环境没有 esp_pm，用空实现顶住链接。
+ * Power hooks that hold the max frequency while the card is exposed; the host has no esp_pm,
+ * so empty definitions keep the unit linkable. */
+void app_power_policy_usb_begin(void) {}
+void app_power_policy_usb_end(void) {}
 bool ui_avatar_quiesce(unsigned timeout_ms);
 '''
 UNIT = r'''
