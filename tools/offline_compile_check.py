@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""中文：没有 x86 宿主编译器时，用仓库自己的 fixture 生成单元，再交给一个可用的交叉 GCC
+做编译级检查，并跑计时器语义镜像。不能代替 CI 的运行断言，只证明"编得过"。
+English: When no host C compiler exists, rebuild the repository's own fixture units and
+compile them with an available cross GCC, plus a timer-semantics mirror. This is compile-level
+evidence only; it never replaces the running assertions that CI performs.
+SPDX-License-Identifier: Apache-2.0
+"""
+from __future__ import annotations
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "tools"
+VERIFY = ROOT / "build/_verify"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def gen_network_route() -> Path:
+    """用 network_route_host_test 的 MODEL/抽取/CASES 生成单元。"""
+    source = (TOOLS / "network_route_host_test.py").read_text(encoding="utf-8")
+    cut = source.index("def main(")
+    ns: dict = {"__file__": str(TOOLS / "network_route_host_test.py"), "__name__": "nr_fixture"}
+    sys.path.insert(0, str(TOOLS))
+    exec(compile(source[:cut], "network_route_host_test.py", "exec"), ns)
+    from home_cover_cache_host_test import function
+    unit = ns["MODEL"]
+    names = ("catchup_any", "network_catchup_poll_ready", "network_service_catchup_note",
+             "network_service_catchup_waiting", "network_service_catchup_wants",
+             "network_service_catchup_finish", "network_service_request_wifi_close",
+             "resolve_ready_bearer", "saved_wifi", "start_wifi_for_lease",
+             "start_cellular_for_lease", "select_bearer_netif", "acquire_bearer",
+             "network_service_poll", "network_service_get_status", "network_service_acquire",
+             "network_service_wait_ready", "network_service_release", "network_service_set_enabled")
+    src = ns["SOURCE"]
+    for name in names:
+        unit += function(name, src) + "\n"
+    out = VERIFY / "network_route_unit.c"
+    out.write_text(unit + ns["CASES"], encoding="utf-8")
+    (VERIFY / "esp_err.h").write_text(
+        "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_NOT_FOUND -1\n"
+        "#define ESP_ERR_INVALID_ARG -2\n#define ESP_ERR_INVALID_STATE -3\n#define ESP_ERR_NO_MEM -4\n"
+        "#define ESP_ERR_TIMEOUT -5\n", encoding="utf-8")
+    return out
+
+
+def gen_time_service() -> list[Path]:
+    """用 time_service_host_test 的四个单元字符串生成源码。"""
+    path = TOOLS / "time_service_host_test.py"
+    source = path.read_text(encoding="utf-8")
+    cut = source.index("with tempfile.TemporaryDirectory")
+    ns: dict = {"__file__": str(path), "__name__": "clock_fixture"}
+    sys.path.insert(0, str(TOOLS))
+    exec(compile(source[:cut], str(path), "exec"), ns)
+    out = []
+    for name in ("restore", "scheduler", "lease", "ntp"):
+        target = VERIFY / ("time_service_" + name + ".c")
+        target.write_text(ns[name], encoding="utf-8")
+        out.append(target)
+    return out
+
+
+def gen_weather_stubs() -> Path:
+    """复刻 weather_host_test 的桩头生成（不运行测试本体）。"""
+    source = (TOOLS / "weather_host_test.py").read_text(encoding="utf-8")
+    work = VERIFY / "weather_work"
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    start = source.index('    shutil.copytree(ROOT / "tools/ota_stubs", work / "stubs")')
+    first = source.index("\n", start) + 1
+    end = source.index('    binary = work / "service"')
+    body = source[first:end]
+    code = "".join(line[4:] if line.startswith("    ") else line for line in body.splitlines(True))
+    shutil.copytree(ROOT / "tools/ota_stubs", work / "stubs")
+    ns = {"ROOT": ROOT, "work": work, "shutil": shutil, "Path": Path, "stubs": work / "stubs"}
+    exec(compile(code, "weather_stubs", "exec"), ns)
+    posix = VERIFY / "posix_stubs"
+    posix.mkdir(exist_ok=True)
+    (posix / "netdb.h").write_text(
+        "#pragma once\nstruct addrinfo { int ai_family, ai_socktype, ai_protocol; };\n"
+        "struct hostent { char *h_name; char **h_addr_list; };\n"
+        "struct hostent *gethostbyname(const char *name);\n"
+        "int getaddrinfo(const char *node, const char *service, const void *hints, void **res);\n"
+        "void freeaddrinfo(void *res);\n"
+        "#define EAI_FAIL -4\n#define EAI_MEMORY -10\n#define EAI_NONAME -2\n#define EAI_AGAIN -3\n",
+        encoding="utf-8")
+    return work
+
+
+def gen_ota_stubs() -> Path:
+    """复刻 ota_auto_host_test 的空头桩。"""
+    work = VERIFY / "ota_work"
+    work.mkdir(parents=True, exist_ok=True)
+    for header in ("settings.h", "device_power.h", "wifi_transfer.h", "esp_timer.h", "nvs.h"):
+        (work / header).write_text("#pragma once\n", encoding="utf-8")
+    (work / "esp_err.h").write_text("#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n", encoding="utf-8")
+    return work
+
+
+# 每个单元：源文件 + 额外参数；警告口径与 CI 的 cc 一致（-Wall -Wextra -Werror）。
+# 少数 fixture 自身的桩写法会触发 CI 也不在意的告警（单行 if + 语句），这里显式关掉。
+CASES = [
+    ("network_route", ["build/_verify/network_route_unit.c"],
+     ["-std=gnu11", "-Ibuild/_verify", "-Imain/services", "-Imain/services/cellular",
+      "-Imain/ota", "-Icomponents/wifi_transfer/include"]),
+    ("transfer_wifi", ["tools/transfer_wifi_host_test.c"],
+     ["-std=gnu11", "-Imanaged_components/espressif__cjson/cJSON",
+      "-Icomponents/wifi_transfer", "-Icomponents/wifi_transfer/include"]),
+    ("transfer_ui", ["tools/transfer_ui_host_test.c"],
+     ["-std=gnu11", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable",
+      "-Wno-misleading-indentation", "-Itools/transfer_ui_stubs", "-Imain/services", "-Imain/apps",
+      "-Imain/app", "-Imain/ui", "-Imain/settings", "-Imain/display",
+      "-Icomponents/wifi_transfer/include"]),
+    ("ota_auto", ["tools/ota_auto_host_test.c"],
+     ["-std=c11", "-Ibuild/_verify/ota_work", "-Imain/ota"]),
+    ("time_restore", ["build/_verify/time_service_restore.c"],
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+    ("time_scheduler", ["build/_verify/time_service_scheduler.c"],
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+    ("time_lease", ["build/_verify/time_service_lease.c"],
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+    ("time_ntp", ["build/_verify/time_service_ntp.c"],
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+    ("weather", ["tools/weather_service_host_test.c"],
+     ["-std=gnu11", "-Wno-deprecated-declarations", "-Wno-misleading-indentation",
+      "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable",
+      "-Ibuild/_verify/posix_stubs", "-Ibuild/_verify/weather_work/stubs", "-Imain/services",
+      "-Imain/time", "-Imain/ota", "-Itools", "-Imanaged_components/espressif__cjson/cJSON"]),
+]
+
+
+def resolve_cc(name: str) -> str:
+    """找不到编译器时按说明跳过，而不是抛 FileNotFoundError。"""
+    found = shutil.which(name)
+    if found:
+        return found
+    if Path(name).exists():
+        return name
+    return ""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cc", required=True, help="可用的 C 编译器（本机可为交叉 GCC）")
+    parser.add_argument("--skip-mirror", action="store_true")
+    args = parser.parse_args()
+    compiler = resolve_cc(args.cc)
+    if not compiler:
+        # 本机没有宿主编译器：只跑语义镜像，并声明编译证据缺失。
+        # No host compiler here: run the mirror only and report the missing compile evidence.
+        print(f"SKIP compile checks: no usable compiler named '{args.cc}'")
+        if not args.skip_mirror:
+            mirror = VERIFY / "timer_reset_mirror.py"
+            if mirror.exists():
+                proc = subprocess.run([sys.executable, str(mirror)], cwd=ROOT, capture_output=True, text=True)
+                print(("PASS " if proc.returncode == 0 else "FAIL ") + "timer-reset mirror")
+                print((proc.stdout or proc.stderr).strip())
+                return proc.returncode
+        return 0
+    args.cc = compiler
+    VERIFY.mkdir(parents=True, exist_ok=True)
+    gen_network_route()
+    gen_time_service()
+    gen_weather_stubs()
+    gen_ota_stubs()
+    failures = []
+    for name, sources, flags in CASES:
+        cmd = [args.cc, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", *flags, *sources]
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        status = "PASS" if proc.returncode == 0 else "FAIL"
+        print(f"{status} compile {name}")
+        if proc.returncode != 0:
+            failures.append(name)
+            print((proc.stderr or proc.stdout).strip()[:2000])
+    if not args.skip_mirror:
+        mirror = VERIFY / "timer_reset_mirror.py"
+        if mirror.exists():
+            proc = subprocess.run([sys.executable, str(mirror)], cwd=ROOT, capture_output=True, text=True)
+            print(("PASS " if proc.returncode == 0 else "FAIL ") + "timer-reset mirror")
+            print((proc.stdout or proc.stderr).strip())
+            if proc.returncode != 0:
+                failures.append("timer_reset_mirror")
+    print("summary: %d compile/mirror checks, %d failed" % (len(CASES) + 1, len(failures)))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

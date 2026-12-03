@@ -55,6 +55,8 @@ SUITES = {
     "source_memory": [sys.executable, "tools/reader_source_memory_host_test.py"],
     "mobi": [sys.executable, "tools/test_book_mobi.py"],
     "perf": [sys.executable, "tools/reader_perf_host_test.py"],
+    "offline_compile": [sys.executable, "tools/offline_compile_check.py", "--cc", "cc"],
+    "timer_reset": [sys.executable, "tools/timer_reset_mirror.py"],
     "clock": [sys.executable, "tools/time_service_host_test.py"],
     "lock_clock": [sys.executable, "tools/lock_clock_host_test.py"],
     "lock_sleep_trace": [sys.executable, "tools/lock_sleep_trace_host_test.py"],
