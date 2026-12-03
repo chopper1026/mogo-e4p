@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+## v1.2.7 · 2026-12-03
+
 - 「设置 → 显示」新增「电源键双击锁屏／唤醒」，默认关闭；开启后，锁屏和浅睡唤醒均需双击，长按操作不变。/ Settings → Display adds an off-by-default power-key setting that requires a double-click both to lock and to wake from light sleep. Hold actions are unchanged.
 - 「设置 → 显示」用弯月、钥匙孔锁和指路牌区分待机方式、电源键双击锁屏／唤醒与开机引导。/ Settings → Display uses a crescent, a keyhole lock, and a signpost to distinguish Standby mode, Double-click to lock/wake, and Startup guide.
 
