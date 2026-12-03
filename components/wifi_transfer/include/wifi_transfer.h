@@ -69,6 +69,7 @@ typedef struct {
     size_t cur_total; ///< 本次总字节 / Request total bytes
     unsigned done_count; ///< 成功提交数 / Successfully committed files
     unsigned changed_count; ///< 提交、删除或进度清理重试成功的次数 / Commits, deletions, or successful progress-cleanup retries
+    unsigned request_count; ///< 网页通讯计数，供手动会话空闲兜底判断 / Web request counter for the manual idle fallback
     esp_err_t last_error; ///< 最近错误 / Last error
 } wifi_transfer_status_t;
 
@@ -89,7 +90,9 @@ void wifi_transfer_get_status(wifi_transfer_status_t *out);
 /// 返回当前 STA/AP netif；指针仅在会话运行期间有效，不转移所有权。
 /// Return the current STA/AP netif; valid only while the session runs, ownership stays here.
 void *wifi_transfer_netif(void);
-/// 控制任务每500ms驱动有界连接重试与15秒超时。/ Owner task polls every 500 ms for bounded retries and a 15 s timeout.
+/// 控制任务每500ms驱动有界连接重试：1秒间隔、最多3次、总截止约10秒，失败即停射频。
+/// Owner task polls every 500 ms for bounded retries: one-second spacing, at most three attempts,
+/// a ten-second deadline, and the radio stops once the round fails.
 void wifi_transfer_service_poll(void);
 /// 只读已保存SSID；未配置仍返回ESP_OK。/ Read only the saved SSID; unconfigured still returns ESP_OK.
 esp_err_t wifi_transfer_get_saved_wifi(char ssid[33], bool *configured);

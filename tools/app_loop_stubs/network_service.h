@@ -30,6 +30,12 @@ typedef struct {
 
 static inline void network_service_init(void) {}
 static inline void network_service_poll(void) {}
+static inline bool network_service_auto_wifi_allowed(void) { return true; }
+static inline void network_service_catchup_note(int use, bool pending) { (void)use; (void)pending; }
+static inline bool network_service_catchup_waiting(void) { return false; }
+static inline bool network_service_catchup_wants(int use, bool can_run) { (void)use; (void)can_run; return false; }
+static inline void network_service_catchup_finish(int use, bool got_valid) { (void)use; (void)got_valid; }
+static inline bool network_service_request_wifi_close(void) { return wifi_transfer_try_stop_if_idle(); }
 
 static inline void network_service_get_status(network_status_t *out) {
     wifi_transfer_status_t wifi = {0};

@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "cellular_service.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
@@ -29,6 +30,19 @@ static atomic_bool s_time_active;
 static atomic_uint s_wifi_leases;
 static atomic_uint s_cellular_leases;
 static atomic_bool s_cellular_control;
+// 补跑队列：每个业务一个 pending 位，联网就绪上升沿后按 时间→天气→升级 顺序串行补跑，
+// 两次之间留 NETWORK_CATCHUP_GAP_US，避免一次性把所有请求打在同一条链路上。
+// Catch-up queue: one pending bit per use, drained serially in time → weather → update order
+// after a bearer becomes ready, with a gap between runs so one link never takes every request at once.
+#define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
+#define NETWORK_CATCHUP_USES 3
+static bool s_catchup_pending[NETWORK_CATCHUP_USES];
+static int s_catchup_active = -1;
+static int64_t s_catchup_next_us;
+static bool s_ready_seen;
+// 关闭方在有补跑任务时只能延后：射频要留在原地让补跑跑完。
+// Closers may only defer while catch-up is pending: the radio must stay up until the queue drains.
+static atomic_bool s_wifi_close_pending;
 
 static bool time_cancelled(void) {
     return atomic_load(&s_time_cancel);
@@ -175,6 +189,87 @@ void network_service_init(void) {
     atomic_store(&s_wifi_leases, 0);
     atomic_store(&s_cellular_leases, 0);
     atomic_store(&s_cellular_control, false);
+    memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
+    s_catchup_active = -1;
+    s_catchup_next_us = 0;
+    s_ready_seen = false;
+    atomic_store(&s_wifi_close_pending, false);
+}
+
+static bool catchup_any(void) {
+    for (int i = 0; i < NETWORK_CATCHUP_USES; ++i)
+        if (s_catchup_pending[i]) return true;
+    return false;
+}
+
+// 就绪上升沿开一轮补跑窗口；链路掉线立即收窗，未补到的任务留到下一次连上。
+// A ready edge opens one catch-up window; losing the bearer closes it and keeps the rest pending.
+static void network_catchup_poll_ready(bool ready) {
+    const int64_t now = esp_timer_get_time();
+    if (ready && !s_ready_seen) {
+        s_catchup_active = -1;
+        s_catchup_next_us = now + 1000000;
+    } else if (!ready) {
+        s_catchup_active = -1;
+    }
+    s_ready_seen = ready;
+    // 队列排空（或被放弃）后才真正关闭射频，关闭请求本身已经在 enable 路径里被延后。
+    // Stop the radio only once the queue drained; the close request itself was deferred earlier.
+    if (ready && atomic_load(&s_wifi_close_pending) && !catchup_any() && !atomic_load(&s_wifi_leases)) {
+        if (wifi_transfer_try_stop_if_idle()) {
+            atomic_store(&s_wifi_close_pending, false);
+            ESP_LOGI("network", "deferred wifi close completed");
+        }
+    } else if (!ready && atomic_load(&s_wifi_close_pending) && !atomic_load(&s_wifi_leases)) {
+        // 链路已经掉了就不必再等补跑；try_stop 只做资源回收。
+        // With the bearer gone there is nothing left to catch up; this only reclaims resources.
+        if (wifi_transfer_try_stop_if_idle()) atomic_store(&s_wifi_close_pending, false);
+    }
+}
+
+void network_service_catchup_note(network_use_t use, bool pending) {
+    if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
+    if (s_catchup_pending[use] == pending) return;
+    s_catchup_pending[use] = pending;
+    ESP_LOGI("network", "catch-up %s %s", use == NETWORK_USE_TIME ? "time" :
+             use == NETWORK_USE_WEATHER ? "weather" : "update", pending ? "pending" : "done");
+    // 新置位的任务排到当前等待之后，不再抢占正在补跑的那一项。
+    // A newly armed use queues behind the current one instead of preempting it.
+    if (pending && s_catchup_active < 0) s_catchup_next_us = esp_timer_get_time() + NETWORK_CATCHUP_GAP_US;
+}
+
+bool network_service_catchup_waiting(void) { return catchup_any(); }
+
+bool network_service_catchup_wants(network_use_t use, bool can_run) {
+    if (!can_run || use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return false;
+    if (!s_ready_seen || !s_catchup_pending[use]) return false;
+    if (s_catchup_active >= 0) return s_catchup_active == (int)use;
+    if (esp_timer_get_time() < s_catchup_next_us) return false;
+    // 固定顺序扫描，保证任务多的日子也是 时间→天气→升级 的次序，不按谁先轮询到。
+    // Scan in fixed order so the sequence stays time → weather → update, not poll order.
+    for (int i = 0; i < NETWORK_CATCHUP_USES; ++i) {
+        if (!s_catchup_pending[i]) continue;
+        s_catchup_active = i;
+        return i == (int)use;
+    }
+    return false;
+}
+
+void network_service_catchup_finish(network_use_t use, bool got_valid) {
+    if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
+    if (got_valid) s_catchup_pending[use] = false;
+    s_catchup_active = -1;
+    s_catchup_next_us = esp_timer_get_time() + NETWORK_CATCHUP_GAP_US;
+}
+
+bool network_service_request_wifi_close(void) {
+    if (catchup_any()) {
+        atomic_store(&s_wifi_close_pending, true);
+        ESP_LOGI("network", "wifi close deferred for catch-up");
+        return false;
+    }
+    atomic_store(&s_wifi_close_pending, false);
+    return wifi_transfer_try_stop_if_idle();
 }
 
 void network_service_poll(void) {
@@ -188,6 +283,7 @@ void network_service_poll(void) {
     else if (atomic_load(&s_wifi_leases))
         bearer = status.wifi_ready ? NETWORK_BEARER_WIFI : NETWORK_BEARER_NONE;
     (void)select_bearer_netif(bearer);
+    network_catchup_poll_ready(status.wifi_ready || status.cellular_ready);
 }
 
 void network_service_get_status(network_status_t *out) {
@@ -231,10 +327,14 @@ esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
         if (bearer == NETWORK_BEARER_CELLULAR) {
             err = atomic_load(&s_cellular_leases) != 0
                 ? ESP_ERR_INVALID_STATE : cellular_service_set_enabled(false);
+        } else if (atomic_load(&s_wifi_leases) != 0) {
+            err = ESP_ERR_INVALID_STATE;
+        } else if (!network_service_request_wifi_close()) {
+            // 有补跑任务：先记下关闭请求，由 poll() 在队列排空后真正关射频。
+            // Catch-up is pending: remember the request and let poll() stop the radio afterwards.
+            err = ESP_OK;
         } else {
-            err = atomic_load(&s_wifi_leases) != 0
-                ? ESP_ERR_INVALID_STATE
-                : (wifi_transfer_try_stop_if_idle() ? ESP_OK : ESP_ERR_INVALID_STATE);
+            err = ESP_OK;
         }
         atomic_store(&s_cellular_control, false);
         return err;

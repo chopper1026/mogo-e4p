@@ -100,9 +100,9 @@ remote no longer degenerates into continuous scanning from a 4 s retry plus a 10
 
 ## 6. 锁屏等待节拍与蓝牙拆栈重试 / Locked-wait cadence and Bluetooth teardown retry
 
-- 兜底定时从固定 2 s 改成分段退避：2 → 4 → 8 → 10 s（封顶 `APP_LOCK_IDLE_POLL_US`），
-  只有"纯定时唤醒"才延长；任何 GPIO 或其它唤醒原因立刻回到 2 s。封顶只取 10 s 是为了让
-  "漏掉中断"时最长只盲 10 s。
+- 兜底定时从固定 2 s 改成分段退避：2 → 4 → 8 → 16 → 30 s（封顶 `APP_LOCK_IDLE_POLL_US`），
+  只有"纯定时唤醒"才延长；任何 GPIO 或其它唤醒原因立刻回到 2 s。封顶取 30 s（用户 2026-12-03 确认）
+  意味着"漏掉中断"时最长盲 30 s，换来的是整夜唤醒次数的进一步压缩。
 - 按键（IOE_INT）与拿起（ACC INT1）都是硬件中断唤醒，这条定时只补"漏掉中断"的一路，
   按电源键与拿起的响应不变。
 - 时钟锁屏把这一觉直接对齐到下一个整分钟（`lock_clock_next_tick_us()`，上限
@@ -110,12 +110,12 @@ remote no longer degenerates into continuous scanning from a 4 s retry plus a 10
 - 蓝牙拆栈失败不再让整段锁屏醒着按 2 s 空转：每 `APP_LOCK_BLE_RETRY_US`（10 s）重试一次
   `app_lifecycle_prepare_light()`，成功后立刻落到正常浅睡；失败期间保持 2 s 按键轮询节奏。
 - 每次唤醒仍要读 PMU 按键与电量（`device_power_take_key_wakeup()`）并可能读加速度计，所以这条
-  节拍就是浅睡之外的主要固定开销：8 小时从约 14400 次唤醒降到约 2900 次。**这是按代码推算的
-  方向，不是实测比例**：本机没有电流表和编译器，实机待机电流仍须验收。
+  节拍就是浅睡之外的主要固定开销：8 小时从约 14400 次唤醒降到约 960 次（按 10 s 封顶时约 2900 次）。
+  **这是按代码推算的方向，不是实测比例**：本机没有电流表和编译器，实机待机电流仍须验收。
 
-- The fallback timer backs off 2 → 4 → 8 → 10 s (capped by `APP_LOCK_IDLE_POLL_US`) and only a
-  timer-only wake extends it; any GPIO or other cause returns it to 2 s at once. The 10 s cap keeps
-  the blind window after a missed interrupt down to ten seconds.
+- The fallback timer backs off 2 → 4 → 8 → 16 → 30 s (capped by `APP_LOCK_IDLE_POLL_US`) and only
+  a timer-only wake extends it; any GPIO or other cause returns it to 2 s at once. The 30 s cap (user
+  decision 2026-12-03) trades a 30 s blind window after a missed interrupt for fewer night wakes.
 - Keys (IOE_INT) and pickup (ACC INT1) wake through hardware interrupts, so this timer only covers a
   missed interrupt; press and pickup latency is unchanged.
 - The clock lock face sleeps straight to the next whole minute (`lock_clock_next_tick_us()`, capped by

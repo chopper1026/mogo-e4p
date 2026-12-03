@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  * 凭据校验和有界连接状态机；不含平台资源。/ Credential validation and bounded connection policy without platform resources.
- * 冻结：密码不进入公开状态；每轮连接最多五次、30秒。/ Frozen: passwords never enter public status; five attempts within 30 seconds.
+ * 冻结：密码不进入公开状态；每轮连接最多三次、10秒（1秒间隔），超时即停射频。/ Frozen: passwords never enter public status; three attempts within ten seconds (one-second spacing); the radio stops on timeout.
  */
 #pragma once
 #include <stdbool.h>
@@ -149,8 +149,10 @@ typedef struct {
     int64_t deadline_ms, next_ms; ///< 总截止与下次尝试时刻 / Overall deadline and next attempt time
 } transfer_connection_t;
 
+// 用户 2026-12-03 定：每轮只给 10 秒，连接失败不再长期占着射频。
+// User decision 2026-12-03: a round gets ten seconds only, so a failed join never holds the radio.
 static void connection_begin(transfer_connection_t *c, int64_t now) {
-    *c = (transfer_connection_t){.pending = true, .deadline_ms = now + 30000, .next_ms = now};
+    *c = (transfer_connection_t){.pending = true, .deadline_ms = now + 10000, .next_ms = now};
 }
 
 static void connection_lost(transfer_connection_t *c, int64_t now) {
@@ -162,7 +164,7 @@ static void connection_lost(transfer_connection_t *c, int64_t now) {
 // 0等待、1连接、-1终止本轮。/ 0 waits, 1 connects, -1 terminates this round.
 static int connection_poll(transfer_connection_t *c, int64_t now) {
     if (c->online || c->failed) return 0;
-    if (now >= c->deadline_ms || (c->pending && c->attempts >= 5)) {
+    if (now >= c->deadline_ms || (c->pending && c->attempts >= 3)) {
         c->failed = true; c->pending = false; return -1;
     }
     if (!c->pending || now < c->next_ms) return 0;

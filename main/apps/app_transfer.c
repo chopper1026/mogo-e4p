@@ -175,6 +175,36 @@ typedef enum { TRANSFER_METHODS, TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASS
 #define PASSWORD_MAX 64
 static transfer_view_t s_view;
 static wifi_transfer_network_t s_networks[WIFI_TRANSFER_SCAN_MAX], s_selected;
+// 手动会话的空闲兜底：手动开的传书/配网会话若 10 分钟没有任何网页通讯，就主动收摊，
+// 避免人走了射频一直开着；自动会话（network_service 的租约）不在这里管。
+// Idle fallback for manual sessions: a transfer or provisioning session the user opened stops
+// itself after ten minutes without any web traffic, so a forgotten page never keeps the radio
+// powered. Automatic lease sessions are out of scope here.
+#define TRANSFER_IDLE_STOP_MS (10LL * 60 * 1000)
+static int64_t s_last_comm_ms;
+static unsigned s_last_request_count;
+static bool s_idle_armed;
+
+// 记录一次通讯；返回 true 表示本次调用真的要关会话。
+// Record one communication tick; true means the idle timer decided to close the session.
+static bool idle_stop_due(const wifi_transfer_status_t *status, int64_t now_ms) {
+    if (!status || !s_session_started) { s_idle_armed = false; return false; }
+    if (status->state != WIFI_TRANSFER_READY) {
+        // 启动中、接收中或已经停止都不计时：这两段不该被空闲兜底打断。
+        // Starting, receiving and stopped states are not timed; the idle fallback must not cut them.
+        s_idle_armed = false;
+        return false;
+    }
+    const unsigned requests = status->request_count;
+    if (!s_idle_armed || requests != s_last_request_count) {
+        s_idle_armed = true;
+        s_last_request_count = requests;
+        s_last_comm_ms = now_ms;
+        return false;
+    }
+    return now_ms - s_last_comm_ms >= TRANSFER_IDLE_STOP_MS;
+}
+
 static size_t s_network_count, s_network_page;
 static wifi_transfer_saved_network_t s_saved_networks[WIFI_TRANSFER_SAVED_MAX];
 static size_t s_saved_count;
@@ -369,6 +399,10 @@ static void draw_networks(uint8_t* fb) {
         char saved[40]; snprintf(saved, sizeof(saved), "%s", s_saved_ssid); fit_label(saved, 27, 375);
         ui_nav_wifi_icon(fb, 74, 250, 28, UI_GRAY_BLACK);
         ui_text_box(fb, (EpdRect){104, 221, 375, 44}, 27, saved, EPD_DRAW_ALIGN_LEFT, false);
+        // 用户 2026-12-03 定：连接失败不设第三态，卡片回到"已保存 · 尚未连接"，
+        // 失败原因只留在下面那行提示里，状态灯不长时间停在失败上。
+        // User decision 2026-12-03: a failed join gets no third state; the card falls back to
+        // "saved, not connected" and only the hint line mentions the failure.
         const char *state = s_status.network_ready ? "已连接" :
             s_network_connect_pending || s_status.state == WIFI_TRANSFER_STARTING ? "正在连接…" : "已保存 · 尚未连接";
         ui_text_box(fb, (EpdRect){64, 266, 419, 36}, 21, state, EPD_DRAW_ALIGN_LEFT, false);
@@ -569,6 +603,15 @@ static app_redraw_t network_ui_tick(app_ctx_t* ctx) {
         wifi_transfer_get_status(&next);
         bool changed = next.state != s_status.state || next.network_ready != s_status.network_ready ||
                        next.last_error != s_status.last_error;
+        // 配网会话也是手动会话：10 分钟没有网页通讯就收摊，避免占着射频。
+        // A provisioning session is manual too: close it after ten minutes without web traffic.
+        if (idle_stop_due(&next, (int64_t)ctx->now_ms) && network_service_request_wifi_close()) {
+            stop_session();
+            s_status.state = WIFI_TRANSFER_STOPPED;
+            s_status.network_ready = false;
+            snprintf(s_network_message, sizeof(s_network_message), "闲置 10 分钟已自动关闭 WiFi");
+            return APP_REDRAW_PAGE;
+        }
         s_status = next;
         if (s_status.network_ready) snprintf(s_network_message, sizeof(s_network_message), "连接成功");
         else if (s_status.state == WIFI_TRANSFER_ERROR) snprintf(s_network_message, sizeof(s_network_message), "连接失败，请检查密码或信号");
@@ -1025,6 +1068,9 @@ static void on_enter(app_ctx_t* ctx) {
     s_status.mode = s_mode;
     wifi_transfer_get_saved_wifi(s_status.wifi_ssid, &s_status.wifi_configured);
     s_poll_ms = 0;
+    s_idle_armed = false;
+    s_last_comm_ms = 0;
+    s_last_request_count = 0;
     s_free = 0;
     if (s_usb_requested) {
         board_sd_info_t usb_sd = {0};
@@ -1125,6 +1171,13 @@ static void transfer_on_exit(app_ctx_t* ctx) {
     if (keep_sta) {
         clear_qr();
         s_session_started = false; // 全局循环接管保活；再次进页会从组件状态恢复。
+    } else if (latest.network_ready &&
+               network_service_catchup_waiting() && !network_service_request_wifi_close()) {
+        // 有补跑任务：本页先放手，射频延后到补跑排空再由 network_service 关闭。
+        // Catch-up is pending: this page lets go now and network_service stops the radio once the
+        // queue drains.
+        clear_qr();
+        s_session_started = false;
     } else stop_session();
     s_wifi_settings_only = false;
     s_usb_entry = false;
@@ -1215,6 +1268,19 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         s_status.cur_bytes = next.cur_bytes;
         s_status.sta_count = next.sta_count;
         return APP_REDRAW_NONE;
+    }
+    if (idle_stop_due(&next, (int64_t)ctx->now_ms)) {
+        // 10 分钟没有任何网页通讯：按"手动会话"收摊，屏幕回到未开启状态。
+        // Ten minutes without web traffic: close the manual session and show the idle page again.
+        if (!network_service_request_wifi_close()) {
+            s_idle_armed = false;
+        } else {
+            stop_session();
+            s_start_pending = false;
+            s_status.state = WIFI_TRANSFER_STOPPED;
+            snprintf(s_method_message, sizeof(s_method_message), "闲置 10 分钟已自动关闭 WiFi");
+            return APP_REDRAW_PAGE;
+        }
     }
     if (s_status.state == WIFI_TRANSFER_ERROR && next.state == WIFI_TRANSFER_STOPPED) return APP_REDRAW_NONE;
     bool network_changed = next.network_ready != s_status.network_ready ||

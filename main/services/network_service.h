@@ -52,6 +52,24 @@ network_auto_priority_t network_service_auto_priority(void);
 /// bearer counts as available.
 bool network_service_auto_wifi_allowed(void);
 
+/* ---- 补跑队列 / Catch-up queue ---- */
+/// 记录“上次没拿到有效数据”：置位待补跑，拿到有效数据后清位。补跑不受自动开 Wi-Fi 开关约束。
+/// Record "no valid data last time": arm the catch-up slot, clear it once valid data arrives.
+/// Catch-up ignores the auto Wi-Fi switch because it only runs on a live bearer.
+void network_service_catchup_note(network_use_t use, bool pending);
+/// 是否还有任一会需要在联网就绪后补跑（关闭方据此延后关闭射频）。
+/// Whether any use still needs a catch-up run once a bearer is ready; closers defer on this.
+bool network_service_catchup_waiting(void);
+/// 现在是否轮到该任务补跑；can_run 为假时不占槽位，避免无人的任务把队列卡住。
+/// Whether this use is next in the catch-up queue; a caller that cannot run now never claims it.
+bool network_service_catchup_wants(network_use_t use, bool can_run);
+/// 结束一次补跑：got_valid 为真则清位；无论成败都释放槽位并留出下一次的间隔。
+/// Finish one catch-up run: clear the flag when valid data arrived, release the slot either way.
+void network_service_catchup_finish(network_use_t use, bool got_valid);
+/// 请求关闭 Wi-Fi：有补跑任务时延后到补跑结束，返回 false 表示已延后。
+/// Ask to close Wi-Fi: deferred until the catch-up queue drains; false means it was deferred.
+bool network_service_request_wifi_close(void);
+
 /// Acquire the user-selected bearer. Forced routes fail closed; AUTO follows priority.
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease);
 bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms);

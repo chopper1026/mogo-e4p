@@ -1176,8 +1176,17 @@ void wifi_transfer_service_poll(void) {
     }
     portEXIT_CRITICAL(&s_lock);
     if (action < 0) {
-        ESP_LOGW("transfer", "sta connection timeout attempts=%u", attempts);
+        // 本轮已判失败：断开之后必须停射频，否则 ERROR 会话会把 WiFi 一直开着空转。
+        // 停后用 s_started=false 记账，后续 try_stop_if_idle/stop 仍能完整回收。
+        // A failed round must also stop the radio; otherwise an ERROR session keeps WiFi powered
+        // for nothing. s_started records the stop so the later stop/try_stop path still cleans up.
+        ESP_LOGW("transfer", "sta connection timeout attempts=%u; radio off", attempts);
         esp_wifi_disconnect();
+        portENTER_CRITICAL(&s_lock);
+        const bool radio_on = s_started;
+        s_started = false;
+        portEXIT_CRITICAL(&s_lock);
+        if (radio_on && esp_wifi_stop() != ESP_OK) ESP_LOGW("transfer", "stop radio after timeout failed");
     }
     if (action == 1) {
         esp_err_t err = esp_wifi_connect();
@@ -1209,6 +1218,22 @@ static esp_err_t respond_error(httpd_req_t *req, int code) {
     httpd_resp_sendstr(req, body);
     // 未消费的请求体不得被解析为下一个请求。/ Never parse an unread body as the next request.
     return ESP_FAIL;
+}
+
+// 每个网页请求先记一次通讯计数，再由真正的处理函数接手：手动会话的空闲兜底
+// 只认这个计数，不猜字节数或上传完成数。
+// Count every web request before the real handler runs: the manual idle fallback trusts this
+// counter only, never byte totals or commit counts.
+typedef struct {
+    esp_err_t (*handler)(httpd_req_t *req);
+} route_target_t;
+
+static esp_err_t route_trampoline(httpd_req_t *req) {
+    portENTER_CRITICAL(&s_lock);
+    ++s_status.request_count;
+    portEXIT_CRITICAL(&s_lock);
+    const route_target_t *target = req->user_ctx;
+    return target && target->handler ? target->handler(req) : ESP_FAIL;
 }
 
 static esp_err_t index_handler(httpd_req_t *req) {
@@ -2227,7 +2252,7 @@ esp_err_t wifi_transfer_start(const wifi_transfer_cfg_t *cfg) {
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    const httpd_uri_t routes[] = {
+    static const httpd_uri_t s_routes[] = {
         { .uri = "/", .method = HTTP_GET, .handler = index_handler },
         { .uri = "/info", .method = HTTP_GET, .handler = info_handler },
         { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
@@ -2247,6 +2272,15 @@ esp_err_t wifi_transfer_start(const wifi_transfer_cfg_t *cfg) {
         { .uri = "/wifi", .method = HTTP_POST, .handler = wifi_handler },
         { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
     };
+    // 所有网页请求先过这里的计数点：手动会话的 10 分钟空闲兜底只靠这个计数判断"有没有通讯"。
+    // Every web request passes this counter: the manual idle fallback uses it as the only traffic signal.
+    static route_target_t route_targets[sizeof s_routes / sizeof *s_routes];
+    static httpd_uri_t routes[sizeof s_routes / sizeof *s_routes];
+    for (size_t i = 0; i < sizeof s_routes / sizeof *s_routes; ++i) {
+        route_targets[i] = s_routes[i];
+        routes[i] = (httpd_uri_t){.uri = s_routes[i].uri, .method = s_routes[i].method,
+                                  .handler = route_trampoline, .user_ctx = &route_targets[i]};
+    }
     for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }

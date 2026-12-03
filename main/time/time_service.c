@@ -135,6 +135,18 @@ void app_time_service_poll(bool idle) {
         }
     }
     const int64_t monotonic = esp_timer_get_time();
+    // 补跑先于常规节奏：它只在已联通的承载上跑，所以不看开关、也不占开机尝试预算。
+    // Catch-up runs ahead of the regular cadence: it only uses a live bearer, so it ignores the
+    // switch and spends no per-boot attempt budget.
+    if (!atomic_load(&s_running) &&
+        network_service_catchup_wants(NETWORK_USE_TIME, app_time_sync_clock_valid((uint32_t)time(NULL)) &&
+                                      pmu_battery_percent(device_power_get()) >= CLOCK_MIN_BATTERY_PERCENT)) {
+        uint32_t utc = 0;
+        const esp_err_t err = network_service_sync_time(&utc, true);
+        network_service_catchup_finish(NETWORK_USE_TIME, err == ESP_OK);
+        ESP_LOGI("clock", "catch-up calibration: %s", esp_err_to_name(err));
+        s_next_attempt_us = esp_timer_get_time() + CLOCK_RETRY_US;
+    }
     if (atomic_load(&s_running) || monotonic < s_next_attempt_us) return;
     // 用户开关优先；关着就不做任何后台联网，也不推进尝试预算。
     // The user switch wins: while off there is no background networking and no attempt budgeting.
@@ -167,7 +179,13 @@ void app_time_service_poll(bool idle) {
     // 既不每轮询读状态，也不占用开机尝试预算。
     // Cooldown is armed above. With auto Wi-Fi off the radio is never raised here: without a live
     // bearer this round stands down instead of reading status on every poll or spending budget.
-    if (!network_service_auto_wifi_allowed()) return;
+    // 站下之前记一笔补跑：这个开关只管"主动开射频"，等链路自己连上后再把这次对时补回来。
+    // Record the catch-up before standing down: the switch only governs raising a radio, so this
+    // round is repaid as soon as any bearer is live.
+    if (!network_service_auto_wifi_allowed()) {
+        network_service_catchup_note(NETWORK_USE_TIME, true);
+        return;
+    }
     atomic_store(&s_running, true);
     // 仅对时期间保留任务栈；不创建常驻无线任务或页面缓存。
     // Keep a task stack only during calibration; no permanent radio task or page cache.

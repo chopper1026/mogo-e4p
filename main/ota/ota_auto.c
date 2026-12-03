@@ -107,10 +107,24 @@ void pico_ota_auto_poll(bool idle) {
     // 用 5 分钟短重试代替，避免既不开射频又把整轮算掉。
     // With auto Wi-Fi off, never raise the radio just to read a manifest. The twelve-hour credit
     // stays unspent; a five-minute retry stands in so the cycle is not burned without a radio.
-    if (!network_service_auto_wifi_allowed()) { s_next_us = monotonic + (5LL * 60 * 1000000); return; }
+    // 该开关只管"主动开射频"：这里既不烧 12 小时额度，也要记一笔补跑，等链路连上后补查清单。
+    // The switch only governs raising the radio: keep the twelve-hour credit and arm a catch-up so
+    // the manifest is read once a bearer is live.
+    if (!network_service_auto_wifi_allowed()) {
+        network_service_catchup_note(NETWORK_USE_OTA, true);
+        s_next_us = monotonic + (5LL * 60 * 1000000);
+        return;
+    }
 #endif
-    s_next_us = monotonic + AUTO_INTERVAL_US;
-    s_attempted = true;
+    // 升级只补这一次清单查询，不重置 12 小时额度，也不占用开机后的首次尝试记录。
+    // The catch-up reads the manifest once; it neither resets the twelve-hour credit nor counts as
+    // a fresh boot attempt.
+    const bool catchup_run = network_service_catchup_wants(NETWORK_USE_OTA, true);
+    if (catchup_run) s_next_us = monotonic + (5LL * 60 * 1000000);
+    else {
+        s_next_us = monotonic + AUTO_INTERVAL_US;
+        s_attempted = true;
+    }
     s_attempt_us = monotonic;
     if (clock_valid(now)) save_attempt((uint64_t)now);
     s_checking = pico_online_check() == ESP_OK;

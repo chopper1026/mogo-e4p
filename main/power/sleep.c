@@ -26,11 +26,11 @@
  * User revision: the standby style "staged" is renamed "full off" and locks pulse off factory-style (f326902) right after the lock art with no ten-minute stage; booting afterwards takes a one-second power-key hold.
  * 用户 2026-11-02 新增：独立的 10/30/60 分钟浅睡后关机档，不改变仅浅睡与立即关机；提前唤醒取消本轮倒计时。
  * User addition of 2026-11-02: separate 10/30/60-minute light-sleep-then-off styles preserve light-only and immediate off; an early wake cancels this countdown.
- * 用户修订：锁屏浅睡的兜底定时从 2 秒退避到 10 秒，时钟档把定时对齐到分钟边界；
+ * 用户修订：锁屏浅睡的兜底定时从 2 秒退避到 30 秒（2→4→8→16→30），时钟档把定时对齐到分钟边界；
  * 蓝牙拆栈失败改为每 10 秒重试并慢速等按键，不再让整段锁屏醒着空转。
- * User revision: the locked-wait fallback timer backs off from 2 s to 10 s and the clock style
- * aligns its wait to the minute boundary; a failed Bluetooth teardown retries every 10 s and
- * polls slowly instead of spinning awake for the whole lock.
+ * User revision: the locked-wait fallback timer backs off from 2 s to 30 s (2→4→8→16→30) and the
+ * clock style aligns its wait to the minute boundary; a failed Bluetooth teardown retries every 10 s
+ * and polls slowly instead of spinning awake for the whole lock.
  * 冻结：沿用实际后缓冲，不把圆锁当白色；不增加帧副本。按键与拿起始终由硬件中断唤醒，
  * 退避只作用于"漏掉中断"的那条兜底定时，夜间长按与拿起响应不变。
  * Frozen: Retain true history including the badge and add no frame copy. Keys and pickup always
@@ -106,16 +106,17 @@ static bool s_lock_feedback_visible;
 #define APP_LOCK_KEY_POLL_US (2LL * 1000 * 1000)
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
-// 兜底定时从 2 秒退避到 10 秒：按键（IOE_INT，低电平唤醒）与拿起（ACC INT1）都是硬件唤醒，
-// 这条定时只补"漏掉中断"的一路，所以退避不改变正常按键响应；封顶取 10 秒而不是更长，
-// 就是为了让这条兜底最长只盲 10 秒。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
-// 节拍本身就是浅睡之外的一笔固定开销，锁一整夜是上万次。
-// Back off the fallback timer from 2 s to 10 s: keys (IOE_INT, level wake) and pickup (ACC INT1)
-// wake through hardware, so this timer only covers a missed interrupt and the back-off never
-// changes normal key latency; the 10 s cap bounds that blind window to ten seconds. Every wake
-// reads the PMU key and battery and may read the accelerometer, making the cadence a fixed cost
-// outside sleep that runs into five figures across a night.
-#define APP_LOCK_IDLE_POLL_US (10LL * 1000 * 1000)
+// 兜底定时从 2 秒逐次翻倍到 30 秒（2→4→8→16→30）：按键（IOE_INT，低电平唤醒）与拿起
+// （ACC INT1）都是硬件唤醒，这条定时只补"漏掉中断"的一路，所以退避不改变正常按键响应；
+// 封顶取 30 秒（用户 2026-12-03 确认），代价是漏中断时最长盲 30 秒，换来锁一整夜的唤醒
+// 次数从约 2900 次降到约 960 次。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
+// 节拍本身就是浅睡之外的一笔固定开销。
+// Back off the fallback timer from 2 s by doubling to 30 s (2→4→8→16→30): keys (IOE_INT, level
+// wake) and pickup (ACC INT1) wake through hardware, so this timer only covers a missed interrupt
+// and the back-off never changes normal key latency. The 30 s cap (user decision, 2026-12-03) trades
+// a 30 s blind window for roughly a third of the wakes across a night. Every wake reads the PMU key
+// and battery and may read the accelerometer, a fixed cost outside sleep.
+#define APP_LOCK_IDLE_POLL_US (30LL * 1000 * 1000)
 // 时钟锁屏只按分钟换字：把定时直接对齐到分钟边界，一次醒一次刷。
 // The clock lock face only changes by the minute, so align the timer to the boundary.
 #define APP_LOCK_CLOCK_ALIGN_MAX_US (70LL * 1000 * 1000)
@@ -463,7 +464,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     esp_err_t last_sleep_error = ESP_OK;
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
-    // 首次仍按 2 秒兜底，纯定时唤醒逐次加长到 APP_LOCK_IDLE_POLL_US。
+    // 首次仍按 2 秒兜底，纯定时唤醒逐次翻倍到 APP_LOCK_IDLE_POLL_US（2→4→8→16→30）。
     // The first fallback stays at 2 s; each timer-only wake doubles it up to APP_LOCK_IDLE_POLL_US.
     int64_t poll_us = APP_LOCK_KEY_POLL_US;
     int64_t ble_retry_us = esp_timer_get_time();

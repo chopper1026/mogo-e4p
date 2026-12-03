@@ -108,6 +108,10 @@ static int network_service_sync_time(uint32_t *v,bool automatic){
 }
 static void network_service_cancel_time_sync(void){}
 static bool network_service_auto_wifi_allowed(void){return true;}
+static bool test_catchup_wants, test_catchup_finish_called;
+static bool network_service_catchup_wants(network_use_t use,bool can_run){(void)use;(void)can_run;return test_catchup_wants;}
+static void network_service_catchup_finish(network_use_t use,bool got_valid){(void)use;(void)got_valid;test_catchup_finish_called=true;}
+static void network_service_catchup_note(network_use_t use,bool pending){(void)use;(void)pending;}
 static bool network_service_take_time_sync(uint32_t *v){return wifi_transfer_take_time_sync(v);}
 static int manual_error,write_error,read_error,pmu_offset;
 static bool pmu_absent;
