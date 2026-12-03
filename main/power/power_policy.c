@@ -39,10 +39,27 @@ static const char *TAG = "power_policy";
 #if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_active_lock;
 static esp_pm_lock_handle_t s_render_lock;
+static esp_pm_lock_handle_t s_usb_lock;
 static bool s_ready;
 static bool s_active_held;
+static bool s_usb_held;
 static unsigned s_render_depth;
 #endif
+
+void app_power_policy_usb_begin(void) {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+    if (!s_ready || s_usb_held) return;
+    if (esp_pm_lock_acquire(s_usb_lock) == ESP_OK) s_usb_held = true;
+#endif
+}
+
+void app_power_policy_usb_end(void) {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+    if (!s_ready || !s_usb_held) return;
+    esp_pm_lock_release(s_usb_lock);
+    s_usb_held = false;
+#endif
+}
 
 bool app_power_policy_ready(void) {
 #if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
@@ -83,7 +100,8 @@ void app_power_policy_init(void) {
         return;
     }
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "ui_active", &s_active_lock) != ESP_OK ||
-        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "panel_render", &s_render_lock) != ESP_OK) {
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "panel_render", &s_render_lock) != ESP_OK ||
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "usb_card", &s_usb_lock) != ESP_OK) {
         pin_fixed_frequency();
         return;
     }

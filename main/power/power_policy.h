@@ -47,3 +47,11 @@ void app_power_policy_render_end(void);
 /// 运行时电源管理是否真的生效（`CONFIG_PM_ENABLE` 且配置成功）。
 /// Whether runtime power management is really active (`CONFIG_PM_ENABLE` configured successfully).
 bool app_power_policy_ready(void);
+
+/// USB 读卡期间持最高主频：USB PHY 的 48 MHz 时钟来自 PLL，降到 80 MHz 空闲档会掉钟，
+/// 电脑端再也枚举不到设备。可重入，最外层负责升频。
+/// Hold the max CPU frequency while the card is exposed over USB: the USB PHY's 48 MHz clock
+/// comes from the PLL, and the 80 MHz idle step can drop it so the host never enumerates.
+/// Nesting is counted; only the outermost acquisition raises the frequency.
+void app_power_policy_usb_begin(void);
+void app_power_policy_usb_end(void);

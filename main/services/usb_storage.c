@@ -10,6 +10,7 @@
 #include "lock_style_images.h"
 #include "book_lock_collage.h"
 #include "usb_storage.h"
+#include "power_policy.h"
 #include <stdlib.h>
 #include "driver/sdmmc_host.h"
 #include "driver/gpio.h"
@@ -94,7 +95,17 @@ static void ana_sw(bool local_sd) { (void)local_sd; }
 #endif
 
 bool usb_storage_active(void) { return s_active; }
-bool usb_storage_connected(void) { return s_active && !s_cleanup_pending && tud_mounted(); }
+bool usb_storage_connected(void) {
+    const bool mounted = s_active && !s_cleanup_pending && tud_mounted();
+    // 只在状态翻转时打一行：串口里能直接看到电脑到底有没有枚举上来。
+    // Log only on state changes: the serial log then shows whether the host ever enumerated.
+    static bool reported;
+    if (mounted != reported) {
+        reported = mounted;
+        ESP_LOGI(TAG, "host mount %s", mounted ? "connected" : "lost");
+    }
+    return mounted;
+}
 
 void usb_storage_phy_init(void) {
     restore_serial_phy();
@@ -124,6 +135,11 @@ esp_err_t usb_storage_start(void) {
     if (!ttf_font_is_builtin()) ttf_font_open_builtin();
     esp_err_t err = board_sd_sync();
     if (err != ESP_OK) return err;
+    // USB 读卡期间持最高主频：USB PHY 的 48 MHz 来自 PLL，空闲档的 80 MHz 会掉钟，
+    // 电脑端就再也枚举不到设备。退出读卡时释放。
+    // Hold the max CPU frequency while the card is exposed over USB: the USB PHY's 48 MHz comes
+    // from the PLL, and the 80 MHz idle step drops it so the host never enumerates. Released on exit.
+    app_power_policy_usb_begin();
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     // USB export uses the same bus as the card; S31 runs 4-bit at 20 MHz.
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
@@ -162,7 +178,8 @@ esp_err_t usb_storage_start(void) {
     if (err != ESP_OK) goto fail;
     s_usb_ready = true;
     s_active = true;
-    ESP_LOGI(TAG, "TF card exposed as USB MSC");
+    ESP_LOGI(TAG, "TF card exposed as USB MSC; waiting for host mount (tud_mounted=%d)",
+             (int)tud_mounted());
     return ESP_OK;
 fail:
     ESP_LOGE(TAG, "USB start failed: %s", esp_err_to_name(err));
@@ -175,6 +192,7 @@ fail:
 
 esp_err_t usb_storage_stop(void) {
     if (!s_active && !s_storage && !s_usb_ready && !s_msc_ready && !s_host_ready) {
+        app_power_policy_usb_end();
         restore_serial_phy();
         return ESP_OK;
     }
@@ -216,6 +234,7 @@ cleanup:
     }
     s_active = false;
     s_cleanup_pending = false;
+    app_power_policy_usb_end();
     restore_local();
     return ESP_OK;
 }
