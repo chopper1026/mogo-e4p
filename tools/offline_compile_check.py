@@ -111,6 +111,10 @@ def gen_ota_stubs() -> Path:
 
 # 每个单元：源文件 + 额外参数；警告口径与 CI 的 cc 一致（-Wall -Wextra -Werror）。
 # 少数 fixture 自身的桩写法会触发 CI 也不在意的告警（单行 if + 语句），这里显式关掉。
+# 依赖仓库外生成的 cJSON 头（managed_components 由 IDF 组件管理器拉取，未拉取时不存在）。
+# Units that need the generated cJSON header; without managed_components they are skipped, not failed.
+CJSON_HEADER = ROOT / "managed_components/espressif__cjson/cJSON/cJSON.h"
+
 CASES = [
     ("network_route", ["build/_verify/network_route_unit.c"],
      ["-std=gnu11", "-Ibuild/_verify", "-Imain/services", "-Imain/services/cellular",
@@ -171,12 +175,19 @@ def main() -> int:
         return 0
     args.cc = compiler
     VERIFY.mkdir(parents=True, exist_ok=True)
+    have_cjson = CJSON_HEADER.exists()
+    if not have_cjson:
+        print("SKIP transfer_wifi / weather: cJSON header missing (managed_components not fetched)")
     gen_network_route()
     gen_time_service()
     gen_weather_stubs()
     gen_ota_stubs()
     failures = []
+    skipped = 0
     for name, sources, flags in CASES:
+        if not have_cjson and name in ("transfer_wifi", "weather"):
+            skipped += 1
+            continue
         cmd = [args.cc, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", *flags, *sources]
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         status = "PASS" if proc.returncode == 0 else "FAIL"
@@ -192,7 +203,8 @@ def main() -> int:
             print((proc.stdout or proc.stderr).strip())
             if proc.returncode != 0:
                 failures.append("timer_reset_mirror")
-    print("summary: %d compile/mirror checks, %d failed" % (len(CASES) + 1, len(failures)))
+    print("summary: %d compile/mirror checks, %d skipped, %d failed" %
+          (len(CASES) + 1, skipped, len(failures)))
     return 1 if failures else 0
 
 
