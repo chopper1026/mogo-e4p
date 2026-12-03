@@ -11,6 +11,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -145,20 +146,32 @@ CASES = [
 ]
 
 
-def resolve_cc(name: str) -> str:
-    """找不到编译器时按说明跳过，而不是抛 FileNotFoundError。"""
-    found = shutil.which(name)
-    if found:
-        return found
-    if Path(name).exists():
-        return name
-    return ""
+def resolve_cc(spec: str) -> list[str]:
+    """把 --cc 解析成命令列表；首项按 PATH 解析。找不到时返回空列表（调用方按跳过处理）。
+    Parse --cc into a command list, resolving the first token on PATH; empty means unavailable."""
+    # Windows 下 shlex 的 POSIX 模式会吃掉反斜杠，把 C:\...\python.exe 切成碎片；
+    # 因此 Windows 用非 POSIX 模式，再手工去掉外层引号。
+    # POSIX splitting eats Windows backslashes, shattering C:\...\python.exe; use non-POSIX
+    # splitting on Windows and strip the surrounding quotes by hand.
+    try:
+        tokens = shlex.split(spec, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = spec.split()
+    tokens = [token.strip('"') for token in tokens if token.strip('"')]
+    if not tokens:
+        return []
+    head = shutil.which(tokens[0]) or (tokens[0] if Path(tokens[0]).exists() else "")
+    if not head:
+        return []
+    return [head, *tokens[1:]]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cc", required=True, help="可用的 C 编译器（本机可为交叉 GCC）")
     parser.add_argument("--skip-mirror", action="store_true")
+    parser.add_argument("--run", action="store_true",
+                        help="把单翻译单元的用例编成可执行文件并真的跑起来（需要该编译器能产出本机程序）")
     args = parser.parse_args()
     compiler = resolve_cc(args.cc)
     if not compiler:
@@ -182,19 +195,53 @@ def main() -> int:
     gen_time_service()
     gen_weather_stubs()
     gen_ota_stubs()
+    # 能独立成程序并跑断言的用例（weather 需要 cJSON 等多文件链接，只做编译检查）。
+    # Units that can be linked standalone and executed; weather needs extra link inputs and
+    # therefore stays compile-only.
+    RUNNABLE = {"network_route", "time_scheduler", "time_lease", "time_ntp"}
+    # clang 系编译器对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；
+    # 这是方言差异而非被测代码问题，因此只在 clang 系上关掉该诊断，并在输出中注明。
+    # clang flags fixture-only sign comparisons that gcc (CI's cc) accepts; suppress just that
+    # diagnostic for clang-family compilers and say so in the output.
+    extra_clang = []
+    probe = subprocess.run([*compiler, "--version"], capture_output=True, text=True)
+    if "clang" in (probe.stdout + probe.stderr).lower():
+        extra_clang = ["-Wno-sign-compare"]
+        print("NOTE clang-family compiler: adding -Wno-sign-compare for fixture-only comparisons")
     failures = []
     skipped = 0
+    ran = 0
     for name, sources, flags in CASES:
         if not have_cjson and name in ("transfer_wifi", "weather"):
             skipped += 1
             continue
-        cmd = [args.cc, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", *flags, *sources]
+        obj = VERIFY / f"{name}.o"
+        cmd = [*compiler, "-c", "-Wall", "-Wextra", "-Werror", *extra_clang, *flags, *sources, "-o", str(obj)]
         proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         status = "PASS" if proc.returncode == 0 else "FAIL"
         print(f"{status} compile {name}")
         if proc.returncode != 0:
             failures.append(name)
             print((proc.stderr or proc.stdout).strip()[:2000])
+            continue
+        if not args.run or name not in RUNNABLE:
+            continue
+        binary = VERIFY / f"{name}.exe"
+        build = subprocess.run([*compiler, "-Wall", "-Wextra", "-Werror", *extra_clang, *flags, *sources,
+                                "-o", str(binary)], cwd=ROOT, capture_output=True, text=True)
+        if build.returncode != 0:
+            print(f"FAIL link {name}")
+            failures.append(name)
+            print((build.stderr or build.stdout).strip()[:1500])
+            continue
+        exec_run = subprocess.run([str(binary)], cwd=ROOT, capture_output=True, text=True)
+        if exec_run.returncode != 0:
+            print(f"FAIL run {name}")
+            failures.append(name)
+            print((exec_run.stdout + exec_run.stderr).strip()[:1500])
+            continue
+        ran += 1
+        print(f"PASS run {name}: {(exec_run.stdout or '').strip().splitlines()[-1] if exec_run.stdout.strip() else 'ok'}")
     if not args.skip_mirror:
         mirror = VERIFY / "timer_reset_mirror.py"
         if mirror.exists():
@@ -203,8 +250,8 @@ def main() -> int:
             print((proc.stdout or proc.stderr).strip())
             if proc.returncode != 0:
                 failures.append("timer_reset_mirror")
-    print("summary: %d compile/mirror checks, %d skipped, %d failed" %
-          (len(CASES) + 1, skipped, len(failures)))
+    print("summary: %d compile/mirror checks, %d executed, %d skipped, %d failed" %
+          (len(CASES) + 1, ran, skipped, len(failures)))
     return 1 if failures else 0
 
 
