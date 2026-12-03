@@ -107,6 +107,7 @@ static int fca9555_read_input(fca9555_handle_t h, int port, uint8_t *out) {
     *out = level ? 0 : 0x80; return ESP_OK;
 }
 typedef enum { DEVICE_POWER_KEY_NONE, DEVICE_POWER_KEY_SHORT, DEVICE_POWER_KEY_LONG } device_power_key_action_t;
+typedef struct { int64_t older_us, latest_us; } device_power_key_releases_t;
 static bool s_ready = true;
 static struct { uint8_t pending_events; } s_snap;
 static bool s_batt_poll_reusable, s_charger_configured;
@@ -124,7 +125,8 @@ def source():
     code += raw[raw.index("static bool s_key_down;"):raw.index("static uint8_t bcd_to_dec")]
     for name in ("poll_key", "key_sampler_task", "device_power_key_sampler_start",
                  "device_power_key_sampler_enable", "device_power_key_sampler_pause_for_sleep", "device_power_poll", "device_power_drain_events",
-                 "device_power_take_key_action", "device_power_take_key_short",
+                 "take_key_action_locked", "device_power_take_key_action", "device_power_sample_lock_key",
+                 "device_power_take_key_short",
                  "wake_battery_snapshot_reusable", "device_power_take_key_wakeup",
                  "device_power_consume_key_press"):
         code += function(name, DRIVER) + "\n"
@@ -151,12 +153,12 @@ int main(void) {
     // 任务创建失败时，原始直读短按和长按仍可用。/ Failed creation retains direct short/long polling.
     atomic_store(&fail_create, true); assert(!device_power_key_sampler_start());
     assert(!device_power_key_sampler_enable(true));
-    atomic_store(&down, true); assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    atomic_store(&down, true); assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     usleep(40000); atomic_store(&down, false);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_SHORT);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_SHORT);
     // 对照：主循环200ms空窗内完整发生的短按确实丢失。/ Control: a complete press between 200ms polls is lost.
     atomic_store(&down, true); usleep(100000); atomic_store(&down, false); usleep(100000);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     puts("REPRO: direct polling misses a complete 100ms press between polls");
 
     atomic_store(&fail_create, false); assert(device_power_key_sampler_start());
@@ -171,26 +173,39 @@ int main(void) {
             usleep(phase * 3000); atomic_store(&down, true); usleep(widths[i] * 1000);
             atomic_store(&down, false); usleep(230000);
             assert(atomic_load(&battery_polls) == battery_before);
-            assert(device_power_take_key_action() == DEVICE_POWER_KEY_SHORT);
-            assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+            assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_SHORT);
+            assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
         }
     }
     puts("PASS: 15 phase/width cases retain short presses across blocked consumers without battery polling");
+    // 两次完整短按跨主循环停顿采集，长按和已消费按键不得提供旧时间。
+    // Keep two complete releases across a consumer stall; long or consumed actions must not expose stale times.
+    clean_key();
+    for (unsigned i = 0; i < 2; ++i) {
+        atomic_store(&down, true); usleep(75000);
+        atomic_store(&down, false); wait_reads(atomic_load(&reads) + 2);
+    }
+    device_power_key_releases_t releases;
+    assert(device_power_take_key_action(&releases) == DEVICE_POWER_KEY_SHORT);
+    assert(releases.older_us > 0 && releases.latest_us > releases.older_us);
+    assert(device_power_take_key_action(&releases) == DEVICE_POWER_KEY_NONE);
+    assert(!releases.older_us && !releases.latest_us);
     clean_key(); atomic_store(&glitch_reads, 1);
     wait_reads(atomic_load(&reads) + 4);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     atomic_store(&read_error, true); atomic_store(&down, true); usleep(100000);
     atomic_store(&down, false); atomic_store(&read_error, false); wait_reads(atomic_load(&reads) + 2);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
 
     atomic_store(&down, true); usleep(1150000);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_LONG);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(&releases) == DEVICE_POWER_KEY_LONG);
+    assert(!releases.older_us && !releases.latest_us);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     atomic_store(&down, false); usleep(50000);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     clean_key(); atomic_store(&down, true); usleep(60000);
     assert(device_power_take_key_wakeup()); device_power_consume_key_press();
-    usleep(1050000); assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    usleep(1050000); assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     atomic_store(&down, false); usleep(50000);
     assert(!device_power_take_key_short());
     atomic_store(&down, true); usleep(80000); atomic_store(&down, false); usleep(50000);
@@ -203,10 +218,10 @@ int main(void) {
     assert(device_power_key_sampler_enable(false));
     atomic_store(&down, false); assert(!device_power_key_sampler_enable(true));
     wait_reads(atomic_load(&reads) + 2);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     atomic_store(&down, true); usleep(80000); atomic_store(&down, false); usleep(50000);
     assert(device_power_key_sampler_enable(false)); assert(!device_power_key_sampler_enable(true));
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
 
     // A complete short press during a clock scan survives the pause into light sleep.
     clean_key();atomic_store(&down,true);usleep(80000);atomic_store(&down,false);usleep(50000);
@@ -228,7 +243,7 @@ int main(void) {
     // 暂停时仍能由锁屏入口直读唤醒，再交还快采。/ The paused lock path retains direct wake polling before resuming sampling.
     atomic_store(&down, true); assert(device_power_take_key_wakeup());
     device_power_consume_key_press(); atomic_store(&down, false);
-    assert(device_power_take_key_action() == DEVICE_POWER_KEY_NONE);
+    assert(device_power_take_key_action(NULL) == DEVICE_POWER_KEY_NONE);
     assert(!device_power_key_sampler_enable(true)); wait_reads(atomic_load(&reads) + 2);
     assert(device_power_key_sampler_enable(false));
     // 同步停用可嵌套；保持之前的停用状态。/ Nested pauses restore the previous disabled state.
@@ -237,6 +252,21 @@ int main(void) {
     assert(device_power_key_sampler_start()); assert(!device_power_key_sampler_enable(true));
     wait_reads(atomic_load(&reads) + 2); assert(device_power_key_sampler_enable(false));
     puts("PASS: pause joins hardware reads, nested disable stays disabled, direct wake and task reuse work");
+
+    // 实际锁屏采样同时报告按住和抬手，不把一次按住重复当短按。
+    // Actual locked sampling reports both held and released states without repeating a press.
+    bool held;
+    unsigned before_battery = atomic_load(&battery_polls);
+    atomic_store(&down, true);
+    assert(device_power_sample_lock_key(&releases, &held, false) == DEVICE_POWER_KEY_NONE && held);
+    usleep(25000); atomic_store(&down, false);
+    assert(device_power_sample_lock_key(&releases, &held, false) == DEVICE_POWER_KEY_SHORT && !held);
+    assert(releases.latest_us && !releases.older_us);
+    assert(device_power_sample_lock_key(&releases, &held, true) == DEVICE_POWER_KEY_NONE && !held);
+    assert(atomic_load(&battery_polls) == before_battery);
+    s_batt_poll_us -= KEY_LOCK_BATT_POLL_US;
+    assert(device_power_sample_lock_key(&releases, &held, false) == DEVICE_POWER_KEY_NONE && !held);
+    assert(atomic_load(&battery_polls) == before_battery + 1);
     return 0;
 }
 '''

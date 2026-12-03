@@ -30,6 +30,8 @@
  * User-approved 2026-11-17: power-off uses independent static art; timed sleep switches at expiry and failed handoff restores the protected lock.
  * 冻结修订（2026-12-02）：上键只在配置了「锁屏」后参与浅睡唤醒；匹配绑定手势，不绕过密码或关机策略。
  * Frozen revision (2026-12-02): Up wakes light sleep only with a matching Lock binding; PIN and shutdown policy still apply.
+ * 冻结修订（2026-12-03）：开启电源键双击后，浅睡须同键双击才唤醒，减少误触；首击不唤醒外设或取消定时关机。保留上键、拿起、密码与彻底关机策略。
+ * Frozen revision (2026-12-03): double-click mode also requires a Power pair to wake from lock; the first click neither resumes peripherals nor cancels timed shutdown. Preserve Up, pickup, PIN and power-off policies.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
  */
@@ -88,6 +90,7 @@
 #include "pmu_selftest.h"
 #include "board_hardware.h"
 #include "up_key_gesture.h"
+#include "power_key_pair.h"
 #include "board_buzzer.h"
 #include "ble_page_turner.h"
 #include "device_power.h"
@@ -105,6 +108,7 @@ static const char* TAG = "read_pico";
 static bool s_lock_feedback_visible;
 
 #define APP_LOCK_KEY_POLL_US (2LL * 1000 * 1000)
+#define POWER_KEY_GESTURE_POLL_US 10000LL
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
 // PMU 确认后仍未掉 EN 时恢复调用方，禁止无限等待。/ Restore the caller if EN stays high after acknowledgement instead of waiting forever.
@@ -376,6 +380,20 @@ static bool lock_up_key_tick(up_key_gesture_state_t *state, const bool lock_gest
     return gesture < APP_KEY_GESTURES && lock_gestures[gesture];
 }
 
+static bool lock_power_key_tick(bool require_double, bool latched, int64_t *first_us, bool *held) {
+    if (!require_double) {
+        const bool polled = device_power_take_key_wakeup();
+        return latched || polled;
+    }
+    // P17 的低电平仅用于诊断；双击必须有两次脱抖短按抬手，不能用共享中断或持续按住代替。
+    // P17 low is diagnostic here; only two debounced short releases count, not shared IRQs or holds.
+    device_power_key_releases_t releases;
+    const bool tracking_pair = *first_us && esp_timer_get_time() - *first_us <= POWER_KEY_DOUBLE_US;
+    const device_power_key_action_t action = device_power_sample_lock_key(&releases, held, tracking_pair);
+    if (action == DEVICE_POWER_KEY_LONG) *first_us = 0;
+    return action == DEVICE_POWER_KEY_SHORT && power_key_pair_feed(first_us, releases, 0);
+}
+
 static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t deadline_us, EpdiyHighlevelState *hl) {
     rp_sleep_trace_begin();
 #if CONFIG_APP_LOCK_SLEEP_TRACE
@@ -388,6 +406,10 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         return APP_WAKE_KEY;
     }
     const bool key_sampling = device_power_key_sampler_enable(false);
+    const bool power_double = hl && app_settings_power_double_lock();
+    int64_t power_first_us = 0;
+    bool power_held = false;
+    if (power_double) device_power_consume_key_press();
     // 蓝牙控制器不能带着活动状态进浅睡：醒来后的第一条 HCI 命令会踩到 BTDM 控制器内部的
     // 链表断言（ble_hw.c）。锁屏不是用户关蓝牙，停栈时保留重连目标，解锁后主循环重新起栈
     // 并自动连回；停不下来就不进浅睡，保持唤醒轮询，绝不把活动控制器送进浅睡。
@@ -483,7 +505,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         // The PMU event is authoritative even if the IOE edge was missed.
         // Timer wakeups below provide a bounded fallback poll for that case.
         // 即使漏掉 IOE 中断，也由定时唤醒轮询 PMU 按键事件。
-        if (device_power_take_key_wakeup()) {
+        if (lock_power_key_tick(power_double, false, &power_first_us, &power_held)) {
             wake = APP_WAKE_KEY;
             break;
         }
@@ -520,7 +542,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             pickup_wait_quiet(acc, 400, 1500);
             continue;
         }
-        if (hl && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) {
+        const bool power_pair_pending = power_first_us && esp_timer_get_time() - power_first_us <= POWER_KEY_DOUBLE_US;
+        if (hl && !power_held && !power_pair_pending && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) {
             // 只在清醒绘屏期间快采，停用时保留本轮短按；回到循环顶部先处理输入和原截止时间。
             // Sample keys during the awake scan, retain its short press, then recheck inputs and the original deadline.
             (void)device_power_key_sampler_enable(true);
@@ -538,6 +561,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         int64_t sleep_us = APP_LOCK_KEY_POLL_US;
         if (up_enabled && (!up_gpio_ok || up_key.down || up_key.wait_release || up_key.pending || !ble_stopped))
             sleep_us = UP_KEY_POLL_MS * 1000;
+        const bool power_fast_poll = power_double && (power_held || power_pair_pending || !ble_stopped);
+        if (power_fast_poll) sleep_us = POWER_KEY_GESTURE_POLL_US;
         if (!ble_stopped || (!arm_up && up_armed)) {
             // 停栈或关闭唤醒源失败时不进浅睡；锁屏画面保持不动。/ Stay awake if BLE teardown or waking-source disarm failed; leave the face unchanged.
             vTaskDelay(pdMS_TO_TICKS(sleep_us / 1000));
@@ -596,13 +621,15 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         ESP_LOGI(TAG, "sleep result=%d causes=0x%lx elapsed_ms=%lld", (int)sleep_error,
                  (unsigned long)esp_sleep_get_wakeup_causes(), (long long)dt_ms);
 #endif
-        const bool key_polled = device_power_take_key_wakeup();
-        if (up_woke || key_latched || key_polled) {
+        const bool power_woke = lock_power_key_tick(power_double, key_latched, &power_first_us, &power_held);
+        if (up_woke || power_woke) {
             wake = APP_WAKE_KEY;
             break;
         }
         if (pickup && pickup_ia(acc)) {
-            if (dt_ms < 80) {
+            // 电源键追踪本来就是短切片，拿起状态按清醒轮询一样直接判定。
+            // Power tracking intentionally uses short slices; accept pickup status as in awake polling.
+            if (dt_ms < 80 && !power_fast_poll) {
                 ESP_LOGW(TAG, "pickup ignored, sleep %lld ms", (long long)dt_ms);
                 pickup_ack(acc);
                 pickup_wait_quiet(acc, 400, 1500);

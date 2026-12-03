@@ -896,6 +896,7 @@
 {"待恢复当前项","待恢復當前項","Pending restoration of current entry"},
 {"待机壁纸","待機桌布","Standby wallpaper"},
 {"待机方式","待機方式","Standby mode"},
+{"电源键双击锁屏／唤醒","電源鍵雙擊鎖定／喚醒","Double-click to lock/wake"},
 {"待机方式可选仅浅睡、定时关机或立即关机","待機方式可選僅淺睡、定時關機或立即關機","Waiting options are available for shallow sleep, time off or immediate shutdown."},
 {"待确认","待確認","To be confirmed"},
 {"忌","忌","Avoid"},

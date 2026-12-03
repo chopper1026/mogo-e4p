@@ -145,7 +145,7 @@ void lock_screen_authenticate(EpdiyHighlevelState *hl,cst836u_handle_t touch,sc7
         while(!cancel){
             int64_t now=esp_timer_get_time()/1000;
             if(now-active_at>=30000){cancel=true;break;}
-            if(now-last_poll>=40){last_poll=now;(void)device_power_poll();if(device_power_take_key_action()!=DEVICE_POWER_KEY_NONE){cancel=true;break;}}
+            if(now-last_poll>=40){last_poll=now;(void)device_power_poll();if(device_power_take_key_action(NULL)!=DEVICE_POWER_KEY_NONE){cancel=true;break;}}
             if(pad.blocked&&lock_pin_available()&&now>=retry_at){ui_pinpad_reset(&pad,NULL,"请重新输入");ui_pinpad_paint(fb,&pad,ui_pinpad_entry_area());present(hl,ui_pinpad_entry_area());}
             app_touch_t sample={0};esp_err_t error=s31_input_read_touch(touch,&sample);
             bool down=error==ESP_OK&&sample.touched;

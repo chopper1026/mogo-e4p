@@ -5,6 +5,9 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 「设置 → 显示」新增「电源键双击锁屏／唤醒」，默认关闭；开启后，锁屏和浅睡唤醒均需双击，长按操作不变。/ Settings → Display adds an off-by-default power-key setting that requires a double-click both to lock and to wake from light sleep. Hold actions are unchanged.
+- 「设置 → 显示」用弯月、钥匙孔锁和指路牌区分待机方式、电源键双击锁屏／唤醒与开机引导。/ Settings → Display uses a crescent, a keyhole lock, and a signpost to distinguish Standby mode, Double-click to lock/wake, and Startup guide.
+
 - 「页脚进度条」在页脚开启时只控制栏顶进度条，关闭页脚后改为控制屏底细线。/ The Footer progress bar switch controls the bar at the top of a visible footer, or the thin line at the bottom of the screen when the footer is hidden.
 
 - 设置主列表更早开始跟手，拖动时用 6 相短 DU；松手后空闲满 0.8 秒才做一次局部 GL16，并定向补白旧文字和分隔线的残影，连续滑动不插入慢刷。/ Start scrolling earlier in the Settings root list with six-phase DU. After 0.8 seconds without touch, one local GL16 pass reinforces white where old text and rules left ghosts; repeated swipes do not start a slow refresh between gestures.

@@ -256,12 +256,21 @@ typedef enum {
     DEVICE_POWER_KEY_SHORT,
     DEVICE_POWER_KEY_LONG,
 } device_power_key_action_t;
+typedef struct {
+    int64_t older_us; ///< 上一待取短按的抬手采样时间，0 表示无。/ Older pending short release, or zero.
+    int64_t latest_us; ///< 最新待取短按的抬手采样时间，0 表示无。/ Latest pending short release, or zero.
+} device_power_key_releases_t;
 /// 抽干事件队列，不解释按键（开机丢掉上电/烧录残留）。
 /// / Drain the event queue without interpreting keys (drop boot/flash leftovers).
 void device_power_drain_events(void);
 /// 抽干事件队列并返回本轮最高优先级按键动作；长按优先于短按。
 /// / Drain the queue and return the highest-priority key action; long wins over short.
-device_power_key_action_t device_power_take_key_action(void);
+/// releases 可为 NULL；只在返回 SHORT 时提供短按的实际采样时间（微秒）。
+/// releases may be NULL; only SHORT supplies the actual release sample times (microseconds).
+device_power_key_action_t device_power_take_key_action(device_power_key_releases_t *releases);
+/// 锁屏双击专用：返回动作、抬手样本及按住状态；非追踪时保留低频电量采样。
+/// Locked double-click sampling returns actions, release samples and held state; poll the battery only at the idle cadence.
+device_power_key_action_t device_power_sample_lock_key(device_power_key_releases_t *releases, bool *held, bool tracking_pair);
 /// 抽干事件队列；若有电源键短按返回 true。
 /// / Drain the queue; true if a power-key short press was seen.
 bool device_power_take_key_short(void);

@@ -510,7 +510,7 @@ static int settings_main_row_height(void) {
     return 82;
 }
 #define SETTINGS_ROW_H settings_main_row_height()
-#define SETTINGS_DISPLAY_ROWS 8
+#define SETTINGS_DISPLAY_ROWS 9
 #define SETTINGS_PERSONAL_ROWS 9
 // BOOT 刷机入口已按用户要求从设置列表撤下；页面代码保留，恢复入口只需加回一行。
 // The BOOT flashing entry is hidden per the user's request; the page stays, re-adding one row restores it.
@@ -852,6 +852,12 @@ static EpdRect standby_duration_rect(unsigned column) {
     return (EpdRect){64 + (int)column * 188, 738, 172, 66};
 }
 
+enum {
+    SETTINGS_MARK_STANDBY = 9,       ///< 待机方式 / Standby mode
+    SETTINGS_MARK_POWER_DOUBLE = 24, ///< 电源键双击锁屏／唤醒 / Double-click power to lock/wake
+    SETTINGS_MARK_STARTUP_GUIDE,     ///< 开机引导 / Startup guide
+};
+
 static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
     // 每个设置项对应一个生成图标；索引顺序由各分组传入的 icons[] 数组决定。
     // One generated icon per setting row; the index order comes from each group's icons[] array.
@@ -865,7 +871,7 @@ static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
         UI_ICON_CLOCK,             // 6 日期与时间
         UI_ICON_CONTRAST,          // 7 系统对比度
         UI_ICON_COPY,              // 8 保存与恢复
-        UI_ICON_POWER,             // 9 待机方式
+        [SETTINGS_MARK_STANDBY] = UI_ICON_MOON,
         UI_ICON_TEXT_ALIGN_START,  // 10 状态栏签名
         UI_ICON_REFRESH_CW,        // 11 首页强刷
         UI_ICON_DOWNLOAD,          // 12 系统升级
@@ -879,6 +885,8 @@ static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
         UI_ICON_LIBRARY_BIG,       // 21 组件库 / components
         UI_ICON_MOGO_CELLULAR_SIGNAL, // 22 移动网络
         UI_ICON_MAXIMIZE_2,         // 23 手势操作 / Gesture controls
+        [SETTINGS_MARK_POWER_DOUBLE] = UI_ICON_LOCK_KEYHOLE,
+        [SETTINGS_MARK_STARTUP_GUIDE] = UI_ICON_SIGNPOST,
     };
     if (index < 0 || index >= (int)(sizeof(icons) / sizeof(icons[0]))) return;
     ui_draw_icon(fb, cx, cy, SETTINGS_ICON_PX, icons[index], SETTINGS_ICON_INK);
@@ -2154,12 +2162,12 @@ static void paint_main_list_slice(uint8_t *fb, EpdRect keep, const void *arg) {
     unsigned shutdown_minutes=app_settings_shutdown_minutes();
     if(shutdown_minutes)snprintf(standby,sizeof(standby),ui_tr("浅睡 %u 分钟后关机"),shutdown_minutes);
     else snprintf(standby,sizeof(standby),"%s",app_settings_shutdown_style()==APP_SHUTDOWN_LIGHT?ui_tr("仅浅睡"):ui_tr("彻底关机"));
-    const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","待机方式","系统语言","开机引导"};
+    const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","待机方式","电源键双击锁屏／唤醒","系统语言","开机引导"};
     const char *display_values[]={font_name,contrast,
         app_settings_main_refresh_mode()==APP_MAIN_REFRESH_WATER?"水波纹":"普通",
         app_settings_home_full_refresh()?"开启":"关闭",idle,
-        standby,ui_language_name(ui_language()),""};
-    const int display_icons[]={2,7,15,11,14,9,2,9};
+        standby,app_settings_power_double_lock()?"开启":"关闭",ui_language_name(ui_language()),""};
+    const int display_icons[]={2,7,15,11,14,SETTINGS_MARK_STANDBY,SETTINGS_MARK_POWER_DOUBLE,2,SETTINGS_MARK_STARTUP_GUIDE};
     setting_group(fb,display_y-49,s_list_title[LIST_DISPLAY],display_y,
                   display_icons,display_labels,display_values,SETTINGS_DISPLAY_ROWS,keep);
     snprintf(signature,sizeof(signature),"%s",app_settings_status_signature()[0]?app_settings_status_signature():ui_tr("未设置"));
@@ -3133,8 +3141,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         else if(row==3)app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
         else if(row==4)s_page=SETTINGS_AUTO_LOCK;
         else if(row==5)s_page=SETTINGS_POWER_SLEEP;
-        else if(row==6)ctx->request_app=app_setup_start(APP_SETUP_LANGUAGE_ONLY);
-        else if(row==7)ctx->request_app=app_setup_start(APP_SETUP_REPLAY);
+        else if(row==6)(void)app_settings_set_power_double_lock(!app_settings_power_double_lock());
+        else if(row==7)ctx->request_app=app_setup_start(APP_SETUP_LANGUAGE_ONLY);
+        else if(row==8)ctx->request_app=app_setup_start(APP_SETUP_REPLAY);
         return APP_REDRAW_PAGE;
     }
     if(y>=SETTINGS_PERSONAL_Y && y<SETTINGS_PERSONAL_Y+SETTINGS_PERSONAL_ROWS*SETTINGS_ROW_H) {

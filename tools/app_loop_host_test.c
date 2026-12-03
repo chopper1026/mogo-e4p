@@ -53,8 +53,9 @@ static bool storage_busy_once;
 static book_recovery_result_t storage_health;
 static bool screen_disabled;
 static bool screen_policy(app_ctx_t *);
+static app_redraw_t reader_power_short(app_ctx_t *);
 
-const app_desc_t app_book = {.title="book",.render=render,.on_enter=enter,.on_exit=leave,.screen_touch_disabled=screen_policy};
+const app_desc_t app_book = {.title="book",.render=render,.on_enter=enter,.on_exit=leave,.screen_touch_disabled=screen_policy,.on_power_short=reader_power_short};
 const app_desc_t app_transfer = {.title="transfer",.on_tick=transfer_return_tick};
 const app_desc_t app_device_settings = {.title="settings",.on_tick=auto_update_return_tick};
 // 快捷栏长按直达设置页只记录请求；页面本身的进入由 app_navigation_switch_to 计数。
@@ -445,7 +446,13 @@ enum EpdDrawError update_display_white_restore(EpdiyHighlevelState *h,EpdRect ar
 void display_main_transition_cancel(void) {nav_armed=NULL;}
 void display_main_transition_arm(const void* owner, bool shelf_exit, bool changing_page) {(void)changing_page;display_main_transition_cancel();nav_armed=owner;++nav_arms;shelf_exit_arms+=shelf_exit;}
 void display_main_transition_disarm(void) {nav_armed=NULL;}
-bool device_power_ready(void) {return battery_test||lock_due||step==power_trigger_step;}
+static bool power_double_lock, test_power_events, reader_power_turn;
+static unsigned power_turns;
+static struct {
+    device_power_key_action_t action;
+    device_power_key_releases_t releases;
+} power_events[32];
+bool device_power_ready(void) {return battery_test||lock_due||test_power_events||step==power_trigger_step;}
 static bool key_sampling, key_sampler_started;
 static unsigned key_sampler_starts, key_sampler_enables;
 #ifdef POWER_KEY_SAMPLER_USB_TEST
@@ -454,7 +461,8 @@ bool power_key_test_usb_active;
 bool device_power_key_sampler_start(void) {key_sampler_started=true;++key_sampler_starts;return true;}
 bool device_power_key_sampler_enable(bool enabled) {bool previous=key_sampling;key_sampling=enabled&&key_sampler_started;key_sampler_enables+=key_sampling;return previous;}
 esp_err_t device_power_refresh(void) {++battery_refreshes;battery_cached=battery_boot;return ESP_OK;}
-device_power_key_action_t device_power_take_key_action(void) {
+device_power_key_action_t device_power_take_key_action(device_power_key_releases_t *releases) {
+    if(test_power_events){*releases=power_events[step].releases;return power_events[step].action;}
     if(battery_test){battery_cached=battery_samples[step];return DEVICE_POWER_KEY_NONE;}
     return step==power_trigger_step?DEVICE_POWER_KEY_LONG:DEVICE_POWER_KEY_SHORT;
 }
@@ -465,7 +473,15 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {assert(mode==APP_SLEEP_OF
 void app_restart_host(void) {++restarts;longjmp(done,1);}
 void epd_poweroff(void) {}
 const char* app_settings_font_path(void) {return "builtin";}
-bool app_settings_reader_power_turn(void) {return false;}
+bool app_settings_reader_power_turn(void) {return reader_power_turn;}
+bool app_settings_power_double_lock(void) {return power_double_lock;}
+bool app_book_power_short_turns_page(void) {return reader_power_turn && reader_body;}
+static app_redraw_t reader_power_short(app_ctx_t *ctx) {
+    (void)ctx;
+    if (!app_book_power_short_turns_page()) return APP_REDRAW_NONE;
+    ++power_turns;
+    return APP_REDRAW_DONE;
+}
 // 默认不绑定；前光回归按主循环帧注入真实上键按下/抬起。
 // Unbound by default; frontlight regressions inject up-key press/release levels by loop frame.
 app_reader_key_action_t app_settings_reader_key_action(unsigned key) {return key_actions[key];}
@@ -561,6 +577,8 @@ static void reset(void) {
     weather_background_polls=weather_background_cancels=0;
     weather_widget_enabled=weather_background_pending=false;
     screen_disabled=false;
+    power_double_lock=test_power_events=reader_power_turn=false;power_turns=0;
+    memset(power_events,0,sizeof(power_events));
     key_sampling=key_sampler_started=false;key_sampler_starts=key_sampler_enables=0;
 #ifdef POWER_KEY_SAMPLER_USB_TEST
     power_key_test_usb_active=false;
@@ -618,6 +636,10 @@ static void run(void) {app_loop_config_t cfg={.first_app=start_settings?&app_dev
 static app_redraw_t consumed_return_tick(app_ctx_t*c) { if(step==0){c->leaf=7;c->request_app=&second;}else c->request_return=true;return APP_REDRAW_NONE; }
 static app_redraw_t return_tick(app_ctx_t*c) { c->request_return=true; return APP_REDRAW_NONE; }
 static app_redraw_t origin_tick(app_ctx_t*c) { c->leaf=7; if(step==0 && request_on_tick)c->request_app=&second; return APP_REDRAW_NONE; }
+static app_redraw_t power_pair_page_change(app_ctx_t *ctx) {
+    if (step == 9) ctx->request_app = &second;
+    return APP_REDRAW_NONE;
+}
 static void home_case(void) {
     reset();start_second=true;
     second=first;second.title="transfer";
@@ -1301,7 +1323,7 @@ int main(void) {
     reset();add(300,20,1,0);add(300,110,1,0);add(0,0,0,0);
     add(427,156,1,0);add(0,0,0,0);run();
     assert(fulls==2&&base_renders==3&&quick_draws==1&&quick_du==1&&quick_press_draws==1);
-    reset();first.on_before_lock=before_lock;fl_ready=haptics_present=true;
+    reset();power_double_lock=true;first.on_before_lock=before_lock;fl_ready=haptics_present=true;
     add(300,20,1,0);add(300,110,1,0);add(0,0,0,0);
     add(427,156,1,0);add(0,0,0,0);
     // 刷新收层后重新打开，第二排震动键之后的最后一键才是锁屏。
@@ -1463,6 +1485,35 @@ int main(void) {
         add(0,0,0,0);add(0,0,0,0);run();assert(idle_locks==1&&before_locks==1&&!lock_feedback_calls&&!lock_badges);
     }
     puts("PASS: manual lock acknowledgement precedes page save/reader joins in all three modes; consumed power turns and auto sleep omit the badge");
+    // 实际主循环：分两轮读到的、同一轮积压的双击均按采样时钟锁屏。
+    // Real scheduler: separated and buffered pairs both use the sampled clock.
+    for (int policy=0;policy<10;++policy) {
+        reset();test_power_events=true;power_double_lock=policy!=0;time_step=250000;
+        unsigned frames=11;
+        if (policy==9) { start_book=reader_body=reader_power_turn=true; }
+        power_events[9].action=DEVICE_POWER_KEY_SHORT;
+        power_events[9].releases.latest_us=2450000;
+        if (policy==2 || policy==4 || policy==6 || policy==7) {
+            power_events[10].action=policy==6 ? DEVICE_POWER_KEY_LONG : DEVICE_POWER_KEY_SHORT;
+            power_events[10].releases.latest_us=policy==4 ? 2791000 : 2700000;
+            time_step=policy==4 ? 260000 : 250000;
+        }
+        if (policy==3) {
+            power_events[9].action=DEVICE_POWER_KEY_NONE;
+            power_events[10].action=DEVICE_POWER_KEY_SHORT;
+            power_events[10].releases=(device_power_key_releases_t){2300000,2640000};
+        }
+        if (policy==5) power_events[9].releases.older_us=2210000;
+        if (policy==7) first.on_tick=power_pair_page_change;
+        if (policy==8) { idle_minutes=1;time_step=60000000;memset(power_events,0,sizeof(power_events));frames=2; }
+        for (unsigned i=0;i<frames;++i) add(0,0,0,0);
+        run();
+        assert(idle_locks==(policy==0 || policy==2 || policy==3 || policy==8));
+        assert(power_open_draws==(policy==6));
+        assert(power_turns==(policy==9));
+        if (policy==7) assert(enters==2);
+    }
+    puts("PASS: power single default, double timing and boot guard, idle lock, long menu, and reader page turn");
     const EpdRect power_off=ui_power_dialog_button_rect(UI_POWER_ACTION_SHUTDOWN);
     const EpdRect power_restart=ui_power_dialog_button_rect(UI_POWER_ACTION_RESTART);
     const EpdRect power_cancel=ui_power_dialog_button_rect(UI_POWER_ACTION_CANCEL);

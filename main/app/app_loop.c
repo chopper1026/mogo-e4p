@@ -20,6 +20,8 @@
  * Frozen revision (2026-11-28): share gesture arbitration across all four keys to prevent tap leakage; keep unbound native gestures outside reading.
  * 冻结修订（2026-12-02）：仅上键可绑定全局「锁屏」，便于用同一实体键锁定与唤醒；继续尊重独占输入与原锁屏流程。
  * Frozen revision (2026-12-02): only Up may bind global Lock, allowing the same physical key to lock and wake while honoring exclusive input and the existing lock flow.
+ * 冻结修订（2026-12-03）：电源键默认单击锁屏；为防误触，可选双击锁屏与浅睡唤醒，不改长按或阅读翻页优先级。
+ * Frozen revision (2026-12-03): power locks on a single click by default; optional double-click lock and light-sleep wake prevent accidental input without changing holds or reader page-turn priority.
  * 用户修订：四个主页面底栏作为统一导航路由在按下时报点即响应，模态和阅读手势保持原归属。
  * User revision: root-tab routing commits on initial contact; modal controls and reader gestures retain their owners.
  * 用户修订：系统页面切换使用 GL16，不再每次 GC16 全刷；锁屏、手动强刷和周期清残影仍可全刷。
@@ -83,6 +85,7 @@
 #include "up_key_gesture.h"
 #include "board_crashlog.h"
 #include "device_power.h"
+#include "power_key_pair.h"
 #include "wifi_transfer.h"
 #include "settings.h"
 #include "haptics.h"
@@ -147,6 +150,8 @@ void touch_diag_block(const char* src, int64_t t0_us) {
 #define MEDIA_POLL_INTERVAL_MS 500
 
 static int64_t s_lock_ignore_until_ms;
+static int64_t s_power_short_first_us;
+
 extern const app_desc_t app_transfer;
 extern const app_desc_t app_device_settings;
 extern const app_desc_t app_book;
@@ -155,6 +160,7 @@ static const app_desc_t* s_presented_main;
 // 锁屏占用整屏后旧主页面底栏不再是物理基准；解锁第一帧必须完整绘制。
 // A lock screen replaces the old navigation baseline; the first unlocked frame must render complete navigation.
 static void main_lock_boundary(void) {
+    s_power_short_first_us = 0;
     app_screenshot_toast_dismiss(NULL, false, false);
     ui_click_feedback_reset();
     app_quick_layer_reset();
@@ -169,6 +175,7 @@ static void main_present_finished(app_ctx_t* ctx, const app_desc_t* app, app_red
 }
 
 void app_lock_ignore_for(int64_t ms) {
+    s_power_short_first_us = 0;
     s_lock_ignore_until_ms = esp_timer_get_time() / 1000 + ms;
 }
 
@@ -1271,19 +1278,31 @@ void app_loop_run(const app_loop_config_t* config) {
 
         ctx.now_ms = esp_timer_get_time() / 1000;
 
-        // 电源键短按默认锁屏；阅读正文可选择将它用于下一页。
-        // A short power press normally locks; the reader body may use it for the next page.
-        if (quick_lock_requested || (device_power_ready() && !current->holds_pmu && !usb_storage_active()
-            && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS)) {
+        const bool power_key_available = device_power_ready() && !current->holds_pmu && !usb_storage_active();
+        const bool reader_power_turn = !app_quick_layer_is_open() && !menu_open && current == &app_book &&
+            app_book_power_short_turns_page();
+        const bool require_power_double = app_settings_power_double_lock() && !reader_power_turn;
+        if (!require_power_double || !power_key_available || power_dialog_open || ctx.now_ms < s_lock_ignore_until_ms)
+            s_power_short_first_us = 0;
+        // 双击只约束电源键短按锁屏，不拦截快捷栏锁屏、阅读翻页或长按。
+        // Require a pair only for short-press power locking, not quick-bar lock, reader turns or holds.
+        if (quick_lock_requested || (power_key_available && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS)) {
             last_lock_poll_ms = ctx.now_ms;
             device_power_key_action_t key_action;
+            device_power_key_releases_t releases = {0};
             if (quick_lock_requested) {
                 key_action = DEVICE_POWER_KEY_SHORT;
             } else {
-                TD_TIME("pmu_poll", key_action = device_power_take_key_action());
+                TD_TIME("pmu_poll", key_action = device_power_take_key_action(&releases));
+            }
+            if (key_action != DEVICE_POWER_KEY_NONE) last_input_ms = ctx.now_ms;
+            if (key_action == DEVICE_POWER_KEY_LONG) s_power_short_first_us = 0;
+            if (!quick_lock_requested && require_power_double && key_action == DEVICE_POWER_KEY_SHORT &&
+                !power_dialog_open && ctx.now_ms >= s_lock_ignore_until_ms &&
+                !power_key_pair_feed(&s_power_short_first_us, releases, s_lock_ignore_until_ms * 1000)) {
+                key_action = DEVICE_POWER_KEY_NONE;
             }
             if (key_action != DEVICE_POWER_KEY_NONE) {
-                last_input_ms = ctx.now_ms;
                 bool quick_was_open = app_quick_layer_is_open();
                 if (quick_was_open) {
                     // 快捷栏动作（含快捷栏锁屏）先恢复底页，再进入锁屏流程；锁屏
@@ -1347,7 +1366,8 @@ void app_loop_run(const app_loop_config_t* config) {
                     app_input_cancel_gesture(&ctx, current, &gesture);
                     if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
                     menu_pressed = UI_MENU_HIT_NONE;
-                    app_redraw_t power_redraw = !quick_lock_requested && !quick_was_open && !menu_open && current->on_power_short
+                    app_redraw_t power_redraw = !quick_lock_requested && !require_power_double &&
+                        !quick_was_open && !menu_open && current->on_power_short
                         ? current->on_power_short(&ctx) : APP_REDRAW_NONE;
                     if (power_redraw != APP_REDRAW_NONE) {
                         present_page(&ctx, current, &gesture, power_redraw);
@@ -1623,6 +1643,7 @@ void app_loop_run(const app_loop_config_t* config) {
             ctx.request_return = false;
             ctx.consumed = true;
             just_transitioned = true;
+            s_power_short_first_us = 0;
             (void)device_power_key_sampler_enable(false);
             app_navigation_apply_request(&ctx, &current, &menu_open, &menu_leaf,
                 &navigation, (app_navigation_request_t){next, go_back, selected_from_menu},

@@ -110,6 +110,9 @@ ICONS = (
     "mogo-cellular-signal", # 移动网络·四根圆角信号柱 / cellular, four rounded bars
     "folder-sync",       # 文件与阅读同步·本地阅读进度同步 / files & reading sync, local progress sync
     "mogo-screenshot",   # 快捷栏·截屏取景框 / quick layer, screenshot viewfinder
+    "moon",              # 设置·待机方式 / settings, standby mode
+    "lock-keyhole",      # 设置·电源键双击锁屏／唤醒 / settings, double-click to lock/wake
+    "signpost",          # 设置·开机引导 / settings, startup guide
 )
 
 _NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")

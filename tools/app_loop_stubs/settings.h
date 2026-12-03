@@ -20,5 +20,6 @@ uint8_t app_settings_frontlight_cct(void);
 void app_settings_set_frontlight_cct(uint8_t percent);
 
 uint8_t app_settings_auto_lock_minutes(void);
+bool app_settings_power_double_lock(void);
 
 uint8_t app_settings_system_contrast(void);

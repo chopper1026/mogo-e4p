@@ -9068,10 +9068,14 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
     ctx->leaf = next;
     return APP_REDRAW_PAGE;
 }
+bool app_book_power_short_turns_page(void) {
+    return s_view == READING && s_text && !s_clear_confirm && !s_landscape_notice_open &&
+        !s_dictionary_selection.active && app_settings_reader_power_turn();
+}
+
 static app_redraw_t on_power_short(app_ctx_t* ctx) {
     if (s_dictionary_selection.active) { dictionary_cancel(); return APP_REDRAW_NONE; }
-    if (s_view != READING || !s_text || s_clear_confirm || s_landscape_notice_open ||
-        !app_settings_reader_power_turn()) return APP_REDRAW_NONE;
+    if (!app_book_power_short_turns_page()) return APP_REDRAW_NONE;
     s_stats_activity_ms = ctx->now_ms;
     app_redraw_t result = turn_page(ctx, 1);
     return result == APP_REDRAW_NONE ? APP_REDRAW_DONE : result;

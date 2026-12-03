@@ -107,6 +107,10 @@ bool app_settings_main_fast_refresh(void);
 /// 无操作自动锁屏分钟数：0 关闭，1/5/10；默认 5 分钟。/ Idle lock timeout: off, 1/5/10; five minutes by default.
 uint8_t app_settings_auto_lock_minutes(void);
 void app_settings_set_auto_lock_minutes(uint8_t minutes);
+/// 电源键双击锁屏与浅睡唤醒（默认关闭）。/ Double-click power to lock and wake from light sleep (default off).
+bool app_settings_power_double_lock(void);
+/// 保存双击锁屏偏好；失败时保留旧值。/ Save the double-click preference, keeping the old value on failure.
+bool app_settings_set_power_double_lock(bool enabled);
 /// 自动对时开关（默认开）。开机/唤醒后距上次成功对时超过阈值才联网校时，深睡期间不可能对时。
 /// Auto time sync, on by default. It goes online only when the last successful sync is older than
 /// the interval, and only while the host runs; deep sleep cannot reach the network at all.

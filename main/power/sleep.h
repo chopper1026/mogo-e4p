@@ -54,6 +54,7 @@ void app_lock_wait_key_idle(int timeout_ms);
 /// ESP 浅睡，按键或拿起唤醒。acc 为空则只等按键。
 /// ESP light sleep; wake on key or pickup. Key only when acc is NULL.
 app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc);
+/// 电源键按设置单按或双击离开锁屏等待；配置密码时仍需验证。/ Power uses the configured single/double wake; PIN authentication still applies.
 /// 锁屏浅睡按待机设置计时；超时保存锁屏并关机，失败回退原有无期限锁屏等待及故障恢复，不因超时解锁。
 /// Count the configured locked light sleep; expiry saves the art and powers off. Failure uses the existing untimed locked wait/recovery, never unlocking merely on timeout.
 /// 调用方持有整个校准锁，浅睡返回不代表实际解锁。/ The caller owns the calibration lock; return from light sleep is not an unlock.

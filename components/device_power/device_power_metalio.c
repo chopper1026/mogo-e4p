@@ -94,6 +94,7 @@
 // recheck only delays confirmation; the press time stays at the first low sample.
 #define KEY_CONFIRM_DELAY_MS 20
 #define KEY_SAMPLE_PERIOD_MS 10
+#define KEY_LOCK_BATT_POLL_US (2LL * 1000 * 1000)
 #define KEY_WAKE_BATT_REUSE_US (10LL * 1000)
 
 // TCA9555 P17 = Port1 bit7。 / TCA9555 P17 = Port1 bit7.
@@ -121,7 +122,7 @@ static int s_vcom_mv = 1200;
 static bool s_key_down;
 static int64_t s_key_down_us;
 static bool s_key_long_fired;
-static bool s_key_short_pending;
+static device_power_key_releases_t s_key_releases;
 static bool s_key_long_pending;
 // 按键状态由主循环和快采任务共享；锁内完成整次读数及防抖，暂停返回时已无在途读取。
 // The loop and fast sampler share key state; the mutex covers each read/debounce so pause joins in-flight reads.
@@ -1234,7 +1235,8 @@ static void poll_key(void) {
         s_key_down = false;
         const int64_t held_us = now - s_key_down_us;
         if (!s_key_long_fired && held_us >= (int64_t)KEY_DEBOUNCE_MS * 1000) {
-            s_key_short_pending = true;
+            s_key_releases.older_us = s_key_releases.latest_us;
+            s_key_releases.latest_us = now;
         }
     }
 }
@@ -1274,7 +1276,8 @@ bool device_power_key_sampler_enable(bool enabled) {
     // 交还锁屏或独占方时丢弃旧动作，按住状态的释放也不带到下一次启用。
     // Drop stale actions on handoff to lock/exclusive use, including the release of a held press.
     if (previous && !s_key_sampling) {
-        s_key_short_pending = s_key_long_pending = false;
+        s_key_releases = (device_power_key_releases_t){0};
+        s_key_long_pending = false;
         if (s_key_down) s_key_long_fired = true;
         s_snap.pending_events = 0;
     }
@@ -1532,7 +1535,7 @@ esp_err_t device_power_poll(void) {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
     key_lock();
     poll_key();
-    s_snap.pending_events = (uint8_t)(s_key_short_pending || s_key_long_pending);
+    s_snap.pending_events = (uint8_t)(s_key_releases.latest_us || s_key_long_pending);
     key_unlock();
     poll_battery();
     return ESP_OK;
@@ -1616,33 +1619,52 @@ esp_err_t device_power_action(uint8_t action, uint16_t delay_ms, uint16_t reason
 
 void device_power_drain_events(void) {
     key_lock();
-    s_key_short_pending = false;
+    s_key_releases = (device_power_key_releases_t){0};
     s_key_long_pending = false;
     s_snap.pending_events = 0;
     key_unlock();
 }
 
-device_power_key_action_t device_power_take_key_action(void) {
-    (void)device_power_poll();
-    key_lock();
+// 调用方持有按键互斥，保证同一批动作只消费一次。/ Caller holds the key mutex so each batch is consumed once.
+static device_power_key_action_t take_key_action_locked(device_power_key_releases_t *releases) {
     device_power_key_action_t action = DEVICE_POWER_KEY_NONE;
     if (s_key_long_pending) {
         action = DEVICE_POWER_KEY_LONG;
-    } else if (s_key_short_pending) {
+    } else if (s_key_releases.latest_us) {
         action = DEVICE_POWER_KEY_SHORT;
     }
-    s_key_short_pending = false;
+    if (releases) *releases = action == DEVICE_POWER_KEY_SHORT ? s_key_releases : (device_power_key_releases_t){0};
+    s_key_releases = (device_power_key_releases_t){0};
     s_key_long_pending = false;
     s_snap.pending_events = 0;
+    return action;
+}
+
+device_power_key_action_t device_power_take_key_action(device_power_key_releases_t *releases) {
+    (void)device_power_poll();
+    key_lock();
+    const device_power_key_action_t action = take_key_action_locked(releases);
     key_unlock();
+    return action;
+}
+
+device_power_key_action_t device_power_sample_lock_key(device_power_key_releases_t *releases, bool *held, bool tracking_pair) {
+    key_lock();
+    if (s_ready) poll_key();
+    const bool down = s_key_down;
+    if (held) *held = down;
+    const device_power_key_action_t action = take_key_action_locked(releases);
+    key_unlock();
+    if (s_ready && !tracking_pair && !down && action == DEVICE_POWER_KEY_NONE &&
+        esp_timer_get_time() - s_batt_poll_us >= KEY_LOCK_BATT_POLL_US) poll_battery();
     return action;
 }
 
 bool device_power_take_key_short(void) {
     (void)device_power_poll();
     key_lock();
-    const bool got = s_key_short_pending;
-    s_key_short_pending = false;
+    const bool got = s_key_releases.latest_us;
+    s_key_releases = (device_power_key_releases_t){0};
     s_snap.pending_events = 0;
     key_unlock();
     return got;
@@ -1652,15 +1674,15 @@ bool device_power_take_key_wakeup(void) {
     if (s_ready) {
         key_lock();
         poll_key();
-        s_snap.pending_events = (uint8_t)(s_key_short_pending || s_key_long_pending);
+        s_snap.pending_events = (uint8_t)(s_key_releases.latest_us || s_key_long_pending);
         key_unlock();
         // 按键每次都读，只有电量允许短暂复用；活动页的完整轮询不变。
         // Always read the key; only battery samples may be briefly reused, leaving active-page polls unchanged.
         if (!wake_battery_snapshot_reusable(esp_timer_get_time())) poll_battery();
     }
     key_lock();
-    const bool got = s_key_short_pending || s_key_down;
-    s_key_short_pending = false;
+    const bool got = s_key_releases.latest_us || s_key_down;
+    s_key_releases = (device_power_key_releases_t){0};
     s_snap.pending_events = 0;
     key_unlock();
     return got;
@@ -1669,7 +1691,7 @@ bool device_power_take_key_wakeup(void) {
 void device_power_consume_key_press(void) {
     (void)device_power_poll();
     key_lock();
-    s_key_short_pending = false;
+    s_key_releases = (device_power_key_releases_t){0};
     s_key_long_pending = false;
     // 键仍按着时连释放一起吞掉：标记长按已触发，松手不再生成短按。
     // Swallow the release while the key is still down: mark the hold fired so it yields no short press.

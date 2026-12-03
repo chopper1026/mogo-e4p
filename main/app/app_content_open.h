@@ -27,6 +27,8 @@ bool app_image_request_open(const char *path);
 void app_files_request_folder(int folder);
 void app_book_request_manage(void);
 bool app_book_reader_body_visible(void);
+/// 当前电源键短按是否会翻页（无副作用）。/ Whether a short power press currently turns a page (pure query).
+bool app_book_power_short_turns_page(void);
 /// 阅读态保留按键映射、进度与弹层处理。/ Reading retains its own key mapping, progress and sheets.
 bool app_book_reader_keys_active(void);
 /// 仅接收主循环已判定的阅读按键手势。/ Handle a reader key gesture already recognized by the loop.

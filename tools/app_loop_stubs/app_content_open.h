@@ -10,6 +10,7 @@ static inline void app_book_request_manage(void) {}
 
 #include <stddef.h>
 bool app_book_reader_body_visible(void);
+bool app_book_power_short_turns_page(void);
 bool app_book_reader_keys_active(void);
 app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture);
 app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t action);

@@ -38,13 +38,20 @@ def fixtures():
                 start += take
             raw.extend(row)
         assert start == end
-    # 分别锁定 1.2.4 的 51 个掩模、1.2.5 阅读同步掩模与新增截屏掩模，避免顺手更新既有图标摘要。
-    # Pin the 51 1.2.4 masks, the 1.2.5 reading-sync mask, and the new screenshot mask separately.
+    # 既有图标分段校验；三个新设置图标各自锁定，禁止连带更新旧摘要。
+    # Keep the existing digest slices and pin each new Settings icon separately.
     mask_bytes = 72 * 36
-    assert len(raw) == 53 * mask_bytes
+    assert len(raw) == 56 * mask_bytes
     assert hashlib.sha256(raw[:51 * mask_bytes]).hexdigest() == '2659b226c7b217955403cf98f49c9d948420c299f01ba38c83dd4c2240fb0d11'
     assert hashlib.sha256(raw[51 * mask_bytes:52 * mask_bytes]).hexdigest() == '93506991fc7cd83a12e2bfbdf8492ec04876fa9bebc22a54f40586f4360ca84f'
-    assert hashlib.sha256(raw[52 * mask_bytes:]).hexdigest() == 'eec0301d044f83864caffbed723406cc5bb38078655f751465e9667f62b84f3e'
+    assert hashlib.sha256(raw[52 * mask_bytes:53 * mask_bytes]).hexdigest() == 'eec0301d044f83864caffbed723406cc5bb38078655f751465e9667f62b84f3e'
+    settings_hashes = (
+        'd4870d93244cf61159091e563e1cfd2ed075058dd652cf5fb695901eb971fc4d',  # 弯月 / Moon
+        'aafa1458573da41c0f5e6b9440c6241239cd8f37fd733bd50a07104a2f10c671',  # 钥匙孔锁 / Keyhole lock
+        'd35cfb607480b21aef52a952d1ab8da1e1854255c07e3ee2eba32483c82b9174',  # 指路牌 / Signpost
+    )
+    for index, digest in enumerate(settings_hashes, start=53):
+        assert hashlib.sha256(raw[index * mask_bytes:(index + 1) * mask_bytes]).hexdigest() == digest
     result = array('reference_icons', 'uint8_t', raw)
     digits = ROOT / 'main/assets/calendar_digits.h'
     widths, offsets, data = [values(digits, n) for n in (

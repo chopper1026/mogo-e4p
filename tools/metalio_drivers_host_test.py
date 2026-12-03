@@ -573,7 +573,8 @@ def wake_poll_source():
 static i2c_master_dev_handle_t s_bq;
 static struct fca9555_dev_t wake_ioe={.dev=&devices[0x20],.timeout_ms=100};
 static fca9555_handle_t board_fca9555(void){return &wake_ioe;}
-static bool s_key_down,s_key_long_fired,s_key_short_pending,s_key_long_pending;
+static bool s_key_down,s_key_long_fired,s_key_long_pending;
+static device_power_key_releases_t s_key_releases;
 static int64_t s_key_down_us;
 static bool key_locked,logging;
 static unsigned observations;
@@ -611,7 +612,8 @@ static void reset_wake_poll(void){
     batt_cal_init(&s_batt_cal,s_soc_curve,now_us);
     s_batt_poll_reusable=false;s_batt_poll_us=0;s_batt_saved_permille=-1;
     s_batt_full_since_us=-1;s_batt_last_save_us=now_us;s_batt_charging_last=false;
-    s_key_down=s_key_long_fired=s_key_short_pending=s_key_long_pending=false;
+    s_key_down=s_key_long_fired=s_key_long_pending=false;
+    s_key_releases.older_us=s_key_releases.latest_us=0;
     key_locked=logging=false;observations=0;
     devices[0x20].regs[1]=0xff;
     devices[0x55].regs[8]=0x3c;devices[0x55].regs[9]=0x0f;
@@ -632,8 +634,8 @@ int main(void){
     reset_wake_poll();poll_battery();before=combined_count;
     devices[0x20].regs[1]&=0x7f;assert(device_power_take_key_wakeup() && s_key_down);
     assert(combined_count>before);
-    reset_wake_poll();poll_battery();s_key_short_pending=true;before=combined_count;
-    assert(device_power_take_key_wakeup() && !s_key_short_pending && combined_count==before);
+    reset_wake_poll();poll_battery();s_key_releases.latest_us=esp_timer_get_time();before=combined_count;
+    assert(device_power_take_key_wakeup() && !s_key_releases.latest_us && combined_count==before);
     reset_wake_poll();poll_battery();now_us=s_batt_poll_us-1;before=combined_count;
     assert(!device_power_take_key_wakeup() && combined_count>before);
     reset_wake_poll();poll_battery();s_charger_next_us=now_us;before=combined_count;
@@ -666,11 +668,18 @@ int main(void){
 def sleep_source(diagnostics=True):
     path = ROOT / 'main/power/sleep.c'
     text = path.read_text()
-    defines = '\n'.join(line for line in text.splitlines() if line.startswith('#define APP_LOCK_'))
+    defines = '\n'.join(line for line in text.splitlines()
+                        if line.startswith(('#define APP_LOCK_', '#define POWER_KEY_GESTURE_POLL_US')))
     code = '#define CONFIG_APP_SLEEP_DIAGNOSTICS ' + str(int(diagnostics)) + '\n'
     code += '#include "' + str(ROOT/'components/sc7a20h/sc7a20h.c') + '"\n' + defines + '\n'
     code += '#include "fca9555.h"\n#include "up_key_gesture.h"\n'
-    tca = ROOT/'components/fca9555/fca9555.c'
+    code += r"""
+typedef enum { DEVICE_POWER_KEY_NONE, DEVICE_POWER_KEY_SHORT, DEVICE_POWER_KEY_LONG } device_power_key_action_t;
+typedef struct { int64_t older_us, latest_us; } device_power_key_releases_t;
+"""
+    pair = (ROOT/'main/power/power_key_pair.h').read_text()
+    code += pair[pair.index('#define POWER_KEY_DOUBLE_US'):] + '\n'
+    tca = ROOT/"components/fca9555/fca9555.c"
     tca_text = tca.read_text()
     start = tca_text.index('struct fca9555_dev_t {')
     code += tca_text[start:tca_text.index('};', start)+2] + '\n'
@@ -794,12 +803,50 @@ static bool device_power_take_key_wakeup(void){
     if(scenario>=9 && scenario<=16 && key_polls>1)devices[0x20].regs[1]=0xff;
     bool key=key_pending;key_pending=false;return key;
 }
+static bool double_power, power_held;
+static unsigned power_clicks, consumed_lock_presses;
+static device_power_key_action_t power_action;
+bool app_settings_power_double_lock(void){return double_power;}
+static void device_power_consume_key_press(void){power_action=DEVICE_POWER_KEY_NONE;++consumed_lock_presses;}
+static device_power_key_action_t device_power_sample_lock_key(device_power_key_releases_t *releases,
+                                                               bool *held,bool tracking_pair){
+    assert(!key_sampling);
+    (void)tracking_pair;
+    *held=power_held;
+    *releases=(device_power_key_releases_t){0,power_action==DEVICE_POWER_KEY_SHORT ? now_us : 0};
+    device_power_key_action_t result=power_action;
+    power_action=DEVICE_POWER_KEY_NONE;
+    return result;
+}
 static int esp_sleep_enable_timer_wakeup(uint64_t usec){assert(usec>0&&usec<=APP_LOCK_KEY_POLL_US);timer_us=usec;return scenario==7?ESP_FAIL:ESP_OK;}
 static int esp_sleep_disable_wakeup_source(int source){assert(source==ESP_SLEEP_WAKEUP_TIMER);return ESP_OK;}
 static int app_s31_light_sleep_start(void){
     assert(!key_sampling);
     ++sleep_count;assert(sleep_count<2000 && ble_stopped);
     assert(!nvs_reads&&!nvs_writes&&!nvs_commits&&!live_logs&&!saved_logs);
+    if(scenario>=30&&scenario<=37){
+        const int64_t end=now_us+(int64_t)timer_us;
+        const int64_t second=scenario==32?650000:310000;
+        const int64_t second_release=second+50000;
+        // 拿起用例的按键安排在两轮共线安静窗口之后。/ Schedule presses after both shared-IRQ quiet windows in the pickup case.
+        const int64_t pickup_guard=scenario==37?900000:0;
+        for(unsigned i=0;i<4;++i){
+            if(i>=2 && (scenario==30||scenario==36)) break;
+            const int64_t at=pickup_guard+(int64_t[]){101000,151000,second,second_release}[i];
+            if(at<=now_us||at>end)continue;
+            now_us=at;
+            wake_causes=1UL<<ESP_SLEEP_WAKEUP_GPIO;
+            if(i==2 && scenario==37){devices[0x19].regs[0x31]=0x40;return ESP_OK;}
+            power_held=!(i&1);
+            devices[0x20].regs[1]=power_held?0x7f:0xff;
+            if(!power_held&&scenario!=35){++power_clicks;power_action=DEVICE_POWER_KEY_SHORT;}
+            if(i==1&&scenario==34)power_action=DEVICE_POWER_KEY_LONG;
+            return ESP_OK;
+        }
+        now_us=end;
+        wake_causes=1UL<<ESP_SLEEP_WAKEUP_TIMER;
+        return ESP_OK;
+    }
     now_us+=scenario>=20?(int64_t)timer_us:((scenario==3 && sleep_count==1)?10000:100000);
     wake_causes=1UL<<ESP_SLEEP_WAKEUP_TIMER;
     if(scenario>=9 && scenario<=16){
@@ -824,7 +871,7 @@ static uint32_t esp_sleep_get_wakeup_causes(void){return wake_causes;}
 """
     code += '#if CONFIG_APP_SLEEP_DIAGNOSTICS\n' + function('sleep_trace_log', path) + '\n#endif\n'
     for name in ['sleep_trace_replay','sleep_trace_record','sleep_trace_finish','lock_capture_power_key',
-                 'lock_arm_ioe_wakeup','pickup_ack','pickup_ia','pickup_wait_quiet','lock_up_key_tick','light_sleep_wait_until','app_light_sleep_wait']:
+                 'lock_arm_ioe_wakeup','pickup_ack','pickup_ia','pickup_wait_quiet','lock_up_key_tick','lock_power_key_tick','light_sleep_wait_until','app_light_sleep_wait']:
         code += function(name,path)+'\n'
     return code
 
@@ -840,6 +887,7 @@ static void reset_sleep(int next){
     model_reset();now_us=1000;shared_irq=true;scenario=next;
     jobs_ready=ble_stopped=pickup_setting=true;key_pending=false;
     key_sampling=true;clock_style=false;clock_ticks=clock_refreshes=0;
+    double_power=power_held=false;power_clicks=consumed_lock_presses=0;power_action=DEVICE_POWER_KEY_NONE;
     wake_causes=0;parked=no_ioe=false;
     suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=pclk_wake_resets=last_wake=0;
     assert(!calibration_locked);log_locks=log_wakes=0;timer_us=0;
@@ -963,6 +1011,21 @@ int main(void){
 #else
     sleep_trace_replay();assert(!nvs_reads);
 #endif
+    // 首击只唤醒处理器采样；面板外设与原截止时间不变，只有有效双击可早退。
+    // A first click wakes only for sampling; peripherals stay parked and only a valid pair exits early.
+    for(int n=30;n<=37;++n){
+        EpdiyHighlevelState face={0};
+        reset_sleep(n);pickup_setting=n==37;double_power=n!=36;
+        const int64_t deadline=n==33?330000:n==37?1500000:900000;
+        const bool expect_key=n==31||n==36;
+        const app_wake_source_t expected=n==37?APP_WAKE_PICKUP:expect_key?APP_WAKE_KEY:APP_WAKE_TIMEOUT;
+        assert(sleep_wait_as_locked(n==37?acc:NULL,deadline,&face)==expected);
+        assert(consumed_lock_presses==(unsigned)double_power);
+        if(n==31)assert(power_clicks==2&&resume_count==1&&now_us>=360000&&now_us<500000);
+        else if(n==36)assert(power_clicks==0&&resume_count==1&&sleep_count==1);
+        else if(n==37)assert(power_clicks==1&&resume_count==1&&now_us<deadline);
+        else assert(ioe_wake_count==1&&!resume_count&&now_us>=deadline);
+    }
     // 分钟档用虚拟时钟跑完整时长，诊断开关均不得增加切片内落盘。
     // Run complete intervals with diagnostics on/off, never adding in-slice persistence.
     for(unsigned minutes=10;minutes<=60;minutes=minutes==10?30:minutes+30){

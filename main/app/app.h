@@ -165,8 +165,8 @@ struct app_desc_s {
     /// 可选：锁屏出图完成并断电后、进入浅睡/密码/关机前提交页面持久化状态。
     /// Optional: commit durable page state after lock presentation/panel power-off and before sleep, PIN or power-off.
     void (*on_lock_persist)(app_ctx_t* ctx);
-    /// 可选：消费电源键短按；返回 NONE 时沿用锁屏，DONE 表示已消费但无需刷新。
-    /// Optional: consume a short power press; NONE keeps locking, DONE consumes without redraw.
+    /// 可选：消费电源键短按；NONE 交还给系统锁屏策略，DONE 表示已消费但无需刷新。
+    /// Optional: consume a short power press; NONE defers to the system lock policy, DONE consumes without redraw.
     app_redraw_t (*on_power_short)(app_ctx_t* ctx);
     /// 可选：处理按键手动全刷；返回 NONE 可由页面稍后提交，不影响进页或系统恢复推屏。
     /// Optional: handle a key-requested full refresh; NONE lets the page defer it without changing entry or system recovery draws.
