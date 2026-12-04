@@ -139,6 +139,7 @@ static int64_t s_diag_power_on_us, s_diag_power_off_us;
 #endif
 static atomic_uchar s_p0_extra; // Motor / PA / CAM 锁存
 static uint8_t s_p1_out = (uint8_t)(IOE_BIT(IO_TP_RST) | IOE_BIT(IO_BT_PA_PWR));
+static bool s_cut_ls_rails; // 浅睡切轨：断 P05 与触摸 P12 / Light-sleep rail cut: drop P05 and touch P12
 static int s_vcom_mv = EPD_VCOM_MV;
 
 static lcd_bus_config_t s_lcd_bus = {
@@ -703,16 +704,20 @@ esp_err_t board_ioe_sleep(bool host_off) {
     // 浅睡期间 TCA 锁存保持：马达必须在睡前关断，否则会一直通电。
     // / The TCA latch holds through light sleep; the motor must be off before sleeping or it stays powered.
     s_p0_extra &= (uint8_t)~IOE_BIT(IO_MOTOR);
+    // 只有浅睡切轨开启时才断 P05（IO_CAM_SCR）；其余路径保持该轨并沿用缓存状态。
+    // Cut P05 (IO_CAM_SCR) only when the light-sleep rail cut is enabled; keep the cached state otherwise.
+    if (s_cut_ls_rails) s_p0_extra &= (uint8_t)~IOE_BIT(IO_CAM_SCR);
     s_pwrup = false;
     s_vcom_ctrl = false;
     s_wakeup = false;
     p0_write();
-    // 无线已停栈且前光已灭，按原厂浅睡流程关闭 P14；关机脉冲回低。
-    // Radios are stopped and frontlight is off; cut P14 as in vendor light sleep and lower the power pulse.
+    // 无线已停栈且前光已灭，按原厂浅睡流程关闭 P14；浅睡切轨时一并拉低 P12 给触摸芯片断电。
+    // Radios are stopped and frontlight is off; cut P14 as in vendor light sleep, and drop P12 to power off touch when rail cut is on.
     s_p1_out &= (uint8_t)~(IOE_BIT(IO_PWR_PULSE) | IOE_BIT(IO_BT_PA_PWR));
+    if (s_cut_ls_rails) s_p1_out &= (uint8_t)~IOE_BIT(IO_TP_RST);
     p1_write();
-    // P12 是触摸复位，保持输出高；按键仍为输入，P14 在唤醒入口恢复。
-    // P12 is touch reset and stays high; keys remain inputs and wake restores P14.
+    // P12 是触摸复位，未切轨时保持输出高；切轨时已随 latch 拉低。按键仍为输入，P14/切轨的 P05 在唤醒入口恢复。
+    // P12 is touch reset and stays high unless rail cut drops it; keys remain inputs and wake restores P14 and any cut P05.
     (void)ioe_write(7, P1_INPUT_MASK);
     (void)fca9555_clear_int(s_ioe);
     return ESP_OK;
@@ -722,6 +727,9 @@ esp_err_t board_ioe_wake(void) {
     if (!s_ioe_ok) return ESP_ERR_INVALID_STATE;
     esp_err_t err = ioe_write(6, P0_INPUT_MASK);
     if (err == ESP_OK) err = ioe_write(7, P1_INPUT_MASK);
+    // 浅睡切轨断开的 P05 在此补回，再按缓存状态整端口写回。
+    // Restore the P05 rail dropped by the light-sleep cut, then write the whole port from the cached state.
+    if (s_cut_ls_rails) s_p0_extra |= (uint8_t)IOE_BIT(IO_CAM_SCR);
     if (err == ESP_OK) err = p0_write();
     if (err == ESP_OK) {
         s_p1_out |= (uint8_t)(IOE_BIT(IO_TP_RST) | IOE_BIT(IO_BT_PA_PWR));
@@ -732,6 +740,10 @@ esp_err_t board_ioe_wake(void) {
     }
     (void)fca9555_clear_int(s_ioe);
     return err;
+}
+
+void board_set_light_sleep_rail_cut(bool cut) {
+    s_cut_ls_rails = cut;
 }
 
 esp_err_t board_tp_rst(bool high) {

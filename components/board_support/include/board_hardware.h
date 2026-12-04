@@ -152,6 +152,11 @@ esp_err_t board_ioe_sleep(bool host_off);
 /// Restore directions/P14 rails; S31 waits 80 ms for settling and reports output-write errors before clearing INT#.
 esp_err_t board_ioe_wake(void);
 
+/// 配置浅睡是否额外切断 P05（摄像头/屏幕电源）与 P12（触摸电源）。仅无 4G（无摄像头）且非锁屏时钟时开启；
+/// 唤醒入口会恢复这些轨，触摸由 cst836u_wake 重配。
+/// / Configure whether light sleep also cuts P05 (camera/screen rail) and P12 (touch power); enable only without 4G (no camera) and not in clock-lock. The wake entry restores these rails and touch is reconfigured by cst836u_wake.
+void board_set_light_sleep_rail_cut(bool cut);
+
 #ifdef __cplusplus
 }
 #endif

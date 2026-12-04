@@ -285,6 +285,14 @@ static void periph_suspend(bool host_off) {
     // Frontlight first: the lock image is already on the panel and should not stay lit.
     frontlight_suspend();
     if (board_buzzer_score_busy()) (void)board_buzzer_score_stop();
+    // 无 4G（无摄像头）且非锁屏时钟时，浅睡额外切掉 P05 与触摸 P12 省待机电流；
+    // 4G 机型 P12 与摄像头/4G 复位共用不能拉低，锁屏时钟每分钟重画不做触摸重配，故两者都不切。
+    // Without 4G (no camera) and not in clock-lock, also cut P05 and touch P12 in light sleep to save standby current;
+    // 4G units share P12 with camera/4G reset so it cannot drop, and clock-lock redraws every minute without touch reconfig, so neither is cut.
+    bool cut_ls_rails = app_settings_cellular_capability_known()
+                     && !app_settings_cellular_capable()
+                     && app_settings_lock_style() != APP_LOCK_STYLE_CLOCK;
+    board_set_light_sleep_rail_cut(cut_ls_rails);
     esp_err_t ioe = board_ioe_sleep(host_off);
     if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
     s_acc_was_on = sc7a20h_powered(s_acc);
