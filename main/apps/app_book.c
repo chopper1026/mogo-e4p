@@ -361,6 +361,12 @@ static book_view_t s_view;
 static int s_presented_view = -1;
 static bool s_reader_image_refresh_pending;
 static bool s_reader_turn_pending;
+#if MOGO_READER_NIGHT_27
+static bool s_night_enabled;
+static bool s_night_turn_pending;
+static bool s_night_manual_clean_pending;
+static int s_night_prep_dir = 1;
+#endif
 // 只记录成功推屏的纯正文基准，避免跨章或退出插图时误用文字波形。
 // Track only successfully presented text-only bodies, protecting chapter and image transitions.
 static bool s_reader_text_frame;
@@ -1365,9 +1371,39 @@ static EpdRect reader_chapter_jump_rect(int direction) {
     const int button_w = 176;
     return (EpdRect){direction ? bar.x + bar.width - button_w : bar.x, bar.y, button_w, bar.height};
 }
+static bool reader_night_active(void) {
+#if MOGO_READER_NIGHT_27
+    return s_night_enabled && !book_is_epub_comic();
+#else
+    return false;
+#endif
+}
+
+// 夜间只覆盖阅读当前生效值，不写回日间偏好。/ Night overrides effective reader options without writing daytime preferences.
+static bool reader_images_hidden(void) {
+    return app_settings_reader_hide_images() || reader_night_active();
+}
+
+static const char *reader_background_path(void) {
+    return reader_night_active() ? "" : app_settings_book_background_path();
+}
+
+#if MOGO_READER_NIGHT_27
+static bool reader_night_switch_visible(void) {
+    return s_text && !book_is_epub_comic() && READER_HEIGHT >= 1200;
+}
+#endif
+
+static int reader_more_top(void) {
+#if MOGO_READER_NIGHT_27
+    if (reader_night_switch_visible()) return 708;
+#endif
+    return 804;
+}
+
 static EpdRect reader_more_rect(int index) {
-    if (index < 0 || index >= 3) return (EpdRect){0, 0, 0, 0};
-    return (EpdRect){36, 916 + index * 96, 612, 88};
+    if (index < 0 || index >= 4) return (EpdRect){0, 0, 0, 0};
+    return (EpdRect){36, reader_more_top() + 112 + index * 96, 612, 88};
 }
 static int leaves(void) {
     if (s_view == TOC) return book_toc_pages(book_navigation_count());
@@ -2017,6 +2053,7 @@ static app_redraw_t reader_progress_tick(const app_ctx_t *ctx) {
 }
 static void invalidate_prep(void) { reader_prefetch_invalidate(); }
 
+
 // 目录使用系统字体；切换前等待预渲染结束，回正文时恢复阅读字体与字形缓存。
 // The directory uses the system face; join painting before switching and restore the reader face on return.
 static void set_reader_view(book_view_t view) {
@@ -2624,12 +2661,13 @@ static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *name) {
                      EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
     ttf_set_antialias(prior_aa);ttf_font_select(prior_slot);
 }
-static void draw_font_pair(uint8_t *fb, EpdRect card, const char *title, const char *value) {
+static void draw_font_pair(uint8_t *fb, EpdRect card, const char *title, const char *value, bool locked) {
     ui_text_box(fb, (EpdRect){card.x+20, card.y+8, 244, card.height-16}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
     EpdRect value_box = {card.x+278, card.y+8, card.width-332, card.height-16};
     if (!strcmp(title, "阅读字体")) draw_reading_font_name(fb, value_box, value);
     else ui_text_box(fb, value_box, 24, value, EPD_DRAW_ALIGN_RIGHT, false);
-    ui_draw_icon(fb, card.x+card.width-20, card.y+card.height/2, 26, UI_ICON_CHEVRON_RIGHT, 0x38);
+    ui_draw_icon(fb, card.x+card.width-20, card.y+card.height/2, 26,
+                 locked ? UI_ICON_LOCK : UI_ICON_CHEVRON_RIGHT, 0x38);
     ui_hairline(fb, card.y+card.height-1, card.x+20, card.width-40, 0xa0);
 }
 static void reader_weight_value(char *out,size_t size,int steps){
@@ -2643,32 +2681,41 @@ static void draw_font_settings(uint8_t* fb) {
     draw_sheet(fb, reader_font_top(), "字体与排版");
     draw_sheet_back(fb, reader_font_top());
     draw_reader_size_slider(fb, s_px);
-    draw_font_pair(fb, s_font_card, "阅读字体", ttf_font_display_name());
+    draw_font_pair(fb, s_font_card, "阅读字体", ttf_font_display_name(), false);
     char weight_value[20];reader_weight_value(weight_value,sizeof(weight_value),app_settings_book_weight_fine());
-    draw_font_pair(fb, s_weight_card, "字重", weight_value);
-    draw_font_pair(fb, s_title_style_card, "标题样式", reader_title_style_name(app_settings_book_title_style()));
-    draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进");
+    draw_font_pair(fb, s_weight_card, "字重", weight_value, false);
+    draw_font_pair(fb, s_title_style_card, "标题样式", reader_title_style_name(app_settings_book_title_style()), false);
+    draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进", false);
     const EpdRect toggles[] = {s_bookfont_card, s_antialias_card};
     const char *const names[] = {"书内字体", "抗锯齿"};
-    const bool on[] = {app_settings_book_fonts(), app_settings_book_antialias()};
+    const bool night_locked = reader_night_active();
+    const bool on[] = {app_settings_book_fonts(), !night_locked && app_settings_book_antialias()};
     for (int i = 0; i < 2; ++i) {
         EpdRect row = toggles[i];
         ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-130, row.height-16}, 27, names[i], EPD_DRAW_ALIGN_LEFT, false);
-        draw_reading_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, on[i]);
+        EpdRect track = {row.x+row.width-90, row.y+row.height/2-19, 69, 39};
+        if (i == 1 && night_locked) ui_reader_settings_locked_switch(fb, track, on[i]);
+        else draw_reading_switch(fb, track, on[i]);
         ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
     }
     static const char *const rule_names[] = {"无", "虚线", "点线", "实线"};
-    draw_font_pair(fb, s_rule_card, "阅读线", rule_names[app_settings_book_reading_line()]);
+    draw_font_pair(fb, s_rule_card, "阅读线", rule_names[app_settings_book_reading_line()], false);
     ttf_set_antialias(prior_aa);
 }
 
 static void draw_reader_more(uint8_t *fb) {
     char bg_summary[64];
-    draw_sheet(fb, 804, "更多");
-    draw_sheet_back(fb, 804);
-    draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页");
-    draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置");
-    draw_font_pair(fb, reader_more_rect(2), "阅读背景", ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)));
+    const bool night_locked = reader_night_active();
+    draw_sheet(fb, reader_more_top(), "更多");
+    draw_sheet_back(fb, reader_more_top());
+    draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页", false);
+    draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置", false);
+    draw_font_pair(fb, reader_more_rect(2), "阅读背景", night_locked ? "夜间暂停" :
+                   ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)), night_locked);
+#if MOGO_READER_NIGHT_27
+    if (reader_night_switch_visible())
+        draw_font_pair(fb, reader_more_rect(3), "夜间模式", night_locked ? "开启" : "关闭", false);
+#endif
 }
 
 static void draw_reader_background_sheet(uint8_t *fb) {
@@ -2843,14 +2890,16 @@ static void draw_reading_switch(uint8_t *fb, EpdRect track, bool on) {
 static void draw_reading_settings(uint8_t* fb) {
     draw_sheet(fb, reading_settings_top(), "阅读设置");
     draw_sheet_back(fb, reading_settings_top());
+    const bool night_locked = reader_night_active();
     const ui_reader_settings_values_t values = {
         .system_font_size = app_settings_system_font_size(),
         .full_pages = app_settings_reader_full_pages(),
-        .turn_effect = app_settings_reader_turn_effect(),
+        .turn_effect = !night_locked && app_settings_reader_turn_effect(),
+        .night_locked = night_locked,
         .vertical_turn = app_settings_reader_vertical_turn(),
         .grid_tap = app_settings_reader_tap_mode() == APP_READER_TAP_GRID,
         .statusbar = app_settings_reader_statusbar(),
-        .hide_images = app_settings_reader_hide_images(),
+        .hide_images = reader_images_hidden(),
         .vertical_text = app_settings_book_vertical(),
         .book_styles = app_settings_book_styles(),
         .touch_disabled = app_settings_reader_touch_disabled(),
@@ -3909,7 +3958,7 @@ static void draw_reader_header(uint8_t *fb) {
     reader_chrome_data_t data;
     reader_chrome_data(&data);
     reader_chrome_draw_header(fb, &data, top + s_chrome_height[0] / 2 + 1);
-    if (!app_settings_book_background_path()[0])
+    if (!reader_background_path()[0])
         ui_hairline(fb, top + s_chrome_height[0] - 2, 36, READER_WIDTH - 72, UI_GRAY_LIGHT);
 }
 // 竖排章节题头：右列是编号（第三章），左列是章名，读序依旧自右向左；两列整体留出列宽，
@@ -4058,7 +4107,7 @@ static bool reader_image_slot(size_t page, int slot, int *index, int *y, int *wi
 static void draw_reader_images(uint8_t *fb, size_t page, EpdRect body) {
     // 位图和布局代次必须匹配；预渲染另一页不能复用当前页插图。
     // Match page and layout generation; a prefetched page must never borrow current-page bitmaps.
-    if (!app_settings_reader_hide_images() && page == s_reader_session.position.page &&
+    if (!reader_images_hidden() && page == s_reader_session.position.page &&
         s_page_images_for == page && s_page_images_generation == book_layout_generation()) {
         // 横向按插图区域居中：通栏时图片铺满整屏，不再留正文边距。
         // Center horizontally in the illustration region: with full bleed the image spans the
@@ -4128,10 +4177,64 @@ static void draw_reader_bookmark_mark(uint8_t *fb, size_t page, EpdRect body) {
 // Chrome only: the incoming frame already holds the body (draw_reader clears and paints it first;
 // a prefetch hit copies the whole frame in). Clearing here again would erase the fresh body text and
 // leave nothing on the page but the header, footer and status bar.
-static void draw_reader_outer(uint8_t *fb,size_t page) {
+#if MOGO_READER_NIGHT_27
+static void reader_night_copy_invert(uint8_t *restrict dst, const uint8_t *restrict src, size_t size) {
+    // 两帧独立且正常为对齐内存；用等宽字一次读、反色、写入，保留逐字节兜底。
+    // Frames are separate and normally aligned: read, invert and write once; keep a byte fallback.
+    if (!(((uintptr_t)dst | (uintptr_t)src) & 3u)) {
+        while (size >= 4) {
+            uint32_t word;
+            memcpy(&word, __builtin_assume_aligned(src, 4), sizeof(word));
+            word = ~word;
+            memcpy(__builtin_assume_aligned(dst, 4), &word, sizeof(word));
+            src += 4;
+            dst += 4;
+            size -= 4;
+        }
+    }
+    while (size--) *dst++ = (uint8_t)~*src++;
+}
+
+static void reader_night_invert(uint8_t *fb, EpdRect bounds) {
+    // 区域转到物理坐标后按 4bpp 半字节反相，不碰相邻栏位。
+    // Rotate to physical coordinates and invert packed 4bpp without touching adjacent chrome.
+    const int width = epd_width(), height = epd_height();
+    EpdRect r = bounds;
+    switch (epd_get_rotation()) {
+        case EPD_ROT_PORTRAIT: r = (EpdRect){width - r.y - r.height, r.x, r.height, r.width}; break;
+        case EPD_ROT_INVERTED_LANDSCAPE: r.x = width - r.x - r.width; r.y = height - r.y - r.height; break;
+        case EPD_ROT_INVERTED_PORTRAIT: r = (EpdRect){r.y, height - r.x - r.width, r.height, r.width}; break;
+        default: break;
+    }
+    const int left = r.x < 0 ? 0 : r.x, right = r.x + r.width < width ? r.x + r.width : width;
+    const int top = r.y < 0 ? 0 : r.y, bottom = r.y + r.height < height ? r.y + r.height : height;
+    if (left >= right || top >= bottom) return;
+    for (int y = top; y < bottom; ++y) {
+        uint8_t *row = fb + (size_t)y * (width / 2);
+        if (left & 1) row[left / 2] ^= 0xf0;
+        if (right & 1) row[right / 2] ^= 0x0f;
+        uint8_t *it = row + (left + 1) / 2;
+        uint8_t *end = row + right / 2;
+        // 半字节与非对齐边缘按字节处理；正文大块用对齐字，减少逐字节 PSRAM 读改写。
+        // Keep the edges byte-wise and use aligned words for the body to reduce byte-wide PSRAM writes.
+        while (it < end && ((uintptr_t)it & 3u)) *it++ ^= 0xff;
+        while (end - it >= 4) {
+            uint8_t *aligned = __builtin_assume_aligned(it, 4);
+            uint32_t word;
+            memcpy(&word, aligned, sizeof(word));
+            word = ~word;
+            memcpy(aligned, &word, sizeof(word));
+            it += sizeof(word);
+        }
+        while (it < end) *it++ ^= 0xff;
+    }
+}
+#endif
+
+static void draw_reader_composite(uint8_t *fb, uint8_t *base, size_t page) {
     ui_text_set_system_scale(false);
-    if (app_settings_reader_statusbar()) ui_nav_status(fb);
-    draw_reader_header(fb);
+    if (app_settings_reader_statusbar()) ui_nav_status(base);
+    draw_reader_header(base);
     EpdRect body=body_rect();
     if (page == 0 && s_chapter_heading_title[0] &&
         (s_chapter_lead_height || s_chapter_lead_width)) {
@@ -4139,29 +4242,36 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
             // 竖排题头站在首页预留的那条列里，正文从它左边接着排。
             // The vertical heading stands in the columns the first page reserved; the body
             // continues to its left.
-            draw_vertical_heading(fb, body);
+            draw_vertical_heading(base, body);
         } else {
             // 样式与字号都来自阅读设置：只改这两个实参，绘制与排版预留仍然同源。
             // The style and the size both come from the reader's settings, so wiring them changes
             // these two arguments while painting stays tied to the reservation.
-            draw_reader_title_style(fb, reader_heading_band(body.y),
+            draw_reader_title_style(base, reader_heading_band(body.y),
                                     (int)app_settings_book_title_style(),
                                     (int)app_settings_book_title_size(),
                                     s_chapter_heading_label, s_chapter_heading_title);
         }
     }
-    ui_reader_background_paint(fb, (EpdRect){0,0,READER_WIDTH,READER_HEIGHT}, true);
-    draw_reader_images(fb, page, body);
-    draw_reader_bookmark_mark(fb, page, body);
+#if MOGO_READER_NIGHT_27
+    const bool night = reader_night_active();
+    if (night) draw_reader_bookmark_mark(base, page, body);
+    else
+#endif
+    {
+        ui_reader_background_paint(base, (EpdRect){0,0,READER_WIDTH,READER_HEIGHT}, true);
+        draw_reader_images(base, page, body);
+        draw_reader_bookmark_mark(base, page, body);
+    }
     EpdRect track = progress_rect();
     if (s_chrome_visible[1]) {
         // 显示时文字顶为带顶+27；隐藏后带顶下移19px，文字顶仍保持原位置。
         // Text starts 27px below the shown band; hiding moves the band down 19px and keeps the text fixed.
         if (s_reader_progress_bar) {
             EpdRect bar = {track.x, track.y + 8, track.width, 6};
-            ui_fill_round_rect(fb, bar, 3, UI_GRAY_LIGHT);
+            ui_fill_round_rect(base, bar, 3, UI_GRAY_LIGHT);
             bar.width = bar.width * (int)percent(page) / 100;
-            if (bar.width) ui_fill_round_rect(fb, bar, 3, UI_GRAY_BLACK);
+            if (bar.width) ui_fill_round_rect(base, bar, 3, UI_GRAY_BLACK);
         }
         // 页脚文字行三段槽位：字号不随正文设置，布局与截短在 reader_chrome 内完成。
         // The footer text row's three slots: the size never follows body settings; layout and
@@ -4169,13 +4279,20 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
         reader_chrome_data_t data;
         reader_chrome_data(&data);
         const int text_top = track.y + 27 - (s_reader_progress_bar ? 0 : READER_FOOTER_PROGRESS_SPACE);
-        reader_chrome_draw_footer_row(fb, &data, text_top, 28, track.x, track.x + track.width);
+        reader_chrome_draw_footer_row(base, &data, text_top, 28, track.x, track.x + track.width);
     } else if (s_reader_progress_bar) {
         EpdRect bar = {track.x, track.y + 3, track.width, 3};
-        ui_fill_round_rect(fb, bar, 1, 0x90);
+        ui_fill_round_rect(base, bar, 1, 0x90);
         bar.width = bar.width * (int)percent(page) / 100;
-        if (bar.width) ui_fill_round_rect(fb, bar, 1, UI_GRAY_BLACK);
+        if (bar.width) ui_fill_round_rect(base, bar, 1, UI_GRAY_BLACK);
     }
+#if MOGO_READER_NIGHT_27
+    if (night) {
+        // 整张页面反色，包含状态栏、页眉页脚和留白。/ Invert all chrome and gutters with the body.
+        if (base == fb) reader_night_invert(fb, (EpdRect){0, 0, READER_WIDTH, READER_HEIGHT});
+        else reader_night_copy_invert(fb, base, (size_t)epd_width() * epd_height() / 2);
+    }
+#endif
     draw_reader_panel(fb);
     if (s_dictionary_notice_until) ui_reader_dictionary_notice(fb);
     if (s_dictionary_selection.active) {
@@ -4188,6 +4305,9 @@ static void draw_reader_outer(uint8_t *fb,size_t page) {
                                       s_landscape_notice_mute, app_settings_system_font_size());
     ui_reader_notice_draw(fb, s_reader_notice, app_settings_system_font_size());
 }
+static void draw_reader_outer(uint8_t *fb, size_t page) {
+    draw_reader_composite(fb, fb, page);
+}
 static void draw_reader(uint8_t *fb,size_t page) {
     ui_text_set_system_scale(false);ui_clear_page(fb);
     book_layout_draw_page(fb,page,body_rect(),s_px);
@@ -4195,19 +4315,37 @@ static void draw_reader(uint8_t *fb,size_t page) {
 }
 // 页面决定是否允许预绘；任务只借用本次推屏的稳定几何和布局。
 // The page authorizes prefetch; the worker borrows stable geometry and layout for this presentation.
-static bool kick_prep(void) {
+static bool reader_prefetch_target(size_t *target) {
     if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
-        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active || s_reader_session.position.page + 1 >= book_layout_page_count() ||
-        book_layout_page_image_count(s_reader_session.position.page) || book_layout_page_image_count(s_reader_session.position.page + 1)) return false;
-    return reader_prefetch_start(s_reader_session.position.page + 1, body_rect(), s_px, fb_bytes());
+        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active) return false;
+    const size_t page = s_reader_session.position.page, pages = book_layout_page_count();
+    if (page >= pages) return false;
+#if MOGO_READER_NIGHT_27
+    if (reader_night_active()) {
+        // 夜间预绘按最近一翻的方向预绘同章文字。/ Prefetch text within the current chapter in the last turn direction.
+        if (s_night_prep_dir < 0) {
+            if (!page) return false;
+            *target = page - 1;
+        } else {
+            if (page + 1 >= pages) return false;
+            *target = page + 1;
+        }
+        return true;
+    }
+#endif
+    if (page + 1 >= pages || book_layout_page_image_count(page) || book_layout_page_image_count(page + 1)) return false;
+    *target = page + 1;
+    return true;
+}
+static bool kick_prep(void) {
+    size_t target;
+    return reader_prefetch_target(&target) && reader_prefetch_start(target, body_rect(), s_px, fb_bytes());
 }
 static void reader_prefetch_idle(app_ctx_t *ctx) {
-    if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
-        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active || ctx->consumed || ctx->request_app ||
-        ctx->request_menu || ctx->request_return || (ctx->touch && ctx->touch->touched)) return;
-    if (book_layout_page_image_count(s_reader_session.position.page) || book_layout_page_image_count(s_reader_session.position.page + 1) ||
-        s_reader_session.position.page + 1 >= book_layout_page_count()) return;
-    reader_prefetch_work_idle(s_reader_session.position.page + 1);
+    size_t target;
+    if (ctx->consumed || ctx->request_app || ctx->request_menu || ctx->request_return ||
+        (ctx->touch && ctx->touch->touched) || !reader_prefetch_target(&target)) return;
+    reader_prefetch_work_idle(target);
 }
 static size_t current_toc_position(void) {
     size_t txt;
@@ -4404,8 +4542,11 @@ static void reader_status_paint(uint8_t *fb) {
     ui_fill_rect_fast(area,UI_GRAY_WHITE,fb);
     if (app_settings_reader_statusbar()) ui_nav_status(fb);
     draw_reader_header(fb);
-    if (app_settings_book_background_path()[0])
-        ui_reader_background_paint(fb,area,true);
+#if MOGO_READER_NIGHT_27
+    if (reader_night_active()) reader_night_invert(fb, area);
+    else
+#endif
+    if (reader_background_path()[0]) ui_reader_background_paint(fb, area, true);
 }
 // 阅读页单独记录已推屏电量，快捷栏的绘制不能代替页眉更新。
 // Track presented reader power independently so quick-layer painting cannot acknowledge the header.
@@ -4543,6 +4684,16 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // Present the first frame after opening a book as a whole-screen GC16: a differential
     // drives changed pixels only and leaves the previous page's dark lines as gray ghosts;
     // a full-pixel black/white cycle erases the old frame.
+#if MOGO_READER_NIGHT_27
+    // 关闭亮色遮罩时重建夜间基准，不走白底文字局刷。/ Rebuild the dark baseline when closing light overlays; skip the day-text partial pass.
+    if (s_view == READING && s_text && reader_night_active() &&
+        s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open && !s_toolbar && !s_clear_confirm &&
+        (s_presented_panel != READER_PANEL_NONE || s_dictionary_presented ||
+         (s_reader_notice_presented && !s_reader_notice[0] && !s_landscape_notice_open))) {
+        display_request_full_refresh();
+        redraw = APP_REDRAW_FULL;
+    }
+#endif
     if (s_reader_entry_full) {
         s_reader_entry_full = false;
         if (s_view == READING) redraw = APP_REDRAW_FULL;
@@ -4554,7 +4705,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     if (ctx->request_app) return true;
     if (s_view == READING && s_text) {
-        (void)ui_reader_background_prepare(app_settings_book_background_path());
+        (void)ui_reader_background_prepare(reader_background_path());
         prepare_inline_image();
         if (s_reader_panel == READER_PANEL_FONT_PICKER) prepare_font_picker_previews();
     }
@@ -4578,6 +4729,11 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm;
     const bool any_notice = s_reader_notice[0] != 0 || s_landscape_notice_open;
     const reader_present_request_t output_request = {
+#if MOGO_READER_NIGHT_27
+        .night_turn = s_night_turn_pending && reader_night_active() &&
+            s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open && !s_toolbar && !s_clear_confirm && !any_notice,
+        .night_manual_clean = s_night_manual_clean_pending && reader_night_active(),
+#endif
         .refresh = redraw == APP_REDRAW_AREA ? READER_PRESENT_AREA :
                    redraw == APP_REDRAW_FULL ? READER_PRESENT_FULL : READER_PRESENT_PAGE,
         .mode = s_mode, .page_mode = APP_PAGE_REFRESH_MODE,
@@ -4590,7 +4746,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         .image_page = reader_image_slots(s_reader_session.position.page) > 0,
         .image_gray_refresh = image_gray_refresh,
         .comic_page = image_gray_refresh && s_page_images && s_page_images[0].comic,
-        .water_effect = app_settings_reader_turn_effect() == 1,
+        .water_effect = !reader_night_active() && app_settings_reader_turn_effect() == 1,
         .cleanup = s_reader_cleanup, .tools_toggle = tools_toggle,
         .closing_tools_to_text = s_presented_panel == READER_PANEL_TOOLS &&
             s_reader_panel == READER_PANEL_NONE && reader_text_body(),
@@ -4630,7 +4786,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     } else s_du_count = 0;
     ESP_LOGI(TAG, "present draw=%lld display=%lld join=%lld ms", (drawn - start) / 1000,
              (displayed - drawn) / 1000, (esp_timer_get_time() - displayed) / 1000);
-    guard_draw_result(ctx->hl, err);
+    if (!output.defer_error_recovery) guard_draw_result(ctx->hl, err);
 #if CONFIG_READER_PERF
     reader_perf_finish(err == EPD_DRAW_SUCCESS);
 #endif
@@ -4662,7 +4818,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
           s_area.y + s_area.height >= output_request.body_area.y + output_request.body_area.height));
     reader_excerpt_presented(reader_frame_ok && reader_image_slots(s_reader_session.position.page) == 0 &&
         !s_reader_notice[0] && !s_dictionary_notice_until, body_updated);
-    s_reader_text_frame = reader_frame_ok && !app_settings_book_background_path()[0];
+    s_reader_text_frame = reader_frame_ok && !reader_background_path()[0];
     s_reader_stable_frame = reader_frame_ok;
     s_reader_cleanup = false;
     s_reader_image_refresh_pending = false;
@@ -4679,6 +4835,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_shelf_feedback_pending = false;
     s_cover_batch_present_pending = false;
     s_reader_turn_pending = false;
+#if MOGO_READER_NIGHT_27
+    s_night_turn_pending = s_night_manual_clean_pending = false;
+#endif
     s_mode = MODE_GL16;
     if (body_updated)
         reader_progress_note_frame(err == EPD_DRAW_SUCCESS && app_book_reader_body_visible() && !s_dictionary_view.open);
@@ -4690,10 +4849,13 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
 #endif
     s_water_turn_pending = false;
     s_reader_turn_pending = false;
+#if MOGO_READER_NIGHT_27
+    s_night_turn_pending = s_night_manual_clean_pending = false;
+#endif
     int64_t started = esp_timer_get_time();
-    (void)ui_reader_background_prepare(app_settings_book_background_path());
+    (void)ui_reader_background_prepare(reader_background_path());
     prepare_inline_image();
-    s_reader_image_refresh_pending = !app_settings_reader_hide_images() &&
+    s_reader_image_refresh_pending = !reader_images_hidden() &&
         reader_image_slots(s_reader_session.position.page) > 0 && s_page_images;
     lock_draw();
     const uint8_t *prepared = NULL;
@@ -4703,12 +4865,13 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
     }
     bool cached = prepared != NULL;
     if (cached) {
+        const size_t page = s_reader_session.position.page;
         memcpy(ctx->fb, prepared, fb_bytes());
         // 这一页没有经过同步绘制，接管预绘时记下的内链命中表。
         // This page skipped the synchronous draw, so take over the hit table recorded during
         // its prefetch.
-        book_layout_adopt_page(s_reader_session.position.page);
-        draw_reader_outer(ctx->fb,s_reader_session.position.page);
+        book_layout_adopt_page(page);
+        draw_reader_outer(ctx->fb, page);
     }
     else draw_reader(ctx->fb, s_reader_session.position.page);
     // 下一页可能预渲染于数分钟前，复制后以当前时间重绘状态栏。
@@ -4821,6 +4984,9 @@ static void free_book(void) {
     s_orientation_retry_ms = 0;
     book_layout_set_image_bleed_width(app_settings_book_background_path()[0] ? 0 : UI_LOCK_WIDTH);
     app_font_activate_system();
+#if MOGO_READER_NIGHT_27
+    app_font_suppress_reading_antialias(false);
+#endif
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
     reader_memory_snapshot("book_closed");
 #endif
@@ -4850,8 +5016,12 @@ static void release_page_images(void) {
     free(s_page_images); s_page_images = NULL; s_page_image_count = 0;
     s_page_images_for = SIZE_MAX;
 }
+
 static void prepare_inline_image(void) {
-    if (app_settings_reader_hide_images()) { release_page_images(); return; }
+    if (reader_images_hidden()) {
+        release_page_images();
+        return;
+    }
     uint32_t generation = book_layout_generation();
     if (s_page_images_for == s_reader_session.position.page && s_page_images_generation == generation) return;
     // 纯文字跨页不应作废已排好的下一页；布局代次改变或任一侧有插图时才失效。
@@ -5108,7 +5278,7 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
 }
 // 关闭图片时跳过纯插图页，避免出现空白翻页。/ Skip illustration-only pages when images are disabled.
 static void skip_hidden_image_pages(app_ctx_t *ctx, int direction) {
-    if (!app_settings_reader_hide_images()) return;
+    if (!reader_images_hidden()) return;
     for (int guard = 0; guard < 128 && book_layout_page_image(s_reader_session.position.page) >= 0; ++guard) {
         if (direction > 0 && s_reader_session.position.page + 1 < book_layout_page_count()) ++s_reader_session.position.page;
         else if (direction < 0 && s_reader_session.position.page > 0) --s_reader_session.position.page;
@@ -5277,6 +5447,11 @@ static void reader_open_describe(const char *path) {
     s_book_fonts_applied = app_settings_book_fonts();
     book_set_embedded_fonts(s_book_fonts_applied);
     copy_text(s_reader_session.book.path, sizeof(s_reader_session.book.path), path);
+#if MOGO_READER_NIGHT_27
+    // 识别书源后再应用覆盖，漫画继续使用日间字体行为。/ Apply the override after identifying the source so comics retain daytime font behavior.
+    app_font_suppress_reading_antialias(reader_night_active());
+#endif
+    book_layout_set_images_visible(!reader_images_hidden());
     const char *filename = strrchr(path, '/');
     filename = filename ? filename + 1 : path;
     if (!book_title_from_path(path, s_reader_session.book.title, sizeof(s_reader_session.book.title)))
@@ -5363,7 +5538,7 @@ static bool open_book_impl(app_ctx_t *ctx, const char *path, uint32_t size) {
     book_excerpt_begin(s_reader_session.book.path);
     s_view = READING;
     s_reader_entry_full = true;
-    s_reader_image_refresh_pending = !app_settings_reader_hide_images() &&
+    s_reader_image_refresh_pending = !reader_images_hidden() &&
         reader_image_slots(s_reader_session.position.page) > 0 && s_page_images;
     s_stats_last_ms = s_stats_activity_ms = ctx->now_ms;
     app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
@@ -6238,9 +6413,9 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         .chrome_changed = chrome_changed, .area_redraw = redraw == APP_REDRAW_AREA,
         .from_text = from_text_frame, .from_stable = from_stable_frame,
         .images = book_layout_page_image_count(s_reader_session.position.page) != 0,
-        .background = app_settings_book_background_path()[0] != 0,
+        .background = reader_background_path()[0] != 0,
         .cleanup = s_reader_cleanup,
-        .water_effect = READER_WIDTH <= READER_HEIGHT && app_settings_reader_turn_effect() == 1,
+        .water_effect = !reader_night_active() && READER_WIDTH <= READER_HEIGHT && app_settings_reader_turn_effect() == 1,
         .chapter_changed = chapter_changed,
     };
     reader_turn_effects_t effects = reader_turn_effects(&frame);
@@ -6255,6 +6430,10 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     // 换章页脚恢复默认 GL16 清理；普通页脚仍走短 DU，整屏清理不重复输出页脚。
     // Restore default GL16 cleanup for chapter footers; ordinary footers use short DU and full cleanup never replays them.
     s_reader_footer_strong = effects.footer_strong;
+#if MOGO_READER_NIGHT_27
+    s_night_turn_pending = reader_night_active();
+    if (s_night_turn_pending) s_night_prep_dir = dir;
+#endif
     s_excerpt_forward = dir > 0;
     return chrome_changed ? APP_REDRAW_PAGE : redraw;
 }
@@ -6543,7 +6722,7 @@ static bool on_system_overlay_opts(app_ctx_t *ctx, bool save_after) {
     reader_orientation_cancel(&s_orientation);
     bool changed = reader_orientation_portrait_opts(save_after);
     if (changed) {
-        if (s_text) (void)ui_reader_background_prepare(app_settings_book_background_path());
+        if (s_text) (void)ui_reader_background_prepare(reader_background_path());
         render(ctx, ctx->fb);
     }
     return changed;
@@ -6644,6 +6823,9 @@ static app_redraw_t reader_indent_hold_tick(app_ctx_t *ctx) {
 static app_redraw_t reader_manual_refresh(app_ctx_t* ctx) {
     (void)ctx;
     if (!s_text) return APP_REDRAW_NONE;
+#if MOGO_READER_NIGHT_27
+    s_night_manual_clean_pending = s_view == READING && reader_night_active();
+#endif
     s_reader_panel = READER_PANEL_NONE;
     s_reader_slider = -1;
     s_reader_footer_pending = s_reader_image_refresh_pending = false;
@@ -6654,15 +6836,9 @@ static app_redraw_t reader_manual_refresh(app_ctx_t* ctx) {
     return APP_REDRAW_FULL;
 }
 
-static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
-    (void)ctx;
-    if (!s_text || kind < 0 || kind > 3) return APP_REDRAW_NONE;
-    bool previous = kind == 0 ? app_settings_reader_statusbar() :
-                    kind == 1 ? app_settings_reader_hide_images() :
-                    kind == 2 ? app_settings_book_vertical() : app_settings_book_styles();
-    // 重新开启插图时，先补齐尺寸；文件读取必须在绘制锁外。
-    // Probe missing dimensions before re-enabling images, outside the drawing lock.
-    if (kind == 1 && previous) for (size_t i = 0; i < s_block_count; ++i) {
+static void reader_probe_inline_dimensions(void) {
+    // 恢复插图前补齐尺寸；文件读取必须在绘制锁外。/ Probe missing dimensions before restoring illustrations, outside the drawing lock.
+    for (size_t i = 0; i < s_block_count; ++i) {
         blk_t *block = &s_blocks[i];
         if (block->image < 0 || (size_t)block->image >= s_image_count ||
             (block->image_width && block->image_height)) continue;
@@ -6672,6 +6848,66 @@ static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
         }
         vTaskDelay(1);
     }
+}
+
+#if MOGO_READER_NIGHT_27
+static bool reader_night_set(app_ctx_t *ctx, bool enabled) {
+    const bool previous = s_night_enabled;
+    if (previous == enabled) return true;
+    const bool was_hidden = reader_images_hidden();
+    const size_t offset = reader_page_offset(s_reader_session.position.page);
+    s_night_enabled = enabled;
+    const bool hidden = reader_images_hidden();
+    const bool reflow = was_hidden != hidden && s_image_count > 0;
+    if (reflow && !hidden) reader_probe_inline_dimensions();
+
+    lock_draw();
+    invalidate_prep();
+    book_layout_set_images_visible(!hidden);
+    bool ok = !reflow || reader_reflow_build();
+    bool restored = true;
+    if (!ok) {
+        s_night_enabled = previous;
+        book_layout_set_images_visible(!was_hidden);
+        restored = reader_reflow_build();
+    }
+    if (reflow && restored) {
+        s_reader_session.position.page = book_layout_page_for_offset(offset);
+        s_jump_page = s_reader_session.position.page;
+        s_jump_offset = offset;
+    }
+    // 重排成功或回滚后再切换字形混色，不能让已作废的预绘带回旧抗锯齿。
+    // Apply glyph blending after reflow or rollback so invalidated prefetch cannot carry over the old antialiasing.
+    if (restored) app_font_suppress_reading_antialias(reader_night_active());
+    unlock_draw();
+    if (!restored) {
+        free_book();
+        s_view = SHELF;
+        ctx->leaf = 0;
+        return false;
+    }
+    if (reflow) {
+        release_page_images();
+        if (ok && hidden) skip_hidden_image_pages(ctx, 1);
+        if (!s_text) return false;
+        prepare_inline_image();
+        reader_excerpt_reposition();
+    }
+    s_reader_chrome_fp_valid = false;
+    s_reader_footer_pending = s_reader_image_refresh_pending = false;
+    s_reader_footer_strong = s_water_turn_pending = s_reader_turn_pending = false;
+    s_night_turn_pending = s_night_manual_clean_pending = false;
+    return ok;
+}
+#endif
+
+static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
+    (void)ctx;
+    if (!s_text || kind < 0 || kind > 3) return APP_REDRAW_NONE;
+    bool previous = kind == 0 ? app_settings_reader_statusbar() :
+                    kind == 1 ? app_settings_reader_hide_images() :
+                    kind == 2 ? app_settings_book_vertical() : app_settings_book_styles();
+    if (kind == 1 && previous) reader_probe_inline_dimensions();
     lock_draw();
     size_t off = book_layout_page_start_offset(s_reader_session.position.page);
     invalidate_prep();
@@ -7111,6 +7347,7 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
         app_settings_set_reader_full_pages(options[next]);
         s_turns = 0;
     } else if (ui_rect_hit(reading_setting_rect(1), x, y)) {
+        if (reader_night_active()) return APP_REDRAW_NONE;
         app_settings_set_reader_turn_effect(!app_settings_reader_turn_effect());
     } else if (ui_rect_hit(reading_setting_rect(2), x, y)) {
         s_reader_panel = READER_PANEL_TURN_SETTINGS;
@@ -7127,8 +7364,11 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
     } else if (ui_rect_hit(reading_setting_rect(9), x, y)) {
         return reader_toggle_touch(ctx);
     } else {
-        for (int i = 0; i < 3; ++i)
-            if (ui_rect_hit(reading_setting_rect(4 + i), x, y)) return apply_reader_option(ctx, i);
+        for (int i = 0; i < 3; ++i) {
+            if (!ui_rect_hit(reading_setting_rect(4 + i), x, y)) continue;
+            if (i == 1 && reader_night_active()) return APP_REDRAW_NONE;
+            return apply_reader_option(ctx, i);
+        }
         return APP_REDRAW_NONE;
     }
     invalidate_prep();
@@ -7244,8 +7484,8 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         return APP_REDRAW_PAGE;
     }
     if (s_reader_panel == READER_PANEL_MORE) {
-        if (y < 804) s_reader_panel = READER_PANEL_NONE;
-        else if (ui_rect_hit(reader_sheet_back_rect(804), x, y)) s_reader_panel = READER_PANEL_TOOLS;
+        if (y < reader_more_top()) s_reader_panel = READER_PANEL_NONE;
+        else if (ui_rect_hit(reader_sheet_back_rect(reader_more_top()), x, y)) s_reader_panel = READER_PANEL_TOOLS;
         else if (ui_rect_hit(reader_more_rect(0), x, y)) s_reader_panel = READER_PANEL_STATS;
         else if (ui_rect_hit(reader_more_rect(1), x, y)) {
             s_bookmark_page = 0;
@@ -7254,7 +7494,24 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_bookmark_parent = s_reader_panel;
             s_reader_panel = READER_PANEL_BOOKMARKS;
         }
+#if MOGO_READER_NIGHT_27
+        else if (reader_night_switch_visible() && ui_rect_hit(reader_more_rect(3), x, y)) {
+            if (!s_night_enabled && !display_refresh_night_text_available()) {
+                copy_text(s_reader_notice, sizeof(s_reader_notice), "夜间模式暂不可用");
+                s_reader_notice_until = ctx->now_ms + 2000;
+                return APP_REDRAW_PAGE;
+            }
+            if (!reader_night_set(ctx, !s_night_enabled))
+                return s_text ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+            s_reader_panel = READER_PANEL_NONE;
+            s_turns = 0;
+            invalidate_prep();
+            display_request_full_refresh();
+            return APP_REDRAW_FULL;
+        }
+#endif
         else if (ui_rect_hit(reader_more_rect(2), x, y)) {
+            if (reader_night_active()) return APP_REDRAW_NONE;
             ui_reader_bg_sheet_open();
             s_reader_panel = READER_PANEL_BACKGROUND;
         }
@@ -7516,6 +7773,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(s_antialias_card, x, y)) {
+            if (reader_night_active()) return APP_REDRAW_NONE;
             lock_draw();
             invalidate_prep();
             bool on = !app_settings_book_antialias();
@@ -8160,7 +8418,6 @@ static void on_enter(app_ctx_t* ctx) {
     while (ble_pt_pop_raw(&old_raw)) {}
     book_layout_set_spacing(app_settings_book_line_spacing(), app_settings_book_paragraph_spacing());
     book_layout_set_book_styles(app_settings_book_styles());
-    book_layout_set_images_visible(!app_settings_reader_hide_images());
     // 插图通栏：无背景时整屏宽是面板常量，进入阅读页说一次，之后每次重排都沿用同一条带。
     // 有阅读背景时不开通栏：背景内框靠用户调边距对齐，插图必须跟着正文栏，否则会压到框上。
     // 背景只能在设置页开关，离开阅读页会 free_book，回页重开时本句按新状态重新发布。

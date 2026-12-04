@@ -349,3 +349,7 @@ set_source_files_properties(
     "image/image_webp.c"
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
+
+if(MOGO_READER_NIGHT_27)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_READER_NIGHT_27=1)
+endif()

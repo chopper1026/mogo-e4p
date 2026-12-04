@@ -14,6 +14,8 @@
  * User continues Settings drag tuning: shorten preview preparation only; retain short DU pulses, release GL16 and recovery.
  * 冻结（用户修订）：设置列表用 6 相 DU，成功的预览沿用既有空闲关电期限；仅在空闲 GL16 定稿内定向补白，不改其他页面与全刷策略。
  * Frozen (user revision): Settings uses six-phase DU and keeps the existing idle power cutoff after successful previews. Reinforce white only in the idle settle; other pages and full recovery stay unchanged.
+ * 本地例外：夜间手刷沿用单次清白；按用户要求重画改用 27 号以对照首翻残影，其他场景不变。
+ * Local exception: keep one clear for manual night refresh, using recipe 27 for redraw to compare first-turn ghosting as requested. Other paths are unchanged.
  * 用户继续优化跟手：连续 DU 预览可复用可信基准的重叠区；首次预览、抬手定稿与故障继续完整绘制。
  * Reuse trusted overlap for sustained DU previews; keep full viewport painting for first preview, settle and recovery.
  * 用户修订：所有推屏及欠载恢复与 OTA 擦写共用递归锁；无升级任务时保持原波形、范围和节奏。
@@ -1460,6 +1462,64 @@ static void retain_failed_frame(enum EpdDrawError result) {
                              "retain_failed_frame", result, pclk_before, s_pclk_mhz, 0, 0,
                              s_bulk_io, s_power_fault, s_main_fault, NULL);
 }
+
+#if MOGO_READER_NIGHT_27
+enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *hl, const EpdWaveform *waveform) {
+    const bool held = present_begin();
+    enum EpdDrawError result = EPD_DRAW_INVALID_CROP;
+    bool scanned = false;
+    if (!hl || !waveform) goto done;
+    display_main_transition_cancel();
+    if (!display_power_ready()) { result = DISPLAY_DRAW_POWER_NOT_READY; goto done; }
+
+    // 只清白一轮，从物理白底重画。若重画失败，后缓冲不能视为已提交目标。
+    // Clear to white once, then redraw from physical white. A failed redraw does not commit the target.
+    use_scan_for(waveform, MODE_GL16);
+    scanned = true;
+    epd_clear_area_cycles(epd_full_screen(), 1, 15);
+    epd_hl_waveform(hl, waveform);
+    result = epd_hl_update_screen_from_white(hl, MODE_GL16, 25);
+    epd_hl_waveform(hl, &E0470_WAVEFORM);
+    if (result == EPD_DRAW_SUCCESS) {
+        display_power_recovered(result);
+        s_main_fault = s_full_refresh_requested = s_complete_refresh_requested = false;
+        s_page_refreshes = 0;
+        s_static_black_updates = 0;
+    } else {
+        // 欠载只降频并登记恢复，这次按键不补一轮会闪白的清屏。
+        // On underrun, lower the clock and request recovery without a white retry on this key press.
+        display_request_full_refresh();
+        retain_failed_frame(result);
+    }
+done:
+    return present_end(held, result, scanned);
+}
+
+enum EpdDrawError update_display_night_differential(EpdiyHighlevelState *hl, const EpdWaveform *waveform) {
+    const bool held = present_begin();
+    enum EpdDrawError result = EPD_DRAW_INVALID_CROP;
+    bool scanned = false;
+    if (!hl || !waveform || s_main_armed || s_bulk_io) goto done;
+    if (display_needs_full()) {
+        // 必要时走既有故障恢复；不按普通 27 号翻页处理。/ Use existing recovery when needed instead of issuing an ordinary recipe-27 turn.
+        scanned = true;
+        result = update_display_full_unlocked(hl);
+        goto done;
+    }
+    if (s_main_fault) goto done;
+    if (!display_power_ready()) { result = DISPLAY_DRAW_POWER_NOT_READY; goto done; }
+    // 27 号整屏差分绕过系统整页升 GC16，不改变其他页面计数。
+    // Recipe 27 uses a whole-panel differential without the system's GC16 promotion or counter changes.
+    use_scan_for(waveform, MODE_GL16);
+    epd_hl_waveform(hl, waveform);
+    scanned = true;
+    result = epd_hl_update_screen_full(hl, MODE_GL16, 25);
+    epd_hl_waveform(hl, &E0470_WAVEFORM);
+    if (result != EPD_DRAW_SUCCESS) retain_failed_frame(result);
+done:
+    return present_end(held, result, scanned);
+}
+#endif
 
 enum EpdDrawError update_display_boot_frame(EpdiyHighlevelState* hl) {
     bool held = present_begin();

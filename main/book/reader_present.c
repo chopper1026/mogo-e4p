@@ -37,6 +37,26 @@ reader_present_result_t reader_present_output(EpdiyHighlevelState *hl,
         display_request_full_refresh();
         err = update_display_full(hl);
     }
+#if MOGO_READER_NIGHT_27
+    else if (request->night_manual_clean && request->reader_body && request->refresh == READER_PRESENT_FULL) {
+        // 夜间手刷只清白一轮；周期全刷不变，重画失败也不立即补清。
+        // Manual night cleanup clears once; periodic cleanup is unchanged and a failed redraw does not clear again immediately.
+        err = display_refresh_screen(hl, DISPLAY_REFRESH_READER_NIGHT_CLEAN, DISPLAY_REFRESH_DEFAULT);
+        result.defer_error_recovery = true;
+    }
+    else if (request->night_turn && request->reader_body && request->prior_reader &&
+             !request->image_page && !request->image_gray_refresh && !request->cleanup &&
+             request->refresh != READER_PRESENT_FULL) {
+        // 在同一次差分内提交所有变化栏位，不再走白底文字或动画出口。
+        // Commit all changed chrome in one differential; skip the day-text and animated paths.
+        err = display_refresh_screen(hl, DISPLAY_REFRESH_READER_NIGHT, frame_flags);
+        joined = true;
+        if (err == EPD_DRAW_SUCCESS) {
+            result.status_updated = request->status_pending;
+            result.footer_updated = request->footer_pending;
+        } else display_request_full_refresh();
+    }
+#endif
     else if (request->closing_notice && request->reader_body && request->refresh != READER_PRESENT_FULL && !request->cleanup) {
         // 提示覆盖与未覆盖区域的驱动历史不同；收起只做一次整屏归一，插图和背景保留灰阶。
         // Covered and uncovered regions have different drive histories; normalize once on dismissal while holding illustration/background grays.

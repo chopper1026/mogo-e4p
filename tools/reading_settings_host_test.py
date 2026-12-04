@@ -26,6 +26,8 @@ static char s_chrome_error[64];
 static bool ui_rect_hit(EpdRect r,unsigned x,unsigned y){return x>=(unsigned)r.x&&x<(unsigned)(r.x+r.width)&&y>=(unsigned)r.y&&y<(unsigned)(r.y+r.height);}
 static unsigned app_settings_reader_full_pages(void){return full_pages;}
 static void app_settings_set_reader_full_pages(unsigned n){full_pages=n;}
+static bool night;
+static bool reader_night_active(void){return night;}
 static unsigned app_settings_reader_turn_effect(void){return effect;}
 static void app_settings_set_reader_turn_effect(unsigned n){effect=n;}
 static app_redraw_t apply_reader_option(app_ctx_t *ctx,int i){(void)ctx;assert(i>=0&&i<4);++toggles[i];return APP_REDRAW_PAGE;}
@@ -47,6 +49,13 @@ int main(void){
     for(unsigned i=0;i<5;++i){s_turns=100;assert(reading_settings_action(&ctx,interval.x+10,interval.y+10)==APP_REDRAW_PAGE);assert(full_pages==(int)expected[i]&&!s_turns);}
     full_pages=77;reading_settings_action(&ctx,interval.x+10,interval.y+10);assert(full_pages==5);
     for(unsigned i=0;i<6;++i){reading_settings_action(&ctx,ripple.x+10,ripple.y+10);assert(effect==(int)((i+1)%2));}
+    effect=1;night=true;
+    int prior_invalidates=invalidates;
+    for(int i=0;i<3;++i) assert(reading_settings_action(&ctx,ripple.x+10,ripple.y+10)==APP_REDRAW_NONE);
+    assert(effect==1&&invalidates==prior_invalidates);
+    assert(reading_settings_action(&ctx,interval.x+10,interval.y+10)==APP_REDRAW_PAGE&&full_pages==10);
+    night=false;
+    assert(reading_settings_action(&ctx,ripple.x+10,ripple.y+10)==APP_REDRAW_PAGE&&effect==0);
     s_reader_settings_group=UI_READER_SETTINGS_INPUT;
     EpdRect touch=reading_setting_rect(9),keys=reading_setting_rect(3),mode=reading_setting_rect(2);
     assert(touch.width==612&&keys.y>mode.y&&keys.x==mode.x);
@@ -58,7 +67,13 @@ int main(void){
     reading_settings_action(&ctx,chrome.x,chrome.y);
     assert(s_reader_panel==READER_PANEL_CHROME_SETTINGS&&!s_chrome_scroll&&!s_chrome_drag&&!s_chrome_error[0]);
     for(int i=0;i<3;++i){EpdRect r=reading_setting_rect(4+i);reading_settings_action(&ctx,r.x,r.y);assert(toggles[i]==1);}
-    EpdRect styles=reading_setting_rect(8);reading_settings_action(&ctx,styles.x,styles.y);assert(toggles[3]==1);
+    EpdRect images=reading_setting_rect(5),styles=reading_setting_rect(8);
+    night=true;prior_invalidates=invalidates;
+    for(int i=0;i<3;++i) assert(reading_settings_action(&ctx,images.x+10,images.y+10)==APP_REDRAW_NONE);
+    assert(toggles[1]==1&&invalidates==prior_invalidates);
+    assert(reading_settings_action(&ctx,styles.x,styles.y)==APP_REDRAW_PAGE&&toggles[3]==1);
+    night=false;
+    assert(reading_settings_action(&ctx,images.x,images.y)==APP_REDRAW_PAGE&&toggles[1]==2);
     for(scale=100;scale<=200;++scale)for(int group=0;group<UI_READER_SETTINGS_GROUP_COUNT;++group){
         s_reader_panel=READER_PANEL_REFRESH_SETTINGS;
         EpdRect tab=ui_reader_settings_tab_rect(scale,group);

@@ -63,11 +63,16 @@ static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_ve
 #define APP_READER_TAP_GRID 2
 #endif
 
-static bool app_settings_reader_shake_turn(void) { ++setting_reads; return (flags & 32) != 0; }
 static bool app_settings_reader_statusbar(void) { ++setting_reads; return (flags & 4) != 0; }
+#ifdef LEGACY
 static bool app_settings_reader_hide_images(void) { ++setting_reads; return (flags & 8) != 0; }
+#else
+static bool reader_night_active(void) { return false; }
+static bool reader_images_hidden(void) { ++setting_reads; return (flags & 8) != 0; }
+#endif
 static bool app_settings_book_vertical(void) { ++setting_reads; return (flags & 16) != 0; }
 #ifndef LEGACY
+static bool app_settings_reader_shake_turn(void) { ++setting_reads; return (flags & 32) != 0; }
 static bool app_settings_book_styles(void) { ++setting_reads; return (flags & 64) != 0; }
 static bool app_settings_reader_touch_disabled(void) { ++setting_reads; return (flags & 128) != 0; }
 #endif
@@ -137,7 +142,7 @@ int main(void) {
     draw_reading_switch(framebuffer, (EpdRect){556, 660, 69, 39}, false);
     draw_reading_switch(framebuffer, (EpdRect){556, 660, 69, 39}, true);
 #ifndef LEGACY
-    const ui_reader_settings_values_t values = {150, 30, true, false, true, false, true, false, true, UI_READER_SETTINGS_PAGE, false};
+    const ui_reader_settings_values_t values = {150, 30, true, false, true, false, true, false, true, UI_READER_SETTINGS_PAGE, false, false};
     const ui_reader_settings_values_t before = values;
     unsigned reads_before = setting_reads;
     recording = false;

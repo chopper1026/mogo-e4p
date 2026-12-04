@@ -78,6 +78,12 @@ enum EpdDrawError update_display_mode_diff(EpdiyHighlevelState* hl, enum EpdDraw
 /// Same as above with a supplied waveform; used for the reader's full white column.
 enum EpdDrawError update_display_mode_diff_with(
     EpdiyHighlevelState* hl, const EpdWaveform* waveform, enum EpdDrawMode mode);
+#if MOGO_READER_NIGHT_27
+/// 夜间普通翻页使用一次整屏差分，保留既有故障恢复。/ Night turns use one whole-panel differential with existing fault recovery.
+enum EpdDrawError update_display_night_differential(EpdiyHighlevelState *hl, const EpdWaveform *waveform);
+/// 夜间手刷只清白一轮；重画失败不提交目标，登记后续恢复。/ Manual night cleanup clears once; a failed redraw leaves the target uncommitted and requests recovery.
+enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *hl, const EpdWaveform *waveform);
+#endif
 /// 系统页切换：普通模式柔和16灰阶差分，等灰保持、黑白端点单向推动，周期GC16清残影；不安排二次刷新。
 /// System transitions: ordinary soft 16-gray differences hold equal grays and drive BW endpoints directionally, with periodic GC16 cleanup and no second pass.
 /// 四主页面固定底栏，仅横条局部更新；普通保留灰阶与内容区整理，快刷用完整黑白表及棋盘格亚克力。

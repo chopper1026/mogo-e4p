@@ -26,6 +26,7 @@
 #include "ui_nav.h"
 
 static bool s_reading;
+static bool s_reading_antialias_suppressed;
 // Failed unchanged files are not repeatedly opened (opening unloads the active slot).
 static char s_rejected[TTF_FONT_PATH_MAX];
 static time_t s_rejected_mtime;
@@ -173,10 +174,19 @@ bool app_font_activate_system(void) {
     return changed;
 }
 
+static bool reading_antialias_enabled(void) {
+    return !s_reading_antialias_suppressed && app_settings_book_antialias();
+}
+
+void app_font_suppress_reading_antialias(bool suppress) {
+    s_reading_antialias_suppressed = suppress;
+    if (s_reading) ttf_set_antialias(reading_antialias_enabled());
+}
+
 bool app_font_activate_reading(void) {
     s_reading = true;
     ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
-    ttf_set_antialias(app_settings_book_antialias());
+    ttf_set_antialias(reading_antialias_enabled());
     const bool rec = pico_boot_recovery();
     const char* saved = rec ? TTF_FONT_BUILTIN : app_settings_font_path();
 #ifdef ESP_LOGW
@@ -223,7 +233,7 @@ void app_font_end_lock(const app_lock_font_t *saved) {
     }
     s_reading = saved->reading;
     ttf_set_stroke_adjust_fine_scoped(s_reading ? app_settings_book_weight_fine() : 0);
-    ttf_set_antialias(!s_reading || app_settings_book_antialias());
+    ttf_set_antialias(!s_reading || reading_antialias_enabled());
     const char *chosen = app_settings_system_font_path();
     ui_text_set_system_font(!s_reading && !pico_boot_recovery() && chosen[0] &&
                            !strcmp(chosen, ttf_font_path()) && !ttf_font_is_builtin());

@@ -5,8 +5,18 @@
 #include "display_refresh_policy.h"
 #include <display.h>
 
+#if MOGO_READER_NIGHT_27
+bool display_refresh_night_text_available(void) {
+    return display_waveform_get(DISPLAY_WAVE_READER_NIGHT) != NULL;
+}
+#endif
+
 enum EpdDrawError display_refresh_area(EpdiyHighlevelState *hl, display_refresh_intent_t intent,
                                        EpdRect area, unsigned flags) {
+#if MOGO_READER_NIGHT_27
+    if (intent == DISPLAY_REFRESH_READER_NIGHT || intent == DISPLAY_REFRESH_READER_NIGHT_CLEAN)
+        return EPD_DRAW_INVALID_CROP;
+#endif
     display_refresh_plan_t plan;
     if (!display_refresh_resolve(intent, flags, display_refresh_context(), &plan)) return EPD_DRAW_INVALID_CROP;
     const EpdWaveform *wave = display_waveform_get(plan.waveform);
@@ -31,10 +41,21 @@ enum EpdDrawError display_refresh_screen(EpdiyHighlevelState *hl, display_refres
                                          unsigned flags) {
     display_refresh_plan_t plan;
     if (!display_refresh_resolve(intent,flags,display_refresh_context(),&plan)) return EPD_DRAW_INVALID_CROP;
-    if (plan.coverage==DISPLAY_COVERAGE_FULL || plan.pad_lines || plan.pad_col_bytes)
+    if (plan.pad_lines || plan.pad_col_bytes) return EPD_DRAW_INVALID_CROP;
+    if (plan.coverage == DISPLAY_COVERAGE_FULL) {
+#if MOGO_READER_NIGHT_27
+        if (intent == DISPLAY_REFRESH_READER_NIGHT_CLEAN) {
+            const EpdWaveform *wave = display_waveform_get(plan.waveform);
+            return wave ? update_display_night_clean(hl, wave) : EPD_DRAW_NO_PHASES_AVAILABLE;
+        }
+#endif
         return EPD_DRAW_INVALID_CROP;
+    }
     const EpdWaveform *wave=display_waveform_get(plan.waveform);
     if (!wave) return EPD_DRAW_NO_PHASES_AVAILABLE;
+#if MOGO_READER_NIGHT_27
+    if (intent == DISPLAY_REFRESH_READER_NIGHT) return update_display_night_differential(hl, wave);
+#endif
     return plan.coverage==DISPLAY_COVERAGE_DIFF
         ? update_display_mode_diff_with(hl,wave,plan.mode) : update_display_with(hl,wave,plan.mode);
 }

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 3136 states from 334e224: text, geometry, colors, icons and call order for both sheets, plus invalid rectangles and switches.
 # 分组设置三页与翻页模式的绘制基准。/ Drawing baseline for three grouped settings pages and turn mode.
 LEGACY_EXPECTED = 'e7505b2b4d4f68496928912eb860e0f127fe3b926351886d3f3bbb6a3e116625'
-LEGACY_LAYOUT_EXPECTED = '29a5b99acf14978497595b0cea28facb3187a8c73994ada200c3f811204304cf'
+LEGACY_LAYOUT_EXPECTED = 'f4cd5f17b9dff9276e437339aa958bccb80b22b7bc93c025f04ecc6b15475bea'
 EXPECTED = '678e88378e9856243525ef19639d2d35ad4291efcbc0b4dab8c08118e3dd4ced'
 LAYOUT_EXPECTED = 'ea1e48c5dc19188c02687998056f61ddb989962d818228bda860f72b55680ee0'
 

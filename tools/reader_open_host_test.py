@@ -174,6 +174,11 @@ static void app_font_activate_reading(void){event('A');}
 static bool app_settings_book_fonts(void){return embedded;}
 int app_settings_book_px(void){event('X');return global_px;}
 static bool app_settings_reader_hide_images(void){return hide_images;}
+#if MOGO_READER_NIGHT_27
+static bool s_night_enabled,comic,aa_suppressed;
+bool book_is_epub_comic(void){return comic;}
+static void app_font_suppress_reading_antialias(bool suppress){assert(!prefetch_borrowed);aa_suppressed=suppress;}
+#endif
 void book_set_embedded_fonts(bool on){assert(reader_session_has_source(&s_reader_session)&&on==embedded);event('E');}
 static bool book_title_from_path(const char *path,char *out,size_t cap){(void)path;event('T');snprintf(out,cap,"indexed title");return false;}
 esp_err_t book_open(const char *path){(void)path;assert(!prefetch_borrowed);++source_opens;event('O');return source_error;}
@@ -185,6 +190,8 @@ int book_layout_page_image_count(size_t page){(void)page;return 1;}
 #define reader_image_slots book_layout_page_image_count
 void book_layout_set_image_dims(book_layout_image_dims_fn fn,void *ctx){(void)fn;(void)ctx;}
 void book_layout_free(void){}
+static bool images_visible;
+void book_layout_set_images_visible(bool visible){images_visible=visible;}
 void book_layout_set_runs(const html_run_t *r,size_t n){(void)r;(void)n;}
 void book_layout_set_links(const html_link_t *r,size_t n){(void)r;(void)n;}
 void book_layout_set_chapter_lead(size_t skip,unsigned height){(void)skip;(void)height;}
@@ -385,6 +392,13 @@ int main(void){
     reset(); checkpoint_errors[0]=ESP_FAIL; checkpoint_error_count=1; bookmark_migrated=2; weather_evict_result=true;
     assert(!open_checked(&ctx,a));
     assert(checkpoints==1&&!bookmark_migrate_calls&&!weather_evict_calls&&peak_finishes==1&&!source_opens);
+#if MOGO_READER_NIGHT_27
+    reset();s_night_enabled=true;
+    assert(open_checked(&ctx,a)&&aa_suppressed&&!images_visible&&!hide_images);
+    reset();assert(!aa_suppressed);comic=true;
+    assert(open_checked(&ctx,a)&&!aa_suppressed&&images_visible&&!hide_images);
+    s_night_enabled=comic=false;
+#endif
     reset();puts("PASS: on-demand ordered reclaim, capacity/fragmentation, resource release and system-font restore, open ordering, preflight, both reservations, source failures, pending priority, size/chapter/offset recovery, font size, failed load/skip, orientation reset, NVS checkpoint reclaim and 100 repeated exits");
 }
 '''
@@ -396,8 +410,10 @@ def main():
     parser.add_argument('--controller', type=Path, default=ROOT / 'main/book/reader_open.c')
     args = parser.parse_args()
     source = args.source.read_text()
-    functions = ['copy_text', 'clean_filename', 'pending_find', 'pending_reserve',
-                 'pending_restore', 'pending_discard', 'pending_mark_latest', 'free_book']
+    functions = [name for name in ('reader_night_active', 'reader_images_hidden')
+                 if re.search(r'^static [^\n]+\b' + name + r'\(', source, re.M)]
+    functions += ['copy_text', 'clean_filename', 'pending_find', 'pending_reserve',
+                  'pending_restore', 'pending_discard', 'pending_mark_latest', 'free_book']
     functions += [name for name in ('reader_open_replace', 'reader_open_describe', 'reader_open_load')
                   if re.search(r'^static [^\n]+\b' + name + r'\(', source, re.M)]
     functions.extend(['cancel_auto_resume', 'app_book_request_open', 'app_book_request_open_from_home',
@@ -427,6 +443,8 @@ def main():
                  '-I' + str(folder), '-I' + str(ROOT / 'main/book'),
                  '-I' + str(ROOT / 'tools/book_source_host_stubs'),
                  '-I' + str(ROOT / 'tools/book_layout_stubs')]
+        if 'app_font_suppress_reading_antialias' in source:
+            flags += ['-DMOGO_READER_NIGHT_27=1']
         sources = [str(ROOT / 'main/book/reader_session.c'), str(test)]
         if '#include "reader_open.h"' in source:
             sources.append(str(args.controller))

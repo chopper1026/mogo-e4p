@@ -94,7 +94,12 @@ int main(void) {
         &E0470_WAVEFORM,&E0470_FULL_WAVEFORM,&E0470_GRAY8_WAVEFORM,&E0470_FOLLOW_WAVEFORM,
         &E0470_TEXTTURN_WAVEFORM,&E0470_CAPSULE_DRAG_WAVEFORM,&E0470_CAPSULE_WHITE_WAVEFORM,&E0470_CAPSULE_GRAY_WAVEFORM,&E0470_APPLY_WAVEFORM,
         display_main_gray_waveform(),display_main_shelf_exit_waveform(),display_main_water_waveform(),display_main_bw_waveform(),display_main_normal_waveform(),display_main_shelf_waveform(MODE_GL16),display_main_shelf_waveform(MODE_GC16),
-        display_reader_text_waveform(),display_reader_ink_waveform(),display_reader_water_waveform(),display_reader_bg_waveform(),display_reader_image_waveform(),display_normalize_waveform(false),display_normalize_waveform(true),display_reader_comic_waveform(), &E0470_SETTINGS_SCROLL_DU6_WAVEFORM, e0470_settings_scroll_white_waveform()};
+        display_reader_text_waveform(),display_reader_ink_waveform(),display_reader_water_waveform(),display_reader_bg_waveform(),display_reader_image_waveform(),display_normalize_waveform(false),display_normalize_waveform(true),display_reader_comic_waveform(), &E0470_SETTINGS_SCROLL_DU6_WAVEFORM, e0470_settings_scroll_white_waveform(),
+#if MOGO_READER_NIGHT_27
+        [DISPLAY_WAVE_READER_NIGHT] = display_reader_night_waveform(),
+        [DISPLAY_WAVE_READER_NIGHT_CLEAN] = display_reader_night_clean_waveform(),
+#endif
+    };
     int reserved=0,executor=0;
     for(int i=0;i<DISPLAY_WAVE_COUNT;++i) {
         const display_waveform_descriptor_t *d=display_waveform_descriptor(i);
@@ -104,7 +109,7 @@ int main(void) {
         int parent=i;
         for(int n=0;parent!=DISPLAY_WAVE_COUNT;++n) {assert(n<DISPLAY_WAVE_COUNT);parent=display_waveform_descriptor(parent)->parent;}
         reserved+=d->role==DISPLAY_WAVE_RESERVED;executor+=d->role==DISPLAY_WAVE_EXECUTOR;
-        assert(display_waveform_get(i)==legacy[i]);
+        assert(legacy[i] && display_waveform_get(i)==legacy[i]);
         // 每个实际支持模式独立扫描 LUT，与目录查询的结果核对。/ Independently scan every supported LUT mode and compare catalog statistics.
         for(int m=0;m<legacy[i]->num_modes;++m) {
             const EpdWaveformMode *mode=legacy[i]->mode_data[m];
@@ -121,7 +126,36 @@ int main(void) {
     assert(apply && apply->phases == 1 && e0470_phase_action(apply, 0, 15, 0) == 2 &&
            e0470_phase_action(apply, 0, 15, 15) == 0);
     check_comic_waveform();
-    assert(DISPLAY_WAVE_COUNT==26&&reserved==3&&executor==1);
+#if MOGO_READER_NIGHT_27
+    // 27 号保留所有非等阶动作；等黑等白只在最后三相同向补驱。
+    // Recipe 27 keeps every unequal drive and only reinforces equal black/white in the final three phases.
+    const EpdWaveformPhases *src = e0470_waveform_phases(&E0470_FULL_WAVEFORM, MODE_GL16);
+    const EpdWaveformPhases *night = e0470_waveform_phases(legacy[DISPLAY_WAVE_READER_NIGHT], MODE_GL16);
+    assert(src && src->phases == 48 && night && night->phases == 46 && !night->phase_times);
+    for (int to = 0; to < 16; ++to) for (int from = 0; from < 16; ++from) {
+        for (int f = 0; f < 46; ++f) {
+            int want = e0470_phase_action(src, f, to, from);
+            if (from == to) want = f >= 43 && to == 0 ? 1 : f >= 43 && to == 15 ? 2 : 0;
+            assert(e0470_phase_action(night, f, to, from) == want);
+        }
+    }
+    const EpdWaveformPhases *clean = e0470_waveform_phases(legacy[DISPLAY_WAVE_READER_NIGHT_CLEAN], MODE_GL16);
+    assert(clean && clean->phases == night->phases && !clean->phase_times);
+    assert(display_waveform_descriptor(DISPLAY_WAVE_READER_NIGHT_CLEAN)->parent == DISPLAY_WAVE_READER_NIGHT);
+    int redraw_black_pushes = 0;
+    for (int f = 0; f < clean->phases; ++f) {
+        redraw_black_pushes += e0470_phase_action(clean, f, 0, 15) == 1;
+        for (int to = 0; to < 16; ++to) for (int from = 0; from < 16; ++from) {
+            const int expected = from == 15 && to == 15 ? 0 : e0470_phase_action(night, f, to, from);
+            assert(e0470_phase_action(clean, f, to, from) == expected);
+        }
+    }
+    assert(redraw_black_pushes == 18);
+    assert(DISPLAY_WAVE_COUNT==28);
+#else
+    assert(DISPLAY_WAVE_COUNT==26);
+#endif
+    assert(reserved==3&&executor==1);
     background="/background.png";
     assert(display_waveform_get(DISPLAY_WAVE_READER_WATER)==legacy[DISPLAY_WAVE_READER_WATER]);
     display_waveform_info_t info;
@@ -136,5 +170,5 @@ int main(void) {
     assert(display_waveform_inspect(DISPLAY_WAVE_FOLLOW,MODE_DU,&follow));
     assert(complete.black_pushes_from_white>follow.black_pushes_from_white);
     assert(complete.white_pushes_from_black>follow.white_pushes_from_black);
-    puts("catalog: PASS (26 table identities, all 48 phases of every comic transition, unique acyclic descriptors, reserved/executor roles, all-mode pulse statistics and invalid inputs)");
+    puts("catalog: PASS (table identities, all 48 phases of every comic transition, unique acyclic descriptors, reserved/executor roles, all-mode pulse statistics and invalid inputs)");
 }

@@ -9,6 +9,10 @@
  * the five trim-cut pushes to the vendor's 18 by consuming that row's leading holds, keeping
  * phase count, frame timing and every other transition unchanged. The imbalance is a panel
  * issue: 18-24 erases against 13 black pushes for the new glyphs.
+ * 本地自用例外（2026-12-04）：普通纯文字翻页保持 27 号实测的 46 相不变。
+ * 夜间手刷保留单轮清白；为排查首翻残影，用 27 号的白底转换重画，白到白保持，默认及发布关闭。
+ * Local-use exception (2026-12-04): keep the measured 46-phase recipe 27 for ordinary text turns.
+ * Keep one white clear and use recipe 27 for redraw with white-to-white held to isolate first-turn ghosting; still off in default and release builds.
  * 用户 2026-10-19 反馈阅读页数秒后回灰：纯白目标改用水波纹已验证的完整擦白列，
  * 其余灰阶、文字软化与帧时序不变。
  * User report 2026-10-19: reader pages drift gray within seconds; pure-white targets now
@@ -49,6 +53,11 @@
  * that but keeps the vendor equal pairs, so dilation's unchanged pixels took a white-black trip
  * and drew a thin outline. Illustration pages now have their own derivative: dark pairs keep
  * the erase, equal pairs hold.
+ * 冻结修订（2026-12-04）：量产日间表不变；本机夜间普通翻页只用 27 号。
+ * 相等灰度补驱限黑白端点，不增加相数，不保留对照波形入口。
+ * Frozen revision (2026-12-04): leave shipping daytime tables intact and use only recipe 27 for local night turns.
+ * Same-state top-up is limited to black and white endpoints without adding phases.
+ * There is no runtime entry for comparison waveforms.
  */
 #include "display_reader_waveform.h"
 #include "display_main_waveform.h"
@@ -401,3 +410,81 @@ const EpdWaveform* display_reader_water_waveform(void) {
 const EpdWaveform* display_reader_water_base_waveform(void) {
     return water_table();
 }
+
+#if MOGO_READER_NIGHT_27
+/* ---- 夜间纯文字翻页 / Night text turns ---- */
+enum {
+    NIGHT_RECIPE = 27, NIGHT_TOPUP_FIRST = 43, NIGHT_PHASES = 46,
+};
+static uint8_t s_night_lut[E0470_FULL_GL16_FRAMES][16][4];
+static const EpdWaveformPhases s_night_phases = {
+    .phases = NIGHT_PHASES, .luts = &s_night_lut[0][0][0], .phase_times = NULL,
+};
+static const EpdWaveformPhases *s_night_ranges[] = {&s_night_phases};
+static const EpdWaveformMode s_night_mode = {MODE_GL16, 1, s_night_ranges};
+static const EpdWaveformMode *s_night_modes[] = {&s_night_mode};
+static EpdWaveform s_night_wave;
+
+static bool night_build(const EpdWaveformPhases *base) {
+    for (int f = 0; f < base->phases; ++f) for (int to = 0; to < 16; ++to) for (int from = 0; from < 16; ++from) {
+        int action = e0470_phase_action(base, f, to, from);
+        if (action < 0 || action > 2) return false;
+        if (from == to) action = f >= NIGHT_TOPUP_FIRST && f < NIGHT_PHASES
+            ? (to == 0 ? 1 : to == 15 ? 2 : 0) : 0;
+        if (f >= NIGHT_PHASES && action) return false;
+        bg_set(s_night_lut, f, to, from, action);
+    }
+    // 兼容实测指纹：流式加入原对照表（等灰保持），不保存或选择该表。
+    // Preserve the measured fingerprint by hashing the old equal-hold reference without storing or selecting it.
+    uint32_t digest = UINT32_C(2166136261);
+    const uint8_t *lut = &s_night_lut[0][0][0];
+    for (size_t i = 0; i < sizeof(s_night_lut); ++i) digest = (digest ^ lut[i]) * UINT32_C(16777619);
+    for (int f = 0; f < base->phases; ++f) for (int to = 0; to < 16; ++to) for (int b = 0; b < 4; ++b) {
+        unsigned packed = base->luts[(f * 16 + to) * 4 + b];
+        if (b == to / 4) packed &= ~(3u << (6 - 2 * (to % 4)));
+        digest = (digest ^ packed) * UINT32_C(16777619);
+    }
+    digest = (digest ^ NIGHT_RECIPE) * UINT32_C(16777619);
+    digest = (digest ^ NIGHT_PHASES) * UINT32_C(16777619);
+    return digest == UINT32_C(0xd151b466);
+}
+
+const EpdWaveform *display_reader_night_waveform(void) {
+    if (!s_night_wave.num_modes) {
+        const EpdWaveform *source = &E0470_FULL_WAVEFORM;
+        const EpdWaveformPhases *base = e0470_waveform_phases(source, MODE_GL16);
+        if (source->num_temp_ranges != 1 || !base || !base->luts || base->phase_times ||
+            base->phases != E0470_FULL_GL16_FRAMES || !night_build(base)) return NULL;
+        s_night_wave = (EpdWaveform){.num_modes = 1, .num_temp_ranges = 1,
+            .mode_data = s_night_modes, .temp_intervals = source->temp_intervals};
+    }
+    return &s_night_wave;
+}
+
+/* ---- 夜间手刷白底重画 / Night manual redraw from white ---- */
+static uint8_t s_night_clean_lut[NIGHT_PHASES][16][4];
+static const EpdWaveformPhases s_night_clean_phases = {
+    .phases = NIGHT_PHASES, .luts = &s_night_clean_lut[0][0][0], .phase_times = NULL,
+};
+static const EpdWaveformPhases *s_night_clean_ranges[] = {&s_night_clean_phases};
+static const EpdWaveformMode s_night_clean_mode = {MODE_GL16, 1, s_night_clean_ranges};
+static const EpdWaveformMode *s_night_clean_modes[] = {&s_night_clean_mode};
+
+const EpdWaveform *display_reader_night_clean_waveform(void) {
+    static EpdWaveform wave;
+    if (wave.num_modes) return &wave;
+    const EpdWaveform *source = display_reader_night_waveform();
+    if (!source) return NULL;
+    const EpdWaveformPhases *base = e0470_waveform_phases(source, MODE_GL16);
+    if (source->num_temp_ranges != 1 || !base || !base->luts || base->phase_times ||
+        base->phases != NIGHT_PHASES) return NULL;
+
+    // 物理清白后不再补推等白；重画其余目标时，严格复用 27 号的迁移，不改普通翻页。
+    // After the physical clear, hold white-to-white. Use recipe 27 unchanged for other redraw targets and leave ordinary turns alone.
+    memcpy(s_night_clean_lut, base->luts, sizeof(s_night_clean_lut));
+    for (int f = 0; f < base->phases; ++f) bg_set(s_night_clean_lut, f, 15, 15, 0);
+    wave = (EpdWaveform){.num_modes = 1, .num_temp_ranges = 1,
+        .mode_data = s_night_clean_modes, .temp_intervals = source->temp_intervals};
+    return &wave;
+}
+#endif

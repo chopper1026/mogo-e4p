@@ -16,6 +16,11 @@ endif()
 # 正式发布单独使用 Actions Secret，不读取本机 CloudZao 配置。
 # Public releases use the Actions secret and never read local CloudZao configuration.
 option(MOGO_PUBLIC_RELEASE "Build firmware for public distribution" OFF)
+# 实验选项不会进入正式产物。/ Lab options must never enter public artifacts.
+option(MOGO_READER_NIGHT_27 "Enable recipe 27 for local text reading; not a release build" OFF)
+if(MOGO_READER_NIGHT_27 AND (MOGO_PUBLIC_RELEASE OR DEFINED ENV{CI}))
+    message(FATAL_ERROR "Recipe 27 local reader is not enabled for public distribution or CI")
+endif()
 project(Read_Pico)
 
 # 中文：检查最终链接位置，防止升级 SDK 或改动链接布局后重现缓存关闭时取指崩溃。

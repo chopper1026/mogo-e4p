@@ -1171,6 +1171,38 @@ int main(void) {
         assert(prefill_at_draw == DISPLAY_PREFILL_NORMAL_LINES);
         puts("pclk auto-recovery: cooldown, quiet recovery, bulk-IO hold, exponential backoff, circuit break, sleep-wake reset, probe confirmation and CACHE_L1 repair passed");
     }
+#if MOGO_READER_NIGHT_27
+    {
+        // 一次手刷最多清白一轮；重画失败不提交目标，也不在同一次手刷重试。
+        // One manual refresh clears once at most; a failed redraw neither commits the target nor retries in the same request.
+        static const EpdWaveform night_clean = {.num_modes = 1}, night_turn = {.num_modes = 1};
+        const int prior_draws = draws, prior_full = full_draws, prior_clears = clears;
+        const unsigned prior_cycles = clear_cycles;
+        memcpy(front, target, FB_BYTES);
+        memset(back, 0x55, FB_BYTES);
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_night_clean(&hl, &night_clean) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(draws == prior_draws + 1 && full_draws == prior_full + 1 && clears == prior_clears + 1);
+        assert(clear_cycles == prior_cycles + 1 && clears_at_draw == clears);
+        assert(waveform_at_draw == &night_clean && hl.waveform == &E0470_WAVEFORM);
+        assert(last_mode == MODE_GL16 && white_baseline && correct_target_at_draw);
+        for (size_t i = 0; i < FB_BYTES; ++i) assert(back[i] == 0xff);
+        assert(!memcmp(front, target, FB_BYTES) && display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
+
+        assert(update_display_night_clean(&hl, &night_clean) == EPD_DRAW_SUCCESS);
+        assert(draws == prior_draws + 2 && full_draws == prior_full + 2 && clears == prior_clears + 2);
+        assert(clear_cycles == prior_cycles + 2 && clears_at_draw == clears);
+        assert(waveform_at_draw == &night_clean && hl.waveform == &E0470_WAVEFORM);
+        assert(last_mode == MODE_GL16 && white_baseline && !memcmp(back, target, FB_BYTES));
+
+        target[0] ^= 0xff;
+        memcpy(front, target, FB_BYTES);
+        assert(update_display_night_differential(&hl, &night_turn) == EPD_DRAW_SUCCESS);
+        assert(waveform_at_draw == &night_turn && last_mode == MODE_GL16 && !white_baseline);
+        assert(draws == prior_draws + 3 && clears == prior_clears + 2 && !memcmp(back, target, FB_BYTES));
+        puts("night manual cleanup: exactly one clear cycle per request; first subsequent turn uses the committed frame");
+    }
+#endif
 }
 
 // Continuous state is exercised separately with native-size buffers.

@@ -44,30 +44,39 @@ EpdRect ui_reader_settings_rect(unsigned system_font_size, int index) {
                      612, 112 + extra};
 }
 
-void ui_reader_settings_switch(uint8_t *fb, EpdRect track, bool on) {
-    ui_fill_round_rect(fb, track, 19, on ? 0x38 : 0xc4);
+static void draw_settings_switch(uint8_t *fb, EpdRect track, bool on, bool locked) {
+    ui_fill_round_rect(fb, track, 19, on ? (locked ? 0x80 : 0x38) : 0xc4);
     int cx = track.x + (on ? 49 : 20);
     epd_fill_circle(cx, track.y + 19, 16, UI_GRAY_WHITE, fb);
-    epd_draw_circle(cx, track.y + 19, 16, UI_GRAY_BLACK, fb);
+    epd_draw_circle(cx, track.y + 19, 16, locked ? 0x68 : UI_GRAY_BLACK, fb);
+    if (locked) ui_draw_icon(fb, cx, track.y + 19, 20, UI_ICON_LOCK, 0x38);
+}
+
+void ui_reader_settings_switch(uint8_t *fb, EpdRect track, bool on) {
+    draw_settings_switch(fb, track, on, false);
+}
+
+void ui_reader_settings_locked_switch(uint8_t *fb, EpdRect track, bool on) {
+    draw_settings_switch(fb, track, on, true);
 }
 
 static void draw_reading_card(uint8_t *fb, unsigned scale, int index, const char *title,
-                              const char *value, bool cycle) {
+                              const char *value, ui_icon_t icon) {
     EpdRect card = ui_reader_settings_rect(scale, index);
     ui_text_box(fb, (EpdRect){card.x+20, card.y+8, 490, card.height/2-8}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){card.x+20, card.y+card.height/2, 490, card.height/2-8}, 23, value, EPD_DRAW_ALIGN_LEFT, false);
     ui_draw_icon(fb, card.x+card.width-38, card.y+card.height/2, 30,
-                 cycle ? UI_ICON_ROTATE_CW : UI_ICON_CHEVRON_RIGHT, 0x38);
+                 icon, 0x38);
     ui_hairline(fb, card.y+card.height-1, card.x+20, card.width-40, 0xa0);
 }
 
 static void draw_reading_toggle(uint8_t *fb, unsigned scale, int index, const char *title,
-                                const char *detail, bool on) {
+                                const char *detail, bool on, bool locked) {
     EpdRect row = ui_reader_settings_rect(scale, index);
     ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-134, row.height/2-8}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){row.x+20, row.y+row.height/2, row.width-134, row.height/2-8}, 21,
                 detail ? detail : on ? "开启" : "关闭", EPD_DRAW_ALIGN_LEFT, false);
-    ui_reader_settings_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, on);
+    draw_settings_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, on, locked);
     ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
 }
 
@@ -81,21 +90,22 @@ void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *val
         ui_text_box(fb, (EpdRect){tab.x+12, tab.y+6, tab.width-24, tab.height-12}, 28, tabs[i], EPD_DRAW_ALIGN_CENTER, selected);
     }
     if (values->group == UI_READER_SETTINGS_INPUT) {
-        draw_reading_card(fb, scale, 2, "翻页方式", values->grid_tap ? "九宫格 · 自定义点按" : values->vertical_turn ? "上下点按 · 左右滑动" : "左右点按 · 左右滑动", false);
-        draw_reading_card(fb, scale, 3, "按键控制", "短按、长按与双击动作", false);
-        draw_reading_toggle(fb, scale, 9, "关闭触摸", "先在按键控制绑定触摸开关", values->touch_disabled);
+        draw_reading_card(fb, scale, 2, "翻页方式", values->grid_tap ? "九宫格 · 自定义点按" : values->vertical_turn ? "上下点按 · 左右滑动" : "左右点按 · 左右滑动", UI_ICON_CHEVRON_RIGHT);
+        draw_reading_card(fb, scale, 3, "按键控制", "短按、长按与双击动作", UI_ICON_CHEVRON_RIGHT);
+        draw_reading_toggle(fb, scale, 9, "关闭触摸", "先在按键控制绑定触摸开关", values->touch_disabled, false);
     } else if (values->group == UI_READER_SETTINGS_PAGE) {
-        draw_reading_toggle(fb, scale, 4, "状态栏", "阅读时显示时间与电量", values->statusbar);
-        draw_reading_card(fb, scale, 7, "页眉页脚", "显示内容、栏高与进度条", false);
-        draw_reading_toggle(fb, scale, 6, "竖排文字", "从右到左排列正文", values->vertical_text);
-        draw_reading_toggle(fb, scale, 5, "隐藏插图", "跳过正文图片，保留原书文件", values->hide_images);
-        draw_reading_toggle(fb, scale, 8, "书内样式", "关闭后使用统一排版", values->book_styles);
+        draw_reading_toggle(fb, scale, 4, "状态栏", "阅读时显示时间与电量", values->statusbar, false);
+        draw_reading_card(fb, scale, 7, "页眉页脚", "显示内容、栏高与进度条", UI_ICON_CHEVRON_RIGHT);
+        draw_reading_toggle(fb, scale, 6, "竖排文字", "从右到左排列正文", values->vertical_text, false);
+        draw_reading_toggle(fb, scale, 5, "隐藏插图", "跳过正文图片，保留原书文件", values->hide_images, values->night_locked);
+        draw_reading_toggle(fb, scale, 8, "书内样式", "关闭后使用统一排版", values->book_styles, false);
     } else if (values->group == UI_READER_SETTINGS_REFRESH) {
         char interval[24];
         if (values->full_pages) snprintf(interval, sizeof(interval), ui_tr("每 %u 页"), values->full_pages);
         else snprintf(interval, sizeof(interval), "%s", ui_tr("不强制"));
-        draw_reading_card(fb, scale, 0, "自动全刷", interval, true);
-        draw_reading_card(fb, scale, 1, "翻页效果", values->turn_effect ? "水波纹" : "普通", true);
+        draw_reading_card(fb, scale, 0, "自动全刷", interval, UI_ICON_ROTATE_CW);
+        draw_reading_card(fb, scale, 1, "翻页效果", values->turn_effect ? "水波纹" : "普通",
+                          values->night_locked ? UI_ICON_LOCK : UI_ICON_ROTATE_CW);
     }
 }
 

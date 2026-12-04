@@ -29,6 +29,7 @@ typedef struct {
     bool touch_disabled; ///< 关闭阅读屏幕触摸 / Reader screen touch disabled
     ui_reader_settings_group_t group; ///< 当前设置分组 / Visible settings group
     bool grid_tap; ///< 九宫格点按 / Custom grid taps
+    bool night_locked; ///< 锁定隐藏插图和翻页效果 / Lock illustration visibility and turn effect
 } ui_reader_settings_values_t;
 
 /// 阅读设置顶部；与页面命中共用，字号限制为100至200。/ Shared sheet top for drawing and hit testing, clamped to 100–200 percent.
@@ -41,6 +42,8 @@ EpdRect ui_reader_settings_tab_rect(unsigned system_font_size, int index);
 EpdRect ui_reader_settings_rect(unsigned system_font_size, int index);
 /// 只画开关，不修改状态，供字体和按键面板复用。/ Paint a switch without state changes, shared by font and key sheets.
 void ui_reader_settings_switch(uint8_t *fb, EpdRect track, bool on);
+/// 保留开关位置，在滑块上标记锁定。/ Preserve the switch position and mark its thumb as locked.
+void ui_reader_settings_locked_switch(uint8_t *fb, EpdRect track, bool on);
 /// 绘制整行控件；调用方先画面板壳与左上返回，不推屏、不读取或修改设置。/ Paint full-width controls after the shell and top-left Back; no presentation or settings access.
 void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *values);
 /// 绘制翻页示意与晃动开关；调用方先画面板壳和左上返回。/ Paint turn diagrams and the shake toggle after the shell and top-left Back.

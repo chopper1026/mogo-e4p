@@ -69,7 +69,9 @@ static size_t s_page_images_for=SIZE_MAX;
 static uint32_t s_page_images_generation;
 static size_t s_image_count;
 static char **s_images;
-static bool hidden,locked;
+static bool hidden,locked,s_night_enabled;
+#define night s_night_enabled
+
 static int alloc_fail_after=-1,read_failure=-1,decode_failure=-1;
 static unsigned reads,decodes,pixels,notices,invalidations,enhancements;
 static bool marked_comic;
@@ -100,6 +102,7 @@ static bool app_settings_reader_hide_images(void){return hidden;}
 // A reading background only changes how the illustration aligns with the body column, so the
 // test flips this path to simulate it.
 static const char *background_path="";
+#define MOGO_READER_NIGHT_27 1
 static const char *app_settings_book_background_path(void){return background_path;}
 static EpdRect body_rect(void){return body;}
 static EpdRect reader_area(void){return reader_area_rect;}
@@ -129,7 +132,12 @@ static bool book_layout_page_image_at(size_t page,int i,int *image,int *y,int *w
  return true;
 }
 static bool fail_alloc(void){if(!alloc_fail_after)return true;if(alloc_fail_after>0)--alloc_fail_after;return false;}
-static void *heap_caps_malloc(size_t n,int c){(void)c;if(n>free_block)return NULL;return fail_alloc()?NULL:malloc(n);}
+static void *heap_caps_malloc(size_t n,int c){
+ (void)c;
+
+ if(n>free_block)return NULL;
+ return fail_alloc()?NULL:malloc(n);
+}
 static void *heap_caps_calloc(size_t n,size_t size,int c){(void)c;return fail_alloc()?NULL:calloc(n,size);}
 static void invalidate_prep(void){++invalidations;}
 static void copy_text(char *out,size_t size,const char *in){snprintf(out,size,"%s",in);}
@@ -141,6 +149,7 @@ esp_err_t book_chapter_image(size_t chapter,const char *path,uint8_t **out,size_
  if(reading_image==read_failure)return ESP_FAIL;
  *out=malloc(1);assert(*out);*size=1;*png=false;return ESP_OK;
 }
+
 static bool book_image_dimensions(const uint8_t *data,size_t len,bool png,unsigned *w,unsigned *h){
  (void)png;assert(data&&len==1);*w=60;*h=20;return true;
 }
@@ -166,12 +175,14 @@ static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){
  if(y<pixel_min_y)pixel_min_y=y;
  if(y>pixel_max_y)pixel_max_y=y;
 }
-static unsigned comic_blits;
+static unsigned packed_blits;
 static void ui_blit_gray_bitmap(uint8_t *fb,EpdRect rect,const uint8_t *gray){
- assert(fb && gray && rect.width==20 && rect.height==6);++comic_blits;
+ assert(fb && gray && rect.width==20 && rect.height==6);
+ for(int i=0;i<rect.width*rect.height;++i)assert(gray[i]==128);
+ ++packed_blits;
 }
 static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inv){
- (void)fb;(void)align;(void)inv;assert(x>=body.x&&x<=body.x+body.width&&y-px/2>=body.y&&y+px/2<=body.y+body.height&&text);++notices;
+ (void)fb;(void)align;assert(!inv);assert(x>=body.x&&x<=body.x+body.width&&y-px/2>=body.y&&y+px/2<=body.y+body.height&&text);++notices;
 }
 static void dictionary_cancel(void){}
 static char *s_text;
@@ -197,7 +208,7 @@ static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[
 static int load_error,reflow_failures,reflows;
 static void lock_draw(void){assert(!locked);locked=true;}
 static void unlock_draw(void){assert(locked);locked=false;}
-book_kind_t book_kind(void){return 0;}
+book_kind_t book_kind(void){return BOOK_KIND_EPUB;}
 static const char *ttf_font_path(void){return "font";}
 esp_err_t book_chapter_title(size_t chapter,char *out,size_t cap){snprintf(out,cap,"chapter%zu",chapter);return ESP_OK;}
 void html_text_free(html_text_t *text){
@@ -223,14 +234,30 @@ bool book_layout_build_blocks(const char *text,size_t len,const blk_t *blocks,si
 }
 static size_t book_layout_page_count(void){return 2;}
 static size_t book_layout_page_for_offset(size_t off){return off>=4?1:0;}
+static bool images_visible=true;
+static void book_layout_set_images_visible(bool visible){assert(locked);images_visible=visible;}
+static size_t reader_page_offset(size_t page){return page ? 5 : 0;}
+static bool reader_reflow_build(void){
+ assert(locked);++reflows;++generation;
+ if(reflow_failures){--reflow_failures;return false;}return true;
+}
+static unsigned skips,excerpt_repositions;
+static bool suppress_antialias;
+static void app_font_suppress_reading_antialias(bool suppress){assert(locked);suppress_antialias=suppress;}
+
+static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;assert(dir==1&&!images_visible&&!locked);++skips;}
+static void reader_excerpt_reposition(void){++excerpt_repositions;}
+static bool s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
+static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_night_turn_pending,s_night_manual_clean_pending;
 static void release_page_images(void);
 static void free_book(void){
+
  release_page_images();reader_session_close(&s_reader_session);reader_bind_chapter();
  book_layout_set_image_dims(NULL,NULL);s_reader_dims_ctx=(reader_dims_ctx_t){0};
 }
 '''
 unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
-for name in ('inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at'):
+for name in ('reader_night_active', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set'):
     unit += '\n' + function(name)
 unit += r'''
 static void setup_images(int count){
@@ -252,7 +279,7 @@ int main(void){
  marked_comic=true;setup_images(1);prepare_inline_image();assert(!enhancements);
  whole_image=0;++generation;prepare_inline_image();prepare_inline_image();assert(enhancements==1 && comic_decodes==1 && s_page_images[0].comic);
  reader_dims_ctx_t comic_dims={s_chapter,s_images,s_image_count};
- draw_reader_images(&fb,s_page,body);assert(comic_blits==1);
+ draw_reader_images(&fb,s_page,body);assert(packed_blits==1);
  unsigned before=reads;int cw=0,ch=0;
  assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==1&&reads==before);
  marked_comic=false;
@@ -262,6 +289,12 @@ int main(void){
  assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==2&&reads==before);
  setup_images(12);prepare_inline_image();assert(reads==12&&decodes==12&&s_page_image_count==12);
  draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&!notices);
+
+ // 进入夜间后，即使旧位图仍在也不绘制；清理不读取新图。/ Night never draws stale images and cleanup reads nothing.
+ night=true;const unsigned old_blits=packed_blits;
+ draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&packed_blits==old_blits&&!notices);
+ prepare_inline_image();assert(!s_page_images&&!s_page_image_count&&reads==12&&!hidden);
+ night=false;reads=0;
  prepare_inline_image();assert(reads==12);
  unsigned old_pixels=pixels;draw_reader_images(&fb,s_page+1,body);assert(pixels==old_pixels);
  ++generation;draw_reader_images(&fb,s_page,body);assert(pixels==old_pixels);
@@ -287,6 +320,10 @@ int main(void){
  alloc_fail_after=-1;++generation;prepare_inline_image();assert(s_page_images[0].gray);
  setup_images(1);slots[0].width=100;slots[0].height=200;
  alloc_fail_after=1;prepare_inline_image();assert(s_page_images&&!s_page_images[0].gray);draw_reader_images(&fb,s_page,body);assert(notices==1);
+ night=true;draw_reader_images(&fb,s_page,body);
+
+ assert(notices==1);
+ night=false;
  alloc_fail_after=-1;++generation;prepare_inline_image();assert(s_page_images[0].gray);
  // 新章节加载/重排失败保留原章、图名、页码、目录选择及题头。
  // Failed chapter load/layout preserves the old chapter, images, page, selection and header.
@@ -360,6 +397,32 @@ int main(void){
  assert(pixels==1200&&pixel_min_x==70&&pixel_max_x==129);
  image_band=body;
  release_page_images();
+// 校验夜间切换的排版、锚点和失败回滚。
+// Check reflow, anchors and rollback when switching night mode.
+ assert(reader_session_open(&s_reader_session,"regular.epub")==ESP_OK);
+ strcpy(s_reader_session.book.path,"regular.epub");
+ setup_images(1);marked_comic=false;s_page=1;
+ html_text_t mode_chapter={.utf8=strdup("plain"),.len=5,.images=s_images,.image_count=s_image_count};
+ reader_session_adopt_chapter(&s_reader_session,&mode_chapter);reader_bind_chapter();
+ prepare_inline_image();assert(reads==1&&s_page_images);
+ const int layout_before=reflows;
+ app_ctx_t ctx_mode={0};
+ background_path="/sdcard/day-background.png";
+ assert(reader_night_set(&ctx_mode,true)&&night&&!hidden&&!images_visible&&suppress_antialias);
+ assert(!reader_background_path()[0]&&background_path[0]);
+ assert(!s_page_images&&reads==1&&s_page==1&&s_jump_offset==5&&skips==1&&excerpt_repositions==1);
+ reflow_failures=1;
+ assert(!reader_night_set(&ctx_mode,false)&&night&&!images_visible&&!s_page_images&&reads==1&&s_page==1);
+ assert(suppress_antialias&&!reader_background_path()[0]);
+ assert(reader_night_set(&ctx_mode,false)&&!night&&!hidden&&images_visible&&s_page_images&&reads==2);
+ assert(!suppress_antialias&&!strcmp(reader_background_path(),background_path));
+ assert(reflows==layout_before+4&&excerpt_repositions==3);
+ hidden=true;images_visible=false;
+ assert(reader_night_set(&ctx_mode,true)&&reader_images_hidden()&&suppress_antialias);
+ assert(reader_night_set(&ctx_mode,false)&&reader_images_hidden()&&!suppress_antialias&&reflows==layout_before+4);
+ free_book();
+ puts("PASS: night suppresses antialiasing and background, hides images with anchor preservation, and restores after rollback or exit");
+
  puts("PASS: >8 images, layout cache generation, grayscale bounds, partial decode/OOM, fallback aspect fit, full bleed and chapter rollback");
 }
 '''

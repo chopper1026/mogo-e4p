@@ -64,6 +64,14 @@ bool display_refresh_resolve(display_refresh_intent_t intent, unsigned flags,
             // Binary sliders use complete DU pulses and padded dirty edges to erase fine-line ghosts.
             plan->mode=MODE_DU;
             plan->pad_lines=plan->pad_col_bytes=1; break;
+#if MOGO_READER_NIGHT_27
+        case DISPLAY_REFRESH_READER_NIGHT: plan->waveform = DISPLAY_WAVE_READER_NIGHT; break;
+        case DISPLAY_REFRESH_READER_NIGHT_CLEAN:
+            plan->waveform = DISPLAY_WAVE_READER_NIGHT_CLEAN;
+            plan->mode = MODE_GL16;
+            plan->coverage = DISPLAY_COVERAGE_FULL;
+            break;
+#endif
         case DISPLAY_REFRESH_COUNT: return false;
     }
     return true;

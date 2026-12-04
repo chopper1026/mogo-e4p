@@ -22,7 +22,7 @@ typedef int esp_err_t;
 #define FONT_REJECT_RETRY_US (30 * 1000 * 1000)
 typedef struct {char path[288];bool reading;bool stashed;} app_lock_font_t;
 typedef struct {char path[288];} ttf_font_item_t;
-static bool s_reading,system_face,system_scale,recovery;
+static bool s_reading,s_reading_antialias_suppressed,system_face,system_scale,recovery;
 static char s_rejected[TTF_FONT_PATH_MAX],corrupt[288];
 static time_t s_rejected_mtime;
 static off_t s_rejected_size;
@@ -80,7 +80,8 @@ static void ui_text_set_system_font(bool on){system_face=on;}
 static void ui_text_set_system_scale(bool on){system_scale=on;}
 static void ui_nav_status_font_context(bool reading,bool changed){(void)changed;assert(reading==s_reading);}
 '''
-for name in ('font_file', 'live_face', 'system_path', 'activate_face', 'activate', 'activate_stream', 'app_font_activate_system', 'app_font_activate_reading',
+for name in ('font_file', 'live_face', 'system_path', 'activate_face', 'activate', 'activate_stream', 'app_font_activate_system', 'reading_antialias_enabled',
+             'app_font_suppress_reading_antialias', 'app_font_activate_reading',
              'app_font_retry_active', 'app_font_begin_lock', 'app_font_end_lock'):
     unit += function(name, FONT) + '\n'
 unit += r'''
@@ -160,6 +161,18 @@ int main(void){
  assert(app_font_retry_active()&&!ttf_font_is_builtin()&&!strcmp(active,reader));
  strcpy(chosen,"/fonts/system.ttf");recovery=true;
  app_font_begin_lock(&saved);assert(ttf_font_is_builtin()&&!system_face);app_font_end_lock(&saved);
+ // 夜间覆盖不得写回偏好；字体重试、目录往返和锁屏不得打开正文抗锯齿。
+ // The temporary override leaves preferences intact and survives font retry, TOC round trips and lock/wake.
+ recovery=false;reading_aa=true;app_font_activate_reading();assert(aa);
+ app_font_suppress_reading_antialias(true);assert(!aa&&reading_aa);
+ app_font_retry_active();assert(!aa);
+ app_font_activate_system();assert(aa);
+ app_font_activate_reading();assert(!aa);
+ app_font_begin_lock(&saved);assert(aa);
+ app_font_end_lock(&saved);assert(!aa&&reading_aa);
+ app_font_suppress_reading_antialias(false);assert(aa&&reading_aa);
+ reading_aa=false;app_font_activate_reading();assert(!aa);
+ app_font_suppress_reading_antialias(true);app_font_suppress_reading_antialias(false);assert(!aa&&!reading_aa);
  app_font_begin_lock(NULL);app_font_end_lock(NULL);
  puts("PASS: tickets from reader/system use the same system face/scale; wake restores reader context; missing card/font falls back safely without overwriting saved choices");
 }

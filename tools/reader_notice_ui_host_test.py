@@ -101,8 +101,8 @@ int main(int argc,char **argv){
     free(fb);ttf_font_unload();puts("PASS: four-way native notice/confirm copy/glyphs, 100..200% bounds, pure white paper and complete erase area");
 }
 '''
-    outer = host.function("draw_reader_outer", BOOK)
-    assert outer.index("ui_reader_notice_draw") > outer.index("ui_reader_dictionary_draw") > outer.index("draw_reader_panel")
+    composite = host.function("draw_reader_composite", BOOK)
+    assert composite.index("ui_reader_notice_draw") > composite.index("ui_reader_dictionary_draw") > composite.index("draw_reader_panel")
     assert "reader_notice_tick(ctx)" in host.function("on_tick", BOOK)
     return base
 

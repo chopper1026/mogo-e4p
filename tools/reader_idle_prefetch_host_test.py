@@ -79,6 +79,9 @@ static int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect area,int px,bo
  return cursor->offset==36;
 }
 static int s_px=48;
+static int s_night_prep_dir=1;
+static bool night;
+static bool reader_night_active(void){return night;}
 '''
 unit += (root/'main/book/reader_prefetch.c').read_text() + '\n'
 unit+=r'''
@@ -89,7 +92,7 @@ static void board_sd_start_probe(void){assert(0);}
 static bool app_font_retry_active(void){bool changed=face!=requested_face;face=requested_face;return changed;}
 '''
 unit+=function('app_media_retry_font',root/'main/app/app_media.c')+'\n'
-for name in ['lock_draw','unlock_draw','invalidate_prep','kick_prep','reader_prefetch_idle']:
+for name in ['lock_draw','unlock_draw','invalidate_prep','reader_prefetch_target','kick_prep','reader_prefetch_idle']:
  unit+=function(name,book)+'\n'
 assert 'reader_prefetch_end(prep);' in function('present',book)
 assert 'reader_prefetch_resume(s_reader_session.position.page)' in function('paint_reading',book)
@@ -154,7 +157,13 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  old=work;reader_prefetch_idle(&ctx);assert(work>old&&work<=old+8&&s_next_page==-1);
  ++generation;assert(!reader_prefetch_resume(s_prep_page));invalidate_prep();
  fail_task=true;assert(!kick_prep());fail_task=false;fail_draw=true;reader_prefetch_idle(&ctx);assert(s_prep_page==-1&&s_next_page==-1);fail_draw=false;
- invalidate_prep();images=true;assert(!kick_prep());images=false;
+ invalidate_prep();images=true;assert(!kick_prep());
+ night=true;assert(s_page>0&&s_page<499);
+ size_t target=0;assert(reader_prefetch_target(&target)&&target==s_page+1);
+ s_night_prep_dir=-1;assert(reader_prefetch_target(&target)&&target==s_page-1);
+ s_page=0;assert(!reader_prefetch_target(&target));
+ s_page=7;assert(kick_prep());reader_prefetch_end(true);assert(s_prep_page==6);
+ invalidate_prep();night=false;images=false;
  // 阅读背景沿用逐行预绘，仍在推屏结束前交还资源。/ Backgrounds retain row prefetch and return resources before output completes.
  wallpaper=true;assert(app_settings_book_background_path()[0]&&kick_prep());reader_prefetch_end(true);wallpaper=false;
  s_toolbar=true;assert(!kick_prep());s_toolbar=false;s_reader_panel=READER_PANEL_FONT;assert(!kick_prep());s_reader_panel=READER_PANEL_NONE;
@@ -178,5 +187,5 @@ with tempfile.TemporaryDirectory() as d:
                 'freertos/FreeRTOS.h','freertos/semphr.h','freertos/task.h']:
   path=folder/header;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#pragma once\n')
  c=folder/'test.c';exe=folder/'test';c.write_text(unit)
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),str(c),'-o',str(exe)],check=True)
+ subprocess.run(['cc','-DMOGO_READER_NIGHT_27=1','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),str(c),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=30)

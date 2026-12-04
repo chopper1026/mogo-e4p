@@ -84,7 +84,7 @@ static unsigned chrome_data_reads;
 static void reader_chrome_data(reader_chrome_data_t *data){++chrome_data_reads;data->value=chrome;}
 static uint32_t reader_chrome_header_fingerprint(const reader_chrome_data_t *data){return data->value;}
 static int expected_band(void){return (statusbar?80:0)+(s_chrome_visible[0]?s_chrome_height[0]:0);}
-static const char *app_settings_book_background_path(void){return wallpaper?"/sdcard/pictures/bg.jpg":"";}
+static const char *reader_background_path(void){return wallpaper?"/sdcard/pictures/bg.jpg":"";}
 static void lock_draw(void){assert(!locked);locked=true;}
 static void unlock_draw(void){assert(locked);locked=false;}
 static void epd_fill_rect(EpdRect r,int color,uint8_t *frame){assert(r.x==0&&r.y==0&&r.width==684&&r.height==expected_band());memset(frame,color,684*expected_band());}
@@ -116,7 +116,7 @@ static int s_mode;
 static int64_t esp_timer_get_time(void){return 1000;}
 static bool ui_reader_background_prepare(const char *p){(void)p;return true;}
 static void prepare_inline_image(void){}
-static bool app_settings_reader_hide_images(void){return false;}
+static bool reader_images_hidden(void){return false;}
 static int book_layout_page_image_count(int p){(void)p;return 0;}
 #define reader_image_slots book_layout_page_image_count
 static size_t fb_bytes(void){return sizeof(fb);}

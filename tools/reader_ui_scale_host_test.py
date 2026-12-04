@@ -33,7 +33,7 @@ enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT,EPD_DRAW_ALIGN_CENTER,EPD_DRAW_ALIGN_RIGH
 #define UI_INK_BLACK 0
 #define BOOK_PX_MIN 24
 #define BOOK_PX_MAX 60
-enum {UI_ICON_CHEVRON_RIGHT,UI_ICON_ROTATE_CW,UI_ICON_CHEVRON_DOWN,UI_ICON_CHEVRON_LEFT,UI_ICON_CHEVRON_UP};
+typedef enum {UI_ICON_CHEVRON_RIGHT,UI_ICON_ROTATE_CW,UI_ICON_CHEVRON_DOWN,UI_ICON_CHEVRON_LEFT,UI_ICON_CHEVRON_UP,UI_ICON_LOCK} ui_icon_t;
 #define TTF_FONT_NAME_MAX 64
 #define TTF_FONT_SLOT_SYSTEM 0
 static unsigned scale=100,face;
@@ -82,7 +82,11 @@ static void epd_draw_circle(int x,int y,int radius,int color,uint8_t *fb){epd_fi
 static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,int color){(void)fb;(void)radius;(void)color;assert(r.x>=0&&r.x+r.width<=684&&r.y>=0);}
 static void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,int color){ui_fill_round_rect(fb,r,radius,color);}
 static void ui_draw_control_frame(uint8_t *fb,EpdRect r,int radius,int color){ui_fill_round_rect(fb,r,radius,color);}
-static void ui_draw_icon(uint8_t *fb,int x,int y,int px,int icon,int color){(void)fb;(void)x;(void)y;(void)px;(void)icon;(void)color;}
+static int lock_count,lock_x,lock_y;
+static void ui_draw_icon(uint8_t *fb,int x,int y,int px,ui_icon_t icon,int color){
+ (void)fb;(void)px;(void)color;
+ if(icon==UI_ICON_LOCK){++lock_count;lock_x=x;lock_y=y;}
+}
 static void ui_hairline(uint8_t *fb,int y,int x,int w,uint8_t color){(void)fb;(void)y;(void)x;(void)w;(void)color;}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static int app_settings_book_weight_fine(void){return 2;}
@@ -102,12 +106,19 @@ static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_ve
 #define APP_READER_TAP_GRID 2
 
 static bool app_settings_reader_statusbar(void){return true;}
-static bool app_settings_reader_hide_images(void){return false;}
+#define MOGO_READER_NIGHT_27 1
+static bool night;
+static bool reader_night_active(void){return night;}
+static bool reader_night_switch_visible(void){return true;}
+static bool reader_images_hidden(void){return night;}
+static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(buf,cap,"方格");return buf;}
 '''
 unit+=function('ui_text_fit_px',kit)+'\n'
 unit+=function('ui_text_box',kit).replace('void ui_text_box(', 'static void actual_text_box(')+'\n'
 unit+=r'''
+static bool ordinary_turn,ripple_turn,background_paused;
 static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,enum EpdFontFlags align,bool inv){
+ ordinary_turn|=!strcmp(text,"普通");ripple_turn|=!strcmp(text,"水波纹");background_paused|=!strcmp(text,"夜间暂停");
  assert(box.x>=0&&box.y>=0&&box.x+box.width<=684&&box.y+box.height<=1216);
  assert(box.width>0&&box.height>0);last_box=box;actual_text_box(fb,box,px,text,align,inv);
 }
@@ -127,7 +138,7 @@ static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *text){
 unit+=declarations()+'\n'+implementation()+'\nstatic ui_reader_settings_group_t s_reader_settings_group;\n'
 unit+='static void draw_sheet_back(uint8_t *fb,int top){(void)fb;(void)top;}\n'
 unit+=function('draw_sheet',book)+'\n'
-for name in ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+for name in ('reader_more_top','reader_more_rect','reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
              'draw_pill_slider','draw_reader_size_slider','draw_font_pair','reading_setting_rect','reading_settings_top',
              'draw_reading_switch'):
     unit+=function(name,book)+'\n'
@@ -146,16 +157,39 @@ static const char *reader_chrome_item_label(app_reader_slot_item_t item){(void)i
 for name in ('chrome_row_rect','chrome_row_visible','draw_chrome_row'):
     unit+=function(name,book)+'\n'
 unit+=function('reader_weight_value',book)+'\n'
-unit+=function('draw_font_settings',book)+'\n'+function('draw_reading_settings',book)+'\n'
+for name in ('draw_font_settings', 'draw_reader_more', 'draw_reading_settings'):
+    unit+=function(name,book)+'\n'
 unit+=function('reader_font_picker_top',book)+'\n'+function('reader_font_pick_rect',book)+'\n'
 unit+='static bool s_bookmark_edit;\n'+function('bookmark_row_step',book)+'\n'+function('bookmark_rows',book)+'\n'+function('bookmark_row_rect',book)+'\n'
 unit+=r'''
 static bool overlap(EpdRect a,EpdRect b){return a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;}
+static void check_night_controls(uint8_t *fb,bool locked){
+ night=locked;
+ lock_count=0;draw_font_settings(fb);
+ EpdRect aa=s_antialias_card;
+ assert(lock_count==locked);
+ if(locked)assert(lock_x==aa.x+aa.width-90+20&&lock_y==aa.y+aa.height/2);
+ lock_count=0;background_paused=false;draw_reader_more(fb);
+ EpdRect bg=reader_more_rect(2);
+ assert(lock_count==locked&&background_paused==locked);
+ if(locked)assert(lock_x==bg.x+bg.width-20&&lock_y==bg.y+bg.height/2);
+ s_reader_settings_group=UI_READER_SETTINGS_PAGE;
+ lock_count=0;draw_reading_settings(fb);
+ EpdRect images=reading_setting_rect(5);
+ assert(lock_count==locked);
+ if(locked)assert(lock_x==images.x+images.width-90+49&&lock_y==images.y+images.height/2);
+ s_reader_settings_group=UI_READER_SETTINGS_REFRESH;
+ lock_count=0;ordinary_turn=ripple_turn=false;draw_reading_settings(fb);
+ EpdRect effect=reading_setting_rect(1);
+ assert(lock_count==locked&&ordinary_turn==locked&&ripple_turn!=locked);
+ if(locked)assert(lock_x==effect.x+effect.width-38&&lock_y==effect.y+effect.height/2);
+}
 int main(void){uint8_t fb[1]={0};
  for(face=0;face<3;++face)for(scale=100;scale<=200;scale+=10){
    for(s_chrome_scroll=0;s_chrome_scroll<=CHROME_ROW_MAX_SCROLL;s_chrome_scroll+=CHROME_ROW_PITCH)
      for(int row=0;row<CHROME_ROW_COUNT;++row)draw_chrome_row(fb,row);
-   draw_font_settings(fb);assert(!antialias&&selected_slot==2);
+   check_night_controls(fb,true);check_night_controls(fb,false);
+   assert(!antialias&&selected_slot==2);
    EpdRect ch_box={226,1004,232,64};last_box=ch_box;
    unsigned ttf_before=ttf_draws;
    draw_reader_chapter_bar_title(fb,ch_box,36,"第十八章 风起云涌之长篇章节标题测试");

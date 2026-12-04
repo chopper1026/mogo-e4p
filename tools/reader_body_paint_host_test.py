@@ -87,6 +87,7 @@ static bool book_layout_page_chapter_title(size_t page,char *title,size_t capaci
 enum {APP_BOOK_TITLE_STYLE_PLAIN=3};
 #define APP_BOOK_TITLE_SIZE_DEFAULT 48
 static unsigned app_settings_book_title_style(void){return APP_BOOK_TITLE_STYLE_PLAIN;}
+static const char *reader_background_path(void){return "grid";}
 static unsigned app_settings_book_title_size(void){return APP_BOOK_TITLE_SIZE_DEFAULT;}
 // 题头带高按固件取值；draw_reader_outer 的实参要和真源码一致。
 // The band height matches the firmware; draw_reader_outer passes it straight from the real source.
@@ -186,6 +187,7 @@ for name in ('clamp_radius', 'ui_fill_round_rect_raw', 'ui_fill_round_rect'):
 for name in ('reader_footer_height', 'reader_area', 'body_rect_for_tracking', 'body_rect', 'progress_rect'):
     unit += function(name, BOOK) + '\n'
 unit += function('draw_reader_bookmark_mark', BOOK) + '\n'
+unit += function('draw_reader_composite', BOOK) + '\n'
 unit += function('draw_reader_outer', BOOK) + '\n'
 unit += function('draw_reader', BOOK) + '\n'
 unit += r'''

@@ -5,6 +5,10 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 本地自用构建可从阅读工具的「更多」开启纯文字夜间模式（27 号）；临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页，夜间锁定这四项，关闭后恢复原日间设置。默认和发布构建不开放。/ Local-only builds can enable text-only Night mode (recipe 27) from the reader’s More menu. Night mode temporarily disables antialiasing and reading backgrounds, hides illustrations, and uses ordinary turns. All four controls are locked until Night mode is turned off, which restores daytime preferences. Default and release builds do not expose the option.
+
+- 本地夜间阅读的「手动全刷」只清白一轮，再用 27 号 GL16 从白底重画；普通翻页和周期自动全刷不变。/ Manual full refresh in local Night mode clears to white once, then redraws from white with recipe-27 GL16. Ordinary turns and periodic refreshes are unchanged.
+
 ## v1.2.7 · 2026-12-03
 
 - 「设置 → 显示」新增「电源键双击锁屏／唤醒」，默认关闭；开启后，锁屏和浅睡唤醒均需双击，长按操作不变。/ Settings → Display adds an off-by-default power-key setting that requires a double-click both to lock and to wake from light sleep. Hold actions are unchanged.

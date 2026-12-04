@@ -54,3 +54,10 @@ enum { DISPLAY_COMIC_HOLD = 0x02, DISPLAY_COMIC_EQUIVALENT = 0x03 };
 /// 仅将保留编码置为保持；构造失败时返回完整 GC16 原表。
 /// Hold only the reserved code. Return the original full GC16 table if construction fails.
 const EpdWaveform* display_reader_comic_waveform(void);
+
+#if MOGO_READER_NIGHT_27
+/// 返回唯一的 27 号夜间纯文字表；源表未通过核对时返回空。/ Return the fixed night text recipe 27, or null if the source table fails validation.
+const EpdWaveform *display_reader_night_waveform(void);
+/// 返回夜间清白后的 27 号 GL16 重画表，白到白保持。/ Recipe-27 GL16 redraw table after a white clear, holding white-to-white pixels.
+const EpdWaveform *display_reader_night_clean_waveform(void);
+#endif

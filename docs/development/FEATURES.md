@@ -85,7 +85,7 @@ Earlier static review: 2026-11-17 at source `2e2b9b9` plus documentation edits, 
 | ID | 能力 / Capability | 状态 / Status | 当前边界 / Current Limit | 依据与复核 / Reference |
 | --- | --- | --- | --- | --- |
 | H-HOME | 旧时钟、月阅读闭环和书夹组件 / Old Home widgets | 已移除 | 旧设置仅作存储兼容；不恢复旧页面。/ Old settings remain only for compatibility. | [1.0.2 记录](../CHANGELOG.md)、[registry](../../main/app/app_registry.c)、首页回归 / Home tests |
-| H-NIGHT | 夜间阅读实验模式 / Night-reader experiments | 已移除 | 用户已撤回；本地 N00-N21 历史留存，不授权恢复或继续刷机。/ Withdrawn; local trial history does not authorize revival or flashing. | [约束](../../AGENTS.md)、[版本记录](../CHANGELOG.md) |
+| H-NIGHT | 夜间阅读实验 / Night-reader experiments | 旧实验入口已移除；27 号仅限本地 | 留存 N00–N21 等历史记录，不保留实验串口/波形切换入口。27 号纯文字阅读仅限显式本机构建，正式固件不开放；不授权刷机。/ Keep historical trial records without serial or waveform-selection entry points. Recipe 27 is text-only and opt-in for local builds, not a shipping feature or permission to flash. | [约束](../../AGENTS.md)、[刷新契约](designs/DISPLAY_REFRESH.md#本地夜间阅读--local-night-reading)、[版本记录](../CHANGELOG.md) |
 | H-S3 | 旧板演示页、CW32 协议及旧官网 / Legacy board demos and site | 历史参考 | 不作为 S31 构建、硬件参数或上线证据。/ Not S31 build/hardware or deployment evidence. | [架构](../ARCHITECTURE.md)、[旧官网说明](history/WEBSITE-MANUAL.md) |
 
 ## 覆盖范围与待核验项 / Scope And Gaps

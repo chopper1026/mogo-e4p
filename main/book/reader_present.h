@@ -24,6 +24,10 @@ typedef struct {
     EpdRect tools_area; ///< 阅读工具栏覆盖带 / Reader tools band
     EpdRect screen_area; ///< 完整逻辑屏幕 / Complete logical screen
     e0470_turn_dir_t water_dir; ///< 水波纹方向 / Water-turn direction
+#if MOGO_READER_NIGHT_27
+    bool night_manual_clean; ///< 夜间手动全刷只清白一轮 / Night manual refresh clears to white once
+    bool night_turn; ///< 普通夜间翻页 / Ordinary night turn
+#endif
     bool reading; ///< 当前为阅读视图 / Current view is the reader
     bool reader_body; ///< 当前有阅读正文 / Current view has reader content
     bool prior_reader; ///< 前帧是阅读视图 / Previous frame was the reader
@@ -46,6 +50,7 @@ typedef struct {
 } reader_present_request_t;
 
 typedef struct {
+    bool defer_error_recovery; ///< 此出口已登记失败，不立即补擦白 / Exit records failures and avoids immediate white recovery
     enum EpdDrawError error; ///< 原显示出口返回的错误位 / Original display error bits
     bool tools_band; ///< 只更新了工具栏带 / Only the tools band was updated
     bool status_updated; ///< 顶部带已成功输出 / Top band was successfully presented

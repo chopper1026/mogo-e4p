@@ -41,6 +41,10 @@ static const display_waveform_descriptor_t s_catalog[DISPLAY_WAVE_COUNT] = {
     ENTRY(DISPLAY_WAVE_NORMALIZE_GRAY,"normalize-gray",NORMALIZE,DISPLAY_WAVE_READER_INK,DISPLAY_WAVE_ACTIVE,"归一字芯，非黑相等对保持 / Normalize black cores, hold nonblack equal pairs"),
     ENTRY(DISPLAY_WAVE_SETTINGS_SCROLL_DU6,"settings-scroll-du6",BASE,DISPLAY_WAVE_FOLLOW,DISPLAY_WAVE_ACTIVE,"设置主列表拖动复用 FOLLOW 前六相 / Settings root drag uses the first six FOLLOW phases"),
     ENTRY(DISPLAY_WAVE_SETTINGS_SCROLL_WHITE,"settings-scroll-white",BASE,DISPLAY_WAVE_DEFAULT,DISPLAY_WAVE_ACTIVE,"只对白底旧墨的 FE 标记定向推白 / Reinforce final-white old ink through a checked FE alias"),
+#if MOGO_READER_NIGHT_27
+    ENTRY(DISPLAY_WAVE_READER_NIGHT,"reader-night-27",READER,DISPLAY_WAVE_FULL,DISPLAY_WAVE_ACTIVE,"本地纯文字，46 相 / Local text only, 46 phases"),
+    ENTRY(DISPLAY_WAVE_READER_NIGHT_CLEAN,"reader-night-clean",READER,DISPLAY_WAVE_READER_NIGHT,DISPLAY_WAVE_ACTIVE,"夜间手刷：清白后按 27 号重画，白到白保持 / Recipe-27 redraw after one white clear, holding white-to-white"),
+#endif
 };
 #undef ENTRY
 
@@ -75,6 +79,10 @@ const EpdWaveform *display_waveform_get(display_waveform_id_t id) {
         case DISPLAY_WAVE_NORMALIZE: return display_normalize_waveform(false);
         case DISPLAY_WAVE_NORMALIZE_GRAY: return display_normalize_waveform(true);
         case DISPLAY_WAVE_SETTINGS_SCROLL_DU6: return &E0470_SETTINGS_SCROLL_DU6_WAVEFORM;
+#if MOGO_READER_NIGHT_27
+        case DISPLAY_WAVE_READER_NIGHT: return display_reader_night_waveform();
+        case DISPLAY_WAVE_READER_NIGHT_CLEAN: return display_reader_night_clean_waveform();
+#endif
         case DISPLAY_WAVE_SETTINGS_SCROLL_WHITE: return e0470_settings_scroll_white_waveform();
         case DISPLAY_WAVE_COUNT: return NULL;
     }

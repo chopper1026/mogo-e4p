@@ -20,4 +20,7 @@ void app_font_end_lock(const app_lock_font_t *saved);
 
 bool app_font_activate_system(void);
 bool app_font_activate_reading(void);
+/// 临时禁用阅读抗锯齿，不改保存的偏好；在阅读绘制锁内切换，或先交还预绘。
+/// Suppress reader antialiasing without changing saved preferences; hold the reader draw lock or join prefetch first.
+void app_font_suppress_reading_antialias(bool suppress);
 bool app_font_retry_active(void);

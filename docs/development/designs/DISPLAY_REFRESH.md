@@ -150,6 +150,14 @@ Descriptor queries neither allocate nor initialize. get/inspect may trigger exis
 当前基础波形只有一个温度档，显示出口固定传入 25°C，目录检查与原 getter 一样读取第一个档；它没有新增温度传感器或温度补偿。未来引入多温度档必须同时修改选择与检查契约。
 Current base waveforms have one temperature range. Display passes a fixed 25°C, and catalog inspection reads the first range like the existing getter. This adds neither sensing nor compensation. Multiple ranges require coordinated selection and inspection changes.
 
+## 本地夜间阅读 / Local night reading
+
+`MOGO_READER_NIGHT_27` 默认关闭，禁止在正式发布或 CI 固件构建启用。开机默认关闭夜间；在竖屏普通文本书籍的「阅读工具 → 更多 → 夜间模式」切换。夜间临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页；这四项显示锁定标记，点按不修改设置。关闭夜间后解除锁定并恢复日间偏好，这四项不会被写回；漫画不适用。
+`MOGO_READER_NIGHT_27` defaults off and cannot be enabled for release or CI firmware builds. Night mode starts off after reboot and is available in portrait text books under Reader tools → More → Night mode. It temporarily disables antialiasing and reading backgrounds, hides illustrations, and selects ordinary turns. All four controls show lock icons and ignore taps. Leaving Night mode unlocks them and restores daytime preferences without writing them back. Comics are excluded.
+
+普通翻页固定使用指纹 `d151b466` 的 46 相 27 号整屏 GL16 差分，不参加系统普通页面的 GC16 升档。夜间「手动全刷」只执行一轮物理清白，再用从 46 相 27 号 GL16 派生的 `reader-night-clean` 波形从白底重画当前页。派生表只取消白到白的补驱，其他迁移与 27 号一致。重画失败只登记后续恢复，不在同一次手动操作中补清。周期自动全刷仍按既有频率执行单次整屏 GC16；日间全刷与常规故障恢复不变。
+Ordinary turns use the fixed 46-phase recipe 27 (`d151b466`) as a whole-panel GL16 differential, exempt from system-page GC16 promotion. Night manual full refresh clears the panel to white once, then redraws the current page using `reader-night-clean`, derived from the 46-phase recipe-27 GL16 table. It holds white-to-white instead of reinforcing it and preserves every other transition. A failed redraw leaves recovery pending rather than clearing again in the same manual request. Periodic cleanup retains one full-screen GC16 pass at the existing cadence; daytime refresh and normal fault recovery are unchanged.
+
 ## 清理周期与扫描 / Cleanup and scan timing
 
 `display_refresh_config.h` 集中既有阈值：系统整页 40 次、主页内容 12 次、非普通子页每 3 次全像素 GL16；阅读缺省 15 页，仍支持原来的 0/5/10/15/30 设置。局部按钮/弹窗不累计系统整页清理；正文计数、手动清理和成功提交规则仍在原模块。

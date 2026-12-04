@@ -20,6 +20,10 @@ void display_present_end(bool held) { assert(held && present_depth == 1); --pres
 
 static const EpdWaveform text = {.num_modes=4}, page = {.num_modes=5}, image = {.num_modes=6},
     normalize = {.num_modes=7}, normalize_gray = {.num_modes=8}, background = {.num_modes=9}, comic = {.num_modes=10};
+#if MOGO_READER_NIGHT_27
+static const EpdWaveform night = {.num_modes=11}, night_clean = {.num_modes=12};
+static bool night_missing, night_clean_missing;
+#endif
 static bool use_background;
 const EpdWaveform* display_reader_text_waveform(void) { return &text; }
 const EpdWaveform* display_reader_page_waveform(void) { return &page; }
@@ -35,6 +39,10 @@ const EpdWaveform *display_waveform_get(display_waveform_id_t id) {
         case DISPLAY_WAVE_READER_TEXT: return &text;
         case DISPLAY_WAVE_READER_INK: return &page;
         case DISPLAY_WAVE_READER_BACKGROUND: return &background;
+#if MOGO_READER_NIGHT_27
+        case DISPLAY_WAVE_READER_NIGHT: return night_missing ? NULL : &night;
+        case DISPLAY_WAVE_READER_NIGHT_CLEAN: return night_clean_missing ? NULL : &night_clean;
+#endif
         case DISPLAY_WAVE_READER_COMIC: return &comic;
         case DISPLAY_WAVE_READER_IMAGE: return &image;
         case DISPLAY_WAVE_NORMALIZE: return &normalize;
@@ -49,7 +57,7 @@ enum EpdDrawError update_display_area_diff_padded(EpdiyHighlevelState *s, const 
                                                  enum EpdDrawMode m, EpdRect a, int x, int y) {
     (void)s;(void)w;(void)m;(void)a;(void)x;(void)y;assert(!"unexpected padded output");return EPD_DRAW_INVALID_CROP;
 }
-enum call_kind { AREA, DIFF, FULL_AREA, WHOLE, WHOLE_DIFF, FULL, IMAGE_GRAY, FAST, WATER, TICK, JOINED, COMIC };
+enum call_kind { AREA, DIFF, FULL_AREA, WHOLE, WHOLE_DIFF, FULL, IMAGE_GRAY, FAST, WATER, TICK, JOINED, COMIC, NIGHT_DIFF, NIGHT_CLEAN };
 typedef struct {
     enum call_kind kind;
     const EpdWaveform *wave;
@@ -98,7 +106,17 @@ enum EpdDrawError update_display_with(EpdiyHighlevelState *s, const EpdWaveform 
 enum EpdDrawError update_display_mode_diff_with(EpdiyHighlevelState *s, const EpdWaveform *w, enum EpdDrawMode m) {
     return record(s, WHOLE_DIFF, w, m, none);
 }
+#if MOGO_READER_NIGHT_27
+enum EpdDrawError update_display_night_differential(EpdiyHighlevelState *s, const EpdWaveform *w) {
+    return record(s, NIGHT_DIFF, w, MODE_GL16, none);
+}
+#endif
 void display_request_full_refresh(void) { complete_refresh_pending = true; }
+#if MOGO_READER_NIGHT_27
+enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *s, const EpdWaveform *w) {
+    return record(s, NIGHT_CLEAN, w, MODE_GL16, none);
+}
+#endif
 enum EpdDrawError update_display_full(EpdiyHighlevelState *s) {
     enum EpdDrawError result = record(s, FULL, complete_refresh_pending ? &E0470_FULL_WAVEFORM : NULL,
                                      complete_refresh_pending ? MODE_GC16 : 0, none);
@@ -150,6 +168,55 @@ static void expect(size_t i, enum call_kind kind, const EpdWaveform *wave, int m
 }
 int main(void) {
     // 正文必须先输出，再用旧短 DU 更新普通页脚。/ Present the body before the legacy short-DU footer.
+#if MOGO_READER_NIGHT_27
+    assert(display_refresh_night_text_available());
+    reader_present_request_t local = reset();
+    local.night_turn = local.footer_pending = local.status_pending = local.water_turn_pending = true;
+    reader_present_result_t local_result = reader_present_output(&hl, &local);
+    assert(local_result.error == EPD_DRAW_SUCCESS && local_result.footer_updated && local_result.status_updated);
+    assert(count == 1 && !local_result.defer_error_recovery);
+    expect(0, NIGHT_DIFF, &night, MODE_GL16, none);
+    reset();
+    local.cleanup = true;
+    assert(reader_present_output(&hl, &local).error == EPD_DRAW_SUCCESS);
+    expect(0, FULL_AREA, &E0470_FULL_WAVEFORM, MODE_GC16, local.screen_area);
+    assert(count == 1);
+    local = reset();
+    local.night_manual_clean = true;
+    local.refresh = READER_PRESENT_FULL;
+    local_result = reader_present_output(&hl, &local);
+    assert(local_result.error == EPD_DRAW_SUCCESS && local_result.defer_error_recovery && count == 1);
+    expect(0, NIGHT_CLEAN, &night_clean, MODE_GL16, none);
+    reset();
+    errors[0] = EPD_DRAW_EMPTY_LINE_QUEUE;
+    local_result = reader_present_output(&hl, &local);
+    assert(local_result.error == EPD_DRAW_EMPTY_LINE_QUEUE && local_result.defer_error_recovery && count == 1);
+    expect(0, NIGHT_CLEAN, &night_clean, MODE_GL16, none);
+    reset();
+    night_clean_missing = true;
+    local_result = reader_present_output(&hl, &local);
+    assert(local_result.error == EPD_DRAW_NO_PHASES_AVAILABLE && local_result.defer_error_recovery && count == 0);
+    night_clean_missing = false;
+    assert(display_refresh_screen(&hl, DISPLAY_REFRESH_READER_NIGHT_CLEAN, DISPLAY_REFRESH_IMAGE) == EPD_DRAW_INVALID_CROP);
+    assert(display_refresh_area(&hl, DISPLAY_REFRESH_READER_NIGHT_CLEAN, none, DISPLAY_REFRESH_DEFAULT) == EPD_DRAW_INVALID_CROP);
+    assert(count == 0);
+    local = reset();
+    local.refresh = READER_PRESENT_FULL;
+    assert(reader_present_output(&hl, &local).error == EPD_DRAW_SUCCESS && count == 1);
+    assert(calls[0].kind == FULL);
+    local = reset();
+    local.night_turn = true;
+    reset();
+    assert(display_refresh_screen(&hl, DISPLAY_REFRESH_READER_NIGHT, DISPLAY_REFRESH_IMAGE) == EPD_DRAW_INVALID_CROP);
+    assert(display_refresh_area(&hl, DISPLAY_REFRESH_READER_NIGHT, none, DISPLAY_REFRESH_DEFAULT) == EPD_DRAW_INVALID_CROP);
+    assert(count == 0);
+    local.cleanup = false;
+    night_missing = true;
+    assert(!display_refresh_night_text_available());
+    assert(reader_present_output(&hl, &local).error == EPD_DRAW_NO_PHASES_AVAILABLE);
+    assert(complete_refresh_pending && count == 0);
+    night_missing = false;
+#endif
     reader_present_request_t probe = reset(); probe.footer_pending = true;
     reader_present_result_t probe_out = reader_present_output(&hl, &probe);
     assert(probe_out.error == EPD_DRAW_SUCCESS && probe_out.footer_updated && count == 2);

@@ -85,6 +85,8 @@ SUITES = {
     "wifi_profiles": [sys.executable, "tools/wifi_profiles_host_test.py"],
     "wifi_ui": [sys.executable, "tools/wifi_ui_raster_host_test.py"],
     "capture": [sys.executable, "tools/capture_reader_perf_host_test.py"],
+    "reader_body_paint": [sys.executable, "tools/reader_body_paint_host_test.py"],
+    "reader_entry_clock": [sys.executable, "tools/settings_entry_clock_host_test.py"],
     "metalio_drivers": [sys.executable, "tools/metalio_drivers_host_test.py"],
     "cellular_startup": [sys.executable, "tools/cellular_startup_host_test.py"],
     "cellular_state": [sys.executable, "tools/cellular_state_host_test.py"],
