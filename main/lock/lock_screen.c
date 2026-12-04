@@ -33,6 +33,7 @@
 #endif
 #define LOCK_ART_PATH LOCK_SCREEN_CACHE_PARENT "/locks/pin-background.bin"
 #define ART_MAGIC UINT32_C(0x50414432)
+#define ART_MAGIC_RLE UINT32_C(0x50414433)
 typedef struct {uint32_t magic,rotation,style,checksum;uint64_t wallpaper;} art_header_t;
 static uint32_t checksum(const uint8_t *bytes){uint32_t h=2166136261u;for(unsigned i=0;i<FRAME_BYTES;++i)h=(h^bytes[i])*16777619u;return h;}
 static uint64_t wallpaper_key(void){
@@ -56,28 +57,88 @@ static uint64_t wallpaper_key(void){
     }
     return key;
 }
+// RLE 载荷：每两个字节一个游程 (count, value)，count 1..255，value 为 4bpp 字节；解出后与原帧逐字节同长。
+// RLE payload: pairs of (count, value), count 1..255, value a 4bpp byte; decodes to the same length as the raw frame.
+static bool lock_art_decode(const uint8_t *payload, size_t payload_len, uint8_t *out, size_t out_len){
+    size_t si=0,di=0;
+    while(si+2<=payload_len){
+        uint8_t count=payload[si++];
+        uint8_t value=payload[si++];
+        if(count==0||di+count>out_len)return false;
+        memset(out+di,value,count);
+        di+=count;
+    }
+    return si==payload_len && di==out_len;
+}
+static size_t lock_art_encode(const uint8_t *frame, size_t frame_len, uint8_t *out, size_t out_cap){
+    size_t si=0,di=0;
+    while(si<frame_len){
+        uint8_t value=frame[si];
+        size_t run=1;
+        while(si+run<frame_len && frame[si+run]==value)run++;
+        size_t remaining=run;
+        while(remaining>0){
+            uint8_t chunk=remaining>255?255:(uint8_t)remaining;
+            if(di+2>out_cap)return 0;
+            out[di++]=chunk;
+            out[di++]=value;
+            remaining-=chunk;
+        }
+        si+=run;
+    }
+    return di;
+}
 bool lock_screen_restore(uint8_t *frame){
     if(!frame || app_settings_lock_style()==APP_LOCK_STYLE_CLOCK)return false;
     FILE *f=fopen(LOCK_ART_PATH,"rb");if(!f)return false;art_header_t h;
+    if(fread(&h,1,sizeof(h),f)!=sizeof(h)){fclose(f);return false;}
+    if(h.magic!=ART_MAGIC && h.magic!=ART_MAGIC_RLE){fclose(f);return false;}
     // 跨样式/换壁纸后先拒绝旧图，再由锁屏入口绘制当前选择；不多分配一帧。
     // Reject old art before reading pixels after a style/wallpaper change; the lock entry draws the current choice without another frame.
-    bool ok=fread(&h,1,sizeof(h),f)==sizeof(h)&&h.magic==ART_MAGIC&&h.rotation==(uint32_t)epd_get_rotation()&&
-        h.style==app_settings_lock_style()&&h.wallpaper==wallpaper_key()&&
-        fread(frame,1,FRAME_BYTES,f)==FRAME_BYTES&&fgetc(f)==EOF&&h.checksum==checksum(frame);
+    if(h.rotation!=(uint32_t)epd_get_rotation()||h.style!=app_settings_lock_style()||h.wallpaper!=wallpaper_key()){fclose(f);return false;}
+    bool ok=false;
+    if(h.magic==ART_MAGIC){
+        ok=fread(frame,1,FRAME_BYTES,f)==FRAME_BYTES&&fgetc(f)==EOF&&h.checksum==checksum(frame);
+    }else{
+        // RLE：读出载荷后解码回整帧再校验；解码失败或长度不符即拒绝，退回内建锁屏。
+        // RLE: read the payload, decode back to the full frame, then verify; reject on decode failure or length mismatch and fall back to the built-in lock.
+        long end=-1;
+        if(fseek(f,0,SEEK_END)==0)end=ftell(f);
+        if(end>(long)sizeof(h)){
+            size_t payload_len=(size_t)end-(size_t)sizeof(h);
+            if(payload_len>0 && payload_len<=FRAME_BYTES){
+                uint8_t *payload=(uint8_t*)heap_caps_malloc(payload_len,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+                if(payload && fseek(f,sizeof(h),SEEK_SET)==0 && fread(payload,1,payload_len,f)==payload_len)
+                    ok=lock_art_decode(payload,payload_len,frame,FRAME_BYTES)&&fgetc(f)==EOF&&h.checksum==checksum(frame);
+                if(payload)heap_caps_free(payload);
+            }
+        }
+    }
     fclose(f);return ok;
 }
 bool lock_screen_save(const uint8_t *frame){
     if(!frame || app_settings_lock_style()==APP_LOCK_STYLE_CLOCK)return false;
     (void)mkdir(LOCK_SCREEN_CACHE_PARENT,0775);(void)mkdir(LOCK_SCREEN_CACHE_PARENT "/locks",0775);
-    FILE *f=fopen(LOCK_ART_PATH ".tmp","wb");if(!f)return false;
-    art_header_t h={.magic=ART_MAGIC,.rotation=(uint32_t)epd_get_rotation(),
+    // 先尝试 RLE 压缩；压缩后不小于原帧或内存不足时退回原始整帧，两种格式共用同一校验。
+    // Try RLE first; fall back to the raw frame when it does not shrink or memory is short. Both formats share one checksum.
+    uint8_t *rle=NULL;size_t rle_len=0;
+    if((rle=(uint8_t*)heap_caps_malloc(FRAME_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT))!=NULL){
+        rle_len=lock_art_encode(frame,FRAME_BYTES,rle,FRAME_BYTES);
+        if(rle_len==0 || rle_len>=FRAME_BYTES){heap_caps_free(rle);rle=NULL;}
+    }
+    uint32_t magic=rle?ART_MAGIC_RLE:ART_MAGIC;
+    size_t payload_len=rle?rle_len:FRAME_BYTES;
+    const uint8_t *payload=rle?rle:frame;
+    FILE *f=fopen(LOCK_ART_PATH ".tmp","wb");if(!f){if(rle)heap_caps_free(rle);return false;}
+    art_header_t h={.magic=magic,.rotation=(uint32_t)epd_get_rotation(),
         .style=app_settings_lock_style(),.checksum=checksum(frame),.wallpaper=app_settings_lock_style()==4?lock_calendar_frame_key():wallpaper_key()};
-    bool ok=fwrite(&h,1,sizeof(h),f)==sizeof(h)&&fwrite(frame,1,FRAME_BYTES,f)==FRAME_BYTES&&fflush(f)==0;
+    bool ok=fwrite(&h,1,sizeof(h),f)==sizeof(h)&&fwrite(payload,1,payload_len,f)==payload_len&&fflush(f)==0;
     if(fclose(f))ok=false;
     // FatFs 的 rename 遇到同名目标返回 FR_EXIST，不会覆盖：先删旧图再改名，否则换样式后缓存永远不更新。
     // FatFs rename returns FR_EXIST instead of overwriting: drop the old art first or the cache never updates after a style change.
     if(ok){(void)remove(LOCK_ART_PATH);ok=rename(LOCK_ART_PATH ".tmp",LOCK_ART_PATH)==0;}
     if(!ok)(void)remove(LOCK_ART_PATH ".tmp");
+    if(rle)heap_caps_free(rle);
     return ok;
 }
 static void restore_art(uint8_t *fb,const uint8_t *original){

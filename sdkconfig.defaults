@@ -159,6 +159,12 @@ CONFIG_TINYUSB_DESC_PRODUCT_STRING="Read Pico SD"
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="MindReset"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
+# 启动器：上电不再整份校验 app 镜像（其它复位仍校验），启动日志降到 WARN。
+# Bootloader: skip the full app-image validation on power-on (other resets still validate)
+# and lower boot logs to WARN.
+CONFIG_BOOTLOADER_SKIP_VALIDATE_ON_POWER_ON=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+
 # rc76: keep transfer listings and TLS allocations out of internal task RAM.
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y

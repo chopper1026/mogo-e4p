@@ -147,6 +147,7 @@ idf_component_register(
         "ui/ui_reader_tap_grid.c"
         "ui/ui_reader_notice.c"
         "ui/ui_builtin_image.c"
+        "ui/ui_wake_text.c"
         "ui/ui_text_edit.c"
         "ui/ui_text_input.c"
         "ui/ui_ime.c"

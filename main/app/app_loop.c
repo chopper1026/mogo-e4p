@@ -45,6 +45,7 @@
 #include "../diagnostics/reader_perf.h"
 #include "app_loop.h"
 #include "network_service.h"
+#include "cellular_service.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "../diagnostics/lock_sleep_trace.h"
 #endif
@@ -581,6 +582,10 @@ void app_loop_run(const app_loop_config_t* config) {
     app_present(&ctx, current, APP_REDRAW_FULL);
     rp_boot_mark("frame");
     pico_boot_ready();
+    // 蜂窝与网络初始化推迟到首帧之后：恢复路径已知能力时为近零开销，首帧不再被探测阻塞。
+    // Defer cellular and network init past the first frame: on the resume path with known capability it is near-free, so the first frame is not blocked by probing.
+    cellular_service_init();
+    network_service_init();
     ESP_LOGI(TAG, "UI ready on %s", current->title);
     // 上次崩溃的现场（异常类型与触发地址）：有的话打一遍，串口和屏幕各有一份。
     // The previous panic scene, when there was one: logged here, and shown on the home screen.

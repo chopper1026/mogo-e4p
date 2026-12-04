@@ -22,6 +22,7 @@
 #include "lock_sleep_trace.h"
 #endif
 #include "ui_builtin_image.h"
+#include "ui_wake_text.h"
 #include "app_content_open.h"
 #include "boot_state.h"
 #include "lock_screen.h"
@@ -37,6 +38,7 @@
 #include <sys/stat.h>
 #include "app_registry.h"
 #include "display.h"
+#include "display_refresh.h"
 #include "epd_highlevel.h"
 #include "epd_test.h"
 #include "epdiy.h"
@@ -181,8 +183,6 @@ void app_main(void) {
 
     board_handle_t hw;
     if (board_init(&hw) != ESP_OK) return;
-    cellular_service_init();
-    network_service_init();
     // 马达能力与定时器在板级就绪后建立；开关/强度已由设置初始化写入。
     // / Set up the motor timer once the board is ready; settings init already applied switch and intensity.
     haptics_init();
@@ -240,6 +240,15 @@ void app_main(void) {
         (void)ui_builtin_image_draw(framebuffer, UI_BUILTIN_IMAGE_LOADING);
         update_display_from_white(&hl);
     }
+    // 恢复时立刻在屏幕中心贴硬编码「恢复中」位图，只推这一块给出可感知进度；开书与首帧随后盖掉它。
+    // On resume blit the hardcoded "recovering" hint at center and push only that rect for instant feedback; the book open and first frame overwrite it.
+    if (resuming) {
+        epd_poweron();
+        ui_wake_text_draw(framebuffer);
+        EpdRect wake_area;
+        if (ui_wake_text_area(&wake_area))
+            guard_draw_result(&hl, display_refresh_area(&hl, DISPLAY_REFRESH_DETAIL, wake_area, DISPLAY_REFRESH_DEFAULT));
+    }
     rp_boot_mark("splash");
 
     ttf_font_set_failure_hook(glyph_failure_note);
@@ -292,9 +301,12 @@ void app_main(void) {
         else app_font_activate_system();
     }
     rp_boot_mark("resume");
-    // 定时关机后的恢复也是解锁转场，首张目标页使用完整48相。
-    // Resume after timed power-off is also an unlock transition; use complete 48-phase GC16 for its first target frame.
-    if (resuming) display_request_full_refresh();
+    // 定时关机后的恢复也是解锁转场；锁屏帧校验通过时前后帧与面板一致，首张目标页走差分GC16（正常36相），
+    // 省掉完整48相；只有帧缓存失效（走开机图）时才保留完整48相清残影。
+    // Resume after timed power-off is an unlock transition; when the lock frame validated, both frame
+    // references match the panel so the first target page can use a differential GC16 (normal 36-phase
+    // table) and skip the complete 48-phase output. Only a missed frame cache (splash path) keeps 48-phase.
+    if (resuming && !restored_lock) display_request_full_refresh();
     app_loop_run(&(app_loop_config_t){
         .hl = &hl,
         .fb = framebuffer,

@@ -31,6 +31,11 @@
  * User revision: shut down at the end of complete display groups; retain 100 ms idle fallback and power on only for physical scans.
  * 用户2026-11-08修订：解锁与阅读返回残影较重，转场请求使用完整48相GC16整屏全像素输出；成功后恢复原刷新策略。
  * User revision 2026-11-08: use complete 48-phase full-pixel GC16 for requested unlock/reader-return transitions after heavy ghosting reports, then resume the existing policy on success.
+ * 用户2026-12-04修订：定时关机恢复且锁屏帧校验通过（前后帧与面板一致）时，首张目标页改走差分GC16（正常36相），
+ * 省掉完整48相；仅帧缓存失效走开机图时保留48相清残影。依据：残影源于前后帧与面板不一致，帧校验通过即一致。
+ * User revision 2026-12-04: for resume after timed power-off with a validated lock frame (both frame
+ * references match the panel), the first target page now uses a true differential GL16, skipping 48-phase;
+ * the splash path (missed frame cache) keeps 48-phase cleanup. Rationale: ghosting came from frame/panel mismatch, which validation removes.
 
  */
 
