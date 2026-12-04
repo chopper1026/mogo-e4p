@@ -47,6 +47,7 @@ typedef int app_sleep_mode_t;
 static void *s_ioe = (void *)1;
 static bool s_ioe_ok, s_pwrup, s_vcom_ctrl, s_wakeup;
 static uint8_t s_p0_extra, s_p1_out;
+static bool s_cut_ls_rails;
 static bool rails_on;
 static cst836u_handle_t s_tp;
 static sc7a20h_handle_t s_acc;
@@ -55,6 +56,13 @@ static uint8_t config[2], output[2];
 static int step, fault, clears;
 static bool buzzer, acc_on, transfer_ok = true, cellular_ok = true, ota;
 static bool cover_ok = true, avatar_ok = true;
+static bool cellular_known = true, cellular_capable = false;
+static int lock_style;
+static bool app_settings_cellular_capability_known(void) { return cellular_known; }
+static bool app_settings_cellular_capable(void) { return cellular_capable; }
+static int app_settings_lock_style(void) { return lock_style; }
+static void board_set_light_sleep_rail_cut(bool cut) { s_cut_ls_rails = cut; }
+#define APP_LOCK_STYLE_CLOCK 5
 static bool book_cover_jobs_quiesce(unsigned ms) { assert(ms == 2000); return cover_ok; }
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 static bool ui_avatar_quiesce(unsigned ms) { assert(ms == 2000); return avatar_ok; }
@@ -154,6 +162,7 @@ static void reset(void) {
     s_p0_extra = IOE_BIT(IO_MOTOR) | IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN);
     output[0] = p0_value();
     s_p1_out = output[1] = P1_RAIL_MASK | IOE_BIT(IO_PWR_PULSE);
+    s_cut_ls_rails = false; cellular_known = true; cellular_capable = false; lock_style = 0;
     rails_on = false; buzzer = acc_on = true; s_acc_was_on = false;
     tp_mode = CST836U_MODE_NORMAL;
     touch_wakes = acc_ups = acc_downs = off_calls = deep_calls = pauses = resumes = 0;
@@ -164,19 +173,30 @@ static void reset(void) {
 }
 int main(void) {
     reset(); app_sleep_bind((void *)2, (void *)3); assert(cpu_requests == 1 && trace_replays == 1);
-    // 浅睡与下电均关闭 P14、马达和关机脉冲；P12 触摸复位保持高。
-    // Both light sleep and power-off cut P14, motor and power pulse while keeping touch reset P12 high.
+    // 浅睡与下电均关闭 P14、马达和关机脉冲；无 4G 浅睡切轨时 P05 与 P12 一并断开，唤醒恢复。
+    // Both light sleep and power-off cut P14, motor and power pulse; non-cellular light sleep also drops P05 and P12, restored on wake.
     for (int off = 0; off < 2; ++off) {
         reset(); periph_suspend(off);
         assert(!buzzer && !acc_on && tp_mode == CST836U_MODE_DEEPSLEEP);
-        assert(config[1] == P1_INPUT_MASK && (output[1] & IOE_BIT(IO_TP_RST)));
+        assert(config[1] == P1_INPUT_MASK && !(output[1] & IOE_BIT(IO_TP_RST)));
         assert(!(output[1] & (IOE_BIT(IO_BT_PA_PWR) | IOE_BIT(IO_PWR_PULSE))));
-        assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR))));
-        assert((output[0] & (IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN))) != 0);
+        assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR) | IOE_BIT(IO_CAM_SCR))));
+        assert(output[0] & IOE_BIT(IO_PA_EN));
         periph_resume();
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
+        assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
         assert(fl_pauses == 1 && fl_resumes == 1);
+    }
+    // 4G 机型 P12 与摄像头/4G 复位共用，锁屏时钟每分钟重画不重配触摸：两种情况都不切轨。
+    // 4G units share P12 with camera/4G reset and clock-lock redraws without touch reconfig, so neither cuts rails.
+    for (int scenario = 0; scenario < 2; ++scenario) {
+        reset();
+        if (scenario == 0) cellular_capable = true; else lock_style = APP_LOCK_STYLE_CLOCK;
+        periph_suspend(false);
+        assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
+        periph_resume();
+        assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
     }
     reset(); acc_on = false; periph_suspend(false); periph_resume(); assert(!acc_on && !acc_ups);
     reset(); s_ioe_ok = false;
