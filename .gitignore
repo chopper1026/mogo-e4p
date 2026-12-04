@@ -128,3 +128,6 @@ Desktop.ini
 
 # 本地联调密钥 / Local integration-test key
 /docs/temp.txt
+
+# 本机摄像头采集工具 / Local camera capture tooling
+/tools/camera_capture/
