@@ -110,7 +110,7 @@ print("PASS: header and title-style labels use native outline glyphs")
 
 # 固定界面曾仅有位图的字必须有原生轮廓，缩放时不混用点阵。
 # Require native outlines for formerly bitmap-only UI glyphs so scaling does not mix in bitmaps.
-interface_outlines = "万估八具净剪囊尾异归徽搭旋景材析框箭素繁纯胶裁观追遥震顾驻"
+interface_outlines = "万估八具净剪囊尾异归徽搭旋景材析框箭素繁纯胶裁观追遥震顾驻劃圍圓拖範"
 missing_outlines = "".join(ch for ch in interface_outlines if not has_glyph(ord(ch)))
 assert not missing_outlines, f"Fixed UI labels lack native outline glyphs: {missing_outlines}"
 print(f"PASS: {len(interface_outlines)} formerly bitmap-only UI glyphs have native outlines")

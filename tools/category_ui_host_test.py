@@ -24,7 +24,7 @@ def adapter():
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
     code = notepad + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT } book_view_t;
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;

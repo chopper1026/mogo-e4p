@@ -11,10 +11,17 @@ typedef struct {
     size_t anchor, focus;
     size_t word_first, word_last;
     bool extend_word;
+    bool dict_eligible; ///< 选区在查词长度上限内 / Within dictionary lookup length cap
     uint32_t generation;
     size_t page;
     char query[READER_SELECTION_BYTES + 1];
 } reader_selection_t;
+/// 命中字格并返回其章节起始字节偏移。/ Hit-test a glyph cell and return its chapter start byte offset.
+bool reader_selection_hit_byte(const book_layout_glyph_t *glyphs, size_t count, int x, int y, uint32_t *byte_off);
+/// 按已知章节字节区间选中当前页内对应字格（用于长按已有划线）。/ Select glyphs matching a byte range on the current page.
+bool reader_selection_select_range(reader_selection_t *selection, const char *text, size_t length,
+    const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation,
+    uint32_t start_byte, uint32_t end_byte);
 /// 英文整词或单字起选；所有指针仅本次调用借用。/ Start with a whole English word or one character; pointers are borrowed.
 bool reader_selection_begin(reader_selection_t *selection, const char *text, size_t length,
     const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation, int x, int y);

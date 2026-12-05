@@ -43,6 +43,7 @@
 
 #include "app.h"
 #include "book_store.h"
+#include "book_highlight_store.h"
 #include "book_progress.h"
 #include "book_title.h"
 #include "display.h"
@@ -133,6 +134,7 @@ static bool transfer_book_file(const char *path) {
 static void transfer_file_deleted(const char *path) {
     if (transfer_book_file(path)) {
         (void)book_progress_forget(path);
+        (void)book_highlight_store_remove(path);
         (void)book_title_clear(path);
     }
     if (!strcmp(app_settings_system_font_path(), path)) app_settings_set_system_font_path("");
@@ -141,9 +143,9 @@ static void transfer_file_deleted(const char *path) {
 }
 
 static bool transfer_file_moved(const char *old_path, const char *new_path, uint32_t size) {
-    (void)size;
     bool saved = !transfer_book_file(old_path) || (book_progress_move_path(old_path, new_path) == ESP_OK &&
         book_title_clear(old_path) == ESP_OK);
+    if (transfer_book_file(old_path)) (void)book_highlight_store_relocate(old_path, new_path, size, NULL);
     if (!strcmp(app_settings_system_font_path(), old_path)) app_settings_set_system_font_path(new_path);
     if (!strcmp(app_settings_font_path(), old_path)) app_settings_set_font_path(new_path);
     if (!strcmp(app_settings_wallpaper_path(), old_path)) app_settings_set_wallpaper_path(new_path);

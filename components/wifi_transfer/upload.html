@@ -78,6 +78,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
 .transfer-rail{display:flex;flex-direction:column;gap:24px;min-width:0}.queue,.local-note{margin-top:0}.queue-current{padding:18px 0 16px;border-bottom:1px solid var(--line)}.queue-state{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}.queue-state>span:first-child{color:var(--accent)}.queue-current-name{font-size:14px;font-weight:500;line-height:1.65;overflow-wrap:anywhere;margin-top:10px}.queue-current-detail{font-size:12px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}.queue-metrics{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;margin-top:16px;font-variant-numeric:tabular-nums}.queue-speed-label{display:block;font-size:11px;color:var(--muted);margin-bottom:2px}.queue-speed{font-size:20px;line-height:1.3;font-weight:500;white-space:nowrap}.queue-processed{font-size:12px;color:var(--muted);text-align:right}.queue-total-progress{height:4px;background:var(--active);margin-top:12px;overflow:hidden}.queue-total-progress>span{display:block;height:100%;background:var(--accent);width:0}.queue-summary{line-height:1.8;margin-top:8px}.queue-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 0;font-size:12px;color:var(--muted)}.queue-list{max-height:272px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;outline-offset:3px}.queue-list.expanded{max-height:560px}.queue-list .queue-item{padding:12px 4px 12px 0}.queue-list .queue-identity{align-items:flex-start;gap:8px}.queue-order{min-width:20px;color:var(--muted);font-size:11px;text-align:right;padding-top:2px;font-variant-numeric:tabular-nums}.queue-list .queue-identity>span{white-space:normal;overflow-wrap:anywhere;line-height:1.6}.queue-list .queue-identity>svg{margin-top:3px}.queue-list .queue-info,.queue-list .queue-progress,.queue-list .queue-error,.queue-list .queue-item>.text-button{margin-left:28px}.queue-item.current{border-left:2px solid var(--accent);padding-left:8px}.queue-item.current .queue-order{min-width:10px}.queue-item.current .queue-identity>svg{color:var(--accent)}.queue-item.current .queue-info,.queue-item.current .queue-progress{margin-left:18px}.queue-controls{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:4px}.queue-controls #expandQueue{margin-top:0}.queue-current.idle .queue-state>span:first-child{color:var(--ink)}.queue-current.idle .queue-metrics{display:none}.queue-current.idle .queue-total-progress>span{background:var(--ink)}
 @media(max-width:680px){.transfer-rail{gap:24px}.has-transfers .transfer-rail{order:-1}.queue-list{max-height:320px}.queue-list.expanded{max-height:65vh}.queue-speed{font-size:22px}.queue-controls .text-button,.queue-toolbar .text-button{min-height:44px}}
 .logs-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px}.logs-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}.logs-files{margin-top:16px;border-top:1px solid var(--line)}.logs-file-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}.logs-hint{font-size:12px;color:var(--muted);line-height:1.8;margin-top:16px}#downloadSelected{color:var(--ink)}#downloadSelected:disabled{color:var(--muted)}.queue-item>a.text-button{display:inline-flex;align-items:center;gap:6px;margin-left:28px;color:var(--accent)}
+.highlights-layout{display:grid;grid-template-columns:minmax(260px,340px) minmax(0,1fr);gap:28px;padding-top:22px;border-top:1px solid var(--line)}.highlights-list-pane{display:flex;flex-direction:column;gap:14px;min-width:0}.highlights-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.highlights-toolbar .primary,.highlights-toolbar .secondary{height:36px;padding:0 12px;font-size:13px}.highlights-list{list-style:none;margin:0;padding:0;border-top:1px solid var(--line);max-height:620px;overflow:auto}.highlights-item{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;padding:13px 12px;border-bottom:1px solid var(--line);text-align:left;border-radius:0}.highlights-item:hover{background:var(--surface)}.highlights-item.active{background:var(--active);color:var(--ink)}.highlights-item-title{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%}.highlights-item-meta{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}.highlights-preview-pane{background:var(--ground);border:1px solid var(--line);border-radius:var(--radius);padding:20px 24px;min-width:0;display:flex;flex-direction:column;min-height:460px}.highlights-preview-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--line)}.highlights-preview-head h2{font-size:17px;font-weight:600;overflow-wrap:anywhere}.highlights-preview-actions{display:flex;flex-wrap:wrap;gap:8px}.highlights-preview-actions .primary,.highlights-preview-actions .secondary{height:36px;padding:0 12px;font-size:13px}.highlights-pre{margin:16px 0 0;white-space:pre-wrap;word-break:break-word;font:14px/1.9 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);flex:1;overflow:auto;max-height:600px}@media(max-width:900px){.highlights-layout{grid-template-columns:1fr}.highlights-list{max-height:260px}.highlights-preview-pane{min-height:300px;padding:16px}}
 </style></head>
 <body>
 <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -119,7 +120,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
 <aside class="sidebar">
   <a class="brand" href="#files"><svg aria-hidden="true"><use href="#icon-book-open"/></svg><span>mogo<span class="brand-note">WiFi 传书</span></span></a>
   <div class="device"><div class="device-top"><svg aria-hidden="true"><use href="#icon-tablet"/></svg><span>我的墨水屏</span><span class="signal" id="deviceSignal"></span></div><span class="device-sub" id="deviceAddress">正在连接…</span></div>
-  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a><a href="#logs" data-view="logs"><svg aria-hidden="true"><use href="#icon-file-text"/></svg>系统日志</a></nav>
+  <nav aria-label="主导航"><a href="#files" data-view="files"><svg aria-hidden="true"><use href="#icon-folder-open"/></svg>文件传输</a><a href="#highlights" data-view="highlights"><svg aria-hidden="true"><use href="#icon-pencil"/></svg>划线笔记</a><a href="#wallpaper" data-view="wallpaper"><svg aria-hidden="true"><use href="#icon-image"/></svg>锁屏壁纸</a><a href="#signature" data-view="signature"><svg aria-hidden="true"><use href="#icon-text-cursor-input"/></svg>状态栏签名</a><a href="#logs" data-view="logs"><svg aria-hidden="true"><use href="#icon-file-text"/></svg>系统日志</a></nav>
   <div class="sidebar-bottom"><div class="storage-title"><svg aria-hidden="true"><use href="#icon-hard-drive"/></svg><span>TF 卡存储</span></div><p id="storage" role="status">正在读取设备状态…</p><p class="meta">保持墨水屏停留在传输页面</p></div>
 </aside>
 <main>
@@ -157,6 +158,7 @@ ul{list-style:none;padding:0;margin:0}svg{fill:none;stroke:currentColor;stroke-l
       </aside>
     </div>
   </div>
+  <div id="highlights-view" class="view" hidden><div class="highlights-layout"><section class="highlights-list-pane" aria-label="划线书籍列表"><div class="highlights-toolbar"><button id="highlightsRefresh" class="secondary" type="button"><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg>刷新列表</button><button id="highlightsDownloadAll" class="primary" type="button" disabled><svg aria-hidden="true"><use href="#icon-download"/></svg>打包下载全部</button></div><p id="highlightsResult" class="result" role="status">正在读取划线笔记…</p><ul id="highlightsList" class="highlights-list" aria-label="划线书籍"></ul></section><section class="highlights-preview-pane" aria-label="划线全文预览"><div class="highlights-preview-head"><div><h2 id="highlightsPreviewTitle">选择书籍预览划线</h2><p id="highlightsPreviewMeta" class="meta"></p></div><div class="highlights-preview-actions"><button id="highlightsCopy" class="secondary" type="button" disabled><svg aria-hidden="true"><use href="#icon-copy"/></svg>复制全文</button><button id="highlightsDownload" class="primary" type="button" disabled><svg aria-hidden="true"><use href="#icon-download"/></svg>下载 TXT</button></div></div><pre id="highlightsPreview" class="highlights-pre"></pre></section></div></div>
   <div id="wallpaper-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>你的下一张锁屏</h2><p>684 × 1216 像素<br>JPG、PNG 及浏览器支持的图片</p><button id="chooseWallpaper" class="primary"><svg aria-hidden="true"><use href="#icon-image-plus"/></svg>选择图片</button><input id="wallpaperFile" type="file" accept="image/*" aria-label="选择锁屏图片" hidden></section><section id="wallpaperTool" class="wallpaper-tool" aria-label="锁屏裁剪"><canvas id="cropPreview" width="342" height="608" tabindex="0" aria-label="684 × 1216 锁屏裁剪预览，方向键移动图片"></canvas><div class="crop-controls"><label for="cropZoom">缩放图片</label><input id="cropZoom" type="range" min="1" max="3" step="0.01" value="1"><button id="cropReset" class="secondary"><svg aria-hidden="true"><use href="#icon-rotate-ccw"/></svg>居中重置</button><button id="wallpaperSend" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>设为锁屏</button><p id="wallpaperResult" role="status">请先选择图片</p></div></section></div></div>
   <div id="signature-view" class="view" hidden><div class="settings-layout"><section id="signatureSettings" class="settings-intro"><h2>状态栏签名</h2><p>在墨水屏顶部居中显示。<br>保存后重启仍会保留，留空保存即可隐藏。</p><label class="field-label" for="signatureText">签名内容</label><input id="signatureText" type="text" maxlength="95" placeholder="写下你的签名" aria-describedby="signatureLimit" disabled><p class="meta" id="signatureLimit">最多 95 字节，约 31 个汉字</p><button id="signatureSave" class="primary" disabled><svg aria-hidden="true"><use href="#icon-check"/></svg>保存签名</button><p id="signatureResult" class="result" role="status">正在读取签名…</p><button id="signatureRetry" class="secondary" hidden>重试读取签名</button></section><section class="reader-preview" aria-label="墨水屏签名效果示意"><div class="reader-screen"><div class="reader-top"><span>mogo</span><span id="signaturePreview"></span><svg aria-hidden="true"><use href="#icon-battery-full"/></svg></div><div class="reader-body"><h2>从百草园到三味书屋</h2><p>我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年，其中似乎确凿只有一些野草；但那时却是我的乐园。</p><p>不必说碧绿的菜畦，光滑的石井栏，高大的皂荚树，紫红的桑椹；也不必说鸣蝉在树叶里长吟，肥胖的黄蜂伏在菜花上……</p></div><div class="reader-footer">朝花夕拾<span>签名效果示意</span></div></div></section></div></div>
   <div id="logs-view" class="view" hidden><div class="settings-layout"><section class="settings-intro"><h2>系统日志下载</h2><p>记录异常重启、欠载降频、刷屏异常与字体切换失败等诊断信息，方便导出分析问题原因。</p><div class="logs-actions"><button id="logsDownload" class="primary" disabled><svg aria-hidden="true"><use href="#icon-download"/></svg>下载系统日志</button><button id="logsRefresh" class="secondary"><svg aria-hidden="true"><use href="#icon-refresh-cw"/></svg>刷新状态</button></div><p id="logsResult" class="result" role="status">正在读取系统日志状态…</p></section><section class="logs-card" aria-label="系统日志状态"><h2 id="logsStatus">正在读取状态…</h2><p id="logsMeta" class="meta"></p><ul id="logsFiles" class="logs-files" aria-label="系统日志文件"></ul><p class="logs-hint">可在墨水屏「设置 → 电源管理 → 日志调试」中开启或清空系统日志。日志仅保存在本地 TF 卡，不会自动上传。</p></section></div></div>
@@ -452,7 +454,24 @@ const webCopy = {
   "（已忽略文件夹）": ["（已略過資料夾）", " (folders skipped)"],
   "所选文件总计超过 128 MB，请分批或逐个下载": ["所選檔案總計超過 128 MB，請分批或逐個下載", "Selected files exceed 128 MB; download individually or in smaller batches"],
   "下载长时间无响应，请重试": ["下載長時間無回應，請重試", "Download timed out; please retry"],
-  "下载连接中断，请重试": ["下載連線中斷，請重試", "Download connection lost; please retry"]
+  "下载连接中断，请重试": ["下載連線中斷，請重試", "Download connection lost; please retry"],
+  "划线笔记": ["劃線筆記", "Highlights"],
+  "浏览、复制并下载你在墨水屏中收集的句子与注释。": ["瀏覽、複製並下載你在墨水屏中收集的句子與註釋。", "Browse, copy and download highlights and notes saved on your e-reader."],
+  "刷新列表": ["重新整理列表", "Refresh"],
+  "打包下载全部": ["打包下載全部", "Download all"],
+  "正在读取划线笔记…": ["正在讀取劃線筆記…", "Loading highlights…"],
+  "选择书籍预览划线": ["選擇書籍預覽劃線", "Select a book to preview"],
+  "复制全文": ["複製全文", "Copy all"],
+  "下载 TXT": ["下載 TXT", "Download TXT"],
+  "暂无划线笔记，在墨水屏阅读正文长按即可划线收集句子。": ["暫無劃線筆記，在墨水屏閱讀正文長按即可劃線收集句子。", "No highlights yet. Long-press text while reading to highlight quotes."],
+  "正在读取划线内容…": ["正在讀取劃線內容…", "Loading highlight text…"],
+  "无法读取划线列表": ["無法讀取劃線列表", "Unable to load highlights list"],
+  "无法读取划线内容": ["無法讀取劃線內容", "Unable to load highlight text"],
+  "已复制全文到剪贴板": ["已複製全文到剪貼簿", "Copied text to clipboard"],
+  "复制失败，请手动选中复制": ["複製失敗，請手動選取複製", "Copy failed; select text manually"],
+  "开始下载全部划线笔记": ["開始下載全部劃線筆記", "Downloading all highlights"],
+  "共 ": ["共 ", ""],
+  " 本书有划线": [" 本書有劃線", " books with highlights"]
 };
 let webLocale='zh-CN';
 function tr(key){return webLocale==='zh-CN'||!Object.hasOwn(webCopy,key)?key:webCopy[key][webLocale==='zh-TW'?0:1];}
@@ -502,6 +521,7 @@ let policy=null, connected=false, busy=false, path='', page=0, pages=0, total=0;
 let directoryItems=[], directoryLoading=false, directoryEpoch=0, directoryReady=false, descending=false;
 let selected=new Set(), records=[], expandedQueue=false, editorAction=null, signatureLoaded=false;
 let logsState=null, logsLoading=false;
+let highlightsFiles=[], highlightsLoading=false, highlightsSdReady=true, highlightsActive=null, highlightsText='', highlightsEpoch=0;
 let activeBatch=[], queueTimer=null;
 const queueRows=new Map();
 const cropWidth=684, cropHeight=1216;
@@ -567,6 +587,10 @@ function syncControls() {
   $('signatureText').disabled=$('signatureSave').disabled=busy || !signatureLoaded;
   $('logsRefresh').disabled=busy || logsLoading || !connected;
   $('logsDownload').disabled=busy || logsLoading || !connected || !logsState || !logsState.available;
+  $('highlightsRefresh').disabled=busy || highlightsLoading || !connected;
+  $('highlightsDownloadAll').disabled=busy || highlightsLoading || !connected || !highlightsSdReady || !highlightsFiles.length;
+  $('highlightsCopy').disabled=busy || !highlightsText;
+  $('highlightsDownload').disabled=busy || !connected || !highlightsActive;
   $('clearQueue').disabled=busy || !records.some(item=>item.status!=='uploading' && item.status!=='waiting');
   document.querySelectorAll('[data-file-action]').forEach(el=>el.disabled=browsing);
 }
@@ -1169,14 +1193,115 @@ function downloadLogs() {
   document.body?.append?.(link); link.click(); link.remove?.();
   $('logsResult').textContent=tr('开始下载 mogo-syslog.log');
 }
+function formatMtime(ts) {
+  if(!ts || ts<1704067200) return '';
+  const d=new Date(ts*1000), p=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+}
+function renderHighlightsList() {
+  const list=$('highlightsList'); list.replaceChildren();
+  if(!highlightsSdReady) {
+    $('highlightsResult').textContent=tr('未检测到 TF 卡，请插卡后重新进入传输页面');
+    return;
+  }
+  if(!highlightsFiles.length) {
+    $('highlightsResult').textContent=tr('暂无划线笔记，在墨水屏阅读正文长按即可划线收集句子。');
+    $('highlightsPreviewTitle').textContent=tr('选择书籍预览划线');
+    $('highlightsPreviewMeta').textContent='';
+    $('highlightsPreview').textContent='';
+    highlightsActive=null; highlightsText='';
+    return;
+  }
+  $('highlightsResult').textContent=tr('共 ')+highlightsFiles.length+tr(' 本书有划线');
+  for(const item of highlightsFiles) {
+    const li=node('li','');
+    const btn=node('button','highlights-item'+(highlightsActive && highlightsActive.name===item.name?' active':''));
+    btn.type='button';
+    const dt=formatMtime(item.mtime);
+    btn.append(node('span','highlights-item-title',item.title||item.name),
+      node('span','highlights-item-meta',size(item.size||0)+(dt?' · '+dt:'')));
+    btn.onclick=()=>selectHighlight(item);
+    li.append(btn); list.append(li);
+  }
+}
+async function selectHighlight(item) {
+  if(!item) return;
+  highlightsActive=item; highlightsText='';
+  const epoch=++highlightsEpoch;
+  renderHighlightsList();
+  $('highlightsPreviewTitle').textContent=item.title||item.name;
+  const dt=formatMtime(item.mtime);
+  $('highlightsPreviewMeta').textContent=item.name+' · '+size(item.size||0)+(dt?' · '+dt:'');
+  $('highlightsPreview').textContent=tr('正在读取划线内容…');
+  syncControls();
+  try {
+    const response=await fetch('/highlights/content?name='+encodeURIComponent(item.name),{cache:'no-store'});
+    if(epoch!==highlightsEpoch) return;
+    if(!response.ok) throw Error(tr('无法读取划线内容'));
+    const text=await response.text();
+    if(epoch!==highlightsEpoch) return;
+    highlightsText=text;
+    $('highlightsPreview').textContent=text;
+  } catch(error) {
+    if(epoch!==highlightsEpoch) return;
+    highlightsText='';
+    $('highlightsPreview').textContent=error.message;
+  } finally {
+    if(epoch===highlightsEpoch) syncControls();
+  }
+}
+async function loadHighlights() {
+  if(busy || highlightsLoading) return;
+  highlightsLoading=true; syncControls();
+  $('highlightsResult').textContent=tr('正在读取划线笔记…');
+  try {
+    const r=await request('/highlights');
+    if(r.status!==200) throw Error(tr(r.body.error)||tr('无法读取划线列表'));
+    highlightsSdReady=!!r.body.sd_ready;
+    highlightsFiles=Array.isArray(r.body.files)?r.body.files:[];
+    const kept=highlightsActive && highlightsFiles.find(item=>item.name===highlightsActive.name);
+    highlightsActive=kept || highlightsFiles[0] || null;
+    renderHighlightsList();
+    if(highlightsActive) await selectHighlight(highlightsActive);
+  } catch(error) {
+    highlightsFiles=[]; highlightsActive=null; highlightsText='';
+    $('highlightsList').replaceChildren();
+    $('highlightsResult').textContent=error.message;
+  } finally {
+    highlightsLoading=false; syncControls();
+  }
+}
+async function copyHighlight() {
+  if(!highlightsText) return;
+  try {
+    if(navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(highlightsText);
+    } else {
+      const ta=document.createElement('textarea');
+      ta.value=highlightsText; ta.style.position='fixed'; ta.style.opacity='0';
+      document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    toast(tr('已复制全文到剪贴板'));
+  } catch { toast(tr('复制失败，请手动选中复制')); }
+}
+function downloadHighlight() {
+  if(busy || !highlightsActive) return;
+  triggerDownload('/highlights/download?name='+encodeURIComponent(highlightsActive.name), highlightsActive.name);
+}
+function downloadAllHighlights() {
+  if(busy || !highlightsFiles.length) return;
+  triggerDownload('/highlights/download-all', 'mogo-highlights.txt');
+  toast(tr('开始下载全部划线笔记'));
+}
 function route() {
-  const view=['files','wallpaper','signature','logs'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
+  const view=['files','highlights','wallpaper','signature','logs'].includes(location.hash.slice(1))?location.hash.slice(1):'files';
   document.querySelectorAll('.view').forEach(el=>el.hidden=el.id!==view+'-view');
   document.querySelectorAll('[data-view]').forEach(el=>{ el.classList.toggle('active',el.dataset.view===view); if(el.dataset.view===view) el.setAttribute('aria-current','page'); else el.removeAttribute('aria-current'); });
   $('mobile-upload').hidden=view!=='files';
-  $('pageTitle').textContent={files:tr('文件传输'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名'),logs:tr('系统日志')}[view];
-  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。'),logs:tr('导出本地诊断日志，帮助定位重启、刷屏与字体异常。')}[view];
+  $('pageTitle').textContent={files:tr('文件传输'),highlights:tr('划线笔记'),wallpaper:tr('锁屏壁纸'),signature:tr('状态栏签名'),logs:tr('系统日志')}[view];
+  $('pageSubtitle').textContent={files:tr('书籍、字体与图片，都在你的 TF 卡里。'),highlights:tr('浏览、复制并下载你在墨水屏中收集的句子与注释。'),wallpaper:tr('把喜欢的画面，留在每一次合书之后。'),signature:tr('在阅读的页眉，留下一句话。'),logs:tr('导出本地诊断日志，帮助定位重启、刷屏与字体异常。')}[view];
   if(view==='logs') loadLogs();
+  if(view==='highlights') loadHighlights();
   window.scrollTo(0,0);
 }
 $('editorName').oninput=updateEditorNameBudget;
@@ -1211,6 +1336,10 @@ $('queueFollow').onclick=()=>{
 };
 $('signatureRetry').onclick=loadSignature; $('signatureSave').onclick=saveSignature;
 $('logsRefresh').onclick=loadLogs; $('logsDownload').onclick=downloadLogs;
+$('highlightsRefresh').onclick=loadHighlights;
+$('highlightsDownloadAll').onclick=downloadAllHighlights;
+$('highlightsCopy').onclick=copyHighlight;
+$('highlightsDownload').onclick=downloadHighlight;
 $('signatureText').oninput=()=>{ $('signaturePreview').textContent=$('signatureText').value; $('signaturePreview').title=$('signatureText').value; };
 $('chooseWallpaper').onclick=()=>$('wallpaperFile').click(); $('wallpaperFile').onchange=chooseWallpaper;
 $('cropZoom').oninput=()=>{

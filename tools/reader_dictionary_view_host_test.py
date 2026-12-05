@@ -64,9 +64,12 @@ int main(void) {
     for(unsigned pass=0;pass<2;++pass){
         rotation=pass?EPD_ROT_INVERTED_PORTRAIT:EPD_ROT_PORTRAIT;
         EpdRect area=ui_reader_dictionary_selection(fb,&s,glyphs,2);
-        assert(area.x==0&&area.y==0&&area.width==684&&area.height==1216&&memcmp(fb,original,bytes));
-        EpdRect physical=ui_rotate_rect_to_fb((EpdRect){10,10,1,1});size_t at=(size_t)physical.y*608+physical.x/2;
+        assert(area.x==0&&area.y==42&&area.width==684&&area.height==1174&&memcmp(fb,original,bytes));
+        // 选中字格正下方 3px 实线下划线区域被 XOR 翻转，正文内部与空白处不变。
+        // The 3px solid underline below the glyph is XOR-inverted while body and blank pixels stay untouched.
+        EpdRect physical=ui_rotate_rect_to_fb((EpdRect){10,43,1,1});size_t at=(size_t)physical.y*608+physical.x/2;
         uint8_t mask=physical.x&1?0xf0:0x0f;assert((fb[at]&mask)==((original[at]^mask)&mask));
+        physical=ui_rotate_rect_to_fb((EpdRect){10,10,1,1});at=(size_t)physical.y*608+physical.x/2;assert(fb[at]==original[at]);
         physical=ui_rotate_rect_to_fb((EpdRect){400,400,1,1});at=(size_t)physical.y*608+physical.x/2;assert(fb[at]==original[at]);
         ui_reader_dictionary_selection(fb,&s,glyphs,2);assert(!memcmp(fb,original,bytes));
     }
@@ -76,7 +79,7 @@ int main(void) {
     for(unsigned pass=0;pass<2;++pass){
         rotation=pass?EPD_ROT_INVERTED_LANDSCAPE:EPD_ROT_LANDSCAPE;
         EpdRect area=ui_reader_dictionary_selection(fb,&s,glyphs,2);
-        assert(area.x==0&&area.y==0&&area.width==1216&&area.height==684&&memcmp(fb,original,bytes));
+        assert(area.x==0&&area.y==42&&area.width==1216&&area.height==642&&memcmp(fb,original,bytes));
         ui_reader_dictionary_selection(fb,&s,glyphs,2);assert(!memcmp(fb,original,bytes));
     }
     rotation=EPD_ROT_PORTRAIT;

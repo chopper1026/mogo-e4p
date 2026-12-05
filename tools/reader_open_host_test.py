@@ -78,6 +78,8 @@ static unsigned image_bleed_width;
 static bool bookmark_snapshot;
 static void bookmark_snapshot_replace(void *marks){assert(!marks);bookmark_snapshot=false;}
 static void bookmark_snapshot_load(void){assert(!bookmark_snapshot&&s_reader_session.book.path[0]);bookmark_snapshot=true;}
+static void highlights_snapshot_clear(void){}
+static void highlights_snapshot_load(void){}
 
 static const char *background_path = "";
 void display_orientation_set(display_orientation_t value){display_orientation=value;}

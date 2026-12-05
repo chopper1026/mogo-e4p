@@ -18,3 +18,9 @@ static inline bool book_file_path_supported(const char *path) {
     return ext && (!strcasecmp(ext, ".txt") || !strcasecmp(ext, ".epub") ||
                    !strcasecmp(ext, ".mobi") || !strcasecmp(ext, ".azw3"));
 }
+
+/// 是否为 TF 卡划线笔记导出目录下的文件（只供查阅，不计入最近阅读与续读记录）。
+/// Whether path lives under the TF card highlights export folder (view-only, excluded from recent reading).
+static inline bool book_file_path_is_highlight_export(const char *path) {
+    return path && !strncasecmp(path, "/sdcard/highlights/", 19);
+}

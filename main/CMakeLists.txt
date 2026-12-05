@@ -158,6 +158,7 @@ idf_component_register(
         "app/app_media.c"
         "app/app_navigation.c"
         "platform/s31_input.c"
+        "platform/s31_cache_safe.c"
         "app/app_quick_layer.c"
         "app/app_screenshot.c"
         "app/touch_sampler.c"
@@ -231,6 +232,7 @@ idf_component_register(
         "book/book_path_state.c"
         ${read_sync_sources}
         "book/book_bookmark_store.c"
+        "book/book_highlight_store.c"
         "book/book_category_ops.c"
         "book/book_folder_plan.c"
         "apps/book_category_ui.c"
@@ -266,6 +268,7 @@ idf_component_register(
         "book/book_dictionary.c"
         "book/reader_dictionary.c"
         "ui/ui_reader_dictionary.c"
+        "ui/ui_reader_highlight.c"
         "book/book_layout.c"
         "book/book_hyphen_en.c"
         "book/gbk.c"
@@ -321,6 +324,11 @@ endif()
 # that is the only place it survives. The option hangs off main, whose INTERFACE carries it into
 # the final link; a global property set after project() is too late for the linker to see it.
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+if(IDF_TARGET STREQUAL "esp32s31")
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=esp_intr_noniram_disable"
+        "-Wl,--wrap=esp_intr_noniram_enable")
+endif()
 
 # S31 浅睡时钟交接与唤醒校准。/ S31 sleep clock handoff and wake calibration.
 include("${CMAKE_CURRENT_LIST_DIR}/power/s31_sleep_compat.cmake")

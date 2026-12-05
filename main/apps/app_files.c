@@ -37,6 +37,7 @@
 #include "app_transfer_mode.h"
 #include "book_store.h"
 #include "book_progress.h"
+#include "book_highlight_store.h"
 #include "book_title.h"
 #include "display.h"
 #include "display_refresh.h"
@@ -253,6 +254,9 @@ static bool sibling_path(const char *name, char out[288]) {
 
 static bool migrate_book_state(const char *old_path, const char *new_path) {
     if (!is_book_path(old_path)) return true;
+    struct stat st;
+    uint32_t size = stat(new_path, &st) == 0 ? (uint32_t)st.st_size : 0;
+    (void)book_highlight_store_relocate(old_path, new_path, size, NULL);
     return book_progress_move_path(old_path, new_path) == ESP_OK && book_title_clear(old_path) == ESP_OK;
 }
 
@@ -346,7 +350,10 @@ static bool notify_moved_tree(const char *old_path, const char *new_path, unsign
 static void file_deleted(const char *path, bool directory, void *ctx) {
     (void)ctx;
     if (directory) return;
-    if (is_book_path(path)) (void)book_progress_forget(path);
+    if (is_book_path(path)) {
+        (void)book_progress_forget(path);
+        (void)book_highlight_store_remove(path);
+    }
     (void)book_title_clear(path);
     if (!strcmp(app_settings_system_font_path(), path)) {
         app_settings_set_system_font_path("");

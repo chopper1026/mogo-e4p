@@ -38,9 +38,9 @@ b = source.index('} reader_panel_t;', a) + len('} reader_panel_t;')
 unit += source[a:b] + '\n'
 unit += r'''
 static reader_panel_t s_reader_panel;
-static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent;
+static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent,s_highlight_list_page;
 static bool s_reader_tools_toggle,s_toc_jump_open,s_toc_jump_drag;
-static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error;
+static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error,s_highlight_list_edit;
 static bool selection_present;
 static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
@@ -81,7 +81,7 @@ static void reset(void){
  s_line_spacing=99;s_reader_slider=5;s_reader_tools_toggle=false;
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
- s_bookmark_page=3;selection_present=true;
+ s_bookmark_page=3;s_highlight_list_page=2;s_highlight_list_edit=true;selection_present=true;
  saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
@@ -100,7 +100,7 @@ int main(void){
  app_ctx_t ctx={0};
  assert(BOOK_TOOL_COUNT==5&&!tool_rect(-1).width&&!tool_rect(5).width);
  assert(!reader_chapter_jump_rect(-1).width&&!reader_chapter_jump_rect(2).width);
- assert(!reader_more_rect(-1).width&&!reader_more_rect(3).width);
+ assert(!reader_more_rect(-1).width&&!reader_more_rect(4).width);
  for(int landscape=0;landscape<2;++landscape){
   width=landscape?1216:684;height=landscape?684:1216;
   for(int x=0;x<width;++x)for(int y=READER_BAR_TOP;y<height;++y){
@@ -133,7 +133,7 @@ int main(void){
   assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&invalidated==1&&!saved&&!bookmarked);
  }
  width=684;height=1216;
- for(int i=0;i<3;++i){
+ for(int i=0;i<4;++i){
   EpdRect r=reader_more_rect(i);
   for(int corner=0;corner<4;++corner){
    reset();s_reader_panel=READER_PANEL_MORE;
@@ -141,7 +141,8 @@ int main(void){
    assert(!saved&&!bookmarked);
    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
    if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present);
-   if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
+   if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_HIGHLIGHTS&&!s_highlight_list_page&&!s_highlight_list_edit);
+   if(i==3)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
   }
   const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
   for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
@@ -149,9 +150,9 @@ int main(void){
    assert(tap(&ctx,gaps[point][0],gaps[point][1])==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
   }
  }
- reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,861);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
+ reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,reader_more_top()+57);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
  reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1200)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
- reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,803);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
+ reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,reader_more_top()-1);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
  puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations/reset, inert gutters and dismiss without turning");
 }
 '''

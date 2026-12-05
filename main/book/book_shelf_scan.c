@@ -286,7 +286,7 @@ static bool shelf_backfill_visit(const char *path, const book_progress_t *progre
     const book_shelf_scan_t *scan = backfill->scan;
     if (backfill->truncated && !scan->bulk_progress) return false;
     if (scan->cancel && scan->cancel(scan->cancel_ctx)) { backfill->cancelled = true; return false; }
-    if (!book_file_path_supported(path)) return true;
+    if (!book_file_path_supported(path) || book_file_path_is_highlight_export(path)) return true;
     bool found = false;
     for (int i = 0; i < *scan->catalog.count; ++i) {
         book_shelf_entry_t *item = &(*scan->catalog.entries)[i];

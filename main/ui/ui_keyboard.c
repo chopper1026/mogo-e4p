@@ -52,9 +52,13 @@ static const char *const ascii_symbols[] = {"!","@","#","$","%","^","&","*","(",
 static EpdRect rect(int x, int y, int w, int h, int top) { return (EpdRect){x, y + top, w, h}; }
 static bool load_candidates(size_t start) {
     if (!s_candidates || !s_edit || !s_chinese) return false;
-    char before[129]; size_t n = s_edit->cursor;
-    if (n >= sizeof(before)) n = sizeof(before) - 1;
-    memcpy(before, s_edit->text, n); before[n] = 0;
+    char before[129]; size_t n = s_edit->cursor, from = 0;
+    if (n >= sizeof(before)) {
+        from = n - (sizeof(before) - 1);
+        while (from < n && ((unsigned char)s_edit->text[from] & 0xC0) == 0x80) ++from;
+        n -= from;
+    }
+    memcpy(before, s_edit->text + from, n); before[n] = 0;
     return ui_ime_candidates_page(s_raw, s_nine, s_preferred, before, start, s_candidates);
 }
 static void refresh(void) {
@@ -458,9 +462,12 @@ ui_keyboard_update_t ui_keyboard_update(uint8_t *fb, int top, EpdRect field, int
         .settle = s_dirty == DIRTY_WORDS_SETTLE && !force_field};
     if (!s_edit) return update;
     if (force_field || (s_dirty & DIRTY_FIELD)) {
-        ui_clear_rect_fast(fb, field);
-        ui_text_input_draw(fb, s_edit, field, px, masked, suffix);
-        include(&update, field); update.field = true;
+        if (field.width > 0 && field.height > 0) {
+            ui_clear_rect_fast(fb, field);
+            ui_text_input_draw(fb, s_edit, field, px, masked, suffix);
+            include(&update, field);
+        }
+        update.field = true;
     }
     if (update.layout) {
         ui_keyboard_draw(fb, top);

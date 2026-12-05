@@ -177,6 +177,7 @@ static void title_for(home_book_t *item) {
 }
 
 static void consider_book(const char *path, const struct stat *st) {
+    if (book_file_path_is_highlight_export(path)) return;
     if (s_current.path[0] && !strcmp(path, s_current.path)) return;
     book_progress_t progress = {0};
     bool has_progress = st->st_size >= 0 && (uint64_t)st->st_size <= UINT32_MAX &&
@@ -223,7 +224,8 @@ static void scan_books(void) {
     char last[BOOK_STORE_PATH_MAX];
     // 不支持的恢复记录只跳过，不删除其他固件的缓存和阅读位置。
     // Ignore unsupported resume records without deleting another firmware's cache or progress.
-    if (book_progress_last_path(last, sizeof(last)) && book_file_path_supported(last)) {
+    if (book_progress_last_path(last, sizeof(last)) && book_file_path_supported(last) &&
+        !book_file_path_is_highlight_export(last)) {
         struct stat st;
         if (!stat(last, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= UINT32_MAX) {
             snprintf(s_current.path, sizeof(s_current.path), "%s", last);

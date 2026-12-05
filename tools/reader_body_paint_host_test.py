@@ -170,12 +170,22 @@ static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
 static struct {bool active;char query[8];} s_dictionary_selection;
-static int s_dictionary_view;
+static struct {bool open;} s_dictionary_view;
 static struct {char query[8];} s_dictionary_result;
+static struct {size_t count;} s_highlights;
+static bool s_highlights_loaded;
+static uint32_t s_highlight_active_id;
+enum {UI_HL_MENU_NONE = 0};
+static struct {int mode;} s_highlight_menu;
+static bool book_layout_vertical(void){return false;}
+static unsigned app_settings_book_reading_line(void){return 0;}
 static const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *count){(void)page;*count=0;return NULL;}
 static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;}
 #define ui_reader_dictionary_selection(...) ((void)glyphs,(void)count)
+#define ui_reader_dictionary_selection_ex(...) ((void)glyphs,(void)count)
 #define ui_reader_dictionary_draw(...) ((void)s_dictionary_view,(void)s_dictionary_result)
+#define ui_reader_highlight_draw_saved(...) ((void)hl_glyphs,(void)skip_id)
+#define ui_reader_highlight_menu_draw(...) ((void)0)
 '''
 for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'chrome_face_ready', 'chrome_face_width',
              'chrome_face_draw', 'slot_measure', 'slot_trim', 'layout_slots', 'slot_place', 'reader_chrome_draw_footer_row'):

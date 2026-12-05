@@ -138,10 +138,16 @@ static bool update(reader_selection_t *s, const char *text, size_t length,
     while (hi + 1 < count && g[hi + 1].start < length &&
            scalar(text + g[hi + 1].start, length - g[hi + 1].start, &cp) && continuation(cp)) ++hi;
     size_t start = g[lo].start, end = (size_t)g[hi].start + g[hi].length;
-    if (end > length || start >= end || end - start > READER_SELECTION_BYTES) return false;
+    if (end > length || start >= end) return false;
     size_t n = reader_selection_utf8(text + start, end - start);
-    if (!n || n > READER_SELECTION_SCALARS) return false;
-    memcpy(s->query, text + start, end - start); s->query[end - start] = 0;
+    if (!n) return false;
+    s->dict_eligible = (end - start <= READER_SELECTION_BYTES && n <= READER_SELECTION_SCALARS);
+    if (s->dict_eligible) {
+        memcpy(s->query, text + start, end - start);
+        s->query[end - start] = 0;
+    } else {
+        s->query[0] = 0;
+    }
     if (s->anchor <= s->focus) { s->anchor = lo; s->focus = hi; }
     else { s->anchor = hi; s->focus = lo; }
     return true;
@@ -209,5 +215,31 @@ bool reader_selection_range(const reader_selection_t *s, const book_layout_glyph
     size_t lo = s->anchor < s->focus ? s->anchor : s->focus;
     size_t hi = s->anchor > s->focus ? s->anchor : s->focus;
     *start = g[lo].start; *end = g[hi].start + g[hi].length; return true;
+}
+bool reader_selection_hit_byte(const book_layout_glyph_t *g, size_t count, int x, int y, uint32_t *byte_off) {
+    if (!g || !count) return false;
+    size_t i = hit(g, count, x, y, false);
+    if (i == SIZE_MAX) return false;
+    if (byte_off) *byte_off = g[i].start;
+    return true;
+}
+bool reader_selection_select_range(reader_selection_t *s, const char *text, size_t length,
+    const book_layout_glyph_t *g, size_t count, size_t page, uint32_t generation,
+    uint32_t start_byte, uint32_t end_byte) {
+    if (!s || !text || !g || !count || start_byte >= end_byte) return false;
+    size_t lo = SIZE_MAX, hi = SIZE_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t gs = g[i].start, ge = gs + g[i].length;
+        if (ge > start_byte && gs < end_byte) {
+            if (lo == SIZE_MAX) lo = i;
+            hi = i;
+        }
+    }
+    if (lo == SIZE_MAX) return false;
+    *s = (reader_selection_t){.active = true, .dragging = false, .anchor = lo, .focus = hi,
+        .generation = generation, .page = page};
+    if (update(s, text, length, g, count)) return true;
+    reader_selection_cancel(s);
+    return false;
 }
 void reader_selection_cancel(reader_selection_t *s) { if (s) memset(s, 0, sizeof(*s)); }

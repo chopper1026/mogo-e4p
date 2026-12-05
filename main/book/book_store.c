@@ -29,6 +29,7 @@
  */
 #include "book_store.h"
 #include "book_progress.h"
+#include "book_highlight_store.h"
 #include "settings.h"
 
 #include <errno.h>
@@ -460,5 +461,6 @@ esp_err_t book_store_delete(const char* path, bool* removed) {
         if (unlink(path) != 0 && errno != ENOENT) return delete_io_error("file_unlink", errno);
     }
     *removed = true;
+    (void)book_highlight_store_remove(path);
     return book_progress_forget(path);
 }

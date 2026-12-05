@@ -213,7 +213,9 @@
 #include "../app/app_screenshot.h"
 #include "../book/reader_selection.h"
 #include "../book/reader_dictionary.h"
+#include "../book/book_highlight_store.h"
 #include "../ui/ui_reader_dictionary.h"
+#include "../ui/ui_reader_highlight.h"
 #include "../diagnostics/reader_perf.h"
 #include "../diagnostics/reader_memory.h"
 #include <dirent.h>
@@ -334,7 +336,7 @@ enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 #define BOOK_FONT_PAGE 9
 #define BOOKMARK_ROWS 6
 
-typedef enum { SHELF, READING, TOC, MANAGE, BULK, IMPORT, SEARCH, EDIT, CATEGORIES } book_view_t;
+typedef enum { SHELF, READING, TOC, MANAGE, BULK, IMPORT, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE } book_view_t;
 typedef enum {
     READER_PANEL_NONE,
     READER_PANEL_TOOLS,
@@ -345,6 +347,7 @@ typedef enum {
     READER_PANEL_FONT_PICKER,
     READER_PANEL_STATS,
     READER_PANEL_BOOKMARKS,
+    READER_PANEL_HIGHLIGHTS,
     READER_PANEL_STATS_RECENT,
     READER_PANEL_REFRESH_SETTINGS,
     READER_PANEL_TURN_SETTINGS,
@@ -552,8 +555,23 @@ static size_t s_dictionary_chapter;
 static int64_t s_dictionary_feedback_ms;
 static int64_t s_dictionary_notice_until;
 static bool s_dictionary_feedback_pending;
+static book_highlights_t s_highlights;
+static bool s_highlights_loaded;
+static ui_reader_highlight_menu_t s_highlight_menu;
+static uint32_t s_highlight_active_id;
+static bool s_highlight_rehighlight_mode;
+static bool s_highlight_existing_hold;
+static int s_highlight_list_page;
+static bool s_highlight_list_edit;
+static uint32_t s_hl_note_id;
+static char s_hl_note_quote[256];
+static char s_hl_note_draft[BOOK_HIGHLIGHT_NOTE_MAX + 1];
+static char s_hl_note_notice[64];
+static ui_text_edit_t s_hl_note_input;
 static void dictionary_cancel(void);
 static app_redraw_t dictionary_dismiss(void);
+static EpdRect dictionary_union(EpdRect a, EpdRect b);
+static bool dictionary_handle(const book_layout_glyph_t *g, size_t count, int x, int y, bool *first);
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled);
 static app_redraw_t dictionary_tick(app_ctx_t *ctx);
 static bool reader_text_body(void);
@@ -1407,9 +1425,9 @@ static bool reader_night_switch_visible(void) {
 
 static int reader_more_rows(void) {
 #if MOGO_READER_NIGHT_27
-    if (reader_night_switch_visible()) return 4;
+    if (reader_night_switch_visible()) return 5;
 #endif
-    return 3;
+    return 4;
 }
 
 static int reader_more_top(void) {
@@ -2006,7 +2024,8 @@ static void draw_bulk(uint8_t* fb, int leaf) {
     draw_batch_confirmation(fb);
 }
 static void save_progress(void) {
-    if (!s_text || !s_reader_session.book.path[0] || !book_layout_page_count()) return;
+    if (!s_text || !s_reader_session.book.path[0] || !book_layout_page_count() ||
+        book_file_path_is_highlight_export(s_reader_session.book.path)) return;
     (void)book_excerpt_flush(s_reader_session.book.path);
     bool was_failed = s_save_failed;
     pending_progress_t* pending = pending_find(s_reader_session.book.path);
@@ -2720,16 +2739,26 @@ static void draw_font_settings(uint8_t* fb) {
 
 static void draw_reader_more(uint8_t *fb) {
     char bg_summary[64];
+    char hl_summary[48];
     const bool night_locked = reader_night_active();
+    if (!strncmp(s_reader_session.book.path, "/sdcard/", 8) && !book_is_epub_comic()) {
+        if (s_highlights_loaded && s_highlights.count)
+            snprintf(hl_summary, sizeof(hl_summary), ui_tr("共 %u 条"), (unsigned)s_highlights.count);
+        else
+            copy_text(hl_summary, sizeof(hl_summary), "查看与管理");
+    } else {
+        copy_text(hl_summary, sizeof(hl_summary), "仅支持 TF 卡书籍");
+    }
     draw_sheet(fb, reader_more_top(), "更多");
     draw_sheet_back(fb, reader_more_top());
     draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页", false);
     draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置", false);
-    draw_font_pair(fb, reader_more_rect(2), "阅读背景", night_locked ? "夜间暂停" :
+    draw_font_pair(fb, reader_more_rect(2), "划线笔记", hl_summary, false);
+    draw_font_pair(fb, reader_more_rect(3), "阅读背景", night_locked ? "夜间暂停" :
                    ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)), night_locked);
 #if MOGO_READER_NIGHT_27
     if (reader_night_switch_visible())
-        draw_font_pair(fb, reader_more_rect(3), "夜间模式", night_locked ? "开启" : "关闭", false);
+        draw_font_pair(fb, reader_more_rect(4), "夜间模式", night_locked ? "开启" : "关闭", false);
 #endif
 }
 
@@ -3536,8 +3565,12 @@ static void draw_reader_bookmarks(uint8_t* fb) {
     if (s_bookmark_page >= pages) s_bookmark_page = pages - 1;
     if (valid && marks->count) {
         EpdRect manage = {544, top + 30, 104, 54};
-        ui_fill_round_rect(fb, manage, 20, s_bookmark_edit ? 0xd8 : 0xe8);
-        ui_draw_control_frame(fb, manage, 20, 0x78);
+        ui_fill_round_rect(fb, manage, 20, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, manage, 20, s_bookmark_edit ? UI_GRAY_BLACK : 0x78);
+        if (s_bookmark_edit) {
+            ui_draw_control_frame(fb, (EpdRect){manage.x + 1, manage.y + 1, manage.width - 2, manage.height - 2},
+                                  19, UI_GRAY_BLACK);
+        }
         reader_panel_text_vc(fb, 596, top + 57, 20, s_bookmark_edit ? "完成" : "管理", EPD_DRAW_ALIGN_CENTER, false);
     }
     if (!valid && loaded != ESP_ERR_NOT_FOUND) {
@@ -3557,8 +3590,14 @@ static void draw_reader_bookmarks(uint8_t* fb) {
         EpdRect item = bookmark_row_rect(row);
         bool current = mark->chapter == s_reader_session.position.chapter && mark->byte_off == book_layout_page_start_offset(s_reader_session.position.page);
         bool selected = s_bookmark_edit && bookmark_selected_at((size_t)newest);
-        ui_fill_round_rect(fb, item, 14, selected ? 0xc0 : current ? 0xc8 : 0xe8);
-        ui_draw_control_frame(fb, item, 14, current ? 0x50 : 0x98);
+        // 书签列表卡片统一纯白底，去除灰底，当前位置/选中态以双黑框区分。
+        // Keep bookmark rows pure white (no gray fill); highlight current/selected with a double border.
+        ui_fill_round_rect(fb, item, 14, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, item, 14, (selected || current) ? UI_GRAY_BLACK : 0x88);
+        if (selected || current) {
+            ui_draw_control_frame(fb, (EpdRect){item.x + 1, item.y + 1, item.width - 2, item.height - 2},
+                                  13, UI_GRAY_BLACK);
+        }
         char chapter[96];
         if (book_chapter_title(mark->chapter, chapter, sizeof(chapter)) != ESP_OK)
             snprintf(chapter, sizeof(chapter), ui_tr("第 %u 节"), (unsigned)mark->chapter + 1);
@@ -3599,6 +3638,129 @@ static void draw_reader_bookmarks(uint8_t* fb) {
         ui_draw_button(fb, (EpdRect){76, top + 348, 244, 64}, "取消", false);
         ui_draw_button(fb, (EpdRect){364, top + 348, 244, 64}, "确认删除", true);
     }
+}
+
+static bool highlight_card_book(void) {
+    return !strncmp(s_reader_session.book.path, "/sdcard/", 8) &&
+        !book_file_path_is_highlight_export(s_reader_session.book.path) && !book_is_epub_comic();
+}
+static void highlights_snapshot_clear(void) {
+    book_highlights_free(&s_highlights);
+    s_highlights_loaded = false;
+    s_highlight_menu = (ui_reader_highlight_menu_t){0};
+    s_highlight_active_id = 0;
+    s_highlight_rehighlight_mode = false;
+    s_highlight_list_page = 0;
+    s_highlight_list_edit = false;
+}
+static void highlights_snapshot_load(void) {
+    highlights_snapshot_clear();
+    if (!highlight_card_book()) return;
+    const char *title = s_reader_session.book.title[0] ? s_reader_session.book.title : "";
+    book_highlights_init(&s_highlights, s_reader_session.book.path, s_reader_session.book.file_size, title);
+    esp_err_t err = book_highlight_store_load(s_reader_session.book.path, s_reader_session.book.file_size, &s_highlights);
+    if (err == ESP_OK) {
+        if (title[0] && !s_highlights.book_title[0])
+            copy_text(s_highlights.book_title, sizeof(s_highlights.book_title), title);
+    } else if (err != ESP_ERR_NOT_FOUND) {
+        book_highlights_free(&s_highlights);
+        book_highlights_init(&s_highlights, s_reader_session.book.path, s_reader_session.book.file_size, title);
+    }
+    s_highlights_loaded = true;
+}
+static int64_t highlight_now_timestamp(void) {
+    time_t now = time(NULL);
+    return now >= 1704067200 ? (int64_t)now : 0;
+}
+static void highlight_chapter_title(uint16_t chapter, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = 0;
+    if (book_chapter_title_cached(chapter, out, cap) == ESP_OK && out[0]) return;
+    if (book_chapter_title(chapter, out, cap) == ESP_OK && out[0]) return;
+    if (chapter == s_reader_session.position.chapter && s_reader_session.book.chapter_title[0]) {
+        copy_text(out, cap, s_reader_session.book.chapter_title);
+        return;
+    }
+    snprintf(out, cap, ui_tr("第 %u 章"), (unsigned)chapter + 1);
+}
+static int highlight_list_rows(void) { return 5; }
+static int highlight_list_pages(size_t count) {
+    int rows = highlight_list_rows();
+    return count ? (int)((count + (size_t)rows - 1) / (size_t)rows) : 1;
+}
+static EpdRect highlight_list_row_rect(int row) {
+    return (EpdRect){36, 560 + 98 + row * 94, 612, 84};
+}
+static void draw_reader_highlights(uint8_t *fb) {
+    const int top = 560;
+    draw_sheet(fb, top, "划线笔记");
+    draw_sheet_back(fb, top);
+    if (!highlight_card_book()) {
+        reader_panel_text_vc(fb, 342, top + 270, 25, "仅 TF 卡书籍支持划线笔记", EPD_DRAW_ALIGN_CENTER, false);
+        return;
+    }
+    size_t count = s_highlights_loaded ? s_highlights.count : 0;
+    int pages = highlight_list_pages(count);
+    if (s_highlight_list_page >= pages) s_highlight_list_page = pages - 1;
+    if (s_highlight_list_page < 0) s_highlight_list_page = 0;
+    if (count > 0) {
+        EpdRect manage = {544, top + 30, 104, 54};
+        ui_fill_round_rect(fb, manage, 20, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, manage, 20, s_highlight_list_edit ? UI_GRAY_BLACK : 0x78);
+        if (s_highlight_list_edit) {
+            ui_draw_control_frame(fb, (EpdRect){manage.x + 1, manage.y + 1, manage.width - 2, manage.height - 2},
+                                  19, UI_GRAY_BLACK);
+        }
+        reader_panel_text_vc(fb, 596, top + 57, 20, s_highlight_list_edit ? "完成" : "管理",
+                             EPD_DRAW_ALIGN_CENTER, false);
+    }
+    if (!count) {
+        reader_panel_text_vc(fb, 342, top + 260, 26, "还没有保存划线", EPD_DRAW_ALIGN_CENTER, false);
+        reader_panel_text_vc(fb, 342, top + 309, 18, "在正文长按拖动即可划线或写注释", EPD_DRAW_ALIGN_CENTER, false);
+        return;
+    }
+    int first = s_highlight_list_page * highlight_list_rows();
+    for (int row = 0; row < highlight_list_rows() && first + row < (int)count; ++row) {
+        const book_highlight_entry_t *e = &s_highlights.entries[first + row];
+        EpdRect item = highlight_list_row_rect(row);
+        // 划线笔记卡片统一纯白底，去除灰底。/ Keep highlight list cards pure white without gray fill.
+        ui_fill_round_rect(fb, item, 14, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, item, 14, 0x88);
+
+        char quote_line[128] = {0};
+        if (e->quote && e->quote[0]) {
+            size_t j = 0;
+            for (const char *p = e->quote; *p && j + 1 < sizeof(quote_line); ++p)
+                quote_line[j++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
+            quote_line[j] = 0;
+        }
+        int text_w = item.width - (s_highlight_list_edit ? 116 : 36);
+        fit_text(quote_line, 22, text_w);
+        ui_text_box(fb, (EpdRect){item.x + 18, item.y + 8, text_w, 34}, 22, quote_line, EPD_DRAW_ALIGN_LEFT, false);
+
+        char sub[128] = {0};
+        if (e->note && e->note[0]) {
+            snprintf(sub, sizeof(sub), "%s：%s", ui_tr("注释"), e->note);
+            for (char *p = sub; *p; ++p) if (*p == '\n' || *p == '\r') *p = ' ';
+        } else if (e->chapter_title[0]) {
+            copy_text(sub, sizeof(sub), e->chapter_title);
+        } else {
+            snprintf(sub, sizeof(sub), ui_tr("第 %u 章"), (unsigned)e->chapter + 1);
+        }
+        fit_text(sub, 18, text_w);
+        ui_text_box(fb, (EpdRect){item.x + 18, item.y + 44, text_w, 30}, 18, sub, EPD_DRAW_ALIGN_LEFT, false);
+
+        if (s_highlight_list_edit) {
+            EpdRect del = {item.x + item.width - 88, item.y + 20, 74, 44};
+            ui_fill_round_rect(fb, del, 12, UI_GRAY_WHITE);
+            ui_draw_control_frame(fb, del, 12, UI_GRAY_BLACK);
+            reader_panel_text_vc(fb, del.x + del.width / 2, del.y + del.height / 2, 18, "删除",
+                                 EPD_DRAW_ALIGN_CENTER, false);
+        }
+    }
+    char page_label[64];
+    snprintf(page_label, sizeof(page_label), "‹   %d / %d   ›", s_highlight_list_page + 1, pages);
+    reader_panel_text_vc(fb, 342, top + 606, 22, page_label, EPD_DRAW_ALIGN_CENTER, false);
 }
 
 static void draw_reader_stats_recent(uint8_t* fb) {
@@ -3909,7 +4071,15 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_RULE_SETTINGS) draw_rule_settings(fb);
     else if (s_reader_panel == READER_PANEL_FONT_PICKER) draw_font_picker(fb);
     else if (s_reader_panel == READER_PANEL_STATS) draw_reader_stats(fb);
-    else if (s_reader_panel == READER_PANEL_BOOKMARKS) draw_reader_bookmarks(fb);
+    else if (s_reader_panel == READER_PANEL_BOOKMARKS || s_reader_panel == READER_PANEL_HIGHLIGHTS) {
+        // 书签列表与划线笔记借用系统字体绘制，避免内置字库缺字/缺轮廓；离开后零重载还原阅读字体。
+        // Borrow the system face for bookmarks and highlights to avoid missing built-in glyphs/outlines, then restore reader face.
+        app_lock_font_t saved_font;
+        app_font_begin_lock(&saved_font);
+        if (s_reader_panel == READER_PANEL_BOOKMARKS) draw_reader_bookmarks(fb);
+        else draw_reader_highlights(fb);
+        app_font_end_lock(&saved_font);
+    }
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
     else if (s_reader_panel == READER_PANEL_REFRESH_SETTINGS) draw_reading_settings(fb);
     else if (s_reader_panel == READER_PANEL_TURN_SETTINGS) draw_turn_settings(fb);
@@ -4274,12 +4444,29 @@ static void draw_reader_composite(uint8_t *fb, uint8_t *base, size_t page) {
     }
 #if MOGO_READER_NIGHT_27
     const bool night = reader_night_active();
-    if (night) draw_reader_bookmark_mark(base, page, body);
-    else
+    if (night) {
+        if (s_highlights_loaded && s_highlights.count) {
+            size_t hl_count = 0;
+            const book_layout_glyph_t *hl_glyphs = book_layout_glyphs(page, &hl_count);
+            uint32_t skip_id = s_dictionary_selection.active ? s_highlight_active_id : 0;
+            ui_reader_highlight_draw_saved(base, &s_highlights, (uint16_t)s_reader_session.position.chapter,
+                                           skip_id, hl_glyphs, hl_count, book_layout_vertical(),
+                                           app_settings_book_reading_line() != 0);
+        }
+        draw_reader_bookmark_mark(base, page, body);
+    } else
 #endif
     {
         ui_reader_background_paint(base, (EpdRect){0,0,READER_WIDTH,READER_HEIGHT}, true);
         draw_reader_images(base, page, body);
+        if (s_highlights_loaded && s_highlights.count) {
+            size_t hl_count = 0;
+            const book_layout_glyph_t *hl_glyphs = book_layout_glyphs(page, &hl_count);
+            uint32_t skip_id = s_dictionary_selection.active ? s_highlight_active_id : 0;
+            ui_reader_highlight_draw_saved(base, &s_highlights, (uint16_t)s_reader_session.position.chapter,
+                                           skip_id, hl_glyphs, hl_count, book_layout_vertical(),
+                                           app_settings_book_reading_line() != 0);
+        }
         draw_reader_bookmark_mark(base, page, body);
     }
     EpdRect track = progress_rect();
@@ -4316,8 +4503,13 @@ static void draw_reader_composite(uint8_t *fb, uint8_t *base, size_t page) {
     if (s_dictionary_notice_until) ui_reader_dictionary_notice(fb);
     if (s_dictionary_selection.active) {
         size_t count = 0; const book_layout_glyph_t *glyphs = book_layout_glyphs(page, &count);
-        ui_reader_dictionary_selection(fb, &s_dictionary_selection, glyphs, count);
-        ui_reader_dictionary_draw(fb, &s_dictionary_view, &s_dictionary_result, s_dictionary_result.query[0] ? s_dictionary_result.query : s_dictionary_selection.query);
+        ui_reader_dictionary_selection_ex(fb, &s_dictionary_selection, glyphs, count, book_layout_vertical());
+        if (s_highlight_menu.mode != UI_HL_MENU_NONE) {
+            ui_reader_highlight_menu_draw(fb, &s_highlight_menu);
+        } else if (s_dictionary_view.open) {
+            ui_reader_dictionary_draw(fb, &s_dictionary_view, &s_dictionary_result,
+                s_dictionary_result.query[0] ? s_dictionary_result.query : s_dictionary_selection.query);
+        }
     }
     if (s_landscape_notice_open)
         ui_reader_notice_confirm_draw(fb, s_landscape_turn_notice, "今后不再提示", "确认",
@@ -4417,6 +4609,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     ui_text_set_system_scale(s_view != READING);
     if (s_view == CATEGORIES) { category_draw(fb); unlock_draw(); return; }
     if (s_view == EDIT) { draw_editor(fb); unlock_draw(); return; }
+    if (s_view == HIGHLIGHT_NOTE) { ui_reader_highlight_editor_draw(fb, s_hl_note_quote, &s_hl_note_input, s_hl_note_notice); unlock_draw(); return; }
     if (s_view == SEARCH) { draw_search(fb); unlock_draw(); return; }
     if (s_view == IMPORT) { draw_import(fb); unlock_draw(); return; }
     if (s_view == BULK) { draw_bulk(fb, ctx->leaf); unlock_draw(); return; }
@@ -4686,7 +4879,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     // 输入不准备封面或正文；候选停顿只整理词栏，不累计整页清屏次数。
     // Input skips cover/body preparation; idle candidate settling affects only its strip and not whole-page cleanup counting.
-    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES)) {
+    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES || s_view == HIGHLIGHT_NOTE)) {
         if (s_input_settle) {
             guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_SETTLE, s_area, DISPLAY_REFRESH_DEFAULT));
             s_input_settle = false;
@@ -4707,7 +4900,8 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
 #if MOGO_READER_NIGHT_27
     // 关闭亮色遮罩时重建夜间基准，不走白底文字局刷。/ Rebuild the dark baseline when closing light overlays; skip the day-text partial pass.
     if (s_view == READING && s_text && reader_night_active() &&
-        s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open && !s_toolbar && !s_clear_confirm &&
+        s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open &&
+        s_highlight_menu.mode == UI_HL_MENU_NONE && !s_toolbar && !s_clear_confirm &&
         (s_presented_panel != READER_PANEL_NONE || s_dictionary_presented ||
          (s_reader_notice_presented && !s_reader_notice[0] && !s_landscape_notice_open))) {
         display_request_full_refresh();
@@ -4751,7 +4945,8 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     const reader_present_request_t output_request = {
 #if MOGO_READER_NIGHT_27
         .night_turn = s_night_turn_pending && reader_night_active() &&
-            s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open && !s_toolbar && !s_clear_confirm && !any_notice,
+            s_reader_panel == READER_PANEL_NONE && !s_dictionary_view.open &&
+            s_highlight_menu.mode == UI_HL_MENU_NONE && !s_toolbar && !s_clear_confirm && !any_notice,
         .night_manual_clean = s_night_manual_clean_pending && reader_night_active(),
 #endif
         .refresh = redraw == APP_REDRAW_AREA ? READER_PRESENT_AREA :
@@ -4845,7 +5040,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_presented_view = (int)s_view;
     s_presented_panel = (int)s_reader_panel;
     if (err == EPD_DRAW_SUCCESS && (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL))
-        s_dictionary_presented = s_view == READING && s_dictionary_view.open;
+        s_dictionary_presented = s_view == READING && (s_dictionary_view.open || s_highlight_menu.mode != UI_HL_MENU_NONE);
     if (err == EPD_DRAW_SUCCESS && (!tools_band || s_view != READING) &&
         (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL || output_request.closing_notice))
         s_reader_notice_presented = s_view == READING && any_notice;
@@ -4966,6 +5161,7 @@ static void free_book(void) {
     const bool had_book = s_reader_session.book.path[0] != 0;
     ui_reader_bg_sheet_close();
     bookmark_snapshot_replace(NULL);
+    highlights_snapshot_clear();
     book_ticket_set_live(NULL);
     dictionary_cancel();
     (void)book_excerpt_flush(s_reader_session.book.path);
@@ -5557,6 +5753,7 @@ static bool open_book_impl(app_ctx_t *ctx, const char *path, uint32_t size) {
     }
     if (result == READER_OPEN_CONTENT_FAILED) return false;
     bookmark_snapshot_load();
+    highlights_snapshot_load();
     book_excerpt_begin(s_reader_session.book.path);
     s_view = READING;
     s_reader_entry_full = true;
@@ -5953,8 +6150,11 @@ static void shelf_label(uint8_t *fb,EpdRect rect,int px,const char *value,bool c
 }
 static esp_err_t category_extra_state(const char *old_path, const char *new_path, uint32_t size) {
     if (!app_reading_journal_relocate(old_path,new_path,size)) return ESP_FAIL;
-    if (!strncmp(old_path, "/sdcard/", 8) && !strncmp(new_path, "/sdcard/", 8))
-        return book_bookmark_store_relocate(old_path, new_path, size);
+    if (!strncmp(old_path, "/sdcard/", 8) && !strncmp(new_path, "/sdcard/", 8)) {
+        esp_err_t err = book_bookmark_store_relocate(old_path, new_path, size);
+        if (err != ESP_OK) return err;
+        return book_highlight_store_relocate(old_path, new_path, size, NULL);
+    }
     return ESP_OK;
 }
 static bool shelf_collection_load(bool retry) {
@@ -7209,6 +7409,13 @@ static bool reader_slider_capture(const app_ctx_t *ctx, int x, int y) {
 }
 
 static bool book_gesture_capture_drag(const app_ctx_t *ctx, int x, int y) {
+    if (s_view == READING && s_dictionary_selection.active && s_highlight_rehighlight_mode &&
+        !s_dictionary_selection.dragging) {
+        size_t gcount = 0;
+        const book_layout_glyph_t *g = book_layout_glyphs(s_reader_session.position.page, &gcount);
+        bool first = false;
+        if (dictionary_handle(g, gcount, x, y, &first)) return true;
+    }
     return reader_slider_capture(ctx, x, y) ||
         (s_view == TOC && s_toc_jump_open &&
          book_toc_jump_hit((uint16_t)x, (uint16_t)y) == BOOK_TOC_JUMP_TRACK);
@@ -7551,11 +7758,15 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             bookmark_selection_clear();
             s_bookmark_parent = s_reader_panel;
             s_reader_panel = READER_PANEL_BOOKMARKS;
+        } else if (ui_rect_hit(reader_more_rect(2), x, y)) {
+            s_highlight_list_page = 0;
+            s_highlight_list_edit = false;
+            s_reader_panel = READER_PANEL_HIGHLIGHTS;
         }
 #if MOGO_READER_NIGHT_27
-        else if (ui_rect_hit(reader_more_rect(3), x, y)) return reader_night_toggle(ctx);
+        else if (ui_rect_hit(reader_more_rect(4), x, y)) return reader_night_toggle(ctx);
 #endif
-        else if (ui_rect_hit(reader_more_rect(2), x, y)) {
+        else if (ui_rect_hit(reader_more_rect(3), x, y)) {
             if (reader_night_active()) return APP_REDRAW_NONE;
             ui_reader_bg_sheet_open();
             s_reader_panel = READER_PANEL_BACKGROUND;
@@ -7632,6 +7843,49 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
                 }
             }
             free(marks);
+        }
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    if (s_reader_panel == READER_PANEL_HIGHLIGHTS) {
+        const int top = 560;
+        if (y < top) {
+            s_highlight_list_edit = false;
+            s_reader_panel = READER_PANEL_NONE;
+        } else if (y < top + 86) {
+            if (x >= 544 && s_highlights_loaded && s_highlights.count) {
+                s_highlight_list_edit = !s_highlight_list_edit;
+            } else {
+                s_highlight_list_edit = false;
+                s_reader_panel = READER_PANEL_MORE;
+            }
+        } else if (s_highlights_loaded && s_highlights.count) {
+            int pages = highlight_list_pages(s_highlights.count);
+            if (y >= top + 570) {
+                if (x < UI_LOCK_WIDTH / 2 && s_highlight_list_page > 0) --s_highlight_list_page;
+                else if (x >= UI_LOCK_WIDTH / 2 && s_highlight_list_page + 1 < pages) ++s_highlight_list_page;
+            } else if (y >= top + 98) {
+                int row = ((int)y - (top + 98)) / 94;
+                int pos = s_highlight_list_page * highlight_list_rows() + row;
+                if (row >= 0 && row < highlight_list_rows() && pos < (int)s_highlights.count &&
+                    ui_rect_hit(highlight_list_row_rect(row), x, y)) {
+                    const book_highlight_entry_t *e = &s_highlights.entries[pos];
+                    if (s_highlight_list_edit) {
+                        uint32_t del_id = e->id;
+                        if (book_highlights_delete(&s_highlights, del_id)) {
+                            if (book_highlight_store_save(&s_highlights) != ESP_OK) {
+                                copy_text(s_reader_notice, sizeof(s_reader_notice), "删除保存失败，请检查 TF 卡");
+                                s_reader_notice_until = ctx->now_ms + 2200;
+                            }
+                            if (!s_highlights.count) s_highlight_list_edit = false;
+                        }
+                    } else if (e->chapter < book_chapter_count() && load_chapter(ctx, e->chapter, e->start_byte, false)) {
+                        reader_excerpt_reposition();
+                        s_reader_panel = READER_PANEL_NONE;
+                        save_progress();
+                    }
+                }
+            }
         }
         invalidate_prep();
         return APP_REDRAW_PAGE;
@@ -8050,6 +8304,73 @@ static app_redraw_t editor_paint(app_ctx_t* ctx, bool field) {
         search ? UI_PX_BODY : 31, false, NULL, field);
     s_area = update.area; s_mode = update.layout ? MODE_GL16 : MODE_DU; s_input_settle = update.settle;
     return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
+}
+static app_redraw_t highlight_note_paint(app_ctx_t *ctx, bool force_field) {
+    ui_keyboard_update_t update = ui_keyboard_update(ctx->fb, UI_HL_EDITOR_KEYBOARD_TOP,
+        (EpdRect){0, 0, 0, 0}, 25, false, NULL, force_field);
+    if (update.field || force_field) {
+        EpdRect field_area = ui_reader_highlight_editor_draw_field(ctx->fb, &s_hl_note_input);
+        if (field_area.width) {
+            update.area = update.area.width ? dictionary_union(update.area, field_area) : field_area;
+        }
+    }
+    s_area = update.area;
+    s_mode = update.layout ? MODE_GL16 : MODE_DU;
+    s_input_settle = update.settle;
+    return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
+}
+static bool highlight_note_begin(uint32_t id) {
+    if (!s_highlights_loaded) return false;
+    const book_highlight_entry_t *e = book_highlights_find_by_id(&s_highlights, id);
+    if (!e) return false;
+    s_hl_note_id = e->id;
+    copy_text(s_hl_note_quote, sizeof(s_hl_note_quote), e->quote ? e->quote : "");
+    copy_text(s_hl_note_draft, sizeof(s_hl_note_draft), e->note ? e->note : "");
+    s_hl_note_notice[0] = 0;
+    set_reader_view(HIGHLIGHT_NOTE);
+    if (s_view != HIGHLIGHT_NOTE) return false;
+    ui_text_edit_init(&s_hl_note_input, s_hl_note_draft, sizeof(s_hl_note_draft));
+    ui_keyboard_begin(&s_hl_note_input, false);
+    return true;
+}
+static app_redraw_t highlight_note_save(app_ctx_t *ctx) {
+    if (ui_keyboard_pending()) {
+        copy_text(s_hl_note_notice, sizeof(s_hl_note_notice), "请先选择候选字");
+        return APP_REDRAW_PAGE;
+    }
+    if (s_highlights_loaded) {
+        esp_err_t err = book_highlights_set_note(&s_highlights, s_hl_note_id, s_hl_note_draft);
+        if (err == ESP_OK) err = book_highlight_store_save(&s_highlights);
+        if (err != ESP_OK) {
+            copy_text(s_hl_note_notice, sizeof(s_hl_note_notice), "保存失败，请检查 TF 卡");
+            return APP_REDRAW_PAGE;
+        }
+    }
+    ui_keyboard_end();
+    set_reader_view(s_text ? READING : SHELF);
+    if (ctx) invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+static app_redraw_t highlight_note_action(app_ctx_t *ctx, int x, int y) {
+    if (y < 146 && x < 160) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        return APP_REDRAW_PAGE;
+    }
+    if (y < 146 && x >= 524) return highlight_note_save(ctx);
+    if (s_hl_note_draft[0] && ui_rect_hit(ui_reader_highlight_editor_clear_rect(), x, y)) {
+        s_hl_note_draft[0] = 0;
+        s_hl_note_notice[0] = 0;
+        ui_text_edit_init(&s_hl_note_input, s_hl_note_draft, sizeof(s_hl_note_draft));
+        ui_keyboard_begin(&s_hl_note_input, false);
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_reader_highlight_editor_tap_field(&s_hl_note_input, x, y)) {
+        return highlight_note_paint(ctx, true);
+    }
+    ui_keyboard_result_t result = ui_keyboard_tap(x, y, UI_HL_EDITOR_KEYBOARD_TOP, ctx->now_ms);
+    if (result == UI_KEYBOARD_DONE) return highlight_note_save(ctx);
+    return result == UI_KEYBOARD_CHANGED ? highlight_note_paint(ctx, false) : APP_REDRAW_NONE;
 }
 static app_redraw_t editor_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     if (y < 134) {
@@ -8615,6 +8936,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
+    ui_keyboard_end();
     lock_draw();
     save_progress();
     free_book();
@@ -8860,6 +9182,10 @@ static void dictionary_cancel(void) {
     reader_dictionary_cancel();
     reader_selection_cancel(&s_dictionary_selection);
     s_dictionary_view = (ui_reader_dictionary_t){0};
+    s_highlight_menu = (ui_reader_highlight_menu_t){0};
+    s_highlight_active_id = 0;
+    s_highlight_rehighlight_mode = false;
+    s_highlight_existing_hold = false;
     s_dictionary_feedback_pending = false;
     s_dictionary_notice_until = 0;
     s_dictionary_history_count = 0;
@@ -8902,9 +9228,48 @@ static bool dictionary_handle(const book_layout_glyph_t *g, size_t count, int x,
     size_t ends[] = {s_dictionary_selection.anchor, s_dictionary_selection.focus};
     for (int i = 0; i < 2; ++i) if (ends[i] < count) {
         const book_layout_glyph_t *p = &g[ends[i]];
-        if (x >= p->x - 20 && x < p->x + p->width + 20 && y >= p->y - 20 && y < p->y + p->height + 28) { *first = i == 0; return true; }
+        if (x >= p->x - 24 && x < p->x + p->width + 24 && y >= p->y - 24 && y < p->y + p->height + 30) { *first = i == 0; return true; }
     }
     return false;
+}
+static EpdRect highlight_selection_bounds(const book_layout_glyph_t *g, size_t count) {
+    uint32_t start = 0, end = 0;
+    if (!reader_selection_range(&s_dictionary_selection, g, count, &start, &end))
+        return (EpdRect){READER_WIDTH / 2 - 40, READER_HEIGHT / 2 - 20, 80, 40};
+    int x0 = READER_WIDTH, y0 = READER_HEIGHT, x1 = 0, y1 = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (g[i].start >= start && g[i].start < end) {
+            if (g[i].x < x0) x0 = g[i].x;
+            if (g[i].y < y0) y0 = g[i].y;
+            if (g[i].x + g[i].width > x1) x1 = g[i].x + g[i].width;
+            if (g[i].y + g[i].height > y1) y1 = g[i].y + g[i].height;
+        }
+    }
+    if (x0 >= x1 || y0 >= y1) return (EpdRect){READER_WIDTH / 2 - 40, READER_HEIGHT / 2 - 20, 80, 40};
+    return (EpdRect){x0, y0, x1 - x0, y1 - y0};
+}
+static void highlight_open_menu(ui_hl_menu_mode_t mode, const book_layout_glyph_t *g, size_t count) {
+    bool has_note = false;
+    if (s_highlight_active_id && s_highlights_loaded) {
+        const book_highlight_entry_t *e = book_highlights_find_by_id(&s_highlights, s_highlight_active_id);
+        has_note = e && e->note && e->note[0];
+    }
+    EpdRect bounds = highlight_selection_bounds(g, count);
+    (void)ui_reader_highlight_menu_layout(&s_highlight_menu, mode, highlight_card_book(),
+                                          s_dictionary_selection.dict_eligible, has_note,
+                                          bounds, READER_WIDTH, READER_HEIGHT, 48);
+}
+static void highlight_open_dictionary(const book_layout_glyph_t *g, size_t count) {
+    uint32_t start, end; int max_y = 0;
+    if (reader_selection_range(&s_dictionary_selection, g, count, &start, &end))
+        for (size_t i = 0; i < count; ++i)
+            if (g[i].start >= start && g[i].start < end && g[i].y + g[i].height > max_y) max_y = g[i].y + g[i].height;
+    s_dictionary_view.top = max_y >= READER_HEIGHT / 2 ? 0 : READER_HEIGHT - 584;
+    char english[READER_SELECTION_BYTES + 1];
+    book_dictionary_kind_t kind = reader_selection_english_key(s_dictionary_selection.query, english)
+        ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_CHINESE;
+    s_dictionary_character = 0;
+    dictionary_query(s_dictionary_selection.query, kind);
 }
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled) {
     if (s_view != READING || !s_text) return APP_REDRAW_NONE;
@@ -8915,23 +9280,42 @@ static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t 
     const book_layout_glyph_t *g = book_layout_glyphs(s_reader_session.position.page, &count);
     if (active && (s_dictionary_selection.generation != book_layout_generation() ||
         s_dictionary_selection.page != s_reader_session.position.page || !g)) return dictionary_dismiss();
+    const bool vertical = book_layout_vertical();
     if (ev->type == UI_GESTURE_CANCEL) {
+        if (s_highlight_existing_hold) {
+            s_highlight_existing_hold = false;
+            return dictionary_dismiss();
+        }
         if (!s_dictionary_selection.dragging) return APP_REDRAW_NONE;
-        EpdRect old = ui_reader_dictionary_selection(ctx->fb, &s_dictionary_selection, g, count);
+        EpdRect old = ui_reader_dictionary_selection_ex(ctx->fb, &s_dictionary_selection, g, count, vertical);
         dictionary_cancel(); s_area = old; s_mode = MODE_DU; s_dictionary_feedback_pending = true;
         return APP_REDRAW_AREA;
     }
-    if (active && s_dictionary_view.open &&
+    if (active && (s_dictionary_view.open || s_highlight_menu.mode != UI_HL_MENU_NONE || s_highlight_rehighlight_mode) &&
+        !s_dictionary_selection.dragging &&
         (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R ||
          ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) return dictionary_dismiss();
+    if (ev->type == UI_GESTURE_PRESS && active && s_highlight_rehighlight_mode && !s_dictionary_selection.dragging) {
+        bool first = false;
+        if (dictionary_handle(g, count, ev->x0, ev->y0, &first)) {
+            if (first) { size_t at = s_dictionary_selection.anchor; s_dictionary_selection.anchor = s_dictionary_selection.focus; s_dictionary_selection.focus = at; }
+            s_dictionary_selection.dragging = true;
+            s_dictionary_selection.extend_word = false;
+            s_dictionary_feedback_ms = ctx->now_ms;
+        }
+        return APP_REDRAW_NONE;
+    }
     if (ev->type == UI_GESTURE_LONG_PRESS) {
-        if (active && s_dictionary_view.open) {
+        if (active && (s_dictionary_view.open || s_highlight_menu.mode != UI_HL_MENU_NONE || s_highlight_rehighlight_mode)) {
             bool first = false;
             if (!dictionary_handle(g, count, ev->x0, ev->y0, &first)) return APP_REDRAW_NONE;
             if (first) { size_t at = s_dictionary_selection.anchor; s_dictionary_selection.anchor = s_dictionary_selection.focus; s_dictionary_selection.focus = at; }
-            reader_dictionary_cancel(); s_dictionary_view.open = false;
+            reader_dictionary_cancel();
+            s_dictionary_view.open = false;
+            s_highlight_menu = (ui_reader_highlight_menu_t){0};
             s_dictionary_selection.dragging = true;
             s_dictionary_selection.extend_word = false;
+            s_dictionary_feedback_ms = ctx->now_ms;
             // 当前接触只能区域绘制；先重绘原页，再恢复选区。/ Active contacts use area output; restore the base page and then its selection.
             render(ctx, ctx->fb); s_area = (EpdRect){0,0,READER_WIDTH,READER_HEIGHT};
             s_mode = MODE_DU; s_dictionary_feedback_pending = true; return APP_REDRAW_AREA;
@@ -8943,32 +9327,143 @@ static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t 
             s_mode = MODE_DU; s_dictionary_feedback_pending = true; return APP_REDRAW_AREA;
         }
         s_dictionary_notice_until = 0;
+        // 长按命中已划线内容时，自动框选整条划线供重划、写注释或删除。
+        // Holding an existing highlight selects the whole highlight for re-highlighting, notes or deletion.
+        if (highlight_card_book() && s_highlights_loaded && s_highlights.count) {
+            uint32_t hit_byte = 0;
+            if (reader_selection_hit_byte(g, count, ev->x0, ev->y0, &hit_byte)) {
+                const book_highlight_entry_t *ex = book_highlights_find_at(
+                    &s_highlights, (uint16_t)s_reader_session.position.chapter, hit_byte);
+                if (ex && reader_selection_select_range(&s_dictionary_selection, s_text, s_text_len, g, count,
+                        s_reader_session.position.page, book_layout_generation(), ex->start_byte, ex->end_byte)) {
+                    s_dictionary_chapter = s_reader_session.position.chapter;
+                    s_highlight_active_id = ex->id;
+                    s_highlight_existing_hold = true;
+                    s_highlight_rehighlight_mode = false;
+                    s_highlight_menu = (ui_reader_highlight_menu_t){0};
+                    render(ctx, ctx->fb);
+                    s_area = (EpdRect){0, 0, READER_WIDTH, READER_HEIGHT};
+                    s_mode = MODE_DU; s_dictionary_feedback_pending = true;
+                    return APP_REDRAW_AREA;
+                }
+            }
+        }
         if (!reader_selection_begin(&s_dictionary_selection, s_text, s_text_len, g, count,
             s_reader_session.position.page, book_layout_generation(), ev->x0, ev->y0)) return APP_REDRAW_NONE;
         s_dictionary_chapter = s_reader_session.position.chapter;
+        s_highlight_active_id = 0;
+        s_highlight_rehighlight_mode = false;
+        s_highlight_existing_hold = false;
+        s_highlight_menu = (ui_reader_highlight_menu_t){0};
         s_dictionary_feedback_ms = ctx->now_ms;
-        s_area = ui_reader_dictionary_selection(ctx->fb, &s_dictionary_selection, g, count);
+        s_area = ui_reader_dictionary_selection_ex(ctx->fb, &s_dictionary_selection, g, count, vertical);
         s_mode = MODE_DU; s_dictionary_feedback_pending = true; return APP_REDRAW_AREA;
     }
     if (ev->type == UI_GESTURE_MOVE && s_dictionary_selection.dragging && ctx->now_ms - s_dictionary_feedback_ms >= 120) {
         reader_selection_t previous = s_dictionary_selection;
         if (!reader_selection_move(&s_dictionary_selection, s_text, s_text_len, g, count, ev->x, ev->y)) return APP_REDRAW_NONE;
-        EpdRect old = ui_reader_dictionary_selection(ctx->fb, &previous, g, count);
-        EpdRect next = ui_reader_dictionary_selection(ctx->fb, &s_dictionary_selection, g, count);
+        EpdRect old = ui_reader_dictionary_selection_ex(ctx->fb, &previous, g, count, vertical);
+        EpdRect next = ui_reader_dictionary_selection_ex(ctx->fb, &s_dictionary_selection, g, count, vertical);
         s_area = dictionary_union(old, next); s_mode = MODE_DU; s_dictionary_feedback_pending = true;
         s_dictionary_feedback_ms = ctx->now_ms; return APP_REDRAW_AREA;
+    }
+    if (ev->type == UI_GESTURE_RELEASE && s_highlight_existing_hold) {
+        s_highlight_existing_hold = false;
+        highlight_open_menu(UI_HL_MENU_EXISTING, g, count);
+        return APP_REDRAW_PAGE;
     }
     if (ev->type == UI_GESTURE_RELEASE && s_dictionary_selection.dragging) {
         (void)reader_selection_move(&s_dictionary_selection, s_text, s_text_len, g, count, ev->x, ev->y);
         s_dictionary_selection.dragging = false;
-        uint32_t start, end; int max_y = 0;
-        if (reader_selection_range(&s_dictionary_selection, g, count, &start, &end))
-            for (size_t i = 0; i < count; ++i) if (g[i].start >= start && g[i].start < end && g[i].y + g[i].height > max_y) max_y = g[i].y + g[i].height;
-        s_dictionary_view.top = max_y >= READER_HEIGHT / 2 ? 0 : READER_HEIGHT - 584;
-        char english[READER_SELECTION_BYTES + 1];
-        book_dictionary_kind_t kind = reader_selection_english_key(s_dictionary_selection.query, english)
-            ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_CHINESE;
-        s_dictionary_character = 0; dictionary_query(s_dictionary_selection.query, kind); return APP_REDRAW_PAGE;
+        if (s_highlight_active_id && highlight_card_book() && s_highlights_loaded) {
+            uint32_t start = 0, end = 0, updated_id = 0;
+            if (reader_selection_range(&s_dictionary_selection, g, count, &start, &end) &&
+                book_highlights_update_range(&s_highlights, s_highlight_active_id, start, end,
+                                             s_text, s_text_len, &updated_id) == ESP_OK &&
+                book_highlight_store_save(&s_highlights) == ESP_OK) {
+                s_highlight_active_id = updated_id;
+                const book_highlight_entry_t *e = book_highlights_find_by_id(&s_highlights, updated_id);
+                if (e) {
+                    (void)reader_selection_select_range(&s_dictionary_selection, s_text, s_text_len, g, count,
+                        s_reader_session.position.page, book_layout_generation(), e->start_byte, e->end_byte);
+                }
+                s_highlight_rehighlight_mode = false;
+                highlight_open_menu(UI_HL_MENU_EXISTING, g, count);
+                return APP_REDRAW_PAGE;
+            }
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "更新划线失败，请检查 TF 卡");
+            s_reader_notice_until = ctx->now_ms + 2200;
+            return dictionary_dismiss();
+        }
+        if (highlight_card_book()) {
+            highlight_open_menu(UI_HL_MENU_SELECT, g, count);
+            return APP_REDRAW_PAGE;
+        }
+        if (s_dictionary_selection.dict_eligible) {
+            highlight_open_dictionary(g, count);
+            return APP_REDRAW_PAGE;
+        }
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "选区超过查词长度上限");
+        s_reader_notice_until = ctx->now_ms + 2200;
+        return dictionary_dismiss();
+    }
+    if (ev->type == UI_GESTURE_TAP && s_highlight_menu.mode != UI_HL_MENU_NONE) {
+        ui_hl_action_t action = ui_reader_highlight_menu_hit(&s_highlight_menu, ev->x0, ev->y0);
+        if (action == UI_HL_ACTION_NONE) return dictionary_dismiss();
+        if (action == UI_HL_ACTION_HIGHLIGHT) {
+            if (!highlight_card_book()) return dictionary_dismiss();
+            if (!s_highlights_loaded) highlights_snapshot_load();
+            uint32_t start = 0, end = 0, new_id = 0;
+            char ch_title[BOOK_HIGHLIGHT_CHAPTER_TITLE_MAX];
+            highlight_chapter_title((uint16_t)s_reader_session.position.chapter, ch_title, sizeof(ch_title));
+            if (reader_selection_range(&s_dictionary_selection, g, count, &start, &end) &&
+                book_highlights_upsert(&s_highlights, (uint16_t)s_reader_session.position.chapter,
+                                       start, end, highlight_now_timestamp(), ch_title,
+                                       s_text, s_text_len, NULL, &new_id) == ESP_OK &&
+                book_highlight_store_save(&s_highlights) == ESP_OK) {
+                s_highlight_active_id = new_id;
+                const book_highlight_entry_t *e = book_highlights_find_by_id(&s_highlights, new_id);
+                if (e) {
+                    (void)reader_selection_select_range(&s_dictionary_selection, s_text, s_text_len, g, count,
+                        s_reader_session.position.page, book_layout_generation(), e->start_byte, e->end_byte);
+                }
+                highlight_open_menu(UI_HL_MENU_JUST_SAVED, g, count);
+                return APP_REDRAW_PAGE;
+            }
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "保存划线失败，请检查 TF 卡");
+            s_reader_notice_until = ctx->now_ms + 2200;
+            return dictionary_dismiss();
+        }
+        if (action == UI_HL_ACTION_DICTIONARY) {
+            if (!s_dictionary_selection.dict_eligible) return APP_REDRAW_NONE;
+            s_highlight_menu = (ui_reader_highlight_menu_t){0};
+            highlight_open_dictionary(g, count);
+            return APP_REDRAW_PAGE;
+        }
+        if (action == UI_HL_ACTION_NOTE) {
+            uint32_t target_id = s_highlight_active_id;
+            if (target_id && highlight_note_begin(target_id)) return APP_REDRAW_PAGE;
+            return dictionary_dismiss();
+        }
+        if (action == UI_HL_ACTION_REHIGHLIGHT) {
+            s_highlight_menu = (ui_reader_highlight_menu_t){0};
+            s_highlight_rehighlight_mode = true;
+            return APP_REDRAW_PAGE;
+        }
+        if (action == UI_HL_ACTION_DELETE) {
+            if (s_highlight_active_id && s_highlights_loaded &&
+                book_highlights_delete(&s_highlights, s_highlight_active_id)) {
+                if (book_highlight_store_save(&s_highlights) != ESP_OK) {
+                    copy_text(s_reader_notice, sizeof(s_reader_notice), "删除保存失败，请检查 TF 卡");
+                    s_reader_notice_until = ctx->now_ms + 2200;
+                }
+            }
+            return dictionary_dismiss();
+        }
+        return APP_REDRAW_NONE;
+    }
+    if (ev->type == UI_GESTURE_TAP && s_highlight_rehighlight_mode && !s_dictionary_selection.dragging) {
+        return dictionary_dismiss();
     }
     if (ev->type == UI_GESTURE_TAP && s_dictionary_view.open) {
         ui_dictionary_action_t action = ui_reader_dictionary_action(&s_dictionary_view, ev->x0, ev->y0);
@@ -8998,7 +9493,9 @@ static app_redraw_t dictionary_tick(app_ctx_t *ctx) {
     // 调整端点时只做跟手输出；取消并抬手后再归一，不把整页刷新塞进拖动中。
     // Endpoint drags use live output; normalize a cancelled drag after release, outside the active contact.
     if (s_view == READING && s_dictionary_presented && !s_dictionary_view.open &&
-        !s_dictionary_selection.dragging && (!ctx->touch || !ctx->touch->touched))
+        s_highlight_menu.mode == UI_HL_MENU_NONE && !s_dictionary_selection.dragging &&
+        !s_highlight_existing_hold && !s_highlight_rehighlight_mode &&
+        (!ctx->touch || !ctx->touch->touched))
         return APP_REDRAW_PAGE;
     if (s_dictionary_notice_until && ctx->now_ms >= s_dictionary_notice_until &&
         (!ctx->touch || !ctx->touch->touched)) {
@@ -9095,10 +9592,21 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (reader_tools_swipe(ctx, ev)) return APP_REDRAW_PAGE;
     bool input_feedback = false;
-    if (s_view == SEARCH || s_view == EDIT) {
-        if (ev->type == UI_GESTURE_PRESS)
-            return ui_keyboard_press(ev->x0, ev->y0, 560, ctx->now_ms) ? editor_paint(ctx, false) : APP_REDRAW_NONE;
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE) {
+        if (ev->type == UI_GESTURE_PRESS) {
+            if (ui_keyboard_press(ev->x0, ev->y0, 560, ctx->now_ms))
+                return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+            return APP_REDRAW_NONE;
+        }
         input_feedback = ev->type != UI_GESTURE_LONG_PRESS && ui_keyboard_release();
+    }
+    if (s_view == HIGHLIGHT_NOTE) {
+        if (ev->type == UI_GESTURE_TAP) return highlight_note_action(ctx, ev->x0, ev->y0);
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            if (!ui_keyboard_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1) && !input_feedback) return APP_REDRAW_NONE;
+            return highlight_note_paint(ctx, false);
+        }
+        return input_feedback ? highlight_note_paint(ctx, false) : APP_REDRAW_NONE;
     }
     if (s_view == SEARCH) {
         if (ev->type == UI_GESTURE_TAP) return action_at(ctx, ev->x0, ev->y0);
@@ -9299,6 +9807,7 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
 static app_redraw_t shelf_back_level(app_ctx_t *ctx) {
     if (s_view == CATEGORIES) return category_back(ctx);
     if (s_view == EDIT) { ui_keyboard_end(); free(s_editor_cover); s_editor_cover = NULL; s_view = MANAGE; return APP_REDRAW_PAGE; }
+    if (s_view == HIGHLIGHT_NOTE) { ui_keyboard_end(); set_reader_view(s_text ? READING : SHELF); return APP_REDRAW_PAGE; }
     if (s_view == SEARCH) { search_finish(ctx, false); return APP_REDRAW_PAGE; }
     if (s_batch_confirm) { s_batch_confirm = false; return APP_REDRAW_PAGE; }
     if (s_view == MANAGE || s_view == BULK || s_view == IMPORT) {
@@ -9718,13 +10227,15 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         return APP_REDRAW_PAGE;
     }
     TD_TIME("ticket", track_ticket_stats(ctx));
-    if (s_view == SEARCH || s_view == EDIT) {
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE) {
         if (ctx->consumed) return APP_REDRAW_NONE;
         bool held = !ctx->released && ctx->touch && ctx->touch->touched && ctx->touch->count == 1;
         if (ui_keyboard_hold_tick(held, ctx->touch ? ctx->touch->x : 0,
-            ctx->touch ? ctx->touch->y : 0, ctx->now_ms) == UI_KEYBOARD_CHANGED) return editor_paint(ctx, false);
-        return ui_keyboard_idle_tick(ctx->touch && ctx->touch->touched, ctx->now_ms) == UI_KEYBOARD_CHANGED
-            ? editor_paint(ctx, false) : APP_REDRAW_NONE;
+            ctx->touch ? ctx->touch->y : 0, ctx->now_ms) == UI_KEYBOARD_CHANGED)
+            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+        if (ui_keyboard_idle_tick(ctx->touch && ctx->touch->touched, ctx->now_ms) == UI_KEYBOARD_CHANGED)
+            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+        return APP_REDRAW_NONE;
     }
     if (ctx->consumed) return APP_REDRAW_NONE;
     app_redraw_t volume = reader_volume_tick(ctx);
@@ -9868,7 +10379,8 @@ static void lock_persist(app_ctx_t* ctx) {
     save_progress();
     // 票根和封面壁纸以当前正在阅读的书为准，不依赖书架最近项是否已同步。
     // Ticket and cover wallpaper follow the current book without waiting for the shelf to sync.
-    if (s_text && s_reader_session.book.path[0]) {
+    if (s_text && s_reader_session.book.path[0] &&
+        !book_file_path_is_highlight_export(s_reader_session.book.path)) {
         if (book_progress_set_last_path(s_reader_session.book.path) == ESP_OK) {
             pending_progress_t* pending = pending_find(s_reader_session.book.path);
             if (pending && !pending->dirty && pending->progress_saved) {
@@ -9897,7 +10409,7 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
         for (int i = 0; i < rows && ctx->leaf * rows + i < s_visible_count; ++i)
             if (ui_rect_hit(row_rect(i), x, y)) return APP_HORIZONTAL_LOCAL;
     }
-    if (s_view == SEARCH || s_view == EDIT || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
         return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
     if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND)
         return ui_reader_bg_sheet_zone(x, y);
@@ -9949,6 +10461,10 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             if (s_bookmark_delete_confirm) s_bookmark_delete_confirm = s_bookmark_delete_error = false;
             else if (s_bookmark_edit) { s_bookmark_edit = false; bookmark_selection_clear(); }
             else s_reader_panel = s_bookmark_parent;
+            break;
+        case READER_PANEL_HIGHLIGHTS:
+            if (s_highlight_list_edit) s_highlight_list_edit = false;
+            else s_reader_panel = READER_PANEL_MORE;
             break;
         case READER_PANEL_STATS: s_reader_panel = READER_PANEL_MORE; break;
         case READER_PANEL_BACKGROUND:

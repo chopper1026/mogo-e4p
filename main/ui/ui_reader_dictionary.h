@@ -11,9 +11,12 @@ typedef struct {
     size_t offset;
     size_t next_offset; ///< 没有下一页时为 0。/ Zero when no next page is available.
 } ui_reader_dictionary_t;
-/// XOR 选区可重复调用擦除，允许动态背景不重排。/ Repeated XOR erases the selection without reflowing dynamic backgrounds.
+/// XOR 实线下划线选区可重复调用擦除，允许动态背景不重排。
+/// Repeated XOR solid-underline selection erases cleanly without reflowing dynamic backgrounds.
 EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *selection,
     const book_layout_glyph_t *glyphs, size_t count);
+EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb, const reader_selection_t *selection,
+    const book_layout_glyph_t *glyphs, size_t count, bool vertical);
 void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *view,
     const book_dictionary_result_t *result, const char *query);
 typedef enum {

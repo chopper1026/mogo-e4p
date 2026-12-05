@@ -11,6 +11,7 @@
  * persistent v2 sequences; v1 resumes with order zero. Forget only the given path, retrying partial failures.
  */
 #include "book_progress.h"
+#include "book_file_path.h"
 #include "book_font_size.h"
 #include "book_store.h"
 #include "book_progress_store.h"
@@ -135,8 +136,10 @@ static esp_err_t visit_row(const char* key, const uint8_t* data, size_t len, voi
     (void)key;
     (void)len;
     walk_t* w = ctx;
+    const char* path = (const char*)data + HEADER_SIZE;
+    if (book_file_path_is_highlight_export(path)) return ESP_OK;
     book_progress_t value;
-    if (decode(data, &value) && !w->visit((const char*)data + HEADER_SIZE, &value, w->ctx)) {
+    if (decode(data, &value) && !w->visit(path, &value, w->ctx)) {
         w->stopped = true;
         return ESP_FAIL;
     }
@@ -401,6 +404,7 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
     return warn_error(err);
 }
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
+    if (book_file_path_is_highlight_export(path)) return ESP_OK;
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
     esp_err_t e=save_guarded(path, progress, true);
     epd_flash_end(); return e;
@@ -482,7 +486,7 @@ bool book_progress_last_path(char* out, size_t cap) {
     size_t len = cap;
     esp_err_t err = nvs_get_str(h, "last", out, &len);
     nvs_close(h);
-    if (err != ESP_OK || !path_valid(out)) {
+    if (err != ESP_OK || !path_valid(out) || book_file_path_is_highlight_export(out)) {
         out[0] = '\0';
         return false;
     }
@@ -491,6 +495,7 @@ bool book_progress_last_path(char* out, size_t cap) {
 
 esp_err_t book_progress_set_last_path(const char* path) {
     if (path == NULL || strnlen(path, PATH_CAP) >= PATH_CAP) return ESP_ERR_INVALID_ARG;
+    if (book_file_path_is_highlight_export(path)) return ESP_OK;
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return warn_error(err);

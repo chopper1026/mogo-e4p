@@ -5,6 +5,9 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 新增阅读长按划线与注释功能：统一长按选区与查词入口，支持单页不限字数选区（查词仍沿用 32 字／128 字节上限）、保存划线与竖屏多行注释、点击已存划线查看／编辑／重新划线／删除及工具栏「更多 → 划线笔记」列表跳转；划线同步导出至 TF 卡 `/sdcard/highlights/<书名>.txt`，并在 Wi-Fi 传书网页新增「划线笔记」预览、复制与单本／打包下载；同时排除 `/sdcard/highlights/` 下的导出 TXT 进入「最近阅读」与首页续读。/ Add integrated long-press reader highlighting and annotations unified with dictionary lookup: support unlimited single-page selection (keeping the 32-scalar / 128-byte cap for dictionary lookup), saved highlight double-line markers, portrait multi-line note editing, tap-to-inspect/edit/re-highlight/delete, and a Reader → More → Highlights list. Highlights export automatically to `/sdcard/highlights/<title>.txt` and can be previewed, copied, or downloaded individually/merged in the Wi-Fi transfer page; exported TXT files under `/sdcard/highlights/` are excluded from Recent Reading and Home resume.
+- 统一阅读页「书签」与「划线笔记」弹窗为纯白底并借用当前系统字体，同步为内置字库补齐「劃圍圓拖範」五个界面矢量轮廓。/ Switch reader Bookmarks and Highlights sheets to pure white backgrounds using the active system font, and add five missing UI vector outlines (`劃圍圓拖範`) to the built-in font.
+- 修复 ESP32-S31 双核读写内部 Flash 关闭缓存期间，Core 1 仍开启本地分支预测导致偶发或连续 `Cache error` 崩溃重启并触发启动恢复模式的问题。/ Fix sporadic or repeated ESP32-S31 Core 1 `Cache error` panics and startup recovery loops during flash cache suspension by disabling local-core branch prediction across non-IRAM disable windows.
 - 修复夜间阅读按键跳到上一章或下一章时因误用日间刷新而出现的残影。/ Fix ghosting caused by daylight refresh when using Previous/Next Chapter keys in Night mode.
 
 ## v1.2.8 · 2026-12-05

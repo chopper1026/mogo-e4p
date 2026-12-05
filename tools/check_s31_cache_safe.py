@@ -16,6 +16,7 @@ def main():
     required = {
         "pxPortGetCoprocArea", "pxPortUpdateCoprocOwner",
         "vPortTaskPinToCore", "vPortTaskUsedPIEOnCPU0",
+        "__wrap_esp_intr_noniram_disable", "__wrap_esp_intr_noniram_enable",
     }
     found = {}
     for line in table.splitlines():
