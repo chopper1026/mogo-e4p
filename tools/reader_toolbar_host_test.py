@@ -63,7 +63,7 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
  ++chapter_jumps;last_jump_dir=dir;return APP_REDRAW_PAGE;
 }
 '''
-for name in ('tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc'):
+for name in ('reader_night_active', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc'):
     unit += function(name, BOOK) + '\n'
 action = function('reader_panel_action', BOOK)
 a = action.index('    if (s_reader_panel == READER_PANEL_TOOLS) {')

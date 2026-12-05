@@ -5,9 +5,9 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
-- 本地自用构建可从阅读工具的「更多」开启纯文字夜间模式（27 号）；临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页，夜间锁定这四项，关闭后恢复原日间设置。默认和发布构建不开放。/ Local-only builds can enable text-only Night mode (recipe 27) from the reader’s More menu. Night mode temporarily disables antialiasing and reading backgrounds, hides illustrations, and uses ordinary turns. All four controls are locked until Night mode is turned off, which restores daytime preferences. Default and release builds do not expose the option.
+- 本地自用构建可从阅读工具的「更多」在竖屏开启纯文字夜间模式（27 号）；开启后可继续自动旋转至横屏，并可在横屏关闭夜间模式。临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页，夜间锁定这四项，关闭后恢复原日间设置。默认和发布构建不开放。/ Local-only builds can enable text-only Night mode (recipe 27) from the reader’s More menu in portrait. After enabling Night mode, the reader can still auto-rotate into landscape, where Night mode can also be turned off. It temporarily disables antialiasing and reading backgrounds, hides illustrations, and uses ordinary turns. All four controls are locked until Night mode is turned off, which restores daytime preferences. Default and release builds do not expose the option.
 
-- 本地夜间阅读的「手动全刷」只清白一轮，再用 27 号 GL16 从白底重画；普通翻页和周期自动全刷不变。/ Manual full refresh in local Night mode clears to white once, then redraws from white with recipe-27 GL16. Ordinary turns and periodic refreshes are unchanged.
+- 本地夜间阅读的手动全刷（阅读按键或顶部快捷面板）最多清白一轮，确认清白后才用 27 号 GL16 从白底重画；失败留待后续刷新恢复。普通翻页和周期自动全刷不变。/ Manual full refresh in local Night mode (reader keys or the top quick panel) attempts one clear and redraws with recipe-27 GL16 only after clearing succeeds. Failures are left for a later refresh to recover. Ordinary turns and periodic refreshes are unchanged.
 
 ## v1.2.7 · 2026-12-03
 

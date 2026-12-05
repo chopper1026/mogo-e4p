@@ -14,12 +14,14 @@ enum EpdRotation { EPD_ROT_LANDSCAPE, EPD_ROT_PORTRAIT,
 enum EpdRotation epd_get_rotation(void);
 void epd_set_rotation(enum EpdRotation rotation);
 enum EpdDrawError { EPD_DRAW_SUCCESS = 0, EPD_DRAW_EMPTY_LINE_QUEUE = 1,
+    EPD_DRAW_INCOMPLETE_FRAME = 0x1000,
                     EPD_DRAW_OTHER_ERROR = 2, EPD_DRAW_NO_PHASES_AVAILABLE = 4,
                     EPD_DRAW_INVALID_CROP = 0x40 };
 void epd_poweron(void);
 void epd_poweroff(void);
 void epd_clear(void);
 void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time);
+enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time);
 EpdRect epd_full_screen(void);
 void epd_push_pixels(EpdRect area, short time, int color);
 void epd_lcd_set_prefill_lines(int lines);

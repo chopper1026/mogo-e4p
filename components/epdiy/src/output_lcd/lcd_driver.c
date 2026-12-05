@@ -265,9 +265,9 @@ void epd_lcd_abort_frame(void) {
     lcd_finish_frame_from_isr(LCD_FINISH_ABORT);
 }
 
-void epd_lcd_report_frame_warning(void) {
+bool epd_lcd_report_frame_warning(void) {
     if (lcd.frame_warning.reason == LCD_FINISH_NONE) {
-        return;
+        return false;
     }
     const lcd_frame_warning_t warning = lcd.frame_warning;
     lcd.frame_warning.reason = LCD_FINISH_NONE;
@@ -280,6 +280,7 @@ void epd_lcd_report_frame_warning(void) {
                  (int)warning.reason, (unsigned)warning.fed, warning.display_lines,
                  (unsigned)warning.batches, (unsigned)warning.eof_count);
     }
+    return true;
 }
 
 static IRAM_ATTR bool fill_bounce_buffer(uint8_t* buffer) {

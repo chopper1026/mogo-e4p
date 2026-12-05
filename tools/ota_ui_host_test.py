@@ -162,7 +162,8 @@ for name in ("upgrade_percent", "upgrade_remember", "upgrade_status_redraw", "up
              "draw_upgrade_progress_delta", "upgrade_schedule", "upgrade_start_pending", "settings_present",
              "upgrade_note_line", "draw_upgrade_notes", "upgrade_confirm_button"):
     unit += function(name) + "\n"
-unit += function("draw_reader_header", root / "main/apps/app_book.c") + "\n"
+for name in ("reader_night_active", "reader_background_path", "draw_reader_header"):
+    unit += function(name, root / "main/apps/app_book.c") + "\n"
 unit += r'''
 int main(void){
  s_update=(pico_update_status_t){.state=PICO_UPDATE_CHECKING,.busy=true};upgrade_remember(0);s_upgrade_offer_pending=true;

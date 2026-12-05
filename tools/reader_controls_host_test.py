@@ -53,6 +53,7 @@ for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card',
 for name in ('TITLE_STYLE_SHEET_TOP',):
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 unit+=function('reader_tools_swipe',book)+'\n'+function('reader_swipe_direction',book)+'\n'
+unit+=function('reader_night_active',book)+'\n'
 action=function('reader_panel_action',book)
 a=action.index('        if (ui_rect_hit(s_title_style_card, x, y)) {')
 b=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {',a)

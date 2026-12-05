@@ -175,7 +175,7 @@ static void push_pixels_populate_line(RenderContext_t* ctx, int color) {
     free(dirtyness);
 }
 
-void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
+enum EpdDrawError epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     ctx->current_frame = 0;
     ctx->lines_total = ctx->display_height;
     ctx->lines_consumed = 0;
@@ -190,10 +190,11 @@ void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
     epd_lcd_start_frame();
     xSemaphoreTake(ctx->frame_done, portMAX_DELAY);
     epd_set_mode(0);
-    epd_lcd_report_frame_warning();
+    const bool incomplete = epd_lcd_report_frame_warning() || ctx->lines_consumed < ctx->lines_total;
 
     free(ctx->static_line_buffer);
     ctx->static_line_buffer = NULL;
+    return incomplete ? EPD_DRAW_INCOMPLETE_FRAME : EPD_DRAW_SUCCESS;
 }
 
 #define int_min(a, b) (((a) < (b)) ? (a) : (b))

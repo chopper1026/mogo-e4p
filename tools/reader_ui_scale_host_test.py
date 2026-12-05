@@ -138,7 +138,7 @@ static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *text){
 unit+=declarations()+'\n'+implementation()+'\nstatic ui_reader_settings_group_t s_reader_settings_group;\n'
 unit+='static void draw_sheet_back(uint8_t *fb,int top){(void)fb;(void)top;}\n'
 unit+=function('draw_sheet',book)+'\n'
-for name in ('reader_more_top','reader_more_rect','reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+for name in ('reader_more_rows', 'reader_more_top','reader_more_rect','reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
              'draw_pill_slider','draw_reader_size_slider','draw_font_pair','reading_setting_rect','reading_settings_top',
              'draw_reading_switch'):
     unit+=function(name,book)+'\n'

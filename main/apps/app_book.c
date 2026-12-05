@@ -1389,20 +1389,31 @@ static const char *reader_background_path(void) {
 }
 
 #if MOGO_READER_NIGHT_27
+static bool reader_night_portrait(display_orientation_t orientation) {
+    return orientation == DISPLAY_ORIENTATION_PORTRAIT || orientation == DISPLAY_ORIENTATION_INVERTED;
+}
+
 static bool reader_night_switch_visible(void) {
-    return s_text && !book_is_epub_comic() && READER_HEIGHT >= 1200;
+    // 开启仍看正文方向，而非临时竖屏面板；开启后任意方向都能关闭。
+    // To enable, check the body orientation rather than the temporary portrait sheet; allow disabling in every orientation.
+    return s_text && !book_is_epub_comic() &&
+           (s_night_enabled || reader_night_portrait(s_orientation.locked));
 }
 #endif
 
-static int reader_more_top(void) {
+static int reader_more_rows(void) {
 #if MOGO_READER_NIGHT_27
-    if (reader_night_switch_visible()) return 708;
+    if (reader_night_switch_visible()) return 4;
 #endif
-    return 804;
+    return 3;
+}
+
+static int reader_more_top(void) {
+    return 804 - (reader_more_rows() - 3) * 96;
 }
 
 static EpdRect reader_more_rect(int index) {
-    if (index < 0 || index >= 4) return (EpdRect){0, 0, 0, 0};
+    if (index < 0 || index >= reader_more_rows()) return (EpdRect){0, 0, 0, 0};
     return (EpdRect){36, reader_more_top() + 112 + index * 96, 612, 88};
 }
 static int leaves(void) {
@@ -6851,9 +6862,16 @@ static void reader_probe_inline_dimensions(void) {
 }
 
 #if MOGO_READER_NIGHT_27
+static app_redraw_t reader_night_quick_full_refresh(app_ctx_t *ctx) {
+    if (s_view != READING || !s_text || !reader_night_active() || s_clear_confirm ||
+        s_dictionary_selection.active || s_landscape_notice_open) return APP_REDRAW_NONE;
+    return reader_manual_refresh(ctx);
+}
+
 static bool reader_night_set(app_ctx_t *ctx, bool enabled) {
     const bool previous = s_night_enabled;
     if (previous == enabled) return true;
+    if (enabled && !reader_night_switch_visible()) return false;
     const bool was_hidden = reader_images_hidden();
     const size_t offset = reader_page_offset(s_reader_session.position.page);
     s_night_enabled = enabled;
@@ -6898,6 +6916,26 @@ static bool reader_night_set(app_ctx_t *ctx, bool enabled) {
     s_reader_footer_strong = s_water_turn_pending = s_reader_turn_pending = false;
     s_night_turn_pending = s_night_manual_clean_pending = false;
     return ok;
+}
+
+static app_redraw_t reader_night_toggle(app_ctx_t *ctx) {
+    if (!s_night_enabled && !display_refresh_night_text_available()) {
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "夜间模式暂不可用");
+        s_reader_notice_until = ctx->now_ms + 2000;
+        return APP_REDRAW_PAGE;
+    }
+    if (!reader_night_set(ctx, !s_night_enabled)) {
+        if (s_text) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "排版失败，请重试");
+            s_reader_notice_until = ctx->now_ms + 1800;
+        }
+        return APP_REDRAW_PAGE;
+    }
+    s_reader_panel = READER_PANEL_NONE;
+    s_turns = 0;
+    invalidate_prep();
+    display_request_full_refresh();
+    return APP_REDRAW_FULL;
 }
 #endif
 
@@ -7495,20 +7533,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_reader_panel = READER_PANEL_BOOKMARKS;
         }
 #if MOGO_READER_NIGHT_27
-        else if (reader_night_switch_visible() && ui_rect_hit(reader_more_rect(3), x, y)) {
-            if (!s_night_enabled && !display_refresh_night_text_available()) {
-                copy_text(s_reader_notice, sizeof(s_reader_notice), "夜间模式暂不可用");
-                s_reader_notice_until = ctx->now_ms + 2000;
-                return APP_REDRAW_PAGE;
-            }
-            if (!reader_night_set(ctx, !s_night_enabled))
-                return s_text ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
-            s_reader_panel = READER_PANEL_NONE;
-            s_turns = 0;
-            invalidate_prep();
-            display_request_full_refresh();
-            return APP_REDRAW_FULL;
-        }
+        else if (ui_rect_hit(reader_more_rect(3), x, y)) return reader_night_toggle(ctx);
 #endif
         else if (ui_rect_hit(reader_more_rect(2), x, y)) {
             if (reader_night_active()) return APP_REDRAW_NONE;
@@ -9922,6 +9947,9 @@ const app_desc_t app_book = {
     .normalize_hold_gray = normalize_hold_gray,
     .rotation_available = rotation_available, .rotation_enabled = rotation_enabled,
     .on_rotation_toggle = on_rotation_toggle, .on_system_overlay = on_system_overlay,
+#if MOGO_READER_NIGHT_27
+    .on_quick_full_refresh = reader_night_quick_full_refresh,
+#endif
     .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
     .on_media_lost = book_on_media_lost, .on_media_ready = book_on_media_ready,
     .on_before_lock = before_lock, .on_lock_persist = lock_persist, .on_main_key = shelf_main_key,

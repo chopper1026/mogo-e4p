@@ -2,10 +2,8 @@
 
 #include "../output_common/render_context.h"
 
-/**
- * Lighten / darken picels using the LCD driving method.
- */
-void epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color);
+/// 推送一相固定像素，并报告未完成的扫描。/ Push a constant-pixel phase and report an incomplete scan.
+enum EpdDrawError epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color);
 
 /**
  * Do a full update cycle with a configured context.

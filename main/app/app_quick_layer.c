@@ -421,7 +421,10 @@ bool app_quick_layer_feed_frame(app_ctx_t *ctx, const app_desc_t *current, bool 
             quick_frontlight_persist();
             app_quick_layer_reset();
         }
-        app_quick_layer_present(ctx, current, true);
+        const app_redraw_t redraw = current->on_quick_full_refresh
+            ? current->on_quick_full_refresh(ctx) : APP_REDRAW_NONE;
+        if (redraw != APP_REDRAW_NONE) app_present(ctx, current, redraw);
+        else app_quick_layer_present(ctx, current, true);
     }
     else if (event.action == UI_QUICK_LOCK) {
         // 锁屏动作也先收起快捷栏：同一轮后续主循环才进入锁屏，屏上不会残留遮罩。

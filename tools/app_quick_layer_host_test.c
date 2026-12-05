@@ -59,8 +59,16 @@ static unsigned rotate_toggles;
 static bool rotation_available(app_ctx_t *c){assert(c==&ctx);return rotate_available;}
 static bool rotation_enabled(app_ctx_t *c){assert(c==&ctx);return rotate_enabled;}
 static void rotation_toggle(app_ctx_t *c){assert(c==&ctx);rotate_enabled=!rotate_enabled;++rotate_toggles;}
+static unsigned quick_full_requests, generic_full_draws;
+static bool claim_quick_full;
+static app_redraw_t reader_quick_full(app_ctx_t *c) {
+    assert(c == &ctx && !app_quick_layer_is_open());
+    ++quick_full_requests;
+    return claim_quick_full ? APP_REDRAW_FULL : APP_REDRAW_NONE;
+}
 static const app_desc_t reader_page={.render=render,.rotation_available=rotation_available,
-    .rotation_enabled=rotation_enabled,.on_rotation_toggle=rotation_toggle};
+    .rotation_enabled=rotation_enabled,.on_rotation_toggle=rotation_toggle,
+    .on_quick_full_refresh=reader_quick_full};
 const app_desc_t app_transfer = {.render = render, .on_enter = enter, .on_exit = leave};
 const app_desc_t app_device_settings = {.render = render, .on_enter = enter, .on_exit = leave};
 static const app_desc_t *current = &page;
@@ -190,7 +198,7 @@ enum EpdDrawError update_display_area_diff_padded(EpdiyHighlevelState *h, const 
     assert(h == &hl && x == 1 && y == 1); return push(38, wave, mode, area);
 }
 enum EpdDrawError update_display_full(EpdiyHighlevelState *h) {
-    assert(h == &hl); return push(39, NULL, MODE_GC16, (EpdRect){0, 0, 684, 1216});
+    assert(h == &hl); ++generic_full_draws; return push(39, NULL, MODE_GC16, (EpdRect){0, 0, 684, 1216});
 }
 enum EpdDrawError update_display_white_restore(EpdiyHighlevelState *h, EpdRect area) {
     assert(h == &hl); return push(50, NULL, MODE_GL16, area);
@@ -479,6 +487,19 @@ int main(void) {
     assert(!tap_xy(ui_quick_menu_button_x(&shown_menu, shot_key, 684), ui_quick_menu_button_y(&shown_menu, shot_key)));
     assert(!app_quick_layer_is_open() && screenshot_captures == old_shots + 1 &&
            pushes > old_pushes && renders > old_renders);
+    saved_quick_layout.order[0] = APP_QUICK_FULL;
+    saved_quick_layout.order[9] = APP_QUICK_SCREENSHOT;
+    for (unsigned handled = 0; handled <= 1; ++handled) {
+        open_layer(); current = &reader_page; claim_quick_full = handled;
+        int full_key = ui_quick_menu_find_button(&shown_menu, APP_QUICK_FULL);
+        assert(full_key == 0);
+        unsigned before_presents = fallback, before_full = generic_full_draws, before_renders = renders;
+        tap_xy(ui_quick_menu_button_x(&shown_menu, full_key, 684), ui_quick_menu_button_y(&shown_menu, full_key));
+        assert(!app_quick_layer_is_open() && quick_full_requests == handled + 1);
+        assert(fallback == before_presents + handled);
+        assert(generic_full_draws == before_full + !handled && renders == before_renders + !handled);
+    }
+    claim_quick_full = false;
     saved_quick_layout=(app_quick_layout_t)APP_QUICK_LAYOUT_DEFAULT;
     puts("PASS: resident rotation notice expires without toggling, custom ordering drives actual light/WiFi-hold actions");
     for (unsigned replay = 0; replay < 2; ++replay) {

@@ -14,8 +14,8 @@
  * User continues Settings drag tuning: shorten preview preparation only; retain short DU pulses, release GL16 and recovery.
  * 冻结（用户修订）：设置列表用 6 相 DU，成功的预览沿用既有空闲关电期限；仅在空闲 GL16 定稿内定向补白，不改其他页面与全刷策略。
  * Frozen (user revision): Settings uses six-phase DU and keeps the existing idle power cutoff after successful previews. Reinforce white only in the idle settle; other pages and full recovery stay unchanged.
- * 本地例外：夜间手刷沿用单次清白；按用户要求重画改用 27 号以对照首翻残影，其他场景不变。
- * Local exception: keep one clear for manual night refresh, using recipe 27 for redraw to compare first-turn ghosting as requested. Other paths are unchanged.
+ * 本地例外：夜间手刷最多单次清白，确认清白完整才用 27 号重画；清白或重画失败均延后恢复，其他场景不变。
+ * Local exception: manual night refresh attempts one clear, redraws with recipe 27 only after a complete clear, and defers recovery on either failure. Other paths are unchanged.
  * 用户继续优化跟手：连续 DU 预览可复用可信基准的重叠区；首次预览、抬手定稿与故障继续完整绘制。
  * Reuse trusted overlap for sustained DU previews; keep full viewport painting for first preview, settle and recovery.
  * 用户修订：所有推屏及欠载恢复与 OTA 擦写共用递归锁；无升级任务时保持原波形、范围和节奏。
@@ -1472,22 +1472,24 @@ enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *hl, const EpdW
     display_main_transition_cancel();
     if (!display_power_ready()) { result = DISPLAY_DRAW_POWER_NOT_READY; goto done; }
 
-    // 只清白一轮，从物理白底重画。若重画失败，后缓冲不能视为已提交目标。
-    // Clear to white once, then redraw from physical white. A failed redraw does not commit the target.
+    // 至多清白一轮；确认所有相位扫完才按白底重画。
+    // Attempt one clear at most; redraw from white only after every clear phase completes.
     use_scan_for(waveform, MODE_GL16);
     scanned = true;
-    epd_clear_area_cycles(epd_full_screen(), 1, 15);
-    epd_hl_waveform(hl, waveform);
-    result = epd_hl_update_screen_from_white(hl, MODE_GL16, 25);
-    epd_hl_waveform(hl, &E0470_WAVEFORM);
+    result = epd_clear_area_cycles_checked(epd_full_screen(), 1, 15);
+    if (result == EPD_DRAW_SUCCESS) {
+        epd_hl_waveform(hl, waveform);
+        result = epd_hl_update_screen_from_white(hl, MODE_GL16, 25);
+        epd_hl_waveform(hl, &E0470_WAVEFORM);
+    }
     if (result == EPD_DRAW_SUCCESS) {
         display_power_recovered(result);
         s_main_fault = s_full_refresh_requested = s_complete_refresh_requested = false;
         s_page_refreshes = 0;
         s_static_black_updates = 0;
     } else {
-        // 欠载只降频并登记恢复，这次按键不补一轮会闪白的清屏。
-        // On underrun, lower the clock and request recovery without a white retry on this key press.
+        // 清白或重画失败都只登记后续恢复，欠载另降频；本次手刷不补清。
+        // Queue recovery after a failed clear or redraw; downclock on underrun and do not retry this request.
         display_request_full_refresh();
         retain_failed_frame(result);
     }

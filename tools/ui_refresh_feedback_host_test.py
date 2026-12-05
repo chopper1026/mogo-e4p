@@ -263,7 +263,7 @@ for rel in ('main/display/display_refresh_policy.c','main/display/display_refres
 shelf+='static bool reader_text_body(void){return book_layout_page_image_count(s_page)==0;}\nstatic void book_layout_adopt_page(unsigned page){(void)page;}\n'
 shelf+='#define READER_PANEL_TOOLS 99\n'
 shelf += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", (root/"main/apps/app_book.c").read_text(), re.M).group(0) + "\n"
-for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
+for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
              "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
 shelf += function("main/apps/app_book.c", "normalize_hold_gray").replace("normalize_hold_gray(", "actual_normalize_hold_gray(") + "\n"

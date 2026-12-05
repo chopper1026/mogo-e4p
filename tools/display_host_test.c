@@ -351,6 +351,15 @@ void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
     ++clears;
     clear_cycles += (unsigned)cycles;
 }
+#if MOGO_READER_NIGHT_27
+static enum EpdDrawError next_clear_error;
+enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time) {
+    epd_clear_area_cycles(area, cycles, cycle_time);
+    enum EpdDrawError result = next_clear_error;
+    next_clear_error = EPD_DRAW_SUCCESS;
+    return result;
+}
+#endif
 int64_t esp_timer_get_time(void) { return now_us; }
 
 // 与 highlevel.c:307 相同：该 API 清前缓冲，而不是参考后缓冲。
@@ -1176,6 +1185,19 @@ int main(void) {
         // 一次手刷最多清白一轮；重画失败不提交目标，也不在同一次手刷重试。
         // One manual refresh clears once at most; a failed redraw neither commits the target nor retries in the same request.
         static const EpdWaveform night_clean = {.num_modes = 1}, night_turn = {.num_modes = 1};
+        const int before_draws = draws, before_clears = clears;
+        const unsigned before_cycles = clear_cycles;
+        memcpy(front, target, FB_BYTES);
+        memset(back, 0x55, FB_BYTES);
+        next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+        assert(update_display_night_clean(&hl, &night_clean) == EPD_DRAW_INCOMPLETE_FRAME);
+        assert(draws == before_draws && clears == before_clears + 1 && clear_cycles == before_cycles + 1);
+        assert(hl.waveform == &E0470_WAVEFORM && !memcmp(front, target, FB_BYTES));
+        for (size_t i = 0; i < FB_BYTES; ++i) assert(back[i] == 0x55);
+        assert(update_display_night_differential(&hl, &night_turn) == EPD_DRAW_SUCCESS);
+        assert(draws == before_draws + 1 && clears == before_clears + 2 && last_mode == MODE_GC16);
+        assert(waveform_at_draw == &E0470_FULL_WAVEFORM && !memcmp(back, target, FB_BYTES));
+
         const int prior_draws = draws, prior_full = full_draws, prior_clears = clears;
         const unsigned prior_cycles = clear_cycles;
         memcpy(front, target, FB_BYTES);

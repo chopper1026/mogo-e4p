@@ -146,6 +146,10 @@ static reader_session_t s_reader_session;
 static reader_orientation_t s_orientation;
 static display_orientation_t s_reader_locked_orientation;
 static display_orientation_t direction;
+#define MOGO_READER_NIGHT_27 1
+static bool s_night_enabled;
+static bool book_is_epub_comic(void){return false;}
+static void app_font_suppress_reading_antialias(bool suppress){(void)suppress;}
 display_orientation_t display_orientation_get(void){return direction;}
 void display_orientation_set(display_orientation_t next){direction=next;}
 static int64_t s_orientation_retry_ms,s_progress_frame_ms;
@@ -195,7 +199,8 @@ static void app_font_activate_system(void){}
 static void app_font_activate_reading(void){}
 '''
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
-for name in ("reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
+for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
+             "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_page_offset",
              "free_book", "reader_open_replace", "reader_reflow_build", "reader_orientation_apply_opts", "reader_orientation_apply",
              "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
@@ -279,7 +284,29 @@ int main(void){
  landscape_notice_muted=false;
  on_rotation_toggle(&ctx);assert(!s_orientation.automatic&&s_orientation.locked==DISPLAY_ORIENTATION_RIGHT);
  s_reader_panel=READER_PANEL_SETTINGS;assert(!rotation_available(&ctx)&&reader_orientation_sync()&&direction==0);
+ assert(!reader_night_switch_visible());
  s_reader_panel=READER_PANEL_NONE;assert(reader_orientation_sync()&&direction==1);
+ assert(reader_orientation_apply(DISPLAY_ORIENTATION_PORTRAIT));s_orientation.locked=DISPLAY_ORIENTATION_PORTRAIT;
+ assert(reader_night_switch_visible());
+ on_rotation_toggle(&ctx);assert(rotation_enabled(&ctx));s_night_enabled=true;
+ landscape_notice_muted=true;
+ const display_orientation_t night_directions[]={DISPLAY_ORIENTATION_LEFT,DISPLAY_ORIENTATION_INVERTED,DISPLAY_ORIENTATION_RIGHT};
+ for (size_t i=0;i<sizeof(night_directions)/sizeof(*night_directions);++i){
+  display_orientation_t next=night_directions[i];
+  assert(reader_orientation_apply(next));s_orientation.locked=next;
+  assert(direction==next&&reader_night_active()&&reader_night_switch_visible()&&rotation_enabled(&ctx));
+  assert(reader_page_offset(s_reader_session.position.page)==anchor);
+ }
+ s_reader_panel=READER_PANEL_SETTINGS;
+ assert(reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_PORTRAIT);
+ assert(reader_night_active()&&reader_night_switch_visible()&&s_orientation.locked==DISPLAY_ORIENTATION_RIGHT);
+ s_reader_panel=READER_PANEL_NONE;
+ assert(reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_RIGHT&&reader_night_active()&&rotation_enabled(&ctx));
+ assert(reader_page_offset(s_reader_session.position.page)==anchor);
+ s_night_enabled=false;
+ assert(!reader_night_switch_visible());
+ on_rotation_toggle(&ctx);assert(!rotation_enabled(&ctx));
+ landscape_notice_muted=false;
  int before=saves;fail_mask=1;build_attempt=0;
  assert(!reader_orientation_apply(DISPLAY_ORIENTATION_LEFT));assert(direction==1&&saves==before&&!locks&&!s_reader_notice[0]);
  assert(reader_page_offset(s_reader_session.position.page)==anchor&&s_orientation_retry_ms==125000);
@@ -312,7 +339,7 @@ int main(void){
  }
  free_book();
  assert(invalidates>10&&releases>10&&prepared>10&&saves>10);
- puts("PASS: real reader/session/paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, interactive landscape notice/mute, rollback, double failure and close cleanup");
+ puts("PASS: real reader/session/paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, Night rotation and portrait sheet round trip, interactive landscape notice/mute, rollback, double failure and close cleanup");
 }
 '''
 

@@ -38,9 +38,11 @@ reader_present_result_t reader_present_output(EpdiyHighlevelState *hl,
         err = update_display_full(hl);
     }
 #if MOGO_READER_NIGHT_27
+    // 夜间走物理整屏，横竖屏共用；只有水波纹动画受方向限制。
+    // Night output covers the physical panel in every orientation; the portrait guard is for ripple animation only.
     else if (request->night_manual_clean && request->reader_body && request->refresh == READER_PRESENT_FULL) {
-        // 夜间手刷只清白一轮；周期全刷不变，重画失败也不立即补清。
-        // Manual night cleanup clears once; periodic cleanup is unchanged and a failed redraw does not clear again immediately.
+        // 夜间手刷最多清白一轮；清白或重画失败不立即补清，周期全刷不变。
+        // Attempt one clear at most; neither a failed clear nor a failed redraw retries here. Periodic cleanup is unchanged.
         err = display_refresh_screen(hl, DISPLAY_REFRESH_READER_NIGHT_CLEAN, DISPLAY_REFRESH_DEFAULT);
         result.defer_error_recovery = true;
     }

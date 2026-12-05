@@ -47,7 +47,16 @@ static reader_session_t s_reader_session = {.position = {.chapter = 3}, .book = 
 esp_err_t book_open(const char *path){(void)path;return ESP_OK;}
 void book_close(void){}
 static void reader_bind_chapter(void);
-typedef struct {int leaf;} app_ctx_t;
+typedef struct {int leaf;int64_t now_ms;} app_ctx_t;
+typedef enum {APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
+#include "display_orientation.h"
+static struct {display_orientation_t locked;} s_orientation;
+static char s_reader_notice[96];
+static int64_t s_reader_notice_until;
+enum {READER_PANEL_NONE, READER_PANEL_MORE};
+static int s_reader_panel,s_turns,full_requests;
+static bool display_refresh_night_text_available(void){return true;}
+static void display_request_full_refresh(void){++full_requests;}
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define UI_PX_CAPTION 20
@@ -257,7 +266,7 @@ static void free_book(void){
 }
 '''
 unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
-for name in ('reader_night_active', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set'):
+for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set', 'reader_night_toggle'):
     unit += '\n' + function(name)
 unit += r'''
 static void setup_images(int count){
@@ -406,15 +415,27 @@ int main(void){
  reader_session_adopt_chapter(&s_reader_session,&mode_chapter);reader_bind_chapter();
  prepare_inline_image();assert(reads==1&&s_page_images);
  const int layout_before=reflows;
- app_ctx_t ctx_mode={0};
+ app_ctx_t ctx_mode={.now_ms=10};
+ s_orientation.locked=DISPLAY_ORIENTATION_RIGHT;
+ assert(!reader_night_switch_visible()&&!reader_night_set(&ctx_mode,true)&&!night&&reflows==layout_before);
+ s_orientation.locked=DISPLAY_ORIENTATION_INVERTED;
+ assert(reader_night_switch_visible());
  background_path="/sdcard/day-background.png";
  assert(reader_night_set(&ctx_mode,true)&&night&&!hidden&&!images_visible&&suppress_antialias);
  assert(!reader_background_path()[0]&&background_path[0]);
  assert(!s_page_images&&reads==1&&s_page==1&&s_jump_offset==5&&skips==1&&excerpt_repositions==1);
  reflow_failures=1;
- assert(!reader_night_set(&ctx_mode,false)&&night&&!images_visible&&!s_page_images&&reads==1&&s_page==1);
+ s_orientation.locked=DISPLAY_ORIENTATION_RIGHT;
+ assert(reader_night_switch_visible()&&!reader_background_path()[0]);
+ s_reader_panel=READER_PANEL_MORE;s_turns=3;
+ assert(reader_night_toggle(&ctx_mode)==APP_REDRAW_PAGE&&night&&!images_visible&&!s_page_images&&reads==1&&s_page==1);
+ assert(s_reader_panel==READER_PANEL_MORE&&s_turns==3&&full_requests==0);
+ assert(!strcmp(s_reader_notice,"排版失败，请重试")&&s_reader_notice_until==1810);
  assert(suppress_antialias&&!reader_background_path()[0]);
- assert(reader_night_set(&ctx_mode,false)&&!night&&!hidden&&images_visible&&s_page_images&&reads==2);
+ assert(reader_night_toggle(&ctx_mode)==APP_REDRAW_FULL&&!night&&!hidden&&images_visible&&s_page_images&&reads==2);
+ assert(s_reader_panel==READER_PANEL_NONE&&s_turns==0&&full_requests==1);
+ assert(!reader_night_switch_visible());
+ s_orientation.locked=DISPLAY_ORIENTATION_PORTRAIT;
  assert(!suppress_antialias&&!strcmp(reader_background_path(),background_path));
  assert(reflows==layout_before+4&&excerpt_repositions==3);
  hidden=true;images_visible=false;
@@ -430,7 +451,7 @@ with tempfile.TemporaryDirectory() as folder:
     c, binary = Path(folder) / 'test.c', Path(folder) / 'test'
     c.write_text(unit)
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                    '-fsanitize=address,undefined', '-I'+str(root/'main/book'),
+                    '-fsanitize=address,undefined', '-I'+str(root/'main/book'), '-I'+str(root/'main/display'),
                     '-I'+str(root/'tools/book_layout_stubs'),
                     '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'), str(c), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

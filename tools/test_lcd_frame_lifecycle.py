@@ -10,12 +10,18 @@ source_path = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'components/epd
 source = source_path.read_text()
 start = source.index('static void IRAM_ATTR handle_lcd_frame_done(')
 end = source.index('__attribute__', start)
-production = source[start:end]
+fixed_start = source.index('enum EpdDrawError epd_push_pixels_lcd(')
+fixed_end = source.index('#define int_min', fixed_start)
+render_api = (root / 'components/epdiy/src/render.c').read_text()
+clear_start = render_api.index('static enum EpdDrawError clear_area_cycles(')
+clear_end = render_api.index('void epd_renderer_init(', clear_start)
+production = source[start:end] + source[fixed_start:fixed_end] + render_api[clear_start:clear_end]
 harness = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define IRAM_ATTR
 #define NUM_RENDER_THREADS 2
 #define EPD_DRAW_EMPTY_LINE_QUEUE 0x400
@@ -25,9 +31,14 @@ harness = r'''
 #define portYIELD_FROM_ISR() ((void)0)
 typedef int BaseType_t;
 typedef void (*frame_done_func_t)(void*);
+typedef bool (*line_cb_func_t)(void*,uint8_t*);
+typedef struct {int x,y,width,height;} EpdRect;
+enum EpdDrawError {EPD_DRAW_SUCCESS, EPD_DRAW_INCOMPLETE_FRAME = 0x1000};
 typedef struct { int current, last; } LineQueue_t;
 typedef struct {
  bool frame_ended;
+ int display_width,display_height;
+ uint8_t *static_line_buffer;
  int mode;
  int lines_consumed, lines_total, error, current_frame, cycle_frames;
  int frame_done, feed_done_smphr[2], feed_tasks[2];
@@ -36,10 +47,22 @@ typedef struct {
 static RenderContext_t *active;
 static frame_done_func_t done_cb;
 static int notifications, joins, phases, warnings, mode, failure;
+static bool fixed_scan, fixed_warning;
+static int clear_phases, failed_phase;
+static enum EpdDrawError push_pixels_checked(EpdRect area, short time, int color) {
+ assert(area.width==1216 && area.height==684 && time==15);
+ int phase=clear_phases++%26;
+ assert(color==(phase<10 ? 0 : phase<23 ? 1 : 2));
+ return clear_phases==failed_phase ? EPD_DRAW_INCOMPLETE_FRAME : EPD_DRAW_SUCCESS;
+}
+static void push_pixels_populate_line(RenderContext_t *ctx, int color) {(void)ctx;(void)color;}
+static bool push_pixels_isr(RenderContext_t *ctx, uint8_t *buf) {(void)ctx;(void)buf;return false;}
+static void epd_set_mode(int active) {assert(fixed_scan && mode!=active);mode=active;}
+static void epd_lcd_start_frame(void) {assert(fixed_scan && mode && done_cb);}
 static void epd_lcd_frame_done_cb(frame_done_func_t cb, void *ctx) {
  done_cb=cb; if (ctx) active=ctx;
 }
-static void epd_lcd_line_source_cb(void *cb, void *ctx) {(void)cb; (void)ctx;}
+static void epd_lcd_line_source_cb(line_cb_func_t cb, void *ctx) {(void)cb; (void)ctx;}
 static void xSemaphoreGiveFromISR(int sem, int *awoken) {(void)sem; (void)awoken;}
 static int direct_edges, normal_edges;
 static void epd_set_scan_mode(bool m, bool direct) {
@@ -65,10 +88,15 @@ static void xSemaphoreTake(int sem, int timeout) {
 }
 // 必须在 DMA 完成回调和两个供数任务均退出后报告告警。
 // Report warnings only after DMA completion and both feeder tasks have joined.
-static void epd_lcd_report_frame_warning(void) {
+static bool epd_lcd_report_frame_warning(void) {
+ if (fixed_scan) {
+  assert(!mode && active->frame_ended && !done_cb);
+  return fixed_warning;
+ }
  assert(mode && active->frame_ended && !done_cb && joins==NUM_RENDER_THREADS);
  assert(warnings+1==phases);
  warnings++;
+ return false;
 }
 static void lq_reset(LineQueue_t *q) {
  assert(joins==NUM_RENDER_THREADS && warnings==phases); q->current=q->last=0;
@@ -98,7 +126,26 @@ int main(void) {
  failure=0; tick.error=0; tick.mode=0; lcd_do_update(&tick);
  tick.mode=MODE_DIRECT_MODE_PINS; tick.cycle_frames=2; lcd_do_update(&tick);
  assert(!mode && direct_edges==4 && normal_edges==4 && warnings==phases);
- puts("LCD lifecycle PASS: incomplete scan, underrun, join-before-reset, normal phases");
+ // 即使所有行已供给，缺 VSYNC 等帧告警也必须拒绝作为白底依据。
+ // Even after feeding all lines, reject a frame warning (e.g. missing VSYNC) as a white-baseline reference.
+ fixed_scan=true;
+ RenderContext_t fixed={.display_width=1216,.display_height=688,.frame_done=10};
+ for (int i=0;i<3;++i) {
+  failure=(i==1);fixed_warning=(i==2);
+  assert(epd_push_pixels_lcd(&fixed,15,1)==(i ? EPD_DRAW_INCOMPLETE_FRAME : EPD_DRAW_SUCCESS));
+  assert(!fixed.static_line_buffer && !mode && !done_cb);
+ }
+ EpdRect screen={0,0,1216,684};
+ for (int i=1;i<=26;++i) {
+  clear_phases=0;failed_phase=i;
+  assert(epd_clear_area_cycles_checked(screen,1,15)==EPD_DRAW_INCOMPLETE_FRAME && clear_phases==i);
+  clear_phases=0;
+  epd_clear_area_cycles(screen,2,15);
+  assert(clear_phases==52);
+ }
+ clear_phases=failed_phase=0;
+ assert(epd_clear_area_cycles_checked(screen,1,15)==EPD_DRAW_SUCCESS && clear_phases==26);
+ puts("LCD lifecycle PASS: join-before-reset, normal phases, fixed-scan errors and checked clear abort");
 }
 '''
 out = root / 'build/book-tests'

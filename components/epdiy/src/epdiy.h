@@ -165,6 +165,7 @@ enum EpdDrawError {
     ///
     /// Reduce the display clock speed.
     EPD_DRAW_EMPTY_LINE_QUEUE = 0x400,
+    EPD_DRAW_INCOMPLETE_FRAME = 0x1000, ///< 固定像素扫描未完整结束。/ A constant-pixel scan did not complete.
 };
 
 /// The default draw mode (non-flashy refresh, whith previously white screen).
@@ -291,6 +292,10 @@ void epd_clear_area(EpdRect area);
  * @param cycle_time: Length of a cycle. Default: 50 (us).
  */
 void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time);
+
+/// 同样的清白序列；首个不完整相即返回错误，调用方不得假定白底。
+/// Same clear sequence; abort on the first incomplete phase and do not assume a white baseline.
+enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time);
 
 /**
  * @returns Rectancle representing the whole screen area.

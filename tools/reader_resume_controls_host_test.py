@@ -109,7 +109,7 @@ unit += reflow_code("indent")
 unit += function('apply_reader_indent', BOOK) + '\n'
 unit += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", BOOK.read_text(), re.M).group(0) + "\n"
 for name in ('app_book_request_open', 'app_book_request_open_from_home', 'app_book_request_resume',
-             'reader_progress_note_turn', 'reader_turn_chrome', 'turn_page'):
+             'reader_night_active', 'reader_background_path', 'reader_progress_note_turn', 'reader_turn_chrome', 'turn_page'):
     if name == 'turn_page':
         unit += '#define turn_page actual_turn_page\n' + function(name, BOOK) + '\n#undef turn_page\n'
         unit += 'static app_redraw_t turn_page(app_ctx_t *ctx,int dir){app_redraw_t result=actual_turn_page(ctx,dir);assert(journal_turns==s_stats_pending_turns);return result;}\n'

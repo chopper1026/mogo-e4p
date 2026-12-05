@@ -85,11 +85,16 @@ void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, con
     s_col_band_n = nbands;
 }
 
-void epd_push_pixels(EpdRect area, short time, int color) {
+static enum EpdDrawError push_pixels_checked(EpdRect area, short time, int color) {
     epd_power_guard_scan_begin();
     render_context.area = area;
-    epd_push_pixels_lcd(&render_context, time, color);
+    const enum EpdDrawError result = epd_push_pixels_lcd(&render_context, time, color);
     epd_power_guard_scan_end();
+    return result;
+}
+
+void epd_push_pixels(EpdRect area, short time, int color) {
+    (void)push_pixels_checked(area, time, color);
 }
 
 ///////////////////////////// Coordination ///////////////////////////////
@@ -388,22 +393,27 @@ void epd_clear_area(EpdRect area) {
     epd_clear_area_cycles(area, 3, clear_cycle_time);     //  3 --->   1  20251124 test
 }
 
-void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
-    const short white_time = cycle_time;
-    const short dark_time = cycle_time;
-
-    for (int c = 0; c < cycles; c++) {
-        for (int i = 0; i < 10; i++) {                       //  10 --->   3  20251124 test
-            epd_push_pixels(area, dark_time, 0);                  
-        }
-        // 此面板擦白需要比压黑更多相位，否则容易停在浅灰。
-        for (int i = 0; i < 13; i++) {
-            epd_push_pixels(area, white_time, 1);
-        }
-        for (int i = 0; i < 3; i++) {                       //  3 --->   1  20251124 test
-            epd_push_pixels(area, white_time, 2);            
+static enum EpdDrawError clear_area_cycles(EpdRect area, int cycles, int cycle_time, bool stop_on_error) {
+    // 擦白比压黑多三相，否则容易停在浅灰；末尾三相保持。
+    // Use three more white phases than dark to avoid settling light gray; finish with three holds.
+    const int phases[] = {10, 13, 3};
+    for (int c = 0; c < cycles; ++c) {
+        for (int color = 0; color < 3; ++color) {
+            for (int i = 0; i < phases[color]; ++i) {
+                const enum EpdDrawError result = push_pixels_checked(area, cycle_time, color);
+                if (stop_on_error && result != EPD_DRAW_SUCCESS) return result;
+            }
         }
     }
+    return EPD_DRAW_SUCCESS;
+}
+
+void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
+    (void)clear_area_cycles(area, cycles, cycle_time, false);
+}
+
+enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time) {
+    return clear_area_cycles(area, cycles, cycle_time, true);
 }
 
 void epd_renderer_init(enum EpdInitOptions options) {
