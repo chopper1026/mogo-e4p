@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText: 2026 chopper1026
-// SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+// SPDX-License-Identifier: GPL-3.0-only
 // 中文：从固定版本的 MIT 历法库生成离线表，不在固件内执行 JavaScript。
 // English: Generate offline tables from a pinned MIT calendar library; no firmware JavaScript runtime.
 const fs = require('node:fs');

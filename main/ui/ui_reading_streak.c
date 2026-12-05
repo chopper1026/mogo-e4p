@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：首页连续阅读题头；纯绘制七日书脊，不读取日期或写入统计。
  * English: Home streak header; paint seven daily spines without clock or statistics IO.

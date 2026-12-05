@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：验证传书移动/删除后的 MOBI 阅读状态接续，不访问设备或网络。
 English: Verify MOBI state after transfer moves/deletes without devices or networking.
 """

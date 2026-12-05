@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：单任务查询交还；任务仅拥有复制的查询，不借用章节。
  * English: Single-job lookup handoff; the worker owns copied queries, never chapter pointers. */
 #pragma once

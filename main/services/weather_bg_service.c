@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：天气组件 9 景云端背景的主备同步、SHA-256 校验、TF 卡原子缓存与生命周期交还。
  * English: Primary and backup sync, SHA-256 verification, atomic TF caching and lifecycle handoff for weather backgrounds.

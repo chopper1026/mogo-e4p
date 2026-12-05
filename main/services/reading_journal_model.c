@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：当月逐书明细与跨月七日打卡摘要；快照兼容旧版，日期回拨不虚构旧月数据。
  * English: Monthly book details and a cross-month seven-day streak, with legacy snapshots and no invented history on rollback.

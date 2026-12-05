@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：按 PDB 记录流式解析 KF8 INDX / TAGX / IDXT / CNCX，全程有界且零栈大对象。
  * English: Stream-parse KF8 INDX / TAGX / IDXT / CNCX per record with strict bounds and small stack frames.
  */

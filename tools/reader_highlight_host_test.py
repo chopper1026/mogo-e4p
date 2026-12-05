@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：划线双轨存储（二进制索引 + TXT 导出、重叠合并、重命名迁移、删书清理）与 UI 悬浮框/多行注释编辑宿主回归。
 English: Host regression for dual-track highlight storage (binary index + TXT export, overlap merge,
 relocation, removal) and highlight UI popup/underline/multi-line note editor.

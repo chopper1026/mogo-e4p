@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：WebP 宿主回归的分配失败与释放统计；不进入固件。
  * English: Allocation failure and cleanup accounting for host tests only.
  */

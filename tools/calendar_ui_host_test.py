@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：执行实际日历绘制、内置字库和边界检查，导出两款原生PNG。
 English: Exercise real calendar drawing, builtin glyph coverage and bounds with native PNG exports.
 """

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：按 PDB 记录流式读取无 DRM KF8（AZW3），支持纯/混合分支、PalmDOC 与 HUFF/CDIC、
  *       FDST/SKEL/FRAG/NCX 索引、跨章 CSS 缓存、SVG 封面解包与可丢弃 TF 缓存。
  * English: Record-based DRM-free KF8 (AZW3) reader supporting pure/hybrid books, PalmDOC and

@@ -20,7 +20,7 @@
 > Product, CI and OTA builds share S31 defaults; CI adds only the warning overlay. ESP-IDF 6.1 commands require `--preview`.
 
 
-> **利用条件：** 今後、新たな独自制作物に[個人学習ライセンス](licenses/kiikoread-Personal-Study-1.0.txt)を明示した場合、個人学習を許可し、別途書面による許諾のない商用利用を禁止します。**rc93 以前のコード・配布物、既存の Apache-2.0 の権利、第三者ライセンスは変更しません。** 適用範囲は [LICENSE](LICENSE) を参照してください。
+> **利用条件：** 保守者（chopper1026）の独自制作物および今後の新規独自制作物には [GNU GPL v3.0](licenses/GPL-3.0.txt)（`GPL-3.0-only`）を適用します。上流 kiikoread 由来の `main/book/book_lock_bookmark.{c,h}` などは元の[個人学習ライセンス](licenses/kiikoread-Personal-Study-1.0.txt)を維持します（移行期の互換性注意を含む）。**rc93 以前のコード・配布物、既存の Apache-2.0 の権利、第三者ライセンスは変更しません。** 適用範囲は [LICENSE](LICENSE) を参照してください。
 
 公開プロジェクト名は **mogo** です。Web サイトでは機器を「墨水屏」と表記し、GitHub URL・更新 URL・既存のバックアップ名は維持します。本体表示も mogo に統一します。白い公式サイトに画面プレビュー、機能紹介、版選択、Web USB 書き込み、Bin ダウンロードと[使用説明](https://mogo.mantake.shop/docs/firmware/manual/)を用意しました。このcheckoutには旧 `flash/` サイト出力はありません。残された手引きJSONと生成器の範囲は[手引き保守](docs/development/guides/MANUAL.md)を参照してください。
 正式 Bin は現在のリモートリポジトリの [GitHub Releases](https://github.com/chopper1026/mogo-e4p/releases) に公開します。バージョンタグを push すると、同一ビルドのファームウェアを OTA プラットフォームの下書きへ送信し、管理者の審査後に公開します。OTA は `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` のみを使用し、失敗時にGitHubへ切り替えません。公開済みの固定ダウンロード・更新 URL は維持します。
@@ -134,7 +134,7 @@ TF カードは現在 FAT16/FAT32 に対応し、exFAT は有効になってい�
 
 ビルドには ESP-IDF v6.1、`esp32s31`、`--preview` が必要です。先に[固定環境の確認](docs/ONBOARDING.md#本机环境硬约束--local-environment-hard-rules)を行い、[ビルド手順](docs/ONBOARDING.md#构建环境--build-environment)に従ってください。ファームウェアには Noto Sans SC Medium のサブセットのみを内蔵し、書籍は同梱しません。推奨システムフォントの LXGW Neo XiHei Screen（簡体字・繁体字共通の単一 TTF）は任意で中国本土 CTAN ミラーから TF カードにダウンロードできます。
 
-[ライセンスポリシー](LICENSE)は、採用後に初めて公開され、明示された新規独自制作物のみに個人学習・非商用条件を適用します。独自のソース公開ライセンスであり、OSI 承認のオープンソースライセンスではありません。既存コード、過去の配布物と各貢献者の権利は維持し、[Apache-2.0 全文](licenses/Apache-2.0.txt)も保存しています。上流コードは Apache-2.0、Lucide は ISC、epdiy は LGPL-3.0-or-later、内蔵フォントは SIL OFL 1.1 に従います。詳細は [第三者ライセンス一覧](THIRD_PARTY_NOTICES.md)をご覧ください。
+[ライセンスポリシー](LICENSE)は、保守者（chopper1026）の独自制作物および新規独自制作物に [GNU GPL v3.0](licenses/GPL-3.0.txt)（`GPL-3.0-only`）を適用し、上流 kiikoread 由来の `main/book/book_lock_bookmark.{c,h}` とホストテスト等 13 ファイルは元の個人学習ライセンスを維持します（互換性注意は [LICENSE](LICENSE) を参照）。既存コード、過去の配布物と各貢献者の権利は維持し、[Apache-2.0 全文](licenses/Apache-2.0.txt)も保存しています。上流コードは Apache-2.0、Lucide は ISC、epdiy は LGPL-3.0-or-later、内蔵フォントは SIL OFL 1.1 に従います。詳細は [第三者ライセンス一覧](THIRD_PARTY_NOTICES.md)をご覧ください。
 
 ### 起動診断
 

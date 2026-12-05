@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：白底阅读提示卡，标题、说明和边框共用固定布局。
  * English: White reader notices with shared geometry for headings, details and frames.
  */

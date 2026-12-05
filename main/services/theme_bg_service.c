@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：多主题背景的在线目录同步、按包下载、SHA-256 校验、TF 卡缓存与生命周期交还。
  * English: Online catalog sync, per-pack download, SHA-256 verification, TF-card caching and lifecycle handoff for multi-pack header themes.

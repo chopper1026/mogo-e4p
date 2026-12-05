@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 mogo
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：阅读页划线展示、悬浮操作框与竖屏多行注释编辑视图实现。
  * English: Reader highlight underlines, floating popup and portrait multi-line note editor implementation.

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：选区按原文字节排序，保留组合附加符与变体选择符。
  * English: Source-ordered selection preserving combining marks and variation selectors. */
 #include "reader_selection.h"

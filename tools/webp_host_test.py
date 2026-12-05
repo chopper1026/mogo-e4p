@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：固定 WebP 解码器回归，可直接读取私有原书，不复制入库。
 English: Regress the pinned WebP decoder and optionally read private EPUBs in place.
 """

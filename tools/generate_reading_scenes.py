@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：校验六幅105x81像素图并按行打包为4bpp常量。/ English: Validate six 105x81 scenes and pack row-aligned 4bpp constants."""
 import argparse
 import hashlib
@@ -24,7 +24,7 @@ def generated():
         "/*",
         " * SPDX-FileCopyrightText: 2026 chopper1026 (custom additions and compositions)",
         " * SPDX-FileCopyrightText: 2026 Patch (PixelFX), 2026 Hugo Duprez (selected effects)",
-        " * SPDX-License-Identifier: MIT AND LicenseRef-Kiikoread-Personal-Study-1.0",
+        " * SPDX-License-Identifier: MIT AND GPL-3.0-only",
         " *",
         " * 中文：自动生成，勿手改；PixelFX部分为MIT，原创构图许可见reading-scenes/README.md。",
         " * English: Generated; do not edit. PixelFX parts are MIT; see reading-scenes/README.md for original compositions.",

@@ -1,46 +1,77 @@
 mogo — 许可适用范围 / License scope
-Policy date / 声明日期: 2026-10-15
+Policy date / 声明日期: 2026-12-05
 
-1. 新增原创内容 / New original material
+1. 新增及维护者原创内容 / New and maintainer original material
 
-今后首次发布、权利人有权授权、并明确标注
-SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
-的新增原创内容，适用 licenses/kiikoread-Personal-Study-1.0.txt。
-允许个人学习、研究和测试；未经相应权利人事先书面许可，不得商用。
-官方未修改版本也允许在个人设备上用于非商业阅读。
+明确标注 `SPDX-License-Identifier: GPL-3.0-only` 的新增原创内容与维护者
+（chopper1026）原创代码，适用 GNU General Public License v3.0（全文见
+licenses/GPL-3.0.txt）。使用、修改或分发包含此类代码的作品须遵守 GPL-3.0
+条款并开放对应完整源码。如需在不履行 GPL-3.0 开源义务的前提下进行闭源商业
+使用，须向相应版权人另行申请书面商业授权。
 
-New original material first published after adoption of this policy is covered
-by licenses/kiikoread-Personal-Study-1.0.txt only when its rights holder can
-license it and explicitly marks it:
-SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
-It permits personal study, research and testing, and personal noncommercial
-reading with unmodified official builds. Commercial use requires prior written
-permission from the relevant rights holder.
+New original material and maintainer (chopper1026) original code marked
+`SPDX-License-Identifier: GPL-3.0-only` are licensed under the GNU General
+Public License v3.0 (full text in licenses/GPL-3.0.txt). Redistribution and
+derivative works must comply with GPL-3.0, including providing corresponding
+source code. Closed-source commercial use outside GPL-3.0 requires a separate
+written commercial license from the relevant copyright holder.
 
-2. 现有代码与历史版本 / Existing code and historical versions
+2. 上游 kiikoread 个人学习许可文件（过渡期保留与兼容性说明） /
+   Upstream kiikoread personal-study material (retained and compatibility notice)
+
+自初始移植提交 `5453707` 继承自上游 kiikoread 的以下文件仍由原版权人按
+`SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0`
+（licenses/kiikoread-Personal-Study-1.0.txt）授权，本声明不改变其版权归属
+或原有许可：
+- 固件内 2 个文件：`main/book/book_lock_bookmark.c`、`main/book/book_lock_bookmark.h`
+- 宿主机测试与替身 13 个文件：`tools/` 下明确标注 `LicenseRef-Kiikoread-Personal-Study-1.0`
+  的上游测试脚本与头文件（不编入固件二进制）
+
+重要兼容性说明：`LicenseRef-Kiikoread-Personal-Study-1.0` 包含非商业限制，与
+`GPL-3.0-only` 不兼容。在 `main/book/book_lock_bookmark.{c,h}` 被独立重写
+替代、移除或取得原版权人兼容授权之前，包含该模块链接生成的完整固件二进制不得
+视为纯 GPL-3.0 作品进行商业分发；待上述 2 个文件解决后，本仓库根目录 LICENSE
+将切换为标准 GPL-3.0 协议文本。
+
+The following files inherited from upstream kiikoread at initial port commit
+`5453707` remain under `SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0`
+(licenses/kiikoread-Personal-Study-1.0.txt); this policy does not alter their
+copyright ownership or license:
+- 2 firmware files: `main/book/book_lock_bookmark.c`, `main/book/book_lock_bookmark.h`
+- 13 host-only test/stub files under `tools/` marked
+  `LicenseRef-Kiikoread-Personal-Study-1.0` (not linked into firmware binaries)
+
+Compatibility notice: `LicenseRef-Kiikoread-Personal-Study-1.0` restricts
+commercial use and is incompatible with `GPL-3.0-only`. Until
+`main/book/book_lock_bookmark.{c,h}` are independently replaced, removed, or
+re-authorized under a GPL-3.0-compatible license by their copyright holder, a
+combined firmware binary linking those files must not be distributed as a pure
+GPL-3.0 work for commercial use. Once resolved, root LICENSE will transition to
+the standard GPL-3.0 text.
+
+3. 现有代码与历史版本 / Existing code and historical versions
 
 本声明不改变已发布内容的许可，不撤销已经授予的权利。
 截至提交 a0573252388609f65e6aba0a7f78ab579fd1f4fd（v0.3.3-rc93）
 已发布的仓库内容，以及此后未被有效重新授权的既有内容，继续适用
 原有 Apache-2.0 或各自的组件许可。保留的 Apache-2.0 全文及原版权
-声明位于 licenses/Apache-2.0.txt。仅下载较新的副本不会使旧内容自动
-变成“禁止商用”，本声明也不重新许可 rc93 或更早版本的固件附件。
+声明位于 licenses/Apache-2.0.txt。本声明也不重新许可历史已发布版本
+或固件附件。
 
 This policy does not relicense previously published material or revoke rights
 already granted. Material published through commit
 a0573252388609f65e6aba0a7f78ab579fd1f4fd (v0.3.3-rc93), and existing material
 not subsequently validly relicensed, retains Apache-2.0 or its respective
 component license. The original Apache-2.0 text and copyright notice are
-preserved in licenses/Apache-2.0.txt. Obtaining a newer copy does not make
-previously licensed material noncommercial. Published rc93 and earlier binary
-assets are not relicensed by this policy.
+preserved in licenses/Apache-2.0.txt. Previously published releases and binary
+assets are not retroactively relicensed by this policy.
 
-3. 第三方、贡献者及混合文件 / Third parties, contributors and mixed files
+4. 第三方、贡献者及混合文件 / Third parties, contributors and mixed files
 
 第三方代码、字体、图标、波形和其他贡献者的内容继续适用其原有许可。
 不能仅凭本声明或替换文件头，改变不属于自己的权利或已经授予的许可。
 混合文件只有明确列出的新增原创部分才可能适用新许可；未明确标注的
-既有部分不受新限制。LGPL 组件的修改、调试和重新链接等权利予以保留。
+既有部分不受影响。LGPL 组件的修改、调试和重新链接等权利予以保留。
 具体来源及许可见 THIRD_PARTY_NOTICES.md，贡献要求见 CONTRIBUTING.md。
 
 Third-party code, fonts, icons, waveforms and other contributors' material
@@ -51,6 +82,6 @@ new license; existing portions are unaffected. LGPL rights, including rights
 to modify, debug and relink the library, remain intact. See
 THIRD_PARTY_NOTICES.md and CONTRIBUTING.md.
 
-这是分范围许可声明，不能将整个仓库或所有已发布固件统称为“禁止商用”。
-The licenses apply by scope; the whole repository and all historical firmware
-must not be described as exclusively noncommercial.
+这是分范围许可声明；各文件及组件以其实际版权与 SPDX 标识为准。
+The licenses apply by scope; each file and component is governed by its own
+copyright notice and SPDX identifier.

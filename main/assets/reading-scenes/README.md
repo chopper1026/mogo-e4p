@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 chopper1026
-SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+SPDX-License-Identifier: GPL-3.0-only
 -->
 
 # 阅读手账像素图 / Reading Journal Scenes
@@ -30,6 +30,6 @@ The packer validates the PNG set, order, SHA-256, dimensions, grayscale and opac
 
 Rain, leaves, waterfall and ripple details use static PixelFX frames at the pinned revision, drawn at their declared origins without glow, cropped, nearest-neighbor resized and adapted to six grays. The manifest records effect files, time, seeds, palettes, crops, masking/adaptation and PNG hashes. PixelFX does not supply the buildings, objects or full compositions. Its gallery font is excluded, and no animation or JavaScript is embedded in firmware.
 
-PixelFX部分保留Patch与Hugo Duprez的MIT授权，原文见[LICENSE](PixelFX-LICENSE.txt)及[NOTICE](PixelFX-NOTICE.md)。新增主体、物件及完整构图版权为2026 chopper1026，适用`LicenseRef-Kiikoread-Personal-Study-1.0`；生成表的组合许可按各自部分分别适用，不限制第三方独立授予的权利。历史Kenney插画不再内置，`Kenney-License.txt`仅保留旧版本的原始许可，不表示新图仍使用其图块。
+PixelFX部分保留Patch与Hugo Duprez的MIT授权，原文见[LICENSE](PixelFX-LICENSE.txt)及[NOTICE](PixelFX-NOTICE.md)。新增主体、物件及完整构图版权为2026 chopper1026，适用`GPL-3.0-only`；生成表的组合许可按各自部分分别适用，不限制第三方独立授予的权利。历史Kenney插画不再内置，`Kenney-License.txt`仅保留旧版本的原始许可，不表示新图仍使用其图块。
 
-PixelFX portions retain Patch's and Hugo Duprez's MIT grants with the original license and notice. New subjects, props and compositions are copyright 2026 chopper1026 under the personal-study license. The generated header's combined license applies to the respective portions without restricting independently granted third-party rights. Historical Kenney art is no longer bundled; its original license remains solely for prior versions.
+PixelFX portions retain Patch's and Hugo Duprez's MIT grants with the original license and notice. New subjects, props and compositions are copyright 2026 chopper1026 under `GPL-3.0-only`. The generated header's combined license applies to the respective portions without restricting independently granted third-party rights. Historical Kenney art is no longer bundled; its original license remains solely for prior versions.

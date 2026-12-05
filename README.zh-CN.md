@@ -10,7 +10,7 @@
 > For this Metalio E-INK4 Plus (ESP32-S31) port, use the root [README.md](README.md) for hardware, builds and code boundaries. Legacy demos, sample text and continuous_du have been removed; current product features remain. The remaining old-board details are upstream background.
 
 
-> **使用与授权：** 今后明确标注适用[个人学习许可](licenses/kiikoread-Personal-Study-1.0.txt)的新增原创内容，允许个人学习，未经单独书面授权不得商用。**此政策不重新许可 rc93 及以前的代码或固件，不撤销既有 Apache-2.0 授权，也不覆盖第三方许可。** 完整范围见 [LICENSE](LICENSE)。
+> **使用与授权：** 维护者（chopper1026）原创及新增原创内容采用 [GNU GPL v3.0](licenses/GPL-3.0.txt)（`GPL-3.0-only`）；继承自上游 kiikoread 的 `main/book/book_lock_bookmark.{c,h}` 等文件仍保留原[个人学习许可](licenses/kiikoread-Personal-Study-1.0.txt)（过渡期兼容性说明见 [LICENSE](LICENSE)）。**此政策不重新许可 rc93 及以前的代码或固件，不撤销既有 Apache-2.0 授权，也不覆盖第三方许可。** 完整范围见 [LICENSE](LICENSE)。
 
 项目对外名称统一为 **mogo**，网页对设备使用「墨水屏」。保留原 GitHub 仓库网址、升级地址与备份文件名；固件界面也统一使用 mogo。纯白官网包含界面预览、功能介绍、版本选择、网页刷机、Bin 下载和[在线使用说明](https://mogo.mantake.shop/docs/firmware/manual/)。本 checkout 不含旧 `flash/` 站点输入，不能直接运行旧站点打包。两份说明书 JSON 及生成器的现行范围和缺少前提见[说明书维护](docs/development/guides/MANUAL.md)。
 正式固件 Bin 发布到当前远端仓库的 [GitHub Releases](https://github.com/chopper1026/mogo-e4p/releases)。版本标签推送后，构建将同一批固件提交到 OTA 平台草稿，须经管理员审核后上线。设备仅从 `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` 读取升级清单，连接失败或清单无效时直接提示失败；清单中的镜像仍只接受平台 `/files/firmware/ota/` 下的 HTTPS 镜像及已有 GitHub 来源。已发布的固定下载与升级地址保留；天气接口也使用 `https://mogo.mantake.shop`。
@@ -252,7 +252,7 @@ EPUB 正文每章从新页开始，章节标题与正文开头同页；同一正
 
 ## 许可与致谢
 
-[许可政策](LICENSE)仅对政策实施后首次发布、且明确标注的新增原创内容采用**个人学习、禁止商用**条款；这是自定义的源码可见许可，不属于 OSI 开源许可证。历史版本、既有 Apache-2.0 授权及其他贡献者的权利不变，[原 Apache-2.0 全文](licenses/Apache-2.0.txt)完整保留。界面图标来自 **Lucide**，保留 **ISC** 声明；epdiy 驱动适用 **LGPL-3.0-or-later**，拼音字典数据适用 **MIT**。各许可分别适用于对应材料，不能将现有固件全部称为“禁止商用”。细节见 [第三方许可说明](THIRD_PARTY_NOTICES.md)。
+[许可政策](LICENSE)对维护者（chopper1026）原创及新增原创内容采用 **[GNU GPL v3.0](licenses/GPL-3.0.txt)（`GPL-3.0-only`）**，继承自上游 kiikoread 的 `main/book/book_lock_bookmark.{c,h}` 及 13 个宿主测试/替身文件仍保留原个人学习许可（详见 [LICENSE](LICENSE) 中的过渡期兼容性说明）。历史版本、既有 Apache-2.0 授权及其他贡献者的权利不变，[原 Apache-2.0 全文](licenses/Apache-2.0.txt)完整保留。界面图标来自 **Lucide**，保留 **ISC** 声明；epdiy 驱动适用 **LGPL-3.0-or-later**，拼音字典数据适用 **MIT**。各许可分别适用于对应材料，细节见 [第三方许可说明](THIRD_PARTY_NOTICES.md)。
 
 固件问题请在本仓库反馈；设备购买和维修请联系 [MindReset 官方渠道](https://dot.mindreset.tech/docs/contact)。
 

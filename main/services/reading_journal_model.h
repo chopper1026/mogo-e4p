@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：当月阅读手账、日期及插画轮换模型；不读取时钟或存储。
  * English: Monthly journal, civil dates and scene rotation, without clock or storage IO.

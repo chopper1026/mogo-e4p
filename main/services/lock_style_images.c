@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：锁屏选图的可取消文件任务，12张内存小图和有界TF缓存；任务不使用字库或绘屏。
  * English: Cancellable lock-picker I/O, twelve RAM thumbnails and a bounded SD cache; no fonts or display calls.
  */

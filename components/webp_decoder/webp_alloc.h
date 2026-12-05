@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：将第三方解码器的动态内存限制到 PSRAM，保持上游源码不变。
  * English: Route decoder allocations to PSRAM without changing upstream sources.
  */

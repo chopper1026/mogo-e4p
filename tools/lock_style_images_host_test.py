@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：确定性调度下验证实际缩图任务、缓存、源文件竞争和取消。
 English: Actual thumbnail worker/cache under deterministic scheduling, source races and cancellation."""
 from pathlib import Path

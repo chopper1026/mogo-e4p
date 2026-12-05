@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：阅读提示的原生字库、层级、白底和清除边界检查，可导出 PNG。
 English: Native reader-notice fonts, layering, white paper and erase bounds, with PNG export.
 """

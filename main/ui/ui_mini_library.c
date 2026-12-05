@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：五本实体封面的环形扇列；逆向定点旋转、绘制和命中使用同一几何。
  * English: Circular fan of five covers, sharing inverse fixed-point rotation for drawing and hit testing. */

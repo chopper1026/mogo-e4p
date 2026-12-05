@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：由 file_ui_host_test.py 拼接真实文件页后编译；不访问设备。
  * English: Compiled after real file-page functions by file_ui_host_test.py; no device access.
  */

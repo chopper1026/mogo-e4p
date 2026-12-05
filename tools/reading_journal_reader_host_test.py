@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：实际正文计时门槛、空闲保存及锁屏收尾。/ English: Regress actual body timing, idle persistence and pre-lock flush."""
 from pathlib import Path
 import subprocess

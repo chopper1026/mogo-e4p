@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：运行真实阅读页编排，核对长按划线悬浮框、查词切换、释放、取消、关闭和迟到结果。
 English: Run real reader orchestration for hold/floating highlight menu/dictionary switch, cancel, dismissal and stale results.
 """

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：不执行脚本、不访问文件系统路径；所有内部资源均改写为有界 kf8-<rec> 标识。
  * English: No script execution or filesystem path access; all internal resources map to bounded kf8-<rec> IDs.
  */

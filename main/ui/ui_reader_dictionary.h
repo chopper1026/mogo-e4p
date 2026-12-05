@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：临时选区与白底释义卡片，只绘制和命中测试。
  * English: Temporary selection and white definition sheet, drawing and hit testing only. */
 #pragma once

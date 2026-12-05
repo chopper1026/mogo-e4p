@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 用户2026-11-11确认：分类缩略图常驻，下方同页点选即用；长按是可选预览。
  * User-approved: persistent style thumbnails, inline immediate selection and optional hold preview.
  * 用户实屏反馈修订：小图跨页面复用，后台结果攒齐后一次整屏定稿，禁止逐张局刷。

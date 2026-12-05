@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实文件页渲染、点击边界及字体回归，可导出 host 图。
 English: Real file-page rendering, touch boundaries and font regressions with optional PNGs.
 """

@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：天气组件云端 9 景背景的数据模型、清单有界解析、PNG 尺寸/格式校验与 SHA-256 工具。
  * English: Data model, bounded manifest parsing, PNG header validation and SHA-256 helpers for the 9 online weather backgrounds.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：流式转换中文维基词典和 Unihan，生成可校验的独立 TF 包。
 English: Stream Chinese Wiktionary and Unihan into a verifiable standalone card package.
 """

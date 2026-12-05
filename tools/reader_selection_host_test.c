@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：真实 UTF-8 选区的正反向、跨行、上限与字格命中测试。
  * English: Actual UTF-8 selection tests for reverse/cross-line ranges, limits and cell hits. */
 #include "reader_selection.h"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """多网络存储与触屏配网的实际实现回归。/ Regress real multi-network storage and provisioning UI.
 """
 from pathlib import Path

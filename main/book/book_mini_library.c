@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：随机无放回补位、最近阅读排序与焦点保持；只持有十个结果快照。
  * English: Sampling without replacement, recent ordering and focus retention, owning only ten result snapshots. */

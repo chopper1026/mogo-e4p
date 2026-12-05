@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 mogo
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：TF 卡阅读划线的双轨持久化存储（内部精确索引 + 可读 TXT 导出）与内存合并逻辑，不依赖 UI。
  * English: Dual-track TF-card highlight store (internal coordinate index + readable TXT export)

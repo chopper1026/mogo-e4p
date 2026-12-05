@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 /* 中文：老黄历与万年历的纯绘制；保持白底黑字和固定画幅，不改变字体设置。
  * English: Pure almanac/month-calendar drawing in black on white, without changing font preferences.

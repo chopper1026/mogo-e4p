@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：批准的半屏手账及六行日历，所有数据由调用方提供；不读卡、不分配、不保存。
  * English: Approved half-screen journal and six-row calendar; caller-supplied data, without media IO, allocation or persistence.

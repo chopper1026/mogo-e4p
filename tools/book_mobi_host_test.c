@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：包含后端以核对原始记录，不向固件暴露测试接口。
  * English: Include the backend for raw-record checks without exposing firmware test APIs.
  */

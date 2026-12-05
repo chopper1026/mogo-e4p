@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：按 PDB 记录读取 MOBI6，索引可丢弃，原书只读。
  * English: Record-based MOBI6 reader with disposable indices and read-only originals.
  */

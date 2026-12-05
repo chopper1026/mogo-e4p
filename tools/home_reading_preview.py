@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：以原生字体和4bpp绘图检查最近阅读组件，并导出设计预览。
 English: Check recent reading with native fonts and 4bpp drawing, exporting design previews.
 """

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：KF8 有界标记适配：base32 URI、外部 CSS 流提取、SVG 位图解包与同章脚注映射。
  * English: Bounded KF8 markup adapter: base32 URIs, CSS flow extraction, SVG raster unpacking and same-chapter notes.
  */

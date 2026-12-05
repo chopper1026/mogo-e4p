@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：实际 WebP 公共图像出口、EPUB 开书与所有引用图片的宿主回归。
  * English: Regress real WebP image entry points, EPUB opening and every referenced image.
  */

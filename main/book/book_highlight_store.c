@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 mogo
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：TF 卡阅读划线双轨存储实现：内部精确二进制索引（.readpico/highlights/<hash>.bin）
  *       与对外可读 UTF-8 摘录文件（/sdcard/highlights/<书名>.txt）原子同步。

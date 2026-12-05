@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：纯视图；文字来自已完成查询，不读词库或改变阅读状态。
  * English: Pure view using completed query data, without dictionary I/O or reader mutations. */
 #include "ui_locale.h"

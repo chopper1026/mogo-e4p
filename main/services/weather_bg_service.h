@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：天气组件 9 景云端背景的 TF 卡缓存管理与官方 HTTPS 下载服务；无卡或未下载时由绘制层自动回退内置 1bpp 兜底图。
  * English: TF-card cache management and official HTTPS download service for the 9 weather backgrounds; missing scenes fall back to built-in 1bpp masks.

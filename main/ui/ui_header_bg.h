@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：四个主页面共用的顶部二十四节气主题背景缓存与前景护边合成器。
  * English: Shared 24-solar-term header background cache and foreground-halo compositor for the four main root pages.

@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：当月阅读明细与跨月打卡摘要；共用正文计时和双快照，不依赖TF卡，全空机内卷由存储层初始化。
  * English: Monthly reading details and cross-month streaks share body timing and dual snapshots, independent of SD; the storage layer initializes verified blank internal volumes.

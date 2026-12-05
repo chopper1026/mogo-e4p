@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实已显示正文摘句、进度节流与双缓存故障回归。/ English: Regress confirmed-text excerpts, progress cadence and checked-copy failures."""
 from pathlib import Path
 import subprocess

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实视图的可逆选区、边缘裁剪、完整分页与按钮命中。
 English: Actual view checks for reversible selections, clipping, complete paging and hit targets.
 """

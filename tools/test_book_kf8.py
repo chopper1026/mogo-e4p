@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：生成自有 AZW3 (KF8) 夹具，验证原生后端与 HUFF/CDIC；外部样书仅显式本机只读核验。
 English: Generate original AZW3 (KF8) fixtures and test the native backend and HUFF/CDIC; external samples are opt-in/local.
 """

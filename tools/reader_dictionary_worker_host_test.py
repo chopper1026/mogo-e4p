@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实异步工作任务的复制、取消、替换与释放回归。
 English: Exercise the actual worker's copy, cancellation, replacement and cleanup.
 """

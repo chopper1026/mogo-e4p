@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：真实包读取器的成功、取消与破损边界。
  * English: Actual package reader success, cancellation and malformed boundaries. */
 #include "book_dictionary.h"
