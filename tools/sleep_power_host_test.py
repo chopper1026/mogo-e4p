@@ -114,6 +114,17 @@ static int ble_pt_stop(int timeout) { assert(timeout == 2000); ++radio_stops; re
 static int fl_pauses, fl_resumes;
 static void frontlight_suspend(void) { ++fl_pauses; }
 static void frontlight_resume(void) { ++fl_resumes; }
+// 新停卡/句柄桩：切 P05 前卸载 TF 卡并关闭书/字库句柄，唤醒重挂后再恢复。
+// New park/remount doubles: the P05 cut unmounts the card and closes book/font handles; wake remounts and reopens them.
+static bool s_sd_parked;
+static int sd_syncs, sd_remounts, sd_mount_waits, font_suspends, font_resumes, book_suspends, book_resumes;
+static esp_err_t board_sd_sync(void) { ++sd_syncs; return ESP_OK; }
+static esp_err_t board_sd_remount(void) { ++sd_remounts; return ESP_OK; }
+static esp_err_t board_sd_wait_until_mounted(uint32_t timeout_ms) { assert(timeout_ms == 3000); ++sd_mount_waits; return ESP_OK; }
+static void ttf_font_suspend_io(void) { ++font_suspends; }
+static void ttf_font_resume_io(void) { ++font_resumes; }
+static void book_suspend_io(void) { ++book_suspends; }
+static void book_resume_io(void) { ++book_resumes; }
 static int app_sync_time_to_pmu(void) { ++syncs; return ESP_OK; }
 static void app_weather_cancel_join(void){}
 static void app_time_service_cancel(void) {}
@@ -170,6 +181,9 @@ static void reset(void) {
     cellular_pauses = cellular_resumes = 0;
     transfer_ok = cellular_ok = true; ota = false; soft_supported = false;
     fl_pauses = fl_resumes = 0;
+    s_sd_parked = false;
+    sd_syncs = sd_remounts = sd_mount_waits = 0;
+    font_suspends = font_resumes = book_suspends = book_resumes = 0;
 }
 int main(void) {
     reset(); app_sleep_bind((void *)2, (void *)3); assert(cpu_requests == 1 && trace_replays == 1);
@@ -182,11 +196,13 @@ int main(void) {
         assert(!(output[1] & (IOE_BIT(IO_BT_PA_PWR) | IOE_BIT(IO_PWR_PULSE))));
         assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR) | IOE_BIT(IO_CAM_SCR))));
         assert(output[0] & IOE_BIT(IO_PA_EN));
+        assert(sd_syncs == 1 && font_suspends == 1 && book_suspends == 1 && s_sd_parked);
         periph_resume();
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
         assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
         assert(fl_pauses == 1 && fl_resumes == 1);
+        assert(sd_remounts == 1 && sd_mount_waits == 1 && font_resumes == 1 && book_resumes == 1 && !s_sd_parked);
     }
     // 4G 机型 P12 与摄像头/4G 复位共用，锁屏时钟每分钟重画不重配触摸：两种情况都不切轨。
     // 4G units share P12 with camera/4G reset and clock-lock redraws without touch reconfig, so neither cuts rails.
