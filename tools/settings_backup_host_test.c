@@ -2305,6 +2305,27 @@ static void test_cover_wallpaper_backup(void) {
         assert(app_settings_key_binding(APP_KEY_UP, g) == APP_READER_KEY_LOCK);
         assert(app_settings_set_key_binding(APP_KEY_UP, g, APP_READER_KEY_NONE));
     }
+    // 夜间绑定在十二个槽均可重载、备份和恢复，但不是九宫格动作。
+    // Night bindings reload and round-trip in all twelve slots, but are not tap-grid actions.
+    _Static_assert(APP_READER_KEY_LOCK == 16 && APP_READER_KEY_NIGHT == 17, "stored key IDs");
+    app_reader_key_action_t previous[APP_KEY_UP + 1][APP_KEY_GESTURES];
+    for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g) {
+        previous[key][g] = app_settings_key_binding(key, g);
+        assert(app_settings_set_key_binding(key, g, APP_READER_KEY_NIGHT));
+    }
+    shot_tap[1] = APP_READER_KEY_NIGHT;
+    assert(!app_settings_set_reader_tap_config(APP_READER_TAP_GRID, shot_tap));
+    app_settings_init();
+    for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g)
+        assert(app_settings_key_binding(key, g) == APP_READER_KEY_NIGHT);
+    assert((app_settings_backup_save)() == ESP_OK);
+    for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g)
+        assert(app_settings_set_key_binding(key, g, previous[key][g]));
+    assert(app_settings_backup_restore() == ESP_OK);
+    for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g) {
+        assert(app_settings_key_binding(key, g) == APP_READER_KEY_NIGHT);
+        assert(app_settings_set_key_binding(key, g, previous[key][g]));
+    }
     assert(app_settings_lock_style()==APP_LOCK_STYLE_CLOCK && app_settings_lock_cover_crop());
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_SYSTEM && app_settings_shutdown_wallpaper()->cover_crop);
     puts("PASS: v49 cover wallpaper and independent crop options round trip, legacy/prototype defaults and failed commit");

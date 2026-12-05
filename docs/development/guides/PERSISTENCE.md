@@ -64,6 +64,8 @@ v48–v58 validate data and WiFi capacity before writing; later I/O can still fa
 
 按键「返回」使用新动作编号 10；旧试验编号 7 仍保留不用。包含新绑定的配置备份须由支持该动作的固件恢复。/ One-level Back uses new action ID 10; retired ID 7 remains reserved. Backups containing this binding require compatible firmware.
 
+本地「夜间模式」绑定使用动作编号 17，沿用按键 NVS 字段及配置备份布局；包含该动作的备份须由支持编号 17 的固件恢复。未启用夜间实验的新版构建保留绑定但不执行；夜间开关状态本身不保存。/ Local Night mode bindings use action ID 17 and the existing key fields in NVS and backups. Backups containing it require firmware that recognizes ID 17. Builds without the experiment preserve the binding without executing it; the night-mode state itself is not saved.
+
 九宫格「打开目录」「切换书签」使用动作编号 13、14，仅在 `read_pico/rd_tap_grid` 的动作位用 `D`、`E` 表示；既有数字编码、备份尾块结构及实体按键编号不变。原「添加书签」绑定保留并自动变为切换。旧备份可恢复；包含新动作的备份须由支持它们的固件恢复。/ Grid-only Open Contents and Toggle Bookmark use IDs 13 and 14 (`D` and `E` in the NVS tap string). Legacy digits, the backup tail layout and physical key IDs are unchanged. Existing Add Bookmark bindings become Toggle Bookmark without migration. Legacy backups still restore; backups containing the new actions require compatible firmware.
 
 ## 容量怎么判断 / Interpreting Capacity

@@ -396,7 +396,9 @@ static uint8_t reader_action_migrate(uint8_t action) {
     return action == APP_READER_KEY_LEGACY_FULLSCREEN ? APP_READER_KEY_TOOLS : action;
 }
 static bool reader_key_stored_valid(uint8_t action) {
-    return action < APP_READER_KEY_BINDING_COUNT || action == APP_READER_KEY_SCREENSHOT;
+    // 未启用夜间实验的构建也保留绑定，便于切回本地实验。/ Preserve bindings even in builds without the local night experiment.
+    return action < APP_READER_KEY_BINDING_COUNT ||
+           action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT;
 }
 static bool up_key_stored_valid(uint8_t action) {
     return reader_key_stored_valid(action) || action == APP_READER_KEY_LOCK;
