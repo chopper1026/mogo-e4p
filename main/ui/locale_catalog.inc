@@ -1457,6 +1457,7 @@
 {"电量","電量","Battery"},
 {"电量图标","電量圖示","Power icon"},
 {"电量校准日志","電量校準日誌","Battery calibration log"},
+{"电量百分比·电量图标","電量百分比·電量圖示","Battery % · icon"},
 {"电量较低，请充电后更新天气","電量較低，請充電後更新天氣","The power is low. Please update the weather when charged."},
 {"界面文字大小","介面文字大小","Interface text size"},
 {"留白","留白","Empty"},

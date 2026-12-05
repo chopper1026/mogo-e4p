@@ -2650,7 +2650,7 @@ int main(void) {
     app_settings_set_book_margin_top(18);
     app_settings_set_book_margin_bottom(30);
     app_settings_set_reader_shake_turn(true);
-    const uint8_t custom_chrome[6]={APP_READER_SLOT_PAGE,APP_READER_SLOT_DATE,APP_READER_SLOT_BATTERY,
+    const uint8_t custom_chrome[6]={APP_READER_SLOT_PAGE,APP_READER_SLOT_DATE,APP_READER_SLOT_BATTERY_ICON,
         APP_READER_SLOT_TITLE,APP_READER_SLOT_CLOCK,APP_READER_SLOT_PERCENT};
     for(unsigned i=0;i<6;++i)assert(app_settings_set_reader_chrome_item(i/3,i%3,custom_chrome[i]));
     assert(app_settings_set_reader_chrome_heights(144,121));

@@ -414,6 +414,7 @@ typedef enum {
     APP_READER_SLOT_BATTERY,       ///< 电量百分比 / Battery percentage
     APP_READER_SLOT_DATE,          ///< 日期与星期 / Date and weekday
     APP_READER_SLOT_ICON_BATTERY,  ///< 电量图标 / Battery icon
+    APP_READER_SLOT_BATTERY_ICON,  ///< 电量百分比·电量图标 / Battery percentage and icon
     APP_READER_SLOT_COUNT
 } app_reader_slot_item_t;
 /// 槽位内容，bar 0=页眉 1=页脚，slot 0/1/2=左/中/右；越界回落「不显示」。
