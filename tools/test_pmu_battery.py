@@ -12,7 +12,7 @@ backend = root / 'components/device_power/device_power_metalio.c'
 source = backend.read_text()
 # 提取真实滤波参数与类型；采样流程直接执行产品实现。/ Extract real filter parameters/types and execute the product polling implementation.
 defines = '\n'.join(line for line in source.splitlines()
-                    if re.match(r'#define (?:BATT_|BQ_REG_|CX_REG_STATUS1\b|CX_CHG_STAT_TOPOFF\b)', line))
+                    if re.match(r'#define (?:BATT_|BQ_REG_|CX_REG_STATUS1\b|CX_CHG_STAT_TOPOFF\b|KEY_LOCK_IDLE_MIN_MV\b)', line))
 curve = re.search(r'^static const int32_t s_soc_curve\[.*?\};', source, re.M | re.S).group(0)
 types = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + ';', source, re.S).group(0)
                   for name in ('batt_filter_t',))
@@ -46,7 +46,7 @@ static uint32_t s_batt_display_model;
 static bool s_batt_charging_last;
 static int64_t s_batt_last_save_us, s_batt_ic_us, s_batt_full_since_us;
 static int64_t s_batt_poll_us;
-static bool s_batt_poll_reusable;
+static bool s_batt_poll_reusable, s_batt_lock_idle;
 static int8_t s_batt_ic_soc;
 static int64_t now_us;
 static int64_t batt_log_wall(void) { return 1793415600 + now_us / 1000000; }
@@ -91,7 +91,7 @@ static void reset(void) {
     batt_cal_init(&s_batt_cal,s_soc_curve,0);
     s_bq = (void *)1; s_cx = (void *)2;
     s_batt_saved_permille = s_batt_persisted_permille = -1; s_batt_full_since_us = -1;
-    s_batt_poll_us = 0; s_batt_poll_reusable = false; s_charger_uv_shutdown=false;
+    s_batt_poll_us = 0; s_batt_poll_reusable = s_batt_lock_idle = false; s_charger_uv_shutdown=false;
     s_batt_last_save_us = now_us = 0; s_batt_ic_us = -1; s_batt_ic_soc = -1;
     memset(&s_batt_log, 0, sizeof(s_batt_log));
     s_batt_charging_last = false;
@@ -103,6 +103,12 @@ int main(void) {
     poll_battery();
     assert(s_snap.status_ok && !s_snap.quick_ok && pmu_battery_percent(&s_snap) == 70);
     assert(s_snap.battery_raw == 4000 && !pmu_battery_charging(&s_snap));
+    // 只有有效且未接电的健康电池采样可放宽锁屏浅睡。/ Only a valid, healthy, unplugged sample permits longer lock sleep.
+    assert(s_batt_lock_idle);
+    reset(); raw_mv = KEY_LOCK_IDLE_MIN_MV; raw_ma = -1; poll_battery(); assert(s_batt_lock_idle);
+    raw_mv = KEY_LOCK_IDLE_MIN_MV - 1; poll_battery(); assert(!s_batt_lock_idle);
+    reset(); poll_battery(); charger_state = 1; poll_battery(); assert(!s_batt_lock_idle);
+    reset(); poll_battery(); current_fail = true; poll_battery(); assert(!s_batt_lock_idle);
     // 曲线重置不能更换仍在显示的旧值身份。/ Reset must not relabel a held display value.
     reset();s_batt_cal.record.soc[5]-=20;poll_battery();
     const uint32_t old_model=s_batt_display_model;
