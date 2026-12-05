@@ -26,6 +26,8 @@
  * Frozen revision: first paint uses the current chapter or a ready selected TOC title. Prepare missing TOCs for recovered books on open to avoid a wait on the first chapter jump.
  * 冻结修订（2026-12-05）：应用户要求在标准固件提供夜间模式，不增设系统显示开关。阅读按键仅在纯正文切换，保留竖屏开启限制；不加入全局或九宫格。
  * Frozen revision (2026-12-05): provide Night mode in standard firmware at the user’s request, with no system display setting. Reader keys toggle it only in the bare reader; preserve portrait-only activation and exclude global shortcuts and the tap grid.
+ * 冻结修订（2026-12-05）：夜间纯正文按键跳章沿用普通夜间翻页波形，避免走日间差分留下残影；工具栏跳章不变。
+ * Frozen revision (2026-12-05): bare-reader chapter keys use the ordinary night turn waveform to avoid ghosting from the daylight differential; toolbar jumps are unchanged.
  * 冻结修订（2026-12-02）：仅在上键的动作选择器增加「锁屏」，使实体上键可进入锁屏并在待机时唤醒；其余三键与九宫格不增加该项。
  * Frozen revision (2026-12-02): add Lock only to the physical Up key so it can lock and wake from standby; leave the other keys and tap grid unchanged.
  * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。正文可直接换章；为缩短长列表，动作面板用半屏双列，不增加翻页步骤。
@@ -6700,6 +6702,11 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx, int dir) {
     s_reader_tools_toggle = false;
     save_progress();
     invalidate_prep();
+#if MOGO_READER_NIGHT_27
+    // 正文跳章重绘整页，但与普通翻页共用夜间差分；工具栏仍走原有路径。
+    // A bare chapter jump repaints the page using the ordinary night differential; the toolbar keeps its existing path.
+    s_night_turn_pending = s_reader_panel == READER_PANEL_NONE && reader_night_active();
+#endif
     return APP_REDRAW_PAGE;
 }
 

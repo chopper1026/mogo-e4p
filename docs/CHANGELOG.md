@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复夜间阅读按键跳到上一章或下一章时因误用日间刷新而出现的残影。/ Fix ghosting caused by daylight refresh when using Previous/Next Chapter keys in Night mode.
+
 ## v1.2.8 · 2026-12-05
 
 - 电池状态正常且未接外部电源时，普通静态锁屏的浅睡定时检查由每 2 秒放宽到最长 30 秒，减少无操作时的唤醒；时钟锁屏、按键和拿起唤醒照旧。/ With a healthy battery and no external power, static lock screens extend the light-sleep timer from two to up to 30 seconds to reduce idle wakes. Clock locks and key/pickup wake behavior are unchanged.

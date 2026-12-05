@@ -181,6 +181,9 @@ static const char *s_text="body";
 static bool s_clear_confirm,s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame;
 static bool s_reader_stable_frame,s_reader_tools_toggle;
+#define MOGO_READER_NIGHT_27 1
+static bool s_night_enabled,s_night_turn_pending,comic;
+static bool book_is_epub_comic(void){return comic;}
 static int64_t s_stats_activity_ms,s_reader_notice_until;
 static size_t s_selected_toc;
 static char s_reader_notice[128],s_message[128],s_chapter_heading_title[128];
@@ -237,7 +240,7 @@ static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){
  (void)ctx;++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;
 }
 '''
-for name in ('reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
+for name in ('reader_night_active', 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
              'reader_chapter_bar_title', 'reader_jump_chapter'):
     jump_unit += function(name, BOOK) + '\n'
 jump_unit += r'''
@@ -245,6 +248,7 @@ static void reset_jump(void){
  s_view=READING;s_reader_panel=READER_PANEL_TOOLS;s_text="body";s_clear_confirm=false;
  s_reader_chrome_fp_valid=true;s_reader_footer_pending=true;s_reader_image_refresh_pending=true;
  s_reader_footer_strong=s_water_turn_pending=s_reader_turn_pending=s_reader_text_frame=s_reader_stable_frame=true;
+ s_night_enabled=s_night_turn_pending=comic=false;
  s_reader_tools_toggle=true;s_stats_activity_ms=0;s_reader_notice_until=0;s_selected_toc=0;
  s_reader_notice[0]=s_message[0]=s_chapter_heading_title[0]=0;
  memset(&s_reader_session,0,sizeof(s_reader_session));
@@ -293,6 +297,24 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loaded_chapter==2&&loaded_source==SIZE_MAX&&!loaded_anchor);
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&loaded_chapter==1&&last_skip_dir==1);
 
+ // 夜间正文跳章才请求夜间翻页；不覆盖工具栏、日间、漫画或失败反馈。
+ // Only successful bare night-reader jumps request night output, not tools, day, comics, or failure feedback.
+ reset_jump();s_reader_panel=READER_PANEL_NONE;s_night_enabled=true;s_reader_session.position.chapter=1;
+ assert(reader_night_active());
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_night_turn_pending);
+ s_night_turn_pending=false;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_NONE&&!s_night_turn_pending);
+ assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&s_night_turn_pending);
+ assert(!s_reader_turn_pending&&!s_water_turn_pending);
+ s_night_turn_pending=false;fail_load=true;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_reader_notice[0]&&!s_night_turn_pending);
+ fail_load=false;s_night_enabled=false;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+ s_night_enabled=comic=true;
+ assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+ comic=false;s_reader_panel=READER_PANEL_TOOLS;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+
  // 正文首屏不为冷目录查询触发扫描；TXT 仍使用当前位置的导航标题。
  // First paint never prepares a cold TOC; TXT retains position-based labels.
  reset_jump();s_reader_session.position.chapter=1;s_selected_toc=SIZE_MAX;
@@ -315,7 +337,7 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
  reset_jump();s_reader_session.position.chapter=1;drop_text_on_skip=true;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
- puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries and recovers from load failures");
+ puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries, recovers from load failures and marks bare night jumps");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
