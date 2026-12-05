@@ -1101,6 +1101,7 @@
 {"显示关机状态","顯示關機狀態","Show shutdown status"},
 {"显示内容、栏高与进度条","顯示內容、欄高與進度條","Show content, column height and progress bar"},
 {"显示在设置页的资料卡","顯示在設定頁的資料卡","Displays information cards on the settings page"},
+{"显示封面进度","顯示封面進度","Cover progress"},
 {"显示方式已保存","顯示方式已儲存","Show saved"},
 {"显示最近阅读的书籍封面","顯示最近閱讀的書籍封面","Show recently read book cover"},
 {"显示连续阅读","顯示連續閱讀","Show reading streak"},

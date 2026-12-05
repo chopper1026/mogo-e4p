@@ -272,6 +272,8 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_BOOK_RULE_OFFSET "bk_rule_y"
 #define NVS_KEY_SHELF_STYLE "shelf_ui"
 #define NVS_KEY_SHELF_TITLES "shelf_titles"
+#define NVS_KEY_SHELF_PROGRESS "shelf_progress"
+enum { SHELF_PROGRESS_DEFAULT = 3 };
 #define NVS_KEY_SHELF_V22 "shelf_v22"
 #define NVS_KEY_BOOKS_DIR "books_dir"
 #define NVS_KEY_FONTS_DIR "fonts_dir"
@@ -507,6 +509,7 @@ static uint32_t s_time_sync_last;
 static uint32_t s_time_sync_try;
 static uint8_t s_shelf_style = 2;
 static uint8_t s_shelf_titles;
+static uint8_t s_shelf_progress = SHELF_PROGRESS_DEFAULT;
 static const char s_books_dir[MEDIA_DIR_MAX] = "/sdcard/books";
 static const char s_fonts_dir[MEDIA_DIR_MAX] = "/sdcard/fonts";
 static void nvs_put_u8(const char* key, uint8_t value);
@@ -605,6 +608,7 @@ void app_settings_init(void) {
     s_reader_volume_reverse = false;
     s_reader_landscape_notice_muted = false;
     s_shelf_titles = 0;
+    s_shelf_progress = SHELF_PROGRESS_DEFAULT;
     s_quick_layout = (app_quick_layout_t)APP_QUICK_LAYOUT_DEFAULT;
     s_network_route = NETWORK_ROUTE_AUTO;
     s_network_priority = NETWORK_AUTO_WIFI_FIRST;
@@ -976,6 +980,9 @@ void app_settings_init(void) {
     uint8_t shelf_titles = 0;
     if (nvs_get_u8(h, NVS_KEY_SHELF_TITLES, &shelf_titles) == ESP_OK && shelf_titles <= 3)
         s_shelf_titles = shelf_titles;
+    uint8_t shelf_progress;
+    if (nvs_get_u8(h, NVS_KEY_SHELF_PROGRESS, &shelf_progress) == ESP_OK && shelf_progress <= SHELF_PROGRESS_DEFAULT)
+        s_shelf_progress = shelf_progress;
     uint8_t shelf_v22 = 0;
     bool migrate_shelf = nvs_get_u8(h, NVS_KEY_SHELF_V22, &shelf_v22) != ESP_OK || shelf_v22 != 1;
     bool retired_shelf = shelf_style == 3 || shelf_style == 4;
@@ -2094,14 +2101,14 @@ void app_settings_set_shelf_style(uint8_t style) {
     s_shelf_style = style;
     nvs_put_u8(NVS_KEY_SHELF_STYLE, style);
 }
-static uint8_t shelf_title_bit(uint8_t style) {
+static uint8_t shelf_grid_style_bit(uint8_t style) {
     return style == 1 ? 1 : style == 2 ? 2 : 0;
 }
 bool app_settings_shelf_show_titles(uint8_t style) {
-    return (s_shelf_titles & shelf_title_bit(style)) != 0;
+    return (s_shelf_titles & shelf_grid_style_bit(style)) != 0;
 }
 bool app_settings_set_shelf_show_titles(uint8_t style, bool show) {
-    const uint8_t bit = shelf_title_bit(style);
+    const uint8_t bit = shelf_grid_style_bit(style);
     if (!bit) return false;
     const uint8_t value = show ? s_shelf_titles | bit : s_shelf_titles & ~bit;
     if (value == s_shelf_titles) return true;
@@ -2112,6 +2119,17 @@ bool app_settings_set_shelf_show_titles(uint8_t style, bool show) {
     settings_write_close(h);
     if (err == ESP_OK) s_shelf_titles = value;
     return err == ESP_OK;
+}
+bool app_settings_shelf_show_cover_progress(uint8_t style) {
+    return (s_shelf_progress & shelf_grid_style_bit(style)) != 0;
+}
+bool app_settings_set_shelf_show_cover_progress(uint8_t style, bool show) {
+    const uint8_t bit = shelf_grid_style_bit(style);
+    if (!bit) return false;
+    const uint8_t value = show ? s_shelf_progress | bit : s_shelf_progress & ~bit;
+    if (value != s_shelf_progress && preference_save_u8(NVS_KEY_SHELF_PROGRESS, value) != ESP_OK) return false;
+    s_shelf_progress = value;
+    return true;
 }
 const char* app_settings_books_dir(void) { return s_books_dir; }
 const char* app_settings_fonts_dir(void) { return s_fonts_dir; }
@@ -2514,8 +2532,9 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // r appends v53 reader flags (bit 0 volume reverse, bit 1 mute landscape notice).
     // t 追加 v55 主题背景模式与自定义节气字节；u 追加 v56 完整 10 项快捷栏排列。
     // t appends v55 theme background mode/term; u appends v56 full 10-item quick-bar ordering.
-    // v 追加 v57 电源键双击锁屏偏好。/ v appends the v57 double-click power-lock preference.
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : 0;
+    // v 追加 v57 电源键双击锁屏偏好；w 追加 v58 封面进度显隐。
+    // v appends the v57 double-click power-lock preference; w appends v58 cover progress visibility.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2711,7 +2730,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETv" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETw" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -2970,6 +2989,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {value, (uint8_t)~value};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    if (ok && portable_format) {
+        const uint8_t value = s_shelf_progress;
+        const uint8_t pair[2] = {value, (uint8_t)~value};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3104,7 +3128,8 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_BOOK_AA,1}, {NVS_KEY_BOOK_RULE,0}, {NVS_KEY_BOOK_RULE_TEXT,0}, {NVS_KEY_BOOK_RULE_OFFSET,4},
         {NVS_KEY_BOOK_LINE,130}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
         {NVS_KEY_BOOK_PARA,50}, {NVS_KEY_SHELF_STYLE,2}, {NVS_KEY_GESTURES,GESTURES_DEFAULT}, {NVS_KEY_BOOKMARK_MODE,APP_BOOKMARK_MODE_FIT},
-        {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},
+        {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
+        {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},
         {NVS_KEY_THEME_BG,0}
     };
     static const uint8_t key_defaults[] = {APP_READER_KEY_PREV, APP_READER_KEY_TOOLS, APP_READER_KEY_NEXT};
@@ -3370,6 +3395,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t power_double_lock[2] = {0, 0xFF};
     if (ok && version >= 57) ok = fread(power_double_lock, 1, 2, file) == 2 &&
         (power_double_lock[0] ^ power_double_lock[1]) == 255 && power_double_lock[0] <= 1;
+    uint8_t shelf_progress[2];
+    if (ok && version >= 58) ok = fread(shelf_progress, 1, 2, file) == 2 &&
+        (shelf_progress[0] ^ shelf_progress[1]) == 255 && shelf_progress[0] <= SHELF_PROGRESS_DEFAULT;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3563,6 +3591,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
     if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
+    if (err == ESP_OK && version >= 58) err = PLAN_U8(NVS_KEY_SHELF_PROGRESS, shelf_progress[0]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_LANDSCAPE_NOTICE, (reader_flags[0] & 2u) != 0);
     if (err == ESP_OK && version >= 51) err = PLAN_U8("setup_state", setup_state(lang[0], s_setup));
@@ -3631,6 +3660,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 52) s_gestures = gestures[0];
     if (version >= 55) s_theme_bg = theme_bg[0];
     if (version >= 57) s_power_double_lock = power_double_lock[0] != 0;
+    if (version >= 58) s_shelf_progress = shelf_progress[0];
     if (version >= 53) {
         s_reader_volume_reverse = (reader_flags[0] & 1u) != 0;
         s_reader_landscape_notice_muted = (reader_flags[0] & 2u) != 0;

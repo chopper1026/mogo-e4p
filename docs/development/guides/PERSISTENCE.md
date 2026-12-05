@@ -15,8 +15,9 @@ The device has 16 MiB of flash but each OTA slot holds 5 MiB. Internal FAT and t
 | --- | --- | --- | --- |
 | 系统语言 / UI locale | `read_pico/setup_state` | v51 保存语言；恢复旧版备份时保留本机语言 / v51 includes locale; older imports retain it | [设置](../../../main/settings/settings.c) |
 | 开机引导步骤 / First-run step | 与语言共用本机字节。步骤码不是页面顺序：原语言/字体/首页/完成码 0–3 保持不变，Wi-Fi 使用 4 / Same local byte as locale; preserve original codes 0–3, append Wi-Fi as 4 | 不导出。恢复 v51 只替换语言位；无既有设置及启动记录才自动引导 / Never exported; restore preserves destination progress. Freshness requires neither legacy profile nor startup record | [启动](../../../main/app_main.c) |
-| 系统/阅读偏好、首页布局、快捷栏 / Settings, Home, quick controls | NVS `read_pico` | TF 根目录 `Pico-settings.backup`；含已定义字段和阅读记录，不是整份 NVS / Defined fields only | [settings.c](../../../main/settings/settings.c)：当前写 v57，兼容读取旧备份 / Writes v57 and reads older formats |
+| 系统/阅读偏好、首页布局、快捷栏 / Settings, Home, quick controls | NVS `read_pico` | TF 根目录 `Pico-settings.backup`；含已定义字段和阅读记录，不是整份 NVS / Defined fields only | [settings.c](../../../main/settings/settings.c)：当前写 v58，兼容读取旧备份 / Writes v58 and reads older formats |
 | 网格书架书名 / Grid shelf captions | NVS `read_pico/shelf_titles`，深色书轨、亚克力各一位 / One bit each for rail and acrylic | v48 起随配置备份迁移 / Included from v48 | 缺失或非法值默认两项均关 / Missing or invalid values default to both off |
+| 网格书架封面进度 / Grid shelf cover progress | NVS `read_pico/shelf_progress`，深色书轨、亚克力各一位 / One bit each for rail and acrylic | v58 起随配置备份迁移；旧备份保留本机设置 / Included from v58; older backups preserve the local setting | 缺失或非法时两项默认开启；只控制封面角标 / Both default on when missing or invalid; affects cover badges only |
 | 书封显示方式、自动联网开关和前光 / Cover framing, automatic network switches and frontlight | `read_pico/lock_png_mode`、`auto_time`、`auto_ota`、`fl_*` | v48 恢复透明书封取景、自动对时和 OTA 开关、前光开关/亮度/色温；无前光的机型不应用硬件 / Restored from v48; apply light only on supported hardware | 图像仍需原路径，服务检查点不迁移 / Images need original paths; service checkpoints are not copied |
 | 书籍封面壁纸 / Book cover wallpaper | NVS `read_pico/lock_face`、`off_art` / One selection per purpose | v49 保存两页各自的书籍封面样式与取景；未记录取景时默认为完整显示 / v49 preserves both Book Cover selections and fit modes; records without fit flags default to contain | 不把封面像素写入设置备份；显示时按阅读记录读取书源 / Cover pixels are not in the settings backup; read the source when displaying the wallpaper |
 | 独立关机壁纸 / Independent shutdown art | NVS `read_pico/off_art`；TF `/sdcard/.readpico/shutdown/0.bin`、`1.bin` / Single config and dual pixel slots | v47导出选择、取景、票根背景、日历版式、提示、源路径与缓存身份；**不含图片字节**。v45及以前恢复系统默认，v46留白迁移默认，自定义缓存缺失回退系统图 / Config only; legacy defaults and missing-cache fallback | [shutdown_wallpaper.c](../../../main/services/shutdown_wallpaper.c)、[壁纸](LOCK_STYLE_PICKER.md)；自定义图片仅存TF，同卡重启可读，无卡/坏缓存回退；重选或修改取景需原图，票根/拼贴可读取卡上素材 / SD-only cached images survive reboot; absent/corrupt caches fall back, reframing needs the source |
@@ -53,9 +54,9 @@ Restore rehearses all NVS writes on an in-memory copy using the actual page allo
 
 便签本使用书架样式编号 6；包含该样式的 v49 备份需要支持便签本的固件，旧固件降级恢复须使用旧固件已保存的兼容备份。/ Notepad uses shelf style ID 6; a v49 backup containing it requires notepad-capable firmware. Before downgrading, retain a compatible backup made on the older firmware.
 
-v48–v57 恢复先校验数据和 WiFi 容量再写入，**不是跨卷回滚事务**。手账为快照替换。备份含明文 WiFi 密码；请妥善保管。要还原实际书架，必须另存 `books/` 目录树（含空目录）和原书。
+v48–v58 恢复先校验数据和 WiFi 容量再写入，**不是跨卷回滚事务**。手账为快照替换。备份含明文 WiFi 密码；请妥善保管。要还原实际书架，必须另存 `books/` 目录树（含空目录）和原书。
 
-v48–v57 validate data and WiFi capacity before writing; later I/O can still fail across stores. Journal snapshots replace rather than merge. Protect plaintext WiFi credentials. Back up the actual `books/` tree, including empty folders, separately.
+v48–v58 validate data and WiFi capacity before writing; later I/O can still fail across stores. Journal snapshots replace rather than merge. Protect plaintext WiFi credentials. Back up the actual `books/` tree, including empty folders, separately.
 
 手势操作写入 `read_pico/fs_gestures`（bit 0 开关，bits 1–2 为窄／标准／宽；合法值 0–5，缺省 3）。v52 备份携带该字节与反码，先校验后恢复；v51 及以前不改本机手势偏好。/ Gesture controls store enablement and edge width together. Backup v52 validates the byte and its complement before applying changes; older backups preserve the local preference.
 
@@ -118,5 +119,7 @@ v55 在 v54 按键尾块之后、手账之前追加两字节主题背景偏好�
 v56 在 v55 主题背景尾块之后、手账之前追加带 FNV-1a 校验的 10 项快捷栏排列块（新增「截屏」项，默认隐藏）；v45 固定槽位保留 9 项兼容布局，v45–v55 旧备份与旧版 9 项 NVS 配置读取时自动在隐藏位补入「截屏」。截屏输出为 4-bit 灰度 PNG，保存在 TF 卡 `/sdcard/pictures/screenshot/`，不写入配置备份。/ V56 appends a checked 10-item quick-bar layout tail (adding Screenshot, hidden by default) after v55 theme background and before the journal, while retaining the 9-item v45 slot so v45–v55 backups and legacy 9-item NVS layouts migrate by appending Screenshot as hidden. Captured 4-bit grayscale PNG screenshots live in `/sdcard/pictures/screenshot/` on TF and are excluded from backups.
 
 v57 在 v56 快捷栏块之后、手账之前追加「电源键双击锁屏／唤醒」布尔值及反码。偏好保存在 `read_pico/pwr_dbl_lock`，缺失或无效默认为关闭；恢复 v56 及更早的配置备份不改动现有偏好。/ V57 adds the double-click power lock/wake byte and its complement after the v56 quick-bar block and before the journal. NVS `read_pico/pwr_dbl_lock` defaults to off when missing or invalid; restoring v56 or earlier leaves the current setting unchanged.
+
+v58 在 v57 电源键偏好之后、手账之前追加封面进度的两位掩码及反码（bit0 深色书轨、bit1 亚克力）。恢复 v57 及更早备份不改动本机的封面进度设置。/ V58 appends the two-bit cover progress mask and its complement after the v57 power-key preference and before the journal (bit 0 rail, bit 1 acrylic). Restoring v57 or older leaves the local cover progress settings unchanged.
 
 上键「锁屏」使用编号 16，复用已有上键单击、双击和长按字段，不新增备份块。左、中、右键及九宫格不接受该编号；不支持这个编号的旧固件无法恢复含此绑定的备份。/ Up Lock uses ID 16 in the existing Up single, double and hold fields with no new backup block. Other keys and the tap grid reject the ID. Older firmware without ID 16 support cannot restore a backup containing the binding.

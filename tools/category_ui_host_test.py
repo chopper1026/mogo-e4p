@@ -58,8 +58,10 @@ static bool test_pending(const char *root){(void)root;return pending;}
 static const char *app_settings_books_dir(void){return physical?test_root:"/sdcard/books";}
 static int shelf_style;
 static unsigned shelf_titles;
+static unsigned shelf_progress=3;
 static int app_settings_shelf_style(void){return shelf_style;}
 static bool app_settings_shelf_show_titles(uint8_t style){return style==1?shelf_titles&1:style==2?shelf_titles&2:false;}
+static bool app_settings_shelf_show_cover_progress(uint8_t style){return style==1?shelf_progress&1:style==2?shelf_progress&2:false;}
 static uint8_t app_settings_system_contrast(void){return 100;}
 #define APP_SHELF_STYLE_NOTEPAD 6
 static int shelf_rows(void){return shelf_style==APP_SHELF_STYLE_NOTEPAD?UI_NOTEPAD_ROWS:shelf_style==5?4:9;}
@@ -332,7 +334,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
         code += host.function(name, BOOK) + "\n"
-    for name in ("settings_card", "shelf_style_card", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style", "draw_style_thumbnail"):
+    for name in ("settings_card", "setting_toggle_track", "shelf_style_card", "shelf_style_toggle_rect", "draw_shelf_style_toggle", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style", "draw_style_thumbnail"):
         code += host.function(name, SETTINGS) + "\n"
     tail = host.function("render", BOOK)
     tail = tail[tail.index("    ui_clear_page(fb);\n    // 留白保持纯白"):]
@@ -668,6 +670,17 @@ static void shelf_progress_badge_checks(app_ctx_t *ctx,const char *output){
     for(int style=1;style<=2;++style){
         shelf_style=style;
         shelf_snapshot(ctx,output,style==1?"shelf-rail-badges":"shelf-acrylic-badges");
+        for(int selection=0;selection<=1;++selection){
+            s_shelf_selecting=selection;
+            shelf_progress=3u ^ (1u<<(style-1));
+            render(ctx,ctx->fb);memcpy(base,ctx->fb,bytes);
+            shelf_progress=3;
+            for(int row=0;row<9;++row)s_shelf[row].has_progress=false;
+            render(ctx,ctx->fb);assert(!memcmp(base,ctx->fb,bytes));
+            for(int row=0;row<9;++row)s_shelf[row].has_progress=has_prog[row];
+            render(ctx,ctx->fb);assert(memcmp(base,ctx->fb,bytes));
+        }
+        s_shelf_selecting=false;
         // 未开始阅读的封面不画角标；在纯黑底与纯白底上逐像素验证阅读中与已读完双态。
         // Unread covers omit the badge; verify reading and finished contrast on solid white/black covers.
         ui_clear_page(ctx->fb);
@@ -820,8 +833,23 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             for(int j=0;j<4;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
             assert(ui_font_has_text(shelf_style_name(id)));
             settings_card(fb,card,24,id==APP_SHELF_STYLE_NOTEPAD?0xd0:UI_GRAY_WHITE,0x70);
-            if(i<2)draw_style_thumbnail(fb,id,card.y+11,true);
-            else draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
+            if(i<2){
+                const int top=card.y+11;
+                EpdRect titles=shelf_style_toggle_rect(card,false),progress=shelf_style_toggle_rect(card,true);
+                assert(titles.x+titles.width==progress.x && titles.y==progress.y);
+                assert(progress.y+progress.height==card.y+card.height);
+                assert(!ui_rect_hit(titles,progress.x,progress.y) && ui_rect_hit(progress,progress.x,progress.y));
+                assert(!ui_rect_hit(progress,progress.x,progress.y-1));
+                draw_style_thumbnail(fb,id,top,true,false);
+                const uint8_t reading=ui_read_pixel(fb,220,top+4),finished=ui_read_pixel(fb,530,top+4);
+                const uint8_t caption=ui_read_pixel(fb,145,top+173);
+                draw_style_thumbnail(fb,id,top,true,true);
+                assert(ui_read_pixel(fb,220,top+4)!=reading && ui_read_pixel(fb,530,top+4)!=finished);
+                assert(ui_read_pixel(fb,145,top+173)==caption);
+                if(i==1)draw_style_thumbnail(fb,id,top,true,false);
+                draw_shelf_style_toggle(fb,titles,"显示书名",true);
+                draw_shelf_style_toggle(fb,progress,"显示封面进度",i==0);
+            } else draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
         }
         if(scale==100){char p[1024];snprintf(p,sizeof(p),"%s/shelf-style-cards-100.raw",output);save(p,fb);}
         assert(shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD);

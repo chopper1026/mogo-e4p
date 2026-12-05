@@ -953,8 +953,19 @@ static EpdRect shelf_style_card(int index) {
     return index < 2 ? (EpdRect){36, 263 + index * 300, 612, 277} :
                        (EpdRect){36 + (index - 2) * 314, 863, 298, 230};
 }
-static EpdRect shelf_style_titles_row(EpdRect card) {
-    return (EpdRect){card.x, card.y + 228, card.width, card.height - 228};
+static EpdRect shelf_style_toggle_rect(EpdRect card, bool progress) {
+    const int half = card.width / 2;
+    return (EpdRect){card.x + (progress ? half : 0), card.y + 228,
+                     progress ? card.width - half : half, card.height - 228};
+}
+static void draw_shelf_style_toggle(uint8_t *fb, EpdRect rect, const char *label, bool enabled) {
+    const int label_x = rect.x + 24;
+    const EpdRect track = {rect.x + rect.width - 93, rect.y + (rect.height - 39) / 2, 69, 39};
+    int px = ui_text_effective_px(22);
+    if (px > 32) px = 32;
+    while (px > 16 && ui_text_fixed_width_px(px, label) > track.x - label_x - 8) --px;
+    ui_text_fixed_vc(fb, label_x, rect.y + rect.height / 2, px, label, EPD_DRAW_ALIGN_LEFT, false);
+    setting_toggle_track(fb, track, enabled);
 }
 static uint8_t shelf_style_id(int index) {
     static const uint8_t ids[] = {1, 2, 5, APP_SHELF_STYLE_NOTEPAD};
@@ -988,7 +999,7 @@ static void draw_compact_shelf_style(uint8_t *fb, EpdRect card, uint8_t style, b
     if (active) epd_fill_circle(rx, cy, 6, UI_GRAY_BLACK, fb);
 }
 
-static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles) {
+static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles, bool progress) {
     if (top < 242 || top + 170 >= UI_NAV_TOP) return;
     const int left = 99;
     for (int i = 0; i < 3; ++i) {
@@ -1002,7 +1013,7 @@ static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles) {
         ui_hairline(fb, top + 111, x + 44, 28, i == 1 ? 0xc0 : 0xe0);
         // 示意封面右上角贴角圆弧签：首本阅读中、中本未读留白、末本已读。
         // Schematic flush top-right corner tabs: reading on cover 0, unread on cover 1, finished on cover 2.
-        if (i == 0 || i == 2) {
+        if (progress && (i == 0 || i == 2)) {
             const bool done = i == 2;
             const int x1 = x + 115, x0 = x1 - 33, y0 = top, y1 = top + 16, r = 6;
             const int cx = x0 + r, cy = y1 - r;
@@ -1678,11 +1689,12 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             EpdRect card = shelf_style_card(i);
             const uint8_t style = shelf_style_id(i);
             const bool active = app_settings_shelf_style() == style;
-            const bool titles = app_settings_shelf_show_titles(style);
             const int y = card.y;
             settings_card(fb, card, 24, active ? 0xd0 : UI_GRAY_WHITE, active ? 0x58 : 0x70);
             if (i >= 2) { draw_compact_shelf_style(fb, card, style, active); continue; }
-            draw_style_thumbnail(fb, style, y + 11, titles);
+            const bool titles = app_settings_shelf_show_titles(style);
+            const bool progress = app_settings_shelf_show_cover_progress(style);
+            draw_style_thumbnail(fb, style, y + 11, titles, progress);
             int title_px = ui_text_effective_px(23), detail_px = ui_text_effective_px(17);
             if (title_px > 30) title_px = 30;
             if (detail_px > 22) detail_px = 22;
@@ -1690,14 +1702,11 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             ui_text_fixed_vc(fb, 310, y + 207, detail_px, "每页 9 本", EPD_DRAW_ALIGN_LEFT, false);
             epd_draw_circle(609, y + 207, 13, UI_GRAY_BLACK, fb);
             if (active) epd_fill_circle(609, y + 207, 6, UI_GRAY_BLACK, fb);
-            if (style != 5) {
-                EpdRect row = shelf_style_titles_row(card);
-                settings_divider(fb, row.y, 68, 548);
-                int switch_px = ui_text_effective_px(22);
-                if (switch_px > 32) switch_px = 32;
-                ui_text_fixed_vc(fb, 68, row.y + row.height / 2, switch_px, "显示书名", EPD_DRAW_ALIGN_LEFT, false);
-                setting_toggle_track(fb, (EpdRect){546, row.y + 5, 69, 39}, titles);
-            }
+            const EpdRect titles_toggle = shelf_style_toggle_rect(card, false);
+            const EpdRect progress_toggle = shelf_style_toggle_rect(card, true);
+            settings_divider(fb, titles_toggle.y, 68, 548);
+            draw_shelf_style_toggle(fb, titles_toggle, "显示书名", titles);
+            draw_shelf_style_toggle(fb, progress_toggle, "显示封面进度", progress);
         }
         ui_nav_draw(fb, 3);
         return;
@@ -2875,8 +2884,12 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             EpdRect card = shelf_style_card(i);
             if (!ui_rect_hit(card, ev->x0, y)) continue;
             const uint8_t style = shelf_style_id(i);
-            if (i < 2 && ui_rect_hit(shelf_style_titles_row(card), ev->x0, y)) {
-                const bool saved = app_settings_set_shelf_show_titles(style, !app_settings_shelf_show_titles(style));
+            const bool titles = i < 2 && ui_rect_hit(shelf_style_toggle_rect(card, false), ev->x0, y);
+            const bool progress = i < 2 && ui_rect_hit(shelf_style_toggle_rect(card, true), ev->x0, y);
+            if (titles || progress) {
+                const bool saved = progress
+                    ? app_settings_set_shelf_show_cover_progress(style, !app_settings_shelf_show_cover_progress(style))
+                    : app_settings_set_shelf_show_titles(style, !app_settings_shelf_show_titles(style));
                 snprintf(s_notice, sizeof(s_notice), "%s", saved ? "" : ui_tr("保存失败，请重试"));
                 return APP_REDRAW_PAGE;
             }

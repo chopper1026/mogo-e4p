@@ -4481,6 +4481,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     const uint8_t style = app_settings_shelf_style();
     const bool notepad = style == APP_SHELF_STYLE_NOTEPAD;
     const bool show_titles = app_settings_shelf_show_titles(style);
+    const bool show_cover_progress = app_settings_shelf_show_cover_progress(style);
     const int rows = shelf_rows(), first = ctx->leaf * rows;
     const bool notepad_fast = notepad && app_settings_main_fast_refresh();
     if (notepad) ui_notepad_paper(fb, s_shelf_selecting, notepad_fast);
@@ -4503,7 +4504,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         if (s_pressed_control == row && !(s_shelf_selecting && show_titles))
             r.y -= style == 5 ? SHELF_LIST_BOUNCE_PX : SHELF_BOOK_LIFT_PX;
         draw_shelf_cover(fb, r, row, s_shelf[i].name, s_shelf[i].favorite);
-        if (style == 1 || style == 2)
+        if (show_cover_progress)
             draw_shelf_progress_badge(fb, r, row, &s_shelf[i]);
         if (style == 5) draw_list_row(fb, row, &s_shelf[i]);
     }

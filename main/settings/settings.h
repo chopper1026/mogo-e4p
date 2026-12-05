@@ -532,6 +532,11 @@ void app_settings_set_shelf_style(uint8_t style);
 bool app_settings_shelf_show_titles(uint8_t style);
 /// 不支持的样式或保存失败返回 false，不修改内存状态。/ Unsupported styles or failed saves leave state unchanged.
 bool app_settings_set_shelf_show_titles(uint8_t style, bool show);
+/// 深色书轨与亚克力独立记忆封面进度显隐，默认开启；其他样式无封面角标。
+/// Rail and acrylic remember cover progress visibility separately (on by default); other styles have no cover badge.
+bool app_settings_shelf_show_cover_progress(uint8_t style);
+/// 不支持的样式或保存失败返回 false，不修改内存状态。/ Unsupported styles or failed saves leave state unchanged.
+bool app_settings_set_shelf_show_cover_progress(uint8_t style, bool show);
 /// 固定 TF 根目录：/sdcard/books 与 /sdcard/fonts；旧配置/备份不能修改。/ Fixed TF roots, unaffected by legacy settings/backups.
 const char* app_settings_books_dir(void);
 const char* app_settings_fonts_dir(void);
