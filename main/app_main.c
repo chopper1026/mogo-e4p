@@ -306,7 +306,10 @@ void app_main(void) {
     // Resume after timed power-off is an unlock transition; when the lock frame validated, both frame
     // references match the panel so the first target page can use a differential GC16 (normal 36-phase
     // table) and skip the complete 48-phase output. Only a missed frame cache (splash path) keeps 48-phase.
-    if (resuming && !restored_lock) display_request_full_refresh();
+    // 开机图路径同样要一次干净首帧，但不必整屏 48 相：只驱动变化像素的整屏 GC16 没有整屏黑闪。
+    // The splash path also needs one clean first frame, but not a whole-screen 48-phase output: a
+    // differential whole-screen GC16 avoids the whole-screen black flash.
+    if (resuming && !restored_lock) display_request_diff_refresh();
     app_loop_run(&(app_loop_config_t){
         .hl = &hl,
         .fb = framebuffer,

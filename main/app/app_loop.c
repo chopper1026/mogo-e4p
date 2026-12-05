@@ -1053,9 +1053,15 @@ void app_loop_run(const app_loop_config_t* config) {
                     if (reader_power_lock) {
                         prepare_lock(&ctx, current, true);
                         main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
+                        // 出图成功时面板与前后帧都停在锁屏图上，醒来回原页只需一次正常 36 相差分 GC16，
+                        // 与校验通过的关机唤醒同一条路径；只有出图失败、画面未知时才保留完整 48 相整屏全刷，
+                        // 这正是浅睡唤醒整屏黑一下的来源。
+                        // On success the panel and both references hold the lock art, so the page after wake is
+                        // one ordinary 36-phase differential GC16, the same path as a validated cold boot
+                        // resume; only a failed present (unknown state) keeps the complete 48-phase refresh.
+                        const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
                         discard_lock_input(&ctx, &latest, &was_touched);
-                        display_request_full_refresh();
+                        if (!lock_kept) display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
                         app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -1099,10 +1105,12 @@ void app_loop_run(const app_loop_config_t* config) {
                         prepare_lock(&ctx, current, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+                        // 同上一处：出图成功走正常 36 相差分，出图失败才完整 48 相全刷。
+                        // Same as above: 36-phase differential on success, complete refresh only on failure.
+                        const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                              !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
                         discard_lock_input(&ctx, &latest, &was_touched);
-                        display_request_full_refresh();
+                        if (!lock_kept) display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
                         app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -1229,11 +1237,14 @@ void app_loop_run(const app_loop_config_t* config) {
             // 等按键/拿起期间允许降到空闲主频；唤醒后立刻回到最高主频再继续界面。
             // Allow the idle frequency while waiting for a key or pickup; regain the max frequency on wake.
             app_power_policy_idle();
-            enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+            // 自动锁屏：出图成功时面板与前后帧都在锁屏图上，唤醒回原页走正常 36 相差分，不再整屏 48 相全刷黑一下。
+            // Auto lock: on success the panel and both references hold the lock art, so the page after wake uses
+            // the ordinary 36-phase differential instead of the complete 48-phase refresh.
+            const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
             app_power_policy_active();
             discard_lock_input(&ctx, &latest, &was_touched);
-            display_request_full_refresh();
+            if (!lock_kept) display_request_full_refresh();
             ctx.now_ms = esp_timer_get_time() / 1000;
             last_input_ms = ctx.now_ms;
             app_media_poll(&ctx, current, &media_mounted, &media_invalidated);

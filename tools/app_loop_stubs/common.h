@@ -61,7 +61,7 @@ bool device_power_key_sampler_start(void);
 bool device_power_key_sampler_enable(bool);
 typedef enum { DEVICE_POWER_KEY_NONE, DEVICE_POWER_KEY_SHORT, DEVICE_POWER_KEY_LONG } device_power_key_action_t;
 device_power_key_action_t device_power_take_key_action(void);
-void enter_lock_and_sleep(EpdiyHighlevelState*, int64_t*, void*, void*, bool, bool);
+bool enter_lock_and_sleep(EpdiyHighlevelState*, int64_t*, void*, void*, bool, bool);
 void app_lock_feedback(EpdiyHighlevelState*);
 void app_lock_wait_key_idle(int);
 typedef enum { APP_SLEEP_SOFT, APP_SLEEP_OFF } app_sleep_mode_t;

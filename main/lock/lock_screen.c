@@ -32,6 +32,11 @@
 #define LOCK_SCREEN_CACHE_PARENT "/sdcard/.readpico"
 #endif
 #define LOCK_ART_PATH LOCK_SCREEN_CACHE_PARENT "/locks/pin-background.bin"
+// 浅睡（无整机断电）不保存锁屏缓存：锁屏等待期间面板与 back_fb 已停在锁屏图上，
+// 唤醒后 restore_art 直接从 SPIRAM 里的现有 fb 重绘，不依赖这份缓存；只在真断电/定时关机前保存一次即可。
+// Light sleep (no full power-off) never saves the lock cache: during the locked wait the panel and back_fb
+// already hold the lock image, so on wake restore_art simply repaints from the existing SPIRAM fb, which
+// never depends on this cache. Save it only before a real power-off / timed shutdown handoff.
 #define ART_MAGIC UINT32_C(0x50414432)
 #define ART_MAGIC_RLE UINT32_C(0x50414433)
 typedef struct {uint32_t magic,rotation,style,checksum;uint64_t wallpaper;} art_header_t;

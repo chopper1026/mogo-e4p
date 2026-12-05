@@ -36,6 +36,12 @@
  * Frozen: Retain true history including the badge and add no frame copy. Keys and pickup always
  * wake from hardware interrupts; the back-off only touches the missed-interrupt fallback timer,
  * so press and pickup latency stays unchanged.
+ * 用户修订 2026-12-05：锁屏出图不再一律清白重刷——锁屏图与面板当前帧（真实后缓冲）差异低于阈值时
+ * 只差分整屏（变化像素才被驱动，全透明书封甚至完全不出图）；差异大或面板画面未知时才 epd_clear + from-white。
+ * User revision 2026-12-05: the lock face no longer always clears and repaints; when the lock art differs
+ * from the panel's true back buffer by less than a threshold the whole screen is only differential (changed
+ * pixels driven, and an exact match skips the output), which also removes the whole-screen white and black
+ * flashes of the transparent cover. Only a large difference or an unknown panel frame keeps epd_clear + from-white.
  */
 #include "app_lifecycle.h"
 #include "ui_builtin_image.h"
@@ -151,6 +157,26 @@ static bool draw_wallpaper(uint8_t *framebuffer) {
         ui_wallpaper_prepare_lock_mode(framebuffer,path,
             app_settings_wallpaper_mode() == APP_WALLPAPER_MODE_FIT
                 ? UI_WALLPAPER_MODE_FIT : UI_WALLPAPER_MODE_CROP);
+}
+
+// 锁屏图与面板当前帧的差异占比（按 4bit 像素逐点比较）。
+// 差异小说明锁屏几乎就是当前页，整屏清白重刷只会白闪一下，直接差分整屏 GC16 更柔和也更快；
+// 差异大仍走 epd_clear + from-white，保证锁屏干净不残影。
+// Difference ratio between the lock art and the panel's current frame (4-bit pixels).
+// A small ratio means the lock face is nearly the current page, so the full white clear is only a flash and
+// a differential full GC16 is gentler and faster; a large ratio keeps epd_clear + from-white so the lock
+// face stays clean.
+#define LOCK_ART_KEEP_PAGE_PERMILLE 120
+static unsigned lock_art_diff_permille(const uint8_t *target, const uint8_t *shown, size_t bytes) {
+    if (!target || !shown || !bytes) return 1000u;
+    size_t different = 0;
+    for (size_t i = 0; i < bytes; ++i) {
+        const uint8_t a = target[i], b = shown[i];
+        if (a == b) continue;
+        if ((a & 0xF0u) != (b & 0xF0u)) ++different;
+        if ((a & 0x0Fu) != (b & 0x0Fu)) ++different;
+    }
+    return (unsigned)(different * 1000u / ((size_t)bytes * 2u));
 }
 
 static cst836u_handle_t s_tp;
@@ -816,7 +842,7 @@ void app_restart_host(void) {
     while (true) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
-void enter_lock_and_sleep(
+bool enter_lock_and_sleep(
     EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc, cst836u_handle_t touch,
     bool reader_background, bool light_only
 ) {
@@ -834,7 +860,9 @@ void enter_lock_and_sleep(
     if (!radio_paused) {
         pico_boot_clear_resume();
         ESP_LOGW(TAG, "lock postponed while transfer is busy");
-        return;
+        // 这次没出锁屏图：面板画面未知，调用方仍要完整 48 相全刷。
+        // No lock art this time; the panel state is unknown, so the caller keeps the complete refresh.
+        return false;
     }
     const bool key_sampling = device_power_key_sampler_enable(false);
     const int64_t lock_t_prep = esp_timer_get_time();
@@ -866,21 +894,47 @@ void enter_lock_and_sleep(
     }
     const int64_t lock_t_art = esp_timer_get_time();
     int64_t lock_t_clear = lock_t_art, lock_t_panel = lock_t_art;
-    // 透明票根和透明书封的画布就是"当前页面+叠加图"，与面板真实状态一致，可以直接差分整屏GC16；
-    // 其他样式把画布刷成了白底，必须先 epd_clear 让面板变白，from-white 的LUT才成立。
+    // 透明票根和透明书封的画布就是"当前页面+叠加图"，与面板真实状态一致，可以直接整屏GC16；
+    // 其他样式把画布刷成了白底，通常必须先 epd_clear 让面板变白，from-white 的LUT才成立。
+    // 但锁屏图与面板当前帧（真实后缓冲，不复制帧）几乎重合时，清白重刷只是一次白闪，只驱动变化像素更合适；
+    // 差异大时仍清白重刷，免得差分把旧灰阶留在屏上；完全重合时干脆不出图。
     // The transparent ticket/cover canvas is the current page plus the overlay, matching the real panel, so a
-    // differential full GC16 is valid; other styles reset the canvas to white and need the clear first.
+    // whole-screen GC16 is valid; other styles reset the canvas to white and normally need the clear first.
+    // When the lock art nearly equals the panel's current frame (the true back buffer, no frame copy), the white
+    // clear is only a flash and a differential over the changed pixels wins; a large difference keeps the clear
+    // so no old gray levels stay on the panel; an exact match skips the output altogether.
     bool keep_page = overlay && lock_drawn;
+    bool same_page = false;
+    bool near_page = false;
+    if (lock_drawn && !display_panel_needs_repair()) {
+        // 供电或扫描故障后面板画面未知，差分没有基准，一律回清白重刷。
+        // After a power or scan fault the panel frame is unknown and a differential has no baseline.
+        const size_t fb_bytes = (size_t)epd_width() / 2u * (size_t)epd_height();
+        const unsigned permille = lock_art_diff_permille(framebuffer, hl->back_fb, fb_bytes);
+        same_page = permille == 0;
+        near_page = permille <= LOCK_ART_KEEP_PAGE_PERMILLE;
+    }
     enum EpdDrawError result = EPD_DRAW_SUCCESS;
     if (feedback_visible) result = update_display_full(hl);
     if (!feedback_visible || result != EPD_DRAW_SUCCESS) {
-        if (keep_page) {
+        if (same_page) {
+            // 锁屏图与面板当前帧完全一致（典型是全透明书封）：没有像素要驱动，直接不出图，
+            // 那一次整屏白闪和随后的黑闪都不会发生。
+            // The lock art equals the panel's current frame (a fully transparent cover): nothing to drive, so
+            // skip the output entirely and neither the whole-screen white flash nor the black one happens.
+            lock_t_clear = lock_t_panel = esp_timer_get_time();
+            result = EPD_DRAW_SUCCESS;
+        } else if (keep_page || near_page) {
+            // 只驱动变化像素：叠加的票根/书封干净落屏，没变的像素不动，不整屏白闪也不整屏黑闪。
+            // Drive only the changed pixels: the overlay lands cleanly while untouched pixels stay put, with
+            // neither the whole-screen white flash nor the whole-screen black one.
             lock_t_clear = esp_timer_get_time();
-            result = update_display_full(hl);
+            result = update_display_mode_diff(hl, MODE_GC16);
             lock_t_panel = esp_timer_get_time();
         } else {
-            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。自动/其他样式/失败保留原清屏。
-            // A successful badge needs no second white clear; GC16 uses its true history. Idle/other/fault paths retain original clearing.
+            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。差异大/其他样式/失败保留原清屏。
+            // A successful badge needs no second white clear; GC16 uses its true history. A large difference,
+            // other styles or a fault keep the original clearing.
             epd_poweron();
             epd_clear();
             lock_t_clear = esp_timer_get_time();
@@ -951,6 +1005,12 @@ void enter_lock_and_sleep(
     }
     (void)device_power_key_sampler_enable(key_sampling);
     ESP_LOGI(TAG, "unlocked");
+    // 返回锁屏出图结果：成功时面板与前后帧都在锁屏图上，醒来回原页走正常 36 相差分；
+    // 出图失败时画面未知，调用方仍需完整 48 相整屏全刷清残影。
+    // Return the lock-present result: on success the panel and both references hold the lock art, so the
+    // page after wake uses the ordinary 36-phase differential; on failure the state is unknown and the
+    // caller still needs the complete 48-phase full refresh to clear ghosting.
+    return keep_panel;
 }
 
 void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h_handle_t acc) {

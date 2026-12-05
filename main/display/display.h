@@ -56,6 +56,10 @@ void display_present_end(bool held);
 /// 解锁或阅读返回时，下一张完成绘制的画面使用完整48相GC16整屏全像素清理；成功才消费请求。
 /// Clean the next completed unlock/reader-return frame with complete 48-phase full-pixel GC16; consume only on success.
 void display_request_full_refresh(void);
+/// 请求下一次整屏 GC16 只驱动变化像素：唤醒/解锁首帧用，避免整屏白闪黑闪；失败仍按普通全刷重试。
+/// Ask the next whole-screen GC16 to drive changed pixels only: for the first wake/unlock frame without the
+/// whole-screen white/black flash; a failure still retries as an ordinary full refresh.
+void display_request_diff_refresh(void);
 enum EpdDrawError update_display_mode(EpdiyHighlevelState* hl, enum EpdDrawMode mode);
 /// 普通页面切换使用真实差分 GL16；未变化像素不进入 dirty map。
 /// True differential GL16 for ordinary page transitions; unchanged pixels stay clean.
@@ -99,6 +103,10 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl);
 /// cut in the middle of a refresh leaves behind.
 /// 返回最终整屏输出结果；失败时调用方不能报告成功。/ Return the final full-frame result; callers must not report success on failure.
 enum EpdDrawError display_panel_repair(EpdiyHighlevelState* hl);
+/// 面板画面未知（供电或扫描故障）时返回真：调用方必须先清白重刷，不能差分。
+/// True while the panel optical frame is unknown after a power or scan fault: the caller must clear
+/// and repaint, never drive a differential on top of it.
+bool display_panel_needs_repair(void);
 /// 图片页清除旧光学状态，再驱动完整灰阶。/ Clear the prior optical state and drive the full gray ladder for images.
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl);
 /// 阅读开书首帧只做一轮清理，再驱动完整灰阶，减少黑闪。/ Reader entry image frame uses one cleanup cycle before the full gray ladder.
