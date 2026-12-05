@@ -44,6 +44,16 @@
  * that but keeps the vendor equal pairs, so dilation's unchanged pixels took a white-black trip
  * and drew a thin outline. Illustration pages now have their own derivative: dark pairs keep
  * the erase, equal pairs hold.
+ * 用户 2026-12-05：水波纹停下后正文还会再暗一下——原厂每个动作段前垫着 16 相前导保持，
+ * 擦除波前扫过时新字的推黑才刚开始（带内约 177ms）。改为修订 2026-10-21 的「保留前导擦除」：
+ * 无背景的水波纹改用快表，动作段左对齐到第 0 相、相等对保持，相数与帧时序不变、翻页时长不变；
+ * 背景与插图派生表仍从原表派生，迁移顺序维持原厂。
+ * User report 2026-12-05: text darkened once more after the ripple stopped -- every vendor run
+ * sits behind 16 leading holds, so new glyphs only begin to darken once the erase front has
+ * swept past (about 177 ms inside a band). This revises the 2026-10-21 "keep the leading
+ * erase": no-background water turns take a fast table with runs left-aligned to phase 0 and
+ * equal pairs held, keeping the phase count, frame timing and turn length; the background and
+ * illustration derivatives still derive from the original table in vendor order.
  */
 #include "display_reader_waveform.h"
 #include "display_main_waveform.h"
@@ -89,6 +99,19 @@ static const EpdWaveformMode s_water_mode = {5, 1, s_water_ranges};
 static const EpdWaveformMode* s_water_modes[] = {&s_water_mode};
 static EpdWaveform s_water_waveform = {.num_modes=1, .num_temp_ranges=1, .mode_data=s_water_modes};
 static bool s_water_ready;
+
+// 水波纹快表：基表（water_table）左对齐后把相等对置保持，只服务无背景的水波纹翻页。
+// 相数与基表相同，错相 8 带的拍数、节拍和翻页时长都不变。
+// Water fast table: the base table left-aligned with equal pairs held, for no-background water
+// turns only. The phase count matches the base, so the staggered eight-band tick count, its
+// cadence and the turn length all stay put.
+static uint8_t s_water_fast_data[E0470_GL16_FRAMES][16][4];
+static const EpdWaveformPhases s_water_fast_phases = {E0470_GL16_FRAMES, (const uint8_t*)s_water_fast_data, NULL};
+static const EpdWaveformPhases* s_water_fast_ranges[] = {&s_water_fast_phases};
+static const EpdWaveformMode s_water_fast_mode = {5, 1, s_water_fast_ranges};
+static const EpdWaveformMode* s_water_fast_modes[] = {&s_water_fast_mode};
+static EpdWaveform s_water_fast_waveform = {.num_modes=1, .num_temp_ranges=1, .mode_data=s_water_fast_modes};
+static bool s_water_fast_ready;
 
 // 背景页派生表：相数运行时定，结构与上面三张同构。
 // Background derivative: the phase count lands at runtime; the structure mirrors the three above.
@@ -226,6 +249,16 @@ static void bg_set(uint8_t (*data)[16][4], int f, int to, int from, int v) {
         (uint8_t)((data[f][to][from / 4] & ~(3u << shift)) | ((unsigned)v << shift));
 }
 
+// 相等对（同一灰阶进出一致）在差分里没有动作：原厂表却给了完整擦白+推黑，脏区膨胀带上的
+// 未变化像素就跟着走一圈白黑往返。这里把前 limit 个灰阶的对角全部置保持。
+// Equal pairs carry no action in a differential, yet the vendor table gives them a full
+// white-then-black run, so unchanged pixels dragged along by dirty-mask dilation make a
+// white-black trip. Hold the diagonal of the first `limit` grays.
+static void hold_equal_pairs(uint8_t (*data)[16][4], int frames, int limit) {
+    for (int g = 0; g < limit && g < 16; ++g)
+        for (int f = 0; f < frames; ++f) bg_set(data, f, g, g, 0);
+}
+
 // 原厂对深色对的骨架是「先冲白轨擦除、再压黑轨饱和、灰尾落位」——深底图片上的
 // 文字足迹每次翻页都整段白→黑往返，这就是黑闪。对角迁移（白→黑）没有擦除、直接
 // 单调推：把深色对的前导擦白整段剥掉，只留「黑饱和 + 灰尾」右对齐，迁移变成与
@@ -327,8 +360,7 @@ static int build_bg_derivative(uint8_t (*data)[16][4], int erase_max, bool strip
     // The bulk of the flashing lives on equal pairs: every vendor (g,g) except pure white
     // carries a full white-then-black run, and a differential still drives the unchanged
     // pixels that dirty-mask dilation brings along. Hold them all.
-    for (int g = 0; g < 15; ++g)
-        for (int f = 0; f < frames; ++f) bg_set(data, f, g, g, 0);
+    hold_equal_pairs(data, frames, 15);
     bg_boost_white_column(data, frames);
     return frames;
 }
@@ -365,8 +397,28 @@ const EpdWaveform* display_reader_image_waveform(void) {
     return &s_image_waveform;
 }
 
+// 水波纹快表：基表（water_table）左对齐后把相等对置保持。原厂每个动作段前垫着 16 相前导保持，
+// 擦除波前扫完时新字的推黑才开始，这就是动画停下后又暗一下的来源；左对齐把动作起点搬到
+// 带首，相数与帧时序不变。背景/插图派生表仍以 water_table() 为基底，顺序维持原厂。
+// The water fast table: the base left-aligned, then equal pairs held. Vendor runs sit behind 16
+// leading holds, so new glyphs only start to darken once the erase front has swept past --
+// that is the second darkening after the animation stops; left alignment moves each run to the
+// start of its band without touching the phase count or frame timing. The background and
+// illustration derivatives still build on water_table() in vendor order.
+static const EpdWaveform* water_fast_table(void) {
+    if (s_water_fast_ready) return &s_water_fast_waveform;
+    const EpdWaveformPhases* base = e0470_waveform_phases(water_table(), MODE_GL16);
+    if (!base || !base->luts || base->phases != E0470_GL16_FRAMES || base->phase_times)
+        return water_table();
+    e0470_waveform_left_align((const uint8_t(*)[16][4])base->luts, base->phases, s_water_fast_data);
+    hold_equal_pairs(s_water_fast_data, E0470_GL16_FRAMES, 16);
+    s_water_fast_waveform.temp_intervals = E0470_WAVEFORM.temp_intervals;
+    s_water_fast_ready = true;
+    return &s_water_fast_waveform;
+}
+
 const EpdWaveform* display_reader_water_waveform(void) {
-    return app_settings_book_background_path()[0] ? display_reader_bg_waveform() : water_table();
+    return app_settings_book_background_path()[0] ? display_reader_bg_waveform() : water_fast_table();
 }
 
 const EpdWaveform* display_reader_water_base_waveform(void) {

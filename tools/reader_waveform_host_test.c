@@ -128,28 +128,49 @@ int main(void) {
         }
         assert(first_black >= 0 && first_white > 0 && first_black < first_white);
     }
-    const EpdWaveform* water = display_reader_water_waveform();
-    const EpdWaveformPhases* ripple = e0470_waveform_phases(water, MODE_GL16);
-    assert(water != &E0470_WAVEFORM && display_reader_water_waveform() == water);
-    assert(water->temp_intervals == E0470_WAVEFORM.temp_intervals);
-    assert(ripple && ripple->luts && ripple->phases == raw->phases && !ripple->phase_times);
-    assert(ripple->phases == E0470_GL16_FRAMES);
+    // 基底表：原厂 GL16 加 to=0 补黑，白列与迁移顺序逐相比对原厂。
+    // The base table: vendor GL16 plus the to=0 boost, compared phase by phase with the vendor.
+    const EpdWaveformPhases* base = e0470_waveform_phases(display_reader_water_base_waveform(), MODE_GL16);
+    assert(base && base->luts && base->phases == raw->phases && !base->phase_times);
     for (int f = 0; f < raw->phases; ++f) {
         // 白列逐字节保持原厂，不引入主页的白列尾部补推。
         // The white column stays byte-identical to the vendor table.
-        assert(!memcmp(ripple->luts + (size_t)f * 16 * 4 + 15 * 4,
+        assert(!memcmp(base->luts + (size_t)f * 16 * 4 + 15 * 4,
                        raw->luts + (size_t)f * 16 * 4 + 15 * 4, 4));
     }
     for (int to = 1; to < 16; ++to)
         for (int from = 0; from < 16; ++from)
             for (int f = 0; f < raw->phases; ++f)
-                assert(e0470_phase_action(ripple, f, to, from) ==
+                assert(e0470_phase_action(base, f, to, from) ==
                        e0470_phase_action(raw, f, to, from));
     for (int from = 1; from < 16; ++from) {
         int got = 0;
-        for (int f = 0; f < ripple->phases; ++f)
-            got += e0470_phase_action(ripple, f, 0, from) == 1;
+        for (int f = 0; f < base->phases; ++f)
+            got += e0470_phase_action(base, f, 0, from) == 1;
         assert(got == 18);
+    }
+    // 快表：动作段左对齐到第 0 相、相等对保持，相数与时序不变。
+    // The fast table: runs left-aligned to phase 0, equal pairs held, phase count unchanged.
+    const EpdWaveform* water = display_reader_water_waveform();
+    const EpdWaveformPhases* ripple = e0470_waveform_phases(water, MODE_GL16);
+    assert(water != &E0470_WAVEFORM && display_reader_water_waveform() == water);
+    assert(water->temp_intervals == E0470_WAVEFORM.temp_intervals);
+    assert(ripple && ripple->luts && ripple->phases == base->phases && !ripple->phase_times);
+    for (int to = 0; to < 16; ++to) {
+        for (int from = 0; from < 16; ++from) {
+            int a = 0;
+            while (a < base->phases && !e0470_phase_action(base, a, to, from)) ++a;
+            int z = base->phases;
+            while (z > a && !e0470_phase_action(base, z - 1, to, from)) --z;
+            const int held = to == from;
+            for (int f = 0; f < ripple->phases; ++f) {
+                const int want = (held || f >= z - a) ? 0 : e0470_phase_action(base, a + f, to, from);
+                assert(e0470_phase_action(ripple, f, to, from) == want);
+            }
+            // 有动作的像素对必须从第 0 相就开始，不再等前导保持。
+            // A pair with action must start at phase 0 instead of waiting behind leading holds.
+            if (!held && a < z) assert(e0470_phase_action(ripple, 0, to, from) != 0);
+        }
     }
     // 整页阅读表同样补黑，白列仍是 24 次擦白。
     // The full-page reader table gets the same black pushes and keeps 24 erases.

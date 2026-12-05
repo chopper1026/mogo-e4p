@@ -17,7 +17,7 @@ int main(void) {
         &E0470_WAVEFORM,&E0470_FULL_WAVEFORM,&E0470_GRAY8_WAVEFORM,&E0470_FOLLOW_WAVEFORM,
         &E0470_TEXTTURN_WAVEFORM,&E0470_CAPSULE_DRAG_WAVEFORM,&E0470_CAPSULE_WHITE_WAVEFORM,&E0470_CAPSULE_GRAY_WAVEFORM,&E0470_APPLY_WAVEFORM,
         display_main_gray_waveform(),display_main_shelf_exit_waveform(),display_main_water_waveform(),display_main_bw_waveform(),display_main_normal_waveform(),display_main_shelf_waveform(MODE_GL16),display_main_shelf_waveform(MODE_GC16),
-        display_reader_text_waveform(),display_reader_ink_waveform(),display_reader_water_waveform(),display_reader_bg_waveform(),display_reader_image_waveform(),display_normalize_waveform(false),display_normalize_waveform(true)};
+        display_reader_text_waveform(),display_reader_ink_waveform(),display_reader_water_base_waveform(),display_reader_bg_waveform(),display_reader_image_waveform(),display_normalize_waveform(false),display_normalize_waveform(true)};
     int reserved=0,executor=0;
     for(int i=0;i<DISPLAY_WAVE_COUNT;++i) {
         const display_waveform_descriptor_t *d=display_waveform_descriptor(i);
