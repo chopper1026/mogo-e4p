@@ -194,7 +194,7 @@ static void body_guides(uint8_t *fb,const char *output){
    if(follow&&!vertical){
     for(int y=body.y;y<body.y+body.height;++y)for(int x=body.x;x<body.x+body.width;++x){
      if(ui_read_pixel(fb,x,y)==ui_read_pixel(reference,x,y))continue;
-     assert(ui_read_pixel(fb,x,y)==5);++guide_pixels;
+     assert(ui_read_pixel(fb,x,y)==3);++guide_pixels;
      bool row=false,inside=false;
      for(size_t at=0;at<count;++at){
       const book_layout_glyph_t *g=&glyphs[at];
@@ -233,6 +233,33 @@ static void guide_text_ink(uint8_t *fb){
  }
  free(reference);book_layout_free();
 }
+static void night_guide_ink(uint8_t *fb){
+ const char text[]="甲乙丙丁\n夜间阅读";EpdRect body={48,176,588,500};
+ const size_t bytes=684*1216/2;
+ uint8_t *reference=malloc(bytes),*prefetch=malloc(bytes);assert(reference&&prefetch);
+ ttf_set_antialias(false);book_layout_set_reading_line_monochrome(true);
+ book_layout_set_reading_line_offset(0);
+ for(unsigned vertical=0;vertical<2;++vertical){
+  book_layout_set_vertical(vertical);assert(book_layout_build(text,strlen(text),body,36));
+  memset(reference,255,bytes);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
+  for(unsigned style=1;style<=3;++style)for(unsigned follow=0;follow<2;++follow){
+   book_layout_set_reading_line(style);book_layout_set_reading_line_follow_text(follow);
+   memset(fb,255,bytes);book_layout_draw_page(fb,0,body,36);
+   memset(prefetch,255,bytes);book_layout_draw_cursor_t cursor={0};
+   while(book_layout_draw_slice(prefetch,0,body,36,&cursor)==0){}
+   assert(!cursor.failed&&!memcmp(prefetch,fb,bytes));
+   unsigned guide_pixels=0;
+   for(int y=body.y;y<body.y+body.height;++y)for(int x=body.x;x<body.x+body.width;++x){
+    const uint8_t pixel=ui_read_pixel(fb,x,y),old=ui_read_pixel(reference,x,y);
+    // 反色将共同的纯黑变为纯白。/ Inversion maps the shared pure black to pure white.
+    assert(pixel==0||pixel==15);
+    if(pixel!=old){assert(old==15&&pixel==0);++guide_pixels;}
+   }
+   assert(guide_pixels>0);
+  }
+ }
+ free(prefetch);free(reference);book_layout_free();
+}
 int main(int argc,char **argv){
  assert(argc==3);assert(ttf_font_open(argv[2])==ESP_OK);assert(ttf_font_ready());
  uint8_t *fb=malloc(684*1216/2);assert(fb);
@@ -268,6 +295,8 @@ int main(int argc,char **argv){
  for(font_scale=100;font_scale<=200;font_scale+=50)for(guide_style=0;guide_style<4;++guide_style)for(unsigned follow=0;follow<2;++follow){
   guide_follow=follow;s_reader_panel=READER_PANEL_RULE_SETTINGS;
   background(fb);draw_reader_panel(fb);
+  const EpdRect dash=rule_style_rect(1);
+  for(int x=0;x<40;++x)assert(ui_read_pixel(fb,dash.x+25+x,dash.y+83)==(x%20<12?0:15));
   char path[1024];snprintf(path,sizeof(path),"%s/guides-%u-%u-%u.raw",argv[1],guide_style,follow,font_scale);save(path,fb);
  }
  s_reader_panel=READER_PANEL_RULE_SETTINGS;
@@ -289,6 +318,7 @@ int main(int argc,char **argv){
  assert(guide_action(back.x+1,back.y+1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);
  body_guides(fb,argv[1]);
  guide_text_ink(fb);
+ night_guide_ink(fb);
  printf("PASS: actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
  free(fb);return 0;
 }

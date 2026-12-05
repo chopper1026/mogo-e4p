@@ -175,9 +175,10 @@ static bool app_settings_book_fonts(void){return embedded;}
 int app_settings_book_px(void){event('X');return global_px;}
 static bool app_settings_reader_hide_images(void){return hide_images;}
 #if MOGO_READER_NIGHT_27
-static bool s_night_enabled,comic,aa_suppressed;
+static bool s_night_enabled,comic,aa_suppressed,monochrome_guides;
 bool book_is_epub_comic(void){return comic;}
 static void app_font_suppress_reading_antialias(bool suppress){assert(!prefetch_borrowed);aa_suppressed=suppress;}
+void book_layout_set_reading_line_monochrome(bool enabled){assert(!prefetch_borrowed);monochrome_guides=enabled;}
 #endif
 void book_set_embedded_fonts(bool on){assert(reader_session_has_source(&s_reader_session)&&on==embedded);event('E');}
 static bool book_title_from_path(const char *path,char *out,size_t cap){(void)path;event('T');snprintf(out,cap,"indexed title");return false;}
@@ -394,9 +395,9 @@ int main(void){
     assert(checkpoints==1&&!bookmark_migrate_calls&&!weather_evict_calls&&peak_finishes==1&&!source_opens);
 #if MOGO_READER_NIGHT_27
     reset();s_night_enabled=true;
-    assert(open_checked(&ctx,a)&&aa_suppressed&&!images_visible&&!hide_images);
+    assert(open_checked(&ctx,a)&&aa_suppressed&&monochrome_guides&&!images_visible&&!hide_images);
     reset();assert(!aa_suppressed);comic=true;
-    assert(open_checked(&ctx,a)&&!aa_suppressed&&images_visible&&!hide_images);
+    assert(open_checked(&ctx,a)&&!aa_suppressed&&!monochrome_guides&&images_visible&&!hide_images);
     s_night_enabled=comic=false;
 #endif
     reset();puts("PASS: on-demand ordered reclaim, capacity/fragmentation, resource release and system-font restore, open ordering, preflight, both reservations, source failures, pending priority, size/chapter/offset recovery, font size, failed load/skip, orientation reset, NVS checkpoint reclaim and 100 repeated exits");

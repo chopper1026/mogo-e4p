@@ -2787,8 +2787,8 @@ static void draw_rule_settings(uint8_t *fb) {
         ui_text_box(fb, (EpdRect){card.x+8, card.y+10, card.width-48, 54}, 24, names[i], EPD_DRAW_ALIGN_CENTER, false);
         if (i) {
             int start = card.x + 25, end = card.x + card.width - 25;
-            int span = i == 1 ? 14 : i == 2 ? 3 : end - start;
-            int step = i == 1 ? 24 : i == 2 ? 13 : end - start;
+            int span = i == 1 ? 12 : i == 2 ? 3 : end - start;
+            int step = i == 1 ? 20 : i == 2 ? 13 : end - start;
             for (int x = start; x < end; x += step)
                 ui_fill_rect_fast((EpdRect){x, card.y + 83, x + span <= end ? span : end - x, 2}, UI_GRAY_BLACK, fb);
         } else ui_text_box(fb, (EpdRect){card.x+8, card.y+64, card.width-16, 46}, 17, "不显示", EPD_DRAW_ALIGN_CENTER, false);
@@ -5460,8 +5460,10 @@ static void reader_open_describe(const char *path) {
     book_set_embedded_fonts(s_book_fonts_applied);
     copy_text(s_reader_session.book.path, sizeof(s_reader_session.book.path), path);
 #if MOGO_READER_NIGHT_27
-    // 识别书源后再应用覆盖，漫画继续使用日间字体行为。/ Apply the override after identifying the source so comics retain daytime font behavior.
-    app_font_suppress_reading_antialias(reader_night_active());
+    // 识别书源后再应用夜间用墨，漫画仍用日间绘制。/ Apply night ink after identifying the source; comics retain daytime rendering.
+    const bool night = reader_night_active();
+    app_font_suppress_reading_antialias(night);
+    book_layout_set_reading_line_monochrome(night);
 #endif
     book_layout_set_images_visible(!reader_images_hidden());
     const char *filename = strrchr(path, '/');
@@ -6895,9 +6897,13 @@ static bool reader_night_set(app_ctx_t *ctx, bool enabled) {
         s_jump_page = s_reader_session.position.page;
         s_jump_offset = offset;
     }
-    // 重排成功或回滚后再切换字形混色，不能让已作废的预绘带回旧抗锯齿。
-    // Apply glyph blending after reflow or rollback so invalidated prefetch cannot carry over the old antialiasing.
-    if (restored) app_font_suppress_reading_antialias(reader_night_active());
+    // 预绘失效后同步切换正文与阅读线用墨，失败回滚则应用恢复后的状态。
+    // Switch text and guide ink together after prefetch invalidation, using the restored state after rollback.
+    if (restored) {
+        const bool night = reader_night_active();
+        app_font_suppress_reading_antialias(night);
+        book_layout_set_reading_line_monochrome(night);
+    }
     unlock_draw();
     if (!restored) {
         free_book();

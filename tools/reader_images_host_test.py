@@ -251,8 +251,9 @@ static bool reader_reflow_build(void){
  if(reflow_failures){--reflow_failures;return false;}return true;
 }
 static unsigned skips,excerpt_repositions;
-static bool suppress_antialias;
+static bool suppress_antialias,monochrome_guides;
 static void app_font_suppress_reading_antialias(bool suppress){assert(locked);suppress_antialias=suppress;}
+static void book_layout_set_reading_line_monochrome(bool enabled){assert(locked);monochrome_guides=enabled;}
 
 static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;assert(dir==1&&!images_visible&&!locked);++skips;}
 static void reader_excerpt_reposition(void){++excerpt_repositions;}
@@ -421,7 +422,7 @@ int main(void){
  s_orientation.locked=DISPLAY_ORIENTATION_INVERTED;
  assert(reader_night_switch_visible());
  background_path="/sdcard/day-background.png";
- assert(reader_night_set(&ctx_mode,true)&&night&&!hidden&&!images_visible&&suppress_antialias);
+ assert(reader_night_set(&ctx_mode,true)&&night&&!hidden&&!images_visible&&suppress_antialias&&monochrome_guides);
  assert(!reader_background_path()[0]&&background_path[0]);
  assert(!s_page_images&&reads==1&&s_page==1&&s_jump_offset==5&&skips==1&&excerpt_repositions==1);
  reflow_failures=1;
@@ -431,16 +432,16 @@ int main(void){
  assert(reader_night_toggle(&ctx_mode)==APP_REDRAW_PAGE&&night&&!images_visible&&!s_page_images&&reads==1&&s_page==1);
  assert(s_reader_panel==READER_PANEL_MORE&&s_turns==3&&full_requests==0);
  assert(!strcmp(s_reader_notice,"排版失败，请重试")&&s_reader_notice_until==1810);
- assert(suppress_antialias&&!reader_background_path()[0]);
+ assert(suppress_antialias&&monochrome_guides&&!reader_background_path()[0]);
  assert(reader_night_toggle(&ctx_mode)==APP_REDRAW_FULL&&!night&&!hidden&&images_visible&&s_page_images&&reads==2);
  assert(s_reader_panel==READER_PANEL_NONE&&s_turns==0&&full_requests==1);
  assert(!reader_night_switch_visible());
  s_orientation.locked=DISPLAY_ORIENTATION_PORTRAIT;
- assert(!suppress_antialias&&!strcmp(reader_background_path(),background_path));
+ assert(!suppress_antialias&&!monochrome_guides&&!strcmp(reader_background_path(),background_path));
  assert(reflows==layout_before+4&&excerpt_repositions==3);
  hidden=true;images_visible=false;
- assert(reader_night_set(&ctx_mode,true)&&reader_images_hidden()&&suppress_antialias);
- assert(reader_night_set(&ctx_mode,false)&&reader_images_hidden()&&!suppress_antialias&&reflows==layout_before+4);
+ assert(reader_night_set(&ctx_mode,true)&&reader_images_hidden()&&suppress_antialias&&monochrome_guides);
+ assert(reader_night_set(&ctx_mode,false)&&reader_images_hidden()&&!suppress_antialias&&!monochrome_guides&&reflows==layout_before+4);
  free_book();
  puts("PASS: night suppresses antialiasing and background, hides images with anchor preservation, and restores after rollback or exit");
 

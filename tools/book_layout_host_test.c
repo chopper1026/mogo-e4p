@@ -915,8 +915,9 @@ int main(void) {
     book_layout_set_reading_line(1);
     book_layout_draw_page(&fb, 0, r, 40);
     int dashed_segments = test_guide_segments;
-    assert(dashed_segments > 0);
-    assert(test_guide_first_y == 70 && test_guide_height == 2 && test_guide_gray == 0x50);
+    assert(dashed_segments > 1);
+    assert(test_guide_first_y == 70 && test_guide_height == 2 && test_guide_gray == 0x30);
+    assert(test_guide_rects[0].width == 15 && test_guide_rects[1].x - test_guide_first_x == 24);
     book_layout_set_reading_line_offset(-8);
     test_guide_segments = 0;
     book_layout_draw_page(&fb, 0, r, 40);
@@ -930,7 +931,8 @@ int main(void) {
     test_guide_segments = 0;
     book_layout_draw_page(&fb, 0, r, 40);
     assert(test_guide_segments > dashed_segments);
-    assert(test_guide_first_y == 70 && test_guide_height == 2 && test_guide_gray == 0x50);
+    assert(test_guide_first_y == 70 && test_guide_height == 2 && test_guide_gray == 0x30);
+    assert(test_guide_rects[0].width == 2 && test_guide_rects[1].x - test_guide_first_x == 13);
     book_layout_set_spacing(110, 50);
     assert(book_layout_build("甲乙丙丁", strlen("甲乙丙丁"), r, 40));
     test_guide_segments = 0;
@@ -962,7 +964,7 @@ int main(void) {
     // Symmetric with the horizontal rule: the dashes count from the page's top edge and span its
     // height, so the first segment sits at the page top and the next is exactly one period later,
     // whatever the column's indent. Counting from each column's own start shifted the phase with it.
-    assert(test_guide_first_y == r.y && test_guide_second_y - test_guide_first_y == 31);
+    assert(test_guide_first_y == r.y && test_guide_second_y - test_guide_first_y == 24 && test_guide_height == 15);
     assert(test_guide_last_y < r.y + r.height);
     book_layout_set_first_line_indent(0);
     // 上下位置滑杆在竖排里横着移动阅读线；调到最里也必须留在字格右边，不许压字。

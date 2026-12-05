@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 缩短阅读线虚线的线段和间隔，加深日间线色；本地夜间模式的阅读线与正文同用纯白，避免新线先于新字显形。/ Shorten reading-guide dashes and gaps and darken the daytime guides. Local Night mode uses the same pure white for guides and text so new guides do not use a faster gray transition.
+
 - 深色书轨与亚克力书架可分别设置「显示封面进度」（默认开启）；关闭只隐藏封面右上角的百分比与「已读」角标，不影响阅读记录。/ Dark Rail and Acrylic shelves each have a Cover progress switch (on by default). Turning it off hides the top-right percentage and Read badges without changing reading history.
 
 - 本地自用构建可从阅读工具的「更多」在竖屏开启纯文字夜间模式（27 号）；开启后可继续自动旋转至横屏，并可在横屏关闭夜间模式。临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页，夜间锁定这四项，关闭后恢复原日间设置。默认和发布构建不开放。/ Local-only builds can enable text-only Night mode (recipe 27) from the reader’s More menu in portrait. After enabling Night mode, the reader can still auto-rotate into landscape, where Night mode can also be turned off. It temporarily disables antialiasing and reading backgrounds, hides illustrations, and uses ordinary turns. All four controls are locked until Night mode is turned off, which restores daytime preferences. Default and release builds do not expose the option.

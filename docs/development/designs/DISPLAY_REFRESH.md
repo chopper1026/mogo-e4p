@@ -158,6 +158,9 @@ Current base waveforms have one temperature range. Display passes a fixed 25°C,
 横竖屏的普通翻页均使用指纹 `d151b466` 的 46 相 27 号整屏 GL16 差分，不参加系统普通页面的 GC16 升档。夜间正文的手动全刷（阅读按键或顶部快捷面板）最多执行一轮物理清白；确认全部扫描完成后才用从 46 相 27 号 GL16 派生的 `reader-night-clean` 波形从白底重画当前页。派生表只取消白到白的补驱，其他迁移与 27 号一致。清白失败不重画；清白或重画失败都登记后续恢复，不在同一次手动操作中补清。周期自动全刷仍按既有频率执行单次整屏 GC16；日间全刷与常规故障恢复不变。
 Ordinary turns in portrait and landscape use the fixed 46-phase recipe 27 (`d151b466`) as a whole-panel GL16 differential, exempt from system-page GC16 promotion. Manual full refresh in the night reader (from a reader key or the top quick panel) attempts one physical clear at most and redraws the current page only after every clear phase completes, using `reader-night-clean`, derived from the 46-phase recipe-27 GL16 table. It holds white-to-white instead of reinforcing it and preserves every other transition. A failed clear skips the redraw. A failure in either step schedules recovery for a later output rather than clearing again in the same request. Periodic cleanup retains one full-screen GC16 pass at the existing cadence; daytime refresh and normal fault recovery are unchanged.
 
+夜间阅读线和关闭抗锯齿的正文同为反色前纯黑、反色后纯白；直接绘入同一帧（包含预绘），不经单独推屏或中间灰阶。只要像素的前一状态相同，线与字就走相同的 27 号过渡；不改波形。
+Night guides and aliased body text are both pure black before inversion and pure white after it. They are drawn into the same frame, including prefetch, with no separate update or intermediate gray. Guide and text pixels with the same prior state use the same recipe-27 transition; the waveform is unchanged.
+
 ## 清理周期与扫描 / Cleanup and scan timing
 
 `display_refresh_config.h` 集中既有阈值：系统整页 40 次、主页内容 12 次、非普通子页每 3 次全像素 GL16；阅读缺省 15 页，仍支持原来的 0/5/10/15/30 设置。局部按钮/弹窗不累计系统整页清理；正文计数、手动清理和成功提交规则仍在原模块。

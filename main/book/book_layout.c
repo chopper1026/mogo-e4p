@@ -38,6 +38,7 @@ static int s_first_line_indent_adjust_px;
 static unsigned s_reading_line;
 static int s_reading_line_offset;
 static bool s_reading_line_follow_text;
+static bool s_reading_line_monochrome;
 static bool s_images_visible = true;
 static bool s_book_styles = true;
 // 竖排：同一套折行与禁则逻辑，只是推进方向朝下、堆叠方向朝左。
@@ -179,8 +180,11 @@ static void draw_reading_guide(uint8_t *fb, EpdRect area, reading_guide_span_t s
         if (span.end < end) end = span.end;
     }
     if (start >= end) return;
-    int dash = s_reading_line == 1 ? 19 : s_reading_line == 2 ? 2 : end - start;
-    int period = s_reading_line == 1 ? 31 : s_reading_line == 2 ? 13 : end - start;
+    int dash = s_reading_line == 1 ? 15 : s_reading_line == 2 ? 2 : end - start;
+    int period = s_reading_line == 1 ? 24 : s_reading_line == 2 ? 13 : end - start;
+    // 夜间反色前与正文同为纯黑，避免灰线在差分翻页中先于文字显形。
+    // Match black body ink before night inversion so gray guides cannot appear ahead of text during differential turns.
+    const uint8_t gray = s_reading_line_monochrome ? 0x00 : 0x30;
     // 裁短范围仍沿用正文原点的虚实相位。/ Clipped guides retain the body's dash phase.
     int pos = s_reading_line == 3 ? start : origin + (start - origin) / period * period;
     for (; pos < end; pos += period) {
@@ -190,7 +194,7 @@ static void draw_reading_guide(uint8_t *fb, EpdRect area, reading_guide_span_t s
         EpdRect segment = area;
         if (span.vertical) { segment.y = first; segment.height = last - first; }
         else { segment.x = first; segment.width = last - first; }
-        epd_fill_rect(segment, 0x50, fb);
+        epd_fill_rect(segment, gray, fb);
     }
 }
 
@@ -576,6 +580,7 @@ void book_layout_set_reading_line(unsigned style) {
     s_reading_line = style <= 3 ? style : 0;
 }
 void book_layout_set_reading_line_follow_text(bool enabled) { s_reading_line_follow_text = enabled; }
+void book_layout_set_reading_line_monochrome(bool enabled) { s_reading_line_monochrome = enabled; }
 void book_layout_set_reading_line_offset(int offset_px) {
     s_reading_line_offset = offset_px < -8 ? -8 : offset_px > 8 ? 8 : offset_px;
 }
