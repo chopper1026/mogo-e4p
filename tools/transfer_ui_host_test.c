@@ -42,16 +42,6 @@ static unsigned test_history_first, test_history_drawn;
 static cz_status_t test_cloud_status;
 static cz_history_status_t test_history_status;
 static cz_transfer_t test_transfer_status;
-static bool test_notice_acknowledged = true, test_notice_save_error;
-static unsigned test_notice_writes;
-
-bool cloudzao_notice_acknowledged(void) { return test_notice_acknowledged; }
-bool cloudzao_acknowledge_notice(void) {
-    ++test_notice_writes;
-    if (test_notice_save_error) return false;
-    test_notice_acknowledged = true;
-    return true;
-}
 
 cz_error_t cloudzao_start(cz_job_t job, const cz_selection_t *selection) {
     assert((job == CZ_JOB_DOWNLOAD) == (selection != NULL));
@@ -96,7 +86,7 @@ bool cloudzao_key_valid(const char *key) { return !strcmp(key, "test-key"); }
 static const char *test_expected_cloud_text;
 static bool test_cloud_text_drawn, test_key_setting_drawn;
 static void observe_cloud_text(const char *text) {
-    assert(!strstr(text, "本机中转") && !strstr(text, "单机联调凭据"));
+    assert(!strstr(text, "本机中转") && !strstr(text, "单机联调凭据") && strcmp(text, "注意事项"));
     if (!strcmp(text, test_expected_cloud_text)) test_cloud_text_drawn = true;
     if (!strcmp(text, "设置联调密钥")) test_key_setting_drawn = true;
 }
@@ -475,71 +465,6 @@ static app_redraw_t cloud_swipe(app_ctx_t *ctx, ui_gesture_type_t type, uint16_t
     const ui_gesture_event_t swipe = {.type = type, .x0 = left ? 550 : 135,
                                      .x = left ? 135 : 550, .y0 = y, .y = y};
     return on_gesture(ctx, &swipe);
-}
-
-static void cloud_notice_regression(app_ctx_t *ctx) {
-    test_notice_acknowledged = false;
-    const unsigned starts = test_cloud_starts, reads = test_history_reads;
-    app_transfer_request_cloudzao();
-    on_enter(ctx);
-    assert(s_cloud_notice == CLOUD_NOTICE_FIRST_READ && app_transfer.modal_input_owned(ctx));
-    assert_cloud_text(ctx, "我已了解");
-    assert_cloud_text(ctx, "截至 2026 年 11 月 21 日实测");
-    assert_cloud_text(ctx, "CloudZao App 仅能上传并推送 TXT、EPUB 原文件。");
-    assert_cloud_text(ctx, "AZW3、MOBI 会被强制转换为 .ebook。");
-    assert_cloud_text(ctx, "请通过 CloudZao 网页端上传并推送。");
-
-    tap(ctx, (EpdRect){22, 65, 90, 83});
-    tap(ctx, cloud_tab(CLOUD_PANEL_SETTINGS));
-    tap(ctx, cloud_tab(CLOUD_PANEL_HISTORY));
-    tap(ctx, cloud_button(CLOUD_BIND));
-    tap(ctx, cloud_button(CLOUD_RECEIVE));
-    const EpdRect action = cloud_notice_button();
-    assert(cloud_swipe(ctx, UI_GESTURE_SWIPE_L, action.y + 2) == APP_REDRAW_NONE);
-    const ui_gesture_event_t release_inside = {.type = UI_GESTURE_TAP, .x0 = action.x - 1, .y0 = action.y + 2,
-                                               .x = action.x + 2, .y = action.y + 2};
-    assert(on_gesture(ctx, &release_inside) == APP_REDRAW_NONE);
-    for (int key = UI_KEY_1; key <= UI_KEY_3; ++key) assert(on_key(ctx, key) == APP_REDRAW_NONE);
-    assert(on_tick(ctx) == APP_REDRAW_NONE);
-    transfer_on_media_lost(ctx);
-    cloud_before_lock(ctx);
-    assert(s_view == TRANSFER_CLOUDZAO && s_cloud_notice == CLOUD_NOTICE_FIRST_READ);
-    assert(s_cloud_panel == CLOUD_PANEL_TRANSFER && !test_notice_writes && !test_notice_acknowledged);
-    assert(test_cloud_starts == starts && test_history_reads == reads && !ctx->request_return && !ctx->request_app);
-
-    test_notice_save_error = true;
-    tap(ctx, action);
-    assert(s_cloud_notice == CLOUD_NOTICE_FIRST_READ && test_notice_writes == 1 && !test_notice_acknowledged);
-    assert_cloud_text(ctx, "未能保存确认，请再试一次");
-    transfer_on_exit(ctx);
-    app_transfer_request_cloudzao();
-    on_enter(ctx);
-    assert(s_cloud_notice == CLOUD_NOTICE_FIRST_READ);
-
-    test_notice_save_error = false;
-    tap(ctx, action);
-    assert(s_cloud_notice == CLOUD_NOTICE_HIDDEN && !app_transfer.modal_input_owned(ctx));
-    assert(s_cloud_panel == CLOUD_PANEL_TRANSFER && test_notice_acknowledged && test_notice_writes == 2);
-    transfer_on_exit(ctx);
-    // 重新进入只读持久化状态；页面状态已由离开清除。/ Reentry reads only the persisted state after exit clears page state.
-    app_transfer_request_cloudzao();
-    on_enter(ctx);
-    assert(s_cloud_notice == CLOUD_NOTICE_HIDDEN);
-    tap(ctx, cloud_tab(CLOUD_PANEL_SETTINGS));
-    assert_cloud_text(ctx, "注意事项");
-    tap(ctx, cloud_notice_entry());
-    assert(s_cloud_notice == CLOUD_NOTICE_REVIEW && app_transfer.modal_input_owned(ctx));
-    assert_cloud_text(ctx, "截至 2026 年 11 月 21 日实测");
-    assert_cloud_text(ctx, "mogo 暂不支持 .ebook，请使用 TXT 或 EPUB。");
-    assert_cloud_text(ctx, "CloudZao App 暂时无法推送壁纸。");
-    assert_cloud_text(ctx, "关闭");
-    tap(ctx, action);
-    assert(s_cloud_notice == CLOUD_NOTICE_HIDDEN && s_cloud_panel == CLOUD_PANEL_SETTINGS);
-    tap(ctx, cloud_notice_entry());
-    assert(on_key(ctx, UI_KEY_1) == APP_REDRAW_PAGE);
-    assert(s_cloud_notice == CLOUD_NOTICE_HIDDEN && s_cloud_panel == CLOUD_PANEL_SETTINGS);
-    assert(test_notice_writes == 2 && !ctx->request_return && !ctx->request_app);
-    transfer_on_exit(ctx);
 }
 
 static void cloud_swipe_regression(app_ctx_t *ctx) {
@@ -1022,7 +947,6 @@ int main(void) {
     cloud_swipe_regression(&ctx);
     cloud_history_regression(&ctx);
     cloud_history_clear_regression(&ctx);
-    cloud_notice_regression(&ctx);
 #endif
     qr_regression(&ctx);
     test_configured = true;

@@ -483,14 +483,6 @@ static bool s_cloud_requested, s_cloud_cancelling, s_cloud_poll_running;
 static int64_t s_cloud_poll_at;
 typedef enum { CLOUD_PANEL_TRANSFER, CLOUD_PANEL_HISTORY, CLOUD_PANEL_SETTINGS } cloud_panel_t;
 static cloud_panel_t s_cloud_panel;
-typedef enum { CLOUD_NOTICE_HIDDEN, CLOUD_NOTICE_FIRST_READ, CLOUD_NOTICE_REVIEW } cloud_notice_t;
-static cloud_notice_t s_cloud_notice;
-static bool s_cloud_notice_save_failed;
-
-static bool cloud_notice_input_owned(app_ctx_t *ctx) {
-    (void)ctx;
-    return s_view == TRANSFER_CLOUDZAO && s_cloud_notice != CLOUD_NOTICE_HIDDEN;
-}
 static unsigned s_cloud_batch_page, s_cloud_history_page;
 static bool s_cloud_batch;
 static unsigned s_cloud_offer_page, s_cloud_selectable, s_cloud_checked;
@@ -531,8 +523,6 @@ static void cloud_leave(void) {
     s_cloud_requested = s_cloud_cancelling = false;
     s_cloud_batch_page = s_cloud_history_page = 0;
     s_cloud_panel = CLOUD_PANEL_TRANSFER;
-    s_cloud_notice = CLOUD_NOTICE_HIDDEN;
-    s_cloud_notice_save_failed = false;
     s_cloud_transfer = (cz_transfer_t){0};
     s_cloud_history = (cz_history_status_t){0};
     cloud_reset_history_actions();
@@ -1139,54 +1129,15 @@ static bool cloud_bind_action_enabled(void) {
     return !s_cloud_status.busy && !s_cloud_cancelling;
 }
 
-static EpdRect cloud_notice_entry(void) { return (EpdRect){36, 606, 612, 76}; }
-
-static EpdRect cloud_notice_button(void) { return (EpdRect){80, 761, 524, 76}; }
-
-static void draw_cloud_notice(uint8_t *fb) {
-    const EpdRect card = {36, 242, 612, 632};
-    ui_fill_rect_fast((EpdRect){0, 64, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - 64}, 0xe0, fb);
-    ui_nav_status(fb);
-    ui_fill_round_rect(fb, card, 22, UI_GRAY_WHITE);
-    ui_draw_round_rect(fb, card, 22, 0x90);
-    ui_text_box(fb, (EpdRect){76, 270, 532, 56}, 36, "注意事项", EPD_DRAW_ALIGN_CENTER, false);
-    ui_text_box(fb, (EpdRect){76, 330, 532, 42}, 22, "截至 2026 年 11 月 21 日实测",
-                EPD_DRAW_ALIGN_CENTER, false);
-    static const char *const books[] = {
-        "CloudZao App 仅能上传并推送 TXT、EPUB 原文件。",
-        "AZW3、MOBI 会被强制转换为 .ebook。",
-        "mogo 暂不支持 .ebook，请使用 TXT 或 EPUB。",
-    };
-    static const char *const wallpapers[] = {
-        "CloudZao App 暂时无法推送壁纸。",
-        "请通过 CloudZao 网页端上传并推送。",
-    };
-    ui_text_box(fb, (EpdRect){76, 398, 532, 42}, 28, "书籍", EPD_DRAW_ALIGN_LEFT, false);
-    for (unsigned i = 0; i < sizeof(books) / sizeof(books[0]); ++i)
-        ui_text_box(fb, (EpdRect){76, 445 + 37 * (int)i, 532, 37}, 24,
-                    books[i], EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){76, 580, 532, 42}, 28, "壁纸", EPD_DRAW_ALIGN_LEFT, false);
-    for (unsigned i = 0; i < sizeof(wallpapers) / sizeof(wallpapers[0]); ++i)
-        ui_text_box(fb, (EpdRect){76, 627 + 37 * (int)i, 532, 37}, 24,
-                    wallpapers[i], EPD_DRAW_ALIGN_LEFT, false);
-    if (s_cloud_notice_save_failed)
-        ui_text_box(fb, (EpdRect){76, 711, 532, 40}, 22, "未能保存确认，请再试一次",
-                    EPD_DRAW_ALIGN_CENTER, false);
-    const EpdRect action = cloud_notice_button();
-    ui_fill_round_rect(fb, action, 18, UI_GRAY_BLACK);
-    ui_text_box(fb, action, 27, s_cloud_notice == CLOUD_NOTICE_FIRST_READ ? "我已了解" : "关闭",
-                EPD_DRAW_ALIGN_CENTER, true);
-}
-
 static void draw_cloud_app_download(uint8_t *fb) {
-    const EpdRect card = {36, 712, 612, 270};
+    const EpdRect card = {36, 606, 612, 270};
     const int pitch = 6, quiet = 4;
     const int side = pitch * (CLOUDZAO_DOWNLOAD_QR_SIDE + 2 * quiet);
     const EpdRect qr = {396, card.y + (card.height - side) / 2, side, side};
     ui_draw_round_rect(fb, card, 18, 0x90);
-    ui_text_box(fb, (EpdRect){62, 773, 312, 58}, 29, "下载 CloudZao App", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){62, 838, 312, 38}, 22, "用手机扫描右侧二维码", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){62, 878, 312, 38}, 22, "打开官方下载页", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, card.y + 61, 312, 58}, 29, "下载 CloudZao App", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, card.y + 126, 312, 38}, 22, "用手机扫描右侧二维码", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, card.y + 166, 312, 38}, 22, "打开官方下载页", EPD_DRAW_ALIGN_LEFT, false);
     ui_fill_rect_fast(qr, UI_GRAY_WHITE, fb);
     for (int y = 0; y < CLOUDZAO_DOWNLOAD_QR_SIDE; ++y)
         for (int x = 0; x < CLOUDZAO_DOWNLOAD_QR_SIDE; ++x)
@@ -1230,10 +1181,6 @@ static void draw_cloud_settings(uint8_t *fb) {
     ui_text_box(fb, (EpdRect){action.x + 18, action.y + 8, action.width - 36, action.height - 16}, 25,
                 label, EPD_DRAW_ALIGN_CENTER, primary);
 
-    const EpdRect notice = cloud_notice_entry();
-    ui_draw_round_rect(fb, notice, 18, 0x90);
-    ui_text_box(fb, (EpdRect){56, notice.y, 480, notice.height}, 27, "注意事项", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){536, notice.y, 92, notice.height}, 21, "查看", EPD_DRAW_ALIGN_RIGHT, false);
     draw_cloud_app_download(fb);
 }
 
@@ -1257,10 +1204,6 @@ static void draw_cloud_header(uint8_t *fb) {
 
 static void draw_cloud(uint8_t *fb) {
     ui_clear_page(fb);
-    if (s_cloud_notice != CLOUD_NOTICE_HIDDEN) {
-        draw_cloud_notice(fb);
-        return;
-    }
     draw_cloud_header(fb);
     cloud_tabs(fb);
     if (s_cloud_panel == CLOUD_PANEL_TRANSFER) draw_cloud_receiver(fb);
@@ -1390,17 +1333,6 @@ static app_redraw_t cloud_history_clear_gesture(const ui_gesture_event_t *ev) {
 }
 
 static app_redraw_t cloud_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (s_cloud_notice != CLOUD_NOTICE_HIDDEN) {
-        if (ev->type != UI_GESTURE_TAP || !cloud_tapped(ev, cloud_notice_button()))
-            return APP_REDRAW_NONE;
-        if (s_cloud_notice == CLOUD_NOTICE_FIRST_READ && !cloudzao_acknowledge_notice()) {
-            s_cloud_notice_save_failed = true;
-        } else {
-            s_cloud_notice = CLOUD_NOTICE_HIDDEN;
-            s_cloud_notice_save_failed = false;
-        }
-        return APP_REDRAW_PAGE;
-    }
     const int y = ev->y0;
     if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
         if (y < cloud_tab(CLOUD_PANEL_TRANSFER).y || y >= UI_NAV_TOP) return APP_REDRAW_NONE;
@@ -1420,10 +1352,6 @@ static app_redraw_t cloud_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) 
     for (int panel = CLOUD_PANEL_TRANSFER; panel <= CLOUD_PANEL_SETTINGS; ++panel)
         if (cloud_tapped(ev, cloud_tab(panel))) return cloud_switch_panel((cloud_panel_t)panel);
     if (s_cloud_panel == CLOUD_PANEL_SETTINGS) {
-        if (cloud_tapped(ev, cloud_notice_entry())) {
-            s_cloud_notice = CLOUD_NOTICE_REVIEW;
-            return APP_REDRAW_PAGE;
-        }
         if (s_cloud_status.busy) return APP_REDRAW_NONE;
         if (cloud_tapped(ev, cloud_button(CLOUD_BIND))) {
             if (!cloud_bind_action_enabled()) return APP_REDRAW_NONE;
@@ -1464,13 +1392,8 @@ static app_redraw_t cloud_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) 
 static void cloud_before_lock(app_ctx_t *ctx) {
     (void)ctx;
     if (s_view != TRANSFER_CLOUDZAO) return;
-    const cloud_notice_t notice = s_cloud_notice;
-    const bool notice_save_failed = s_cloud_notice_save_failed;
     cloud_leave();
     s_view = TRANSFER_CLOUDZAO;
-    s_cloud_notice = notice;
-    s_cloud_notice_save_failed = notice_save_failed;
-    if (notice == CLOUD_NOTICE_REVIEW) s_cloud_panel = CLOUD_PANEL_SETTINGS;
 }
 #endif
 
@@ -2061,8 +1984,6 @@ static void on_enter(app_ctx_t* ctx) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_entry == TRANSFER_ENTRY_CLOUDZAO) {
         s_view = TRANSFER_CLOUDZAO;
-        s_cloud_notice = cloudzao_notice_acknowledged() ? CLOUD_NOTICE_HIDDEN : CLOUD_NOTICE_FIRST_READ;
-        s_cloud_notice_save_failed = false;
         return;
     }
 #endif
@@ -2203,7 +2124,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 #endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
-        if (s_cloud_notice == CLOUD_NOTICE_FIRST_READ) return APP_REDRAW_NONE;
         if (s_cloud_panel == CLOUD_PANEL_HISTORY) {
             if (!s_cloud_history.busy) return APP_REDRAW_NONE;
             const cz_history_status_t history = cloudzao_history_status();
@@ -2510,11 +2430,6 @@ static app_back_result_t transfer_navigate(app_ctx_t *ctx, bool home) {
 #endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) {
-        if (s_cloud_notice == CLOUD_NOTICE_FIRST_READ) return (app_back_result_t){APP_REDRAW_NONE, false};
-        if (s_cloud_notice == CLOUD_NOTICE_REVIEW) {
-            s_cloud_notice = CLOUD_NOTICE_HIDDEN;
-            return (app_back_result_t){APP_REDRAW_PAGE, true};
-        }
         if (s_cloud_history_confirm && !home) {
             s_cloud_history_confirm = false;
             return (app_back_result_t){APP_REDRAW_PAGE, true};
@@ -2570,7 +2485,7 @@ static app_back_result_t transfer_edge_back(app_ctx_t *ctx) {
     if (s_view == TRANSFER_SYNC) return reading_sync_ui_back(ctx, true);
 #endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-    if (s_view == TRANSFER_CLOUDZAO && s_cloud_notice == CLOUD_NOTICE_HIDDEN && !s_cloud_history_confirm &&
+    if (s_view == TRANSFER_CLOUDZAO && !s_cloud_history_confirm &&
         (s_cloud_status.busy || s_cloud_history.busy || s_cloud_bind_status.busy || s_cloud_poll_running)) return (app_back_result_t){APP_REDRAW_NONE, false};
 #endif
     if (usb_storage_active() || s_usb_start_pending || s_network_connect_pending ||
@@ -2585,7 +2500,7 @@ static app_horizontal_zone_t transfer_zone(app_ctx_t *ctx, int x, int y) {
     (void)x;
     if (s_usb_entry || y >= UI_NAV_TOP) return APP_HORIZONTAL_BLOCK;
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-    if (s_view == TRANSFER_CLOUDZAO) return s_cloud_notice == CLOUD_NOTICE_HIDDEN && !s_cloud_history_confirm ?
+    if (s_view == TRANSFER_CLOUDZAO) return !s_cloud_history_confirm ?
         APP_HORIZONTAL_TABS : APP_HORIZONTAL_BLOCK;
 #endif
     if (s_view == TRANSFER_NETWORKS) return s_forget_confirm || s_saved_detail ? APP_HORIZONTAL_BLOCK : APP_HORIZONTAL_TABS;
@@ -2617,9 +2532,6 @@ static bool transfer_menu_handle_enabled(app_ctx_t* ctx) {
 }
 
 static bool transfer_modal(app_ctx_t *ctx) {
-#ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
-    if (cloud_notice_input_owned(ctx)) return true;
-#endif
     (void)ctx;return s_setup_wifi;
 }
 static void transfer_before_lock(app_ctx_t *ctx) {

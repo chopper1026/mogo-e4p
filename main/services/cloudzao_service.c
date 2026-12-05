@@ -378,26 +378,6 @@ static cz_error_t request(void *context, cz_request_t operation, const cz_http_r
 #define CZ_NVS_NAMESPACE "cloudzao"
 #define CZ_NVS_KEY "partner"
 #define CZ_NVS_VERSION 1u
-#define CZ_NVS_NOTICE_KEY "notice_rev"
-#define CZ_NOTICE_REVISION 1u
-
-bool cloudzao_notice_acknowledged(void) {
-    nvs_handle_t nvs;
-    if (nvs_open(CZ_NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
-    uint8_t revision = 0;
-    const esp_err_t err = nvs_get_u8(nvs, CZ_NVS_NOTICE_KEY, &revision);
-    nvs_close(nvs);
-    return err == ESP_OK && revision == CZ_NOTICE_REVISION;
-}
-
-bool cloudzao_acknowledge_notice(void) {
-    nvs_handle_t nvs;
-    if (nvs_open(CZ_NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(nvs, CZ_NVS_NOTICE_KEY, CZ_NOTICE_REVISION);
-    if (err == ESP_OK) err = nvs_commit(nvs);
-    nvs_close(nvs);
-    return err == ESP_OK;
-}
 
 typedef struct {
     uint32_t version;

@@ -12,10 +12,6 @@
 #include "cloudzao_receive.h"
 /// 发布构建已配置接入 ID 时显示入口。/ Show the entry when the release build has an integration ID.
 bool cloudzao_available(void);
-/// 读取这版注意事项的本机确认状态，缺失或读失败视为未确认。/ Read this notice revision's local acknowledgement; missing or unreadable means unconfirmed.
-bool cloudzao_notice_acknowledged(void);
-/// 仅由确认按钮调用；提交成功才返回 true。/ Call only from the acknowledgement button; true on successful commit.
-bool cloudzao_acknowledge_notice(void);
 /// 启动单次操作；下载必须提供勾选，参数只在启动时复制。/ Start one job; download requires a selection, copied at start.
 cz_error_t cloudzao_start(cz_job_t job, const cz_selection_t *selection);
 /// 只暴露预览元数据，不暴露用于匹配的指纹。/ Expose preview metadata only, not matching fingerprints.

@@ -61,14 +61,6 @@ An empty `items` array is a successful result and requires no TF card. Connectio
 设置页底部的「下载 CloudZao App」二维码与云造网页登录页指向同一个[官方下载页](https://yun.cloudzao.com/download)。二维码离线可显示；请用联网的手机扫码。它不包含设备绑定码，也不绑定某个安装包版本。
 The **Download CloudZao App** QR code in Settings opens the same [official download page](https://yun.cloudzao.com/download) as the CloudZao web login. The device can show it offline; scan it with an internet-connected phone. It contains no pairing code and does not point to a specific app version.
 
-### 注意事项 / Usage notice
-
-首次打开 CloudZao 时，需点「我已了解」才能进入。确认仅保存在本机，与云造绑定和 TF 卡接收记录相互独立；保存失败会提示重试。之后可在 CloudZao 的「设置 → 注意事项」随时查看。
-On first entry, tap “我已了解” (I understand) to proceed. Acknowledgement is saved on the device, independently of pairing and TF card history; if saving fails, the notice offers a retry. Reopen the notice anytime from CloudZao Settings.
-
-截至 **2026 年 11 月 21 日**实测：CloudZao App 仅能上传并推送 TXT、EPUB 原文件；AZW3、MOBI 会被强制转换为 `.ebook`，mogo 不支持接收此格式，请使用 TXT 或 EPUB。CloudZao App 暂时无法推送壁纸，请通过 CloudZao 网页端上传并推送。
-Observed on **November 21, 2026**: The CloudZao App can push TXT and EPUB as original files, but converts AZW3 and MOBI to `.ebook`, which mogo cannot receive. Use TXT or EPUB. The CloudZao App cannot currently push wallpapers. Use the CloudZao website to upload and push them.
-
 ### 入口标识 / Entry badge
 
 文件管理入口的平滑灰阶徽记改编自 [CloudZao 官方 Logo](https://burner.cloudzao.com/logo.svg)，仅用于识别该功能入口。品牌归原权利人，公开分发前需确认使用权限。
