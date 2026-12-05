@@ -3,7 +3,7 @@
 English: Exercise the real memory service across pool admission, ownership, concurrency and cleanup states.
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,8 +41,7 @@ typedef pthread_mutex_t portMUX_TYPE;
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents)
     binary = work / "test"
-    subprocess.run([
-        "cc", "-std=c11", "-D_POSIX_C_SOURCE=200112L", "-Wall", "-Wextra", "-Werror", "-g",
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-D_POSIX_C_SOURCE=200112L", "-Wall", "-Wextra", "-Werror", "-g",
         "-fsanitize=address,undefined", "-pthread", "-I" + str(work), "-Imain/services",
         "tools/memory_manager_host_test.c", "main/services/memory_manager.c", "-o", str(binary),
     ], cwd=ROOT, check=True, timeout=60)

@@ -2502,6 +2502,41 @@ bool ttf_font_pop_stashed(void) {
     return true;
 }
 
+// 浅睡切断 P05 前关掉所有卡上字库的 fd；内置/内嵌（内存）字体不持有 fd，跳过。
+// 唤醒后按各自路径重开，游标复位；槽仍就绪，已映射的 glyf/gvar 仍在 PSRAM 有效。
+// Close every card-backed font fd before P05 is cut in light sleep; built-in/embedded
+// (memory) faces hold no fd and are skipped. On wake each is reopened by its path with the
+// cursor reset; slots stay ready and the mapped glyf/gvar maps remain valid in PSRAM.
+void ttf_font_suspend_io(void) {
+    ttf_font_slots_init();
+    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+        ttf_slot_t* s = &s_slots[i];
+        if (!s->f_ready || s->f_source.f_mem != NULL || s->f_source.f_fd < 0) continue;
+        close(s->f_source.f_fd);
+        s->f_source.f_fd = -1;
+        s->f_source.f_file_pos = UINT32_MAX;
+    }
+}
+
+// 唤醒后重开卡上字库 fd；须在重挂完成后调用。开失败保持关闭，下次读取自然失败，不崩溃。
+// Reopen card-backed font fds on wake; call after the remount completes. A failed open leaves
+// the slot closed so the next read fails gracefully rather than crashing.
+void ttf_font_resume_io(void) {
+    ttf_font_slots_init();
+    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+        ttf_slot_t* s = &s_slots[i];
+        if (!s->f_ready || s->f_source.f_mem != NULL || s->f_source.f_fd >= 0) continue;
+        if (s->f_path[0] == '\0') continue;
+        int fd = open(s->f_path, O_RDONLY);
+        if (fd < 0) {
+            ESP_LOGW(TAG, "font reopen %s failed", s->f_path);
+            continue;
+        }
+        s->f_source.f_fd = fd;
+        s->f_source.f_file_pos = UINT32_MAX;
+    }
+}
+
 bool ttf_font_open_io_error(void) {
     return s_open_io_error;
 }

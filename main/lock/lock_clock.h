@@ -10,3 +10,7 @@ void lock_clock_presented(bool success);
 /// 在同一锁屏等待会话内刷新；true表示尝试过推屏，调用方应先重新检查唤醒输入。
 /// Refresh in the same locked wait; true asks the caller to recheck wake inputs before sleeping.
 bool lock_clock_tick(EpdiyHighlevelState *hl);
+/// 距下一个整分钟还有多少微秒；本地时间不可信时返回 -1，调用方退回普通节拍。
+/// Microseconds to the next whole minute; -1 when the local time is untrustworthy so the
+/// caller falls back to its ordinary cadence.
+int64_t lock_clock_next_tick_us(void);

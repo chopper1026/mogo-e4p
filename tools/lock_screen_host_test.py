@@ -3,7 +3,7 @@
 # 中文：实际密码锁循环和手势，在取消/错误/多指/低内存/深睡时不能返回页面。
 # English: Actual auth loop and gestures cannot release the app on cancel/errors/multitouch/OOM/deep sleep.
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 ROOT=Path(__file__).resolve().parents[1]
@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory() as folder:
 #define LOW_H 136
 #define RADIUS 72
 #define ART_MAGIC UINT32_C(0x50414432)
+#define ART_MAGIC_RLE UINT32_C(0x50414433)
 #define LOCK_SCREEN_CACHE_PARENT "FOLDER"
 #define LOCK_ART_PATH LOCK_SCREEN_CACHE_PARENT "/locks/pin-background.bin"
 #define MALLOC_CAP_SPIRAM 1
@@ -90,6 +91,7 @@ static void epd_poweroff(void){}
 static bool ui_builtin_image_draw(uint8_t *fb,int image){assert(image==UI_BUILTIN_IMAGE_LOCK);memset(fb,224,FRAME_BYTES);return true;}
 static size_t heap_caps_get_free_size(int caps){(void)caps;return low_memory?1024*1024:8*1024*1024;}
 static void *heap_caps_malloc(size_t n,int caps){(void)caps;++original_allocs;return malloc(n);}
+static void heap_caps_free(void *p){free(p);}
 static bool lock_clock_draw(uint8_t *fb){++clock_draws;memset(fb,(uint8_t)(0x30+clock_draws),FRAME_BYTES);return true;}
 static void lock_clock_presented(bool success){assert(success);++clock_presented;}
 static void app_lock_wait_key_idle(int ms){(void)ms;}
@@ -125,6 +127,8 @@ enum EpdDrawError display_refresh_area(EpdiyHighlevelState *h, display_refresh_i
  unit=unit.replace('static void ui_pinpad_paint_input(', 'void ui_pinpad_paint_input(').replace('static void ui_pinpad_begin(', 'void ui_pinpad_begin(').replace('static void ui_pinpad_paint(', 'void ui_pinpad_paint(')
  for n in ('ui_pinpad_full','ui_pinpad_entry_area','ui_pinpad_end','ui_pinpad_reset','key_rect','joined','hit_test','ui_pinpad_handle'):
   unit+=function(n,ROOT/'main/ui/ui_pinpad.c')+'\n'
+ for n in ('lock_art_encode','lock_art_decode'):
+  unit+=function(n,ROOT/'main/lock/lock_screen.c')+'\n'
  for n in ('checksum','wallpaper_key','lock_screen_restore','lock_screen_save','restore_art','present','present_input','lock_screen_authenticate'):
   unit+=function(n,ROOT/'main/lock/lock_screen.c')+'\n'
  unit+=r'''
@@ -226,5 +230,5 @@ int main(void){
 }
 '''
  (p/'test.c').write_text(unit)
- subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(p),'-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/lock"), "-I" + str(ROOT / "main/power"), "-I" + str(ROOT / "main/settings"),str(p/'test.c'),str(ROOT/'main/ui/ui_gesture.c'),str(ROOT/'main/platform/s31_input.c'),'-o',str(p/'test')],check=True)
+ subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-fsanitize=address,undefined','-I'+str(p),'-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/lock"), "-I" + str(ROOT / "main/power"), "-I" + str(ROOT / "main/settings"),str(p/'test.c'),str(ROOT/'main/ui/ui_gesture.c'),str(ROOT/'main/platform/s31_input.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

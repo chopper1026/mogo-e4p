@@ -183,6 +183,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_POWER_DBL_LOCK "pwr_dbl_lock"
 #define NVS_KEY_AUTO_TIME "auto_time"
 #define NVS_KEY_AUTO_OTA "auto_ota"
+#define NVS_KEY_AUTO_WIFI "auto_wifi"
 #define NVS_KEY_CELLULAR "cell_en"
 #define NVS_KEY_CELLULAR_CAPABILITY "cell_cap"
 #define NVS_KEY_NETWORK_ROUTE "net_route"
@@ -501,6 +502,10 @@ static bool s_power_double_lock;
 // Auto sync defaults on and shares one runtime copy with the settings page and time_sync.
 static bool s_auto_time_sync = true;
 static bool s_auto_ota = true;
+// 自动开 Wi-Fi 默认开：关闭后后台业务只在已连接的承载上联网，不会自己把射频拉起来。
+// Auto Wi-Fi opening defaults on. When off, background work only uses an already connected
+// bearer and never raises the radio itself.
+static bool s_auto_wifi = true;
 static bool s_cellular_enabled;
 static bool s_cellular_capability_known;
 static bool s_cellular_capable;
@@ -668,6 +673,7 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_AUTO_TIME, &raw) == ESP_OK) s_auto_time_sync = raw != 0;
     else s_auto_time_sync = true;
     s_auto_ota = nvs_get_u8(h, NVS_KEY_AUTO_OTA, &raw) != ESP_OK || raw != 0;
+    s_auto_wifi = nvs_get_u8(h, NVS_KEY_AUTO_WIFI, &raw) != ESP_OK || raw != 0;
     raw = 0;
     if (nvs_get_u8(h, NVS_KEY_CELLULAR, &raw) == ESP_OK) s_cellular_enabled = raw != 0;
     raw = 0;
@@ -1168,6 +1174,13 @@ void app_settings_set_auto_ota(bool on) {
     if (s_auto_ota == on) return;
     s_auto_ota = on;
     nvs_put_u8(NVS_KEY_AUTO_OTA, on ? 1 : 0);
+}
+
+bool app_settings_auto_wifi(void) { return s_auto_wifi; }
+void app_settings_set_auto_wifi(bool on) {
+    if (s_auto_wifi == on) return;
+    s_auto_wifi = on;
+    nvs_put_u8(NVS_KEY_AUTO_WIFI, on ? 1 : 0);
 }
 
 bool app_settings_cellular_enabled(void) { return s_cellular_enabled; }

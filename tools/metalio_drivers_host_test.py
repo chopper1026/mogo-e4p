@@ -794,6 +794,11 @@ static unsigned clock_ticks, clock_refreshes;
 uint8_t app_settings_lock_style(void){return clock_style?APP_LOCK_STYLE_CLOCK:0;}
 static bool key_sampling=true;
 static void device_power_key_sampler_pause_for_sleep(void){key_sampling=false;}
+// 时钟档的分钟对齐由 lock_clock 侧实现；本桩返回 -1 让等待退回普通退避节拍，
+// 时钟相关场景都靠 tick 立即要求重查输入，本来就进不到浅睡。
+// / The minute alignment lives in lock_clock; returning -1 keeps the ordinary back-off here,
+// and every clock scenario asks for an input recheck, so none of them reaches light sleep.
+static int64_t lock_clock_next_tick_us(void){return -1;}
 static bool lock_clock_tick(EpdiyHighlevelState *hl){
     assert(hl&&parked&&key_sampling&&suspend_count==1&&!resume_count);++clock_ticks;
     if(scenario==23){key_pending=true;++clock_refreshes;now_us+=500000;return true;}
@@ -852,7 +857,7 @@ static int64_t device_power_lock_sleep_limit_us(int64_t max_us){
     return max_us<limit ? max_us : limit;
 }
 static int esp_sleep_enable_timer_wakeup(uint64_t usec){
-    assert(usec>0&&usec<=APP_LOCK_IDLE_POLL_US);
+    assert(usec>0&&usec<=APP_LOCK_CLOCK_ALIGN_MAX_US);
     if(!first_timer_us)first_timer_us=usec;
     timer_us=usec;
     return scenario==7?ESP_FAIL:ESP_OK;
@@ -955,6 +960,18 @@ static void check_trace(unsigned attempts,unsigned ok,unsigned failed,int exit){
     (void)attempts;(void)ok;(void)failed;(void)exit;
     assert(!nvs_reads&&!nvs_writes&&!nvs_commits&&!live_logs&&!saved_logs);
 #endif
+}
+// 兜底节拍 2/4/8/16/20… 退避：算出给定截止时长一共会浅睡几次，替代原来的固定 2 秒算式。
+// / The fallback backs off 2/4/8/16/20…: count the sleeps a deadline spans instead of assuming 2 s.
+static unsigned sleeps_for(int64_t span_us){
+    int64_t elapsed=0,poll=APP_LOCK_KEY_POLL_US;
+    unsigned sleeps=0;
+    while(elapsed<span_us){
+        elapsed+=poll<span_us-elapsed?poll:span_us-elapsed;
+        ++sleeps;
+        poll=poll*2>APP_LOCK_IDLE_POLL_US?APP_LOCK_IDLE_POLL_US:poll*2;
+    }
+    return sleeps;
 }
 int main(void){
     struct sc7a20h_dev_t storage={.dev=&devices[0x19],.int1_gpio=2,.cfg=SC7A20H_CONFIG_IDLE};

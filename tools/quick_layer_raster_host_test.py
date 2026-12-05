@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import re, subprocess, tempfile
+import shutil
 root = Path(__file__).resolve().parents[1]
 
 def body(path):
@@ -248,6 +249,6 @@ int main(void){
 with tempfile.TemporaryDirectory() as tmp:
     src=Path(tmp)/'test.c';src.write_text(code)
     exe=Path(tmp)/'test'
-    subprocess.run(['cc','-O1','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc",'-O1','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
                     '-I'+str(root/'main'), "-I" + str(root / "main/display"), "-I" + str(root / "main/settings"),str(src),str(root/'main/ui/ui_image_dither.c'),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

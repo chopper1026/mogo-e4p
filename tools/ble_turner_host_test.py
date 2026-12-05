@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -544,6 +544,6 @@ with tempfile.TemporaryDirectory(prefix='pico-ble-test-') as directory:
     work = Path(directory)
     (work/'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL,ESP_ERR_NO_MEM,ESP_ERR_TIMEOUT,ESP_ERR_INVALID_STATE,ESP_ERR_INVALID_ARG};\n')
     (work/'test.c').write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined',
                     '-I'+str(work),'-I'+str(ROOT/'components/ble_page_turner/include'),str(work/'test.c'),'-o',str(work/'test')],check=True)
     subprocess.run([str(work/'test')],check=True)

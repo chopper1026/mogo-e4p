@@ -22,6 +22,7 @@
 #include "lock_sleep_trace.h"
 #endif
 #include "ui_builtin_image.h"
+#include "ui_wake_text.h"
 #include "app_content_open.h"
 #include "boot_state.h"
 #include "lock_pin.h"
@@ -36,6 +37,7 @@
 #include <sys/stat.h>
 #include "app_registry.h"
 #include "display.h"
+#include "display_refresh.h"
 #include "epd_highlevel.h"
 #include "epd_test.h"
 #include "epdiy.h"
@@ -66,6 +68,7 @@
 #include "memory_manager.h"
 #include "app_lifecycle.h"
 #include "system_log.h"
+#include "power_policy.h"
 
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
@@ -172,8 +175,6 @@ void app_main(void) {
 
     board_handle_t hw;
     if (board_init(&hw) != ESP_OK) return;
-    cellular_service_init();
-    network_service_init();
     theme_bg_service_init();
     weather_bg_service_init();
     // 马达能力与定时器在板级就绪后建立；开关/强度已由设置初始化写入。
@@ -196,6 +197,11 @@ void app_main(void) {
                  (unsigned)fl_bri, (unsigned)fl_cct);
     }
     rp_boot_mark("hw");
+    // 硬件就绪后再启用运行时降频：之后的渲染/推屏由显示出口的推屏锁回到最高主频，
+    // 开机首帧与界面装配仍按满频完成。
+    // Enable runtime frequency scaling once the hardware is up; rendering and panel output
+    // regain the max frequency through the display render lock, and boot stays at full speed.
+    app_power_policy_init();
     if (hw.pmu_ready) restore_time_from_pmu();
     int vcom_mv = 0;
     const bool vcom_ok = resolve_vcom_at_boot(&vcom_mv);
@@ -217,6 +223,15 @@ void app_main(void) {
     const bool resuming = pico_boot_has_resume();
     present_boot_frame(&hl, framebuffer, resuming);
     system_log_log_boot_hardware(vcom_mv, vcom_ok);
+    // 恢复时立刻在屏幕中心贴硬编码「恢复中」位图，只推这一块给出可感知进度；开书与首帧随后盖掉它。
+    // On resume blit the hardcoded "recovering" hint at center and push only that rect for instant feedback; the book open and first frame overwrite it.
+    if (resuming) {
+        epd_poweron();
+        ui_wake_text_draw(framebuffer);
+        EpdRect wake_area;
+        if (ui_wake_text_area(&wake_area))
+            guard_draw_result(&hl, display_refresh_area(&hl, DISPLAY_REFRESH_DETAIL, wake_area, DISPLAY_REFRESH_DEFAULT));
+    }
     rp_boot_mark("splash");
 
     ttf_font_set_failure_hook(glyph_failure_note);
@@ -271,9 +286,15 @@ void app_main(void) {
         else app_font_activate_system();
     }
     rp_boot_mark("resume");
-    // 定时关机后的恢复也是解锁转场，首张目标页使用完整48相。
-    // Resume after timed power-off is also an unlock transition; use complete 48-phase GC16 for its first target frame.
-    if (resuming) display_request_full_refresh();
+    // 定时关机后的恢复也是解锁转场；锁屏帧校验通过时前后帧与面板一致，首张目标页走差分GC16（正常36相），
+    // 省掉完整48相；只有帧缓存失效（走开机图）时才保留完整48相清残影。
+    // Resume after timed power-off is an unlock transition; when the lock frame validated, both frame
+    // references match the panel so the first target page can use a differential GC16 (normal 36-phase
+    // table) and skip the complete 48-phase output. Only a missed frame cache (splash path) keeps 48-phase.
+    // 开机图路径同样要一次干净首帧，但不必整屏 48 相：只驱动变化像素的整屏 GC16 没有整屏黑闪。
+    // The splash path also needs one clean first frame, but not a whole-screen 48-phase output: a
+    // differential whole-screen GC16 avoids the whole-screen black flash.
+    if (resuming && !restored_lock) display_request_diff_refresh();
     app_loop_run(&(app_loop_config_t){
         .hl = &hl,
         .fb = framebuffer,

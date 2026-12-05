@@ -24,9 +24,14 @@ esp_err_t book_open(const char *path);
 size_t book_open_min_psram_block(const char *path);
 /// 关闭书源并释放目录。/ Close the source and free its index.
 void book_close(void);
+/// 浅睡切 P05 前关闭所有书源文件句柄；不释放书源，唤醒后按各自路径重开。
+/// / Close every book source's file handle before P05 is cut in light sleep; the source is kept, reopened by path on wake.
+void book_suspend_io(void);
+/// 唤醒重挂后按各自路径重开书源文件句柄；开失败保持关闭，下次读取自然失败，不崩溃。
+/// / Reopen each book source's file handle by path after the remount; a failed open stays closed so the next read fails gracefully.
+void book_resume_io(void);
 /// 当前书是 EPUB 时切换书内自带字体；TXT/MOBI/AZW3 无事发生。改动在下一章解析时生效。
-/// Toggle embedded faces when the open book is an EPUB; a no-op for TXT/MOBI/AZW3. The change takes
-/// effect when the next chapter is parsed.
+/// Toggle embedded faces when the open book is an EPUB; a no-op for TXT/MOBI/AZW3. The change takes/// effect when the next chapter is parsed.
 void book_set_embedded_fonts(bool on);
 /// 当前打开的 EPUB 是否声明为漫画。/ Whether the current EPUB identifies itself as a comic.
 bool book_is_epub_comic(void);

@@ -18,15 +18,17 @@ const EpdWaveform* display_reader_page_waveform(void);
 /// on it, so glyph ink after a whole-screen pass does not follow the background switch.
 const EpdWaveform* display_reader_ink_waveform(void);
 
-/// 水波纹翻页：原厂 GL16 表加 to=0 的 18 次推黑，保留每种迁移的前导擦除与白列；
-/// 37 相不变，错相 8 带的拍数与节拍也不变。设置阅读背景时自动换用背景派生表。
-/// Water turns: the vendor GL16 table plus 18 black pushes for to=0, keeping each
-/// transition's leading erase and the white column; the 37 phases and the staggered
-/// eight-band tick count are unchanged. Switches to the background derivative while a
-/// reading background is set.
+/// 水波纹翻页：原厂 GL16 表加 to=0 的 18 次推黑，再左对齐到第 0 相并保持相等对；
+/// 37 相与白列不变，错相 8 带的拍数与节拍也不变。设置阅读背景时自动换用背景派生表。
+/// Water turns: the vendor GL16 table plus 18 black pushes for to=0, then left-aligned to
+/// phase 0 with equal pairs held; the 37 phases and the white column stay put, as do the
+/// staggered eight-band tick count and its cadence. Switches to the background derivative
+/// while a reading background is set.
 const EpdWaveform* display_reader_water_waveform(void);
 
-/// 无背景设置分支的水波纹基底，供统一目录显式选择。/ Background-independent water base for explicit catalog selection.
+/// 未对齐的水波纹基底（原厂迁移顺序 + 补黑）：供统一目录显式选择，也是背景/插图派生表的基底。
+/// / The unaligned water base (vendor order plus the black boost): explicit catalog selection and
+/// the base of the background and illustration derivatives.
 const EpdWaveform* display_reader_water_base_waveform(void);
 
 /// 背景页派生表：在水波纹表上再裁擦除与白/黑饱和，to=0 增黑保留；相数更少，

@@ -41,6 +41,21 @@
  * User revision: shut down at the end of complete display groups; retain 100 ms idle fallback and power on only for physical scans.
  * 用户2026-11-08修订：解锁与阅读返回残影较重，转场请求使用完整48相GC16整屏全像素输出；成功后恢复原刷新策略。
  * User revision 2026-11-08: use complete 48-phase full-pixel GC16 for requested unlock/reader-return transitions after heavy ghosting reports, then resume the existing policy on success.
+ * 用户2026-12-04修订：定时关机恢复且锁屏帧校验通过（前后帧与面板一致）时，首张目标页改走差分GC16（正常36相），
+ * 省掉完整48相；仅帧缓存失效走开机图时保留48相清残影。依据：残影源于前后帧与面板不一致，帧校验通过即一致。
+ * User revision 2026-12-04: for resume after timed power-off with a validated lock frame (both frame
+ * references match the panel), the first target page now uses a true differential GL16, skipping 48-phase;
+ * the splash path (missed frame cache) keeps 48-phase cleanup. Rationale: ghosting came from frame/panel mismatch, which validation removes.
+ * 用户2026-12-05修订：唤醒与解锁的首帧不再整屏重刷。锁屏出图成功时面板、front 与 back 都停在锁屏图上，
+ * 只有出图失败、画面未知时才保留完整 48 相；开机图路径改为只差分的整屏 GC16，只有变化像素被驱动。
+ * 依据：48 相整屏 GC16 先把白像素压黑再擦白，唤醒即全屏黑一下；锁屏等待期间面板没变过，
+ * 前后帧与面板一致，完全重合时连出图都省掉。
+ * User revision 2026-12-05: the first frame after a wake or an unlock no longer re-flushes the whole panel.
+ * When the lock art presented, the panel and both frame references hold the lock image, so only a failed present
+ * (unknown panel state) keeps the complete 48-phase refresh; the splash path now uses a whole-screen GC16 that
+ * drives changed pixels only. Rationale: the 48-phase GC16 blacks the white pixels before erasing them, which is
+ * the whole-panel black flash on wake; the panel does not change during the lock wait, so an exact match skips
+ * the output altogether.
 
  */
 
@@ -50,6 +65,7 @@
 #include "cache_wake_restore.h"
 #include "ota_online.h"
 #include "system_log.h"
+#include "power_policy.h"
 
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -83,8 +99,17 @@ void display_visit_allocations(const display_state_t *state,
 static bool s_bulk_io;
 static bool s_full_refresh_requested;
 static bool s_complete_refresh_requested;
+static bool s_diff_refresh_requested;
 void display_request_full_refresh(void) {
     s_full_refresh_requested = s_complete_refresh_requested = true;
+    s_diff_refresh_requested = false;
+}
+// 唤醒/解锁首帧常只需干净落屏，不需要整屏白闪黑闪：这次整屏 GC16 只驱动变化像素。
+// The first wake/unlock frame usually only needs to land cleanly, not to flash the whole panel black:
+// this whole-screen GC16 drives changed pixels only.
+void display_request_diff_refresh(void) {
+    s_full_refresh_requested = true;
+    s_diff_refresh_requested = true;
 }
 // 欠载降频自动恢复：冷却 + 指数退避 + 试探验证 + 浅睡唤醒重置。
 // Auto-recovery after underrun pclk fallback: cooldown + exponential backoff + probe verification + sleep-wake reset.
@@ -890,6 +915,13 @@ static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* 
     display_main_transition_cancel();
     if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
     const EpdWaveform* waveform = s_complete_refresh_requested ? &E0470_FULL_WAVEFORM : &E0470_WAVEFORM;
+    // 只差分整屏的请求：仍是整屏 GC16，但只驱动变化像素，没变的像素不翻转，就没有整屏白闪黑闪。
+    // 供电/扫描故障时物理画面未知，必须上电清白，忽略该标记。
+    // A differential whole-screen request still runs a whole-screen GC16 but drives changed pixels only, so
+    // untouched pixels never flip and there is no whole-screen white/black flash. Fault states leave the
+    // optical frame unknown and must clear from white, so the mark is dropped there.
+    const bool diff_only = s_diff_refresh_requested && !s_power_fault && !s_main_fault;
+    s_diff_refresh_requested = false;
     epd_hl_waveform(hl, waveform);
     enum EpdDrawError result;
     if (clear_first || s_power_fault || s_main_fault) {
@@ -901,7 +933,8 @@ static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* 
         s_page_refreshes = 0;
         if (result == EPD_DRAW_SUCCESS) s_main_fault = false;
         display_power_recovered(result);
-    } else result = hl_update(hl, waveform, MODE_GC16, true, NULL, false);
+    } else if (diff_only) result = hl_update(hl, waveform, MODE_GC16, false, NULL, true);
+    else result = hl_update(hl, waveform, MODE_GC16, true, NULL, false);
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     // 失败保留完整转场请求，后续重试不能降回裁剪表。/ Retain the complete transition on failure so retries cannot fall back to the trimmed table.
     if (result == EPD_DRAW_SUCCESS) {
@@ -1096,11 +1129,16 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
 // Lock order is display/OTA -> power -> I2C; groups retain independent idle deadlines and shut down at their outermost end.
 bool display_present_begin(void) {
     bool held = pico_online_display_begin();
+    // 推屏锁先于供电会话：面板扫描的供数任务对行时序敏感，降频会欠载多列。
+    // Take the render lock before the power session: the line feeder is timing sensitive and
+    // would underrun at the idle frequency.
+    app_power_policy_render_begin();
     epd_power_session_begin();
     return held;
 }
 void display_present_end(bool held) {
     epd_power_session_end();
+    app_power_policy_render_end();
     pico_online_display_end(held);
 }
 
@@ -1608,6 +1646,73 @@ enum EpdDrawError update_display_full_clean(EpdiyHighlevelState* hl) {
     display_request_full_refresh();
     enum EpdDrawError result = update_display_full_impl_unlocked(hl, true);
     return present_end(held, result, true);
+}
+
+// 屏幕修复的遍数与单帧时长：遍数是盲刷黑/白走几轮，越多越彻底、整段也越久。
+// Panel repair passes and per-frame time: the count is how many black/white rounds the blind drive
+// walks -- more is more thorough and takes longer.
+#define DISPLAY_REPAIR_CYCLES 6
+#define DISPLAY_REPAIR_TIME 15
+// 掉电保持时长：够面板把停在半帧的像素放掉，又不至于让用户等。
+// How long the rails stay down: enough for pixels stuck mid-frame to let go, short enough to wait.
+#define DISPLAY_REPAIR_OFF_MS 400
+
+// 面板画面未知（供电或扫描故障）时为真，调用方必须先清白重刷，不能差分。
+// True while the optical frame is unknown (a power or scan fault): the caller must clear and repaint.
+bool display_panel_needs_repair(void) {
+    return s_power_fault || s_main_fault;
+}
+
+// 面板修复：整屏盲驱动，不看 framebuffer。刷新中途断电会让面板停在半帧状态，而这里所有常规
+// 刷新都是差分的（只重写与 RAM 上一帧不同的像素与相位），停在半路的那些行永远轮不到重写——
+// 现象就是怎么刷新都留着一道条纹。这条路把每一行按同一电平重新驱动几轮，最后停在白色。
+// Panel repair: a blind full-screen drive that ignores the framebuffer. A power cut in the middle of
+// a refresh leaves the panel stuck mid-frame, and every ordinary path here is differential -- it
+// rewrites only what differs from the RAM frame -- so those rows are never driven again and the
+// stripe survives every refresh. This drives every row to the same level for several rounds and ends
+// on white.
+
+enum EpdDrawError display_panel_repair(EpdiyHighlevelState* hl) {
+    if (!hl || !hl->front_fb || !hl->back_fb) return EPD_DRAW_INVALID_CROP;
+    bool held = display_present_begin();
+    s_full_refresh_requested = s_complete_refresh_requested = false;
+    display_main_transition_cancel();
+    // 先真掉一次电：VCOM/VGH/VGL 重新建立，停在半路的像素失去保持电压。
+    // One real power cycle first: VCOM/VGH/VGL are rebuilt and pixels stuck mid-frame lose their hold.
+    epd_poweroff();
+    vTaskDelay(pdMS_TO_TICKS(DISPLAY_REPAIR_OFF_MS));
+    use_scan_for(&E0470_WAVEFORM, MODE_GC16);
+    if (!display_power_ready()) {
+        display_present_end(held);
+        return DISPLAY_DRAW_POWER_NOT_READY;
+    }
+    // 盲刷黑/白：与 framebuffer 无关；每轮之间让出 CPU，整段要几秒。
+    // Blind black/white drive, independent of the framebuffer; the CPU is released between rounds
+    // because the whole pass takes seconds.
+    const EpdRect area = epd_full_screen();
+    for (int cycle = 0; cycle < DISPLAY_REPAIR_CYCLES; ++cycle) {
+        for (int i = 0; i < 10; ++i) epd_push_pixels(area, DISPLAY_REPAIR_TIME, 0);
+        for (int i = 0; i < 13; ++i) epd_push_pixels(area, DISPLAY_REPAIR_TIME, 1);
+        for (int i = 0; i < 3; ++i) epd_push_pixels(area, DISPLAY_REPAIR_TIME, 2);
+        vTaskDelay(1);
+    }
+    // 面板刚被盲刷成白：把「面板显示的是白」这件事也写进基准，然后整屏推一次当前画面，连底栏
+    // 一起推回去。这里不能用 epd_hl_set_all_white()——它清的是绘制缓冲（页面画在 front_fb 上），
+    // 会把用户正看的那一页擦掉；修复只该动基准，画面由这一记整屏刷新重新落到面板上。
+    // The blind drive left the panel white: the baseline is told so, and one full update pushes the
+    // current frame -- navigation bar included -- back onto it. epd_hl_set_all_white() must not be
+    // used here: it clears the *drawing* buffer (pages draw into front_fb) and would wipe the page
+    // the user is looking at. The repair touches the baseline only; this full update re-lands the
+    // frame on the panel.
+    // 直接走受锁保护的整屏白底出口，包含底栏；不能被主页裁剪拦截，也不再重复推页。
+    // Use the locked full-frame white-baseline path including navigation, without a main-page crop or duplicate page push.
+    enum EpdDrawError result = update_display_from_white_with_unlocked(hl, &E0470_WAVEFORM, MODE_GC16);
+    if (result != EPD_DRAW_SUCCESS) result = main_recover(hl, result);
+    s_main_fault = result != EPD_DRAW_SUCCESS;
+    if (s_main_fault) s_full_refresh_requested = true;
+    display_power_recovered(result);
+    display_present_end(held);
+    return result;
 }
 
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl) {

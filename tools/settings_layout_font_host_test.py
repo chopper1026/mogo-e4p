@@ -6,6 +6,7 @@ English: Check every scale, layout/touch bounds, and modal isolation without eag
 """
 from pathlib import Path
 import re, subprocess, tempfile
+import shutil
 
 root=Path(__file__).resolve().parents[1]
 s=(root/'main/apps/app_device_settings.c').read_text()
@@ -66,6 +67,9 @@ static uint8_t scale=100;
 static bool write_fail,power_double_lock;
 static bool app_settings_power_double_lock(void){return power_double_lock;}
 static bool app_settings_set_power_double_lock(bool enabled){power_double_lock=enabled;return true;}
+// 切片里的手势分支会重置快捷栏提示串；产品源里它是文件级静态量，这里给个等价替身。
+// The sliced gesture branch clears the quick-bar notice; the product keeps it file-static.
+static char s_quick_notice[96];
 static uint8_t app_settings_system_font_size(void){return scale;}
 static int ui_text_effective_px(int px){return ((px+2)*(int)scale+50)/100;}
 static void app_settings_set_system_font_size(uint8_t n){if(!write_fail)scale=n;}
@@ -199,5 +203,5 @@ int main(void){
 with tempfile.TemporaryDirectory() as folder:
     c,b=Path(folder)/'test.c',Path(folder)/'test'
     c.write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(root/'main/ui'),str(c),'-o',str(b)],check=True)
+    subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(root/'main/ui'),str(c),'-o',str(b)],check=True)
     subprocess.run([str(b)],check=True)

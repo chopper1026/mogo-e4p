@@ -14,8 +14,7 @@
 #include <time.h>
 
 #include "cellular_service.h"
-#include "ble_page_turner.h"
-#include "esp_log.h"
+#include "ble_page_turner.h"#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
@@ -45,7 +44,26 @@ static struct {
     bool target_stopped;
     int64_t retry_at;
 } s_switch;
-
+// 补跑队列：每个业务一个 pending 位，联网就绪上升沿后按 时间→天气→升级 顺序串行补跑，
+// 两次之间留 NETWORK_CATCHUP_GAP_US，避免一次性把所有请求打在同一条链路上。
+// Catch-up queue: one pending bit per use, drained serially in time → weather → update order
+// after a bearer becomes ready, with a gap between runs so one link never takes every request at once.
+#define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
+// 失败重试上限：同一次联网窗口内每个业务最多补跑这么多次，失败后按 2.5→5→10 秒退避；
+// 用完次数就不再尝试，pending 留着等下一次连上（用户 2026-12-03 追问"重试有没有上限"）。
+// Per-window retry cap: each use gets at most this many catch-up attempts in one live-bearer
+// window, backing off 2.5 → 5 → 10 s after failures. Once spent, the pending flag waits for the
+// next connection instead of hammering the link.
+#define NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW 3u
+#define NETWORK_CATCHUP_USES 3
+static bool s_catchup_pending[NETWORK_CATCHUP_USES];
+static unsigned s_catchup_attempts[NETWORK_CATCHUP_USES];
+static int s_catchup_active = -1;
+static int64_t s_catchup_next_us;
+static bool s_ready_seen;
+// 关闭方在有补跑任务时只能延后：射频要留在原地让补跑跑完。
+// Closers may only defer while catch-up is pending: the radio must stay up until the queue drains.
+static atomic_bool s_wifi_close_pending;
 static esp_err_t sync_time_cellular(uint32_t *utc_seconds, bool (*cancelled)(void)) {
     if (!utc_seconds || (cancelled && cancelled())) return ESP_ERR_INVALID_STATE;
     *utc_seconds = 0;
@@ -264,6 +282,12 @@ void network_service_init(void) {
     atomic_store(&s_drop_media_wifi_session, 0);
     s_radios_paused = false;
     s_resume_retry_at = 0;
+    memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
+    memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
+    s_catchup_active = -1;
+    s_catchup_next_us = 0;
+    s_ready_seen = false;
+    atomic_store(&s_wifi_close_pending, false);
 }
 
 static void stop_unused_business_wifi(void) {
@@ -375,6 +399,102 @@ bool network_service_pause_for_sleep(void) {
     return paused;
 }
 
+static bool catchup_any(void) {
+    for (int i = 0; i < NETWORK_CATCHUP_USES; ++i)
+        if (s_catchup_pending[i]) return true;
+    return false;
+}
+
+// 就绪上升沿开一轮补跑窗口；链路掉线立即收窗，未补到的任务留到下一次连上。
+// A ready edge opens one catch-up window; losing the bearer closes it and keeps the rest pending.
+static void network_catchup_poll_ready(bool ready) {
+    const int64_t now = esp_timer_get_time();
+    if (ready && !s_ready_seen) {
+        s_catchup_active = -1;
+        // 新窗口重新给满重试次数：上限按"每次连上"计，不跨连接累计。
+        // A new window refills the retry budget: the cap is per connection, never accumulated.
+        memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
+        s_catchup_next_us = now + 1000000;
+    } else if (!ready) {
+        s_catchup_active = -1;
+    }
+    s_ready_seen = ready;
+    if (!atomic_load(&s_wifi_close_pending)) return;
+    // 延后只在补跑进行期间成立：队列排空或链路掉了就真的关射频，未补到的任务留到下次连上。
+    // The deferral only lasts while catch-up is pending: once the queue drains (or the bearer
+    // drops) the radio is closed and unfinished entries wait for the next live bearer.
+    if ((!ready || !catchup_any()) && !atomic_load(&s_wifi_leases)) {
+        if (wifi_transfer_try_stop_if_idle()) {
+            atomic_store(&s_wifi_close_pending, false);
+            ESP_LOGI("network", "deferred wifi close completed after catch-up");
+        }
+    }
+}
+
+void network_service_catchup_note(network_use_t use, bool pending) {
+    if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
+    if (s_catchup_pending[use] == pending) return;
+    s_catchup_pending[use] = pending;
+    ESP_LOGI("network", "catch-up %s %s", use == NETWORK_USE_TIME ? "time" :
+             use == NETWORK_USE_WEATHER ? "weather" : "update", pending ? "pending" : "done");
+    // 新置位的任务排到当前等待之后，不再抢占正在补跑的那一项。
+    // A newly armed use queues behind the current one instead of preempting it.
+    if (pending && s_catchup_active < 0) s_catchup_next_us = esp_timer_get_time() + NETWORK_CATCHUP_GAP_US;
+}
+
+bool network_service_catchup_waiting(void) { return catchup_any(); }
+
+bool network_service_catchup_wants(network_use_t use, bool can_run) {
+    if (!can_run || use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return false;
+    if (!s_ready_seen || !s_catchup_pending[use]) return false;
+    // 本窗口的重试次数用完了：不再拉起，等下一次连上的新窗口。
+    // The per-window retry budget is spent: wait for the next window instead of retrying again.
+    if (s_catchup_attempts[use] >= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW) return false;
+    if (s_catchup_active >= 0) return s_catchup_active == (int)use;
+    if (esp_timer_get_time() < s_catchup_next_us) return false;
+    // 固定顺序扫描，保证任务多的日子也是 时间→天气→升级 的次序，不按谁先轮询到。
+    // Scan in fixed order so the sequence stays time → weather → update, not poll order.
+    for (int i = 0; i < NETWORK_CATCHUP_USES; ++i) {
+        if (!s_catchup_pending[i]) continue;
+        s_catchup_active = i;
+        return i == (int)use;
+    }
+    return false;
+}
+
+void network_service_catchup_finish(network_use_t use, bool got_valid) {
+    if (use < NETWORK_USE_TIME || use >= NETWORK_CATCHUP_USES) return;
+    const int64_t now = esp_timer_get_time();
+    if (got_valid) {
+        s_catchup_pending[use] = false;
+        s_catchup_attempts[use] = 0;
+    } else {
+        // 失败：记一次尝试并按 2.5 → 5 → 10 秒退避；用完 NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW
+        // 就不再拉起，pending 留到下一次连上。
+        // Failure: count the attempt and back off 2.5 → 5 → 10 s; once the per-window budget is
+        // spent nothing more is raised and the pending flag waits for the next connection.
+        if (s_catchup_attempts[use] < NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW) ++s_catchup_attempts[use];
+        if (s_catchup_attempts[use] >= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW)
+            ESP_LOGW("network", "catch-up %s gave up for this connection (%u attempts)", use == NETWORK_USE_TIME ? "time" :
+                     use == NETWORK_USE_WEATHER ? "weather" : "update", s_catchup_attempts[use]);
+    }
+    s_catchup_active = -1;
+    const unsigned shift = s_catchup_attempts[use] > 3 ? 3 : s_catchup_attempts[use];
+    s_catchup_next_us = now + (NETWORK_CATCHUP_GAP_US << shift);
+}
+
+bool network_service_request_wifi_close(void) {
+    if (catchup_any()) {
+        // 有补跑任务：记下关闭请求，等队列排空后由 poll() 真正关射频；重复请求不改变这个结论。
+        // Catch-up is pending: remember the close request; poll() stops the radio once the queue
+        // drains. Repeated requests do not change that outcome.
+        atomic_store(&s_wifi_close_pending, true);
+        ESP_LOGI("network", "wifi close deferred for catch-up");
+        return false;
+    }
+    atomic_store(&s_wifi_close_pending, false);
+    return wifi_transfer_try_stop_if_idle();}
+
 static bool stop_owned_wifi_under_gate(uint32_t session_id, bool media_lost);
 
 void network_service_poll(void) {
@@ -409,8 +529,8 @@ void network_service_poll(void) {
     else if (atomic_load(&s_wifi_leases))
         bearer = status.wifi_ready ? NETWORK_BEARER_WIFI : NETWORK_BEARER_NONE;
     (void)select_bearer_netif(bearer);
-    atomic_store(&s_cellular_control, false);
-}
+    network_catchup_poll_ready(status.wifi_ready || status.cellular_ready);
+    atomic_store(&s_cellular_control, false);}
 
 void network_service_get_status(network_status_t *out) {
     if (!out) return;
@@ -453,6 +573,11 @@ static void restore_cellular_after_wifi_error(memory_peak_token_t *peak) {
         if (restored != ESP_OK) ESP_LOGW("network", "cellular rollback failed: 0x%x", (unsigned)restored);
     }
 }
+bool network_service_auto_wifi_allowed(void) {
+    if (app_settings_auto_wifi()) return true;
+    network_status_t status;
+    network_service_get_status(&status);
+    return status.wifi_ready || status.cellular_ready;}
 
 esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
     if (bearer != NETWORK_BEARER_WIFI && bearer != NETWORK_BEARER_CELLULAR)
@@ -470,10 +595,14 @@ esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled) {
         if (bearer == NETWORK_BEARER_CELLULAR) {
             err = atomic_load(&s_cellular_leases) != 0
                 ? ESP_ERR_INVALID_STATE : cellular_service_set_enabled(false);
+        } else if (atomic_load(&s_wifi_leases) != 0) {
+            err = ESP_ERR_INVALID_STATE;
+        } else if (!network_service_request_wifi_close()) {
+            // 有补跑任务：先记下关闭请求，由 poll() 在队列排空后真正关射频。
+            // Catch-up is pending: remember the request and let poll() stop the radio afterwards.
+            err = ESP_OK;
         } else {
-            err = atomic_load(&s_wifi_leases) != 0
-                ? ESP_ERR_INVALID_STATE
-                : (wifi_transfer_try_stop_if_idle() ? ESP_OK : ESP_ERR_INVALID_STATE);
+            err = ESP_OK;
         }
         if (err == ESP_OK) s_switch.target = NETWORK_BEARER_NONE;
         if (err == ESP_OK && s_switch.target == bearer) s_switch.target = NETWORK_BEARER_NONE;

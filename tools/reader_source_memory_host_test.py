@@ -5,7 +5,7 @@ English: Check ownership capacities, parser borrows, failures and repeated exit 
 from pathlib import Path
 import hashlib
 import json
-import subprocess
+import shutil, subprocess
 import tempfile
 import summarize_reader_memory as summary
 from test_book_epub import make_book, make_large_book
@@ -65,7 +65,7 @@ def main():
         (folder / 'sdkconfig.h').write_text('#define CONFIG_READER_PERF 1\n#define CONFIG_READER_MEMORY 1\n')
         heap = (ROOT / 'tools/book_epub_stubs/esp_heap_caps.h').read_text()
         (folder / 'esp_heap_caps.h').write_text(heap + '\nsize_t heap_caps_get_allocated_size(void *pointer);\n')
-        flags = ['cc', '-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror', '-g',
+        flags = [shutil.which("cc") or "cc", '-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror', '-g',
                  '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I'+str(folder),
                  '-Itools/book_epub_stubs', '-Itools/zip_host_stubs', '-Itools/book_layout_stubs',
                  '-Imain', "-Imain/diagnostics", '-Imain/book', '-Icomponents/mobi_codec/include']

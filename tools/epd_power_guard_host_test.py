@@ -2,7 +2,7 @@
 """实际关电任务的并发、期限和失败回归。/ Concurrency, deadline and failure tests for the real shutdown worker."""
 from pathlib import Path
 import os
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +67,7 @@ void host_log(const char*, const char*, ...);
 ''')
     binary = work / "power"
     for diag in (0, 1):
-        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g", "-pthread",
+        subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g", "-pthread",
                         "-fsanitize=" + os.environ.get("HOST_TEST_SANITIZER", "address,undefined"),
                         f"-DCONFIG_DISPLAY_POWER_DIAG={diag}",
                         "-I" + str(work), "-Icomponents/epdiy/src", "tools/epd_power_guard_host_test.c",

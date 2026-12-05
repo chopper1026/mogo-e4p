@@ -131,15 +131,11 @@ static inline int app_count(void) {return 0;}
 static inline const app_desc_t* app_at(int i) {(void)i;return NULL;}
 typedef enum {WIFI_TRANSFER_MODE_AP,WIFI_TRANSFER_MODE_STA} wifi_transfer_mode_t;
 typedef enum {WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_STARTING,WIFI_TRANSFER_READY,WIFI_TRANSFER_UPLOADING,WIFI_TRANSFER_ERROR} wifi_transfer_state_t;
-typedef struct {
-    bool enabled, sd_ready;
-    uint32_t current_bytes, backup_bytes, written_lines, dropped_lines, io_errors;
-} wifi_transfer_syslog_info_t;
 typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);void(*directory_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *);
     bool (*syslog_flush_cb)(uint32_t);
 } wifi_transfer_cfg_t;
-typedef struct {wifi_transfer_mode_t mode;wifi_transfer_state_t state;uint32_t session_id;bool wifi_configured,network_ready,network_only;char ssid[33],wifi_ssid[33],url[64],cur_name[241];unsigned sta_count,done_count,changed_count;size_t cur_bytes,cur_total;int last_error;} wifi_transfer_status_t;
+typedef struct {wifi_transfer_mode_t mode;wifi_transfer_state_t state;uint32_t session_id;bool wifi_configured,network_ready,network_only;char ssid[33],wifi_ssid[33],url[64],cur_name[241];unsigned sta_count,done_count,changed_count,request_count;size_t cur_bytes,cur_total;int last_error;} wifi_transfer_status_t;
 #define WIFI_TRANSFER_PASSWORD "mogo1234"
 static wifi_transfer_status_t test_status;
 static bool test_busy;
@@ -156,7 +152,17 @@ static inline bool wifi_transfer_try_stop_if_idle(void) {return !test_busy;}
 static int test_stop_count;
 static bool test_wifi_running;
 static inline esp_err_t network_service_prepare_wifi(void) { return ESP_OK; }
+#include "network_policy.h"
+static bool test_catchup_waiting;
+static int test_deferred_close_count;
+static inline void network_service_catchup_note(network_use_t use, bool pending) {(void)use;(void)pending;}
+static inline bool network_service_catchup_waiting(void) { return test_catchup_waiting; }
+static inline bool network_service_request_wifi_close(void) {
+    if (test_catchup_waiting) { ++test_deferred_close_count; return false; }
+    return wifi_transfer_try_stop_if_idle();
+}
 static inline void wifi_transfer_stop(void) { ++test_stop_count; test_wifi_running=false; }
+static inline void wifi_transfer_reset_request_count(void) { test_status.request_count = 0; }
 static inline void wifi_transfer_get_status(wifi_transfer_status_t* s) {*s=test_status;}
 static inline int wifi_transfer_get_saved_wifi(char* s,bool* c) {
     *c=test_multi_profiles?test_profile_count!=0:test_configured;
@@ -219,5 +225,8 @@ static inline esp_err_t book_progress_move_path(const char *old_path, const char
 
 static char test_signature[96];
 static bool test_signature_fail;
+static bool test_auto_wifi = true;
+static inline bool app_settings_auto_wifi(void){return test_auto_wifi;}
+static inline void app_settings_set_auto_wifi(bool on){test_auto_wifi = on;}
 static inline const char *app_settings_status_signature(void){return test_signature;}
 static inline void app_settings_set_status_signature(const char *text){if(!test_signature_fail)snprintf(test_signature,sizeof(test_signature),"%s",text);}

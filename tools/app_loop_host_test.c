@@ -217,6 +217,9 @@ static int menus, highlights, restores, fulls, mode, tick_consumed[32], manual_r
 static int long_keys;
 static uint8_t idle_minutes;
 static int idle_locks, before_locks, lock_feedback_calls, lock_badges, wake_clean_requests;
+// 锁屏出图是否成功：默认成功走正常 36 相差分，失败分支单独覆盖。
+// Whether the lock art presented: success by default (36-phase differential), failure covered separately.
+static bool lock_art_kept = true;
 static bool feedback_enabled;
 static bool online_busy;
 static bool ble_enabled, saved_wifi, upload_busy, click_enabled, click_active;
@@ -466,7 +469,7 @@ device_power_key_action_t device_power_take_key_action(device_power_key_releases
     if(battery_test){battery_cached=battery_samples[step];return DEVICE_POWER_KEY_NONE;}
     return step==power_trigger_step?DEVICE_POWER_KEY_LONG:DEVICE_POWER_KEY_SHORT;
 }
-void enter_lock_and_sleep(EpdiyHighlevelState*h,int64_t*t,void*a,void*tp,bool reader,bool light_only) {(void)tp;(void)h;(void)t;(void)a;(void)reader;(void)light_only;assert(!nav_armed);++idle_locks;lock_due=false;time_offset+=1000000;}
+bool enter_lock_and_sleep(EpdiyHighlevelState*h,int64_t*t,void*a,void*tp,bool reader,bool light_only) {(void)tp;(void)h;(void)t;(void)a;(void)reader;(void)light_only;assert(!nav_armed);++idle_locks;lock_due=false;time_offset+=1000000;return lock_art_kept;}
 void app_lock_feedback(EpdiyHighlevelState*h) {(void)h;++lock_feedback_calls;if(feedback_enabled){assert(!before_locks&&!idle_locks);++lock_badges;}}
 void app_lock_wait_key_idle(int ms) {(void)ms;}
 esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {assert(mode==APP_SLEEP_OFF);++shutdowns;if(shutdown_handoff_fails)return ESP_ERR_INVALID_STATE;longjmp(done,1);}
@@ -616,7 +619,7 @@ static void reset(void) {
     memset(gestures_seen,0,sizeof(gestures_seen));
     for (unsigned k=0;k<4;++k) extras[k][0]=extras[k][1]=APP_READER_KEY_NONE;
     memset(up_key_steps,0,sizeof(up_key_steps));
-    main_fast=main_water=false;shelf_exit_arms=0;idle_minutes=0;idle_locks=before_locks=lock_feedback_calls=lock_badges=wake_clean_requests=0;feedback_enabled=false;online_busy=false;
+    main_fast=main_water=false;shelf_exit_arms=0;idle_minutes=0;idle_locks=before_locks=lock_feedback_calls=lock_badges=wake_clean_requests=0;lock_art_kept=true;feedback_enabled=false;online_busy=false;
     nav_arms=nav_draws=nav_full_arms=nav_area_draws=0;nav_armed=NULL;
     main_source_visible=main_target_visible=true;
     media_test=sd_font=saved_sd_font=false;media_lost=media_ready=builtin_opens=font_opens=probes=remounts=0;loss_step=-1;
@@ -932,11 +935,26 @@ static void test_auto_lock_network_sessions(void) {
                     };
                     for (unsigned i = 0; i < minutes[m] + due; ++i) add(0, 0, 0, 0);
                     run();
-                    assert(idle_locks == (int)due && wake_clean_requests == (int)due);
+                    // 出图成功时面板与前后帧都停在锁屏图上，唤醒回原页走正常 36 相差分，不再补完整 48 相全刷。
+                    // A successful lock present leaves panel and both references on the lock art, so the wake uses
+                    // the ordinary 36-phase differential and no complete refresh is requested.
+                    assert(idle_locks == (int)due && wake_clean_requests == 0);
                     assert(before_locks == (reader ? 0 : (int)due));
                 }
             }
         }
+    }
+    // 出图失败（面板画面未知）时仍要完整 48 相整屏全刷清残影。
+    // A failed lock present (unknown panel state) still requests the complete refresh to clear ghosting.
+    for (unsigned due = 0; due < 2; ++due) {
+        reset();
+        start_book = true;
+        idle_minutes = 1;
+        time_step = 60000000;
+        lock_art_kept = false;
+        for (unsigned i = 0; i < 1 + due; ++i) add(0, 0, 0, 0);
+        run();
+        assert(idle_locks == (int)due && wake_clean_requests == (int)due);
     }
     // AP/STA 传书会话（含等待、上传与错误）以及联网 OTA 仍阻止自动锁屏。
     // AP/STA file sessions (waiting, uploading, errors) and online OTA still block automatic lock.
@@ -1253,11 +1271,13 @@ int main(void) {
     assert(media_lost==1&&remounts==1&&media_ready==1);
     reset();idle_minutes=1;time_step=60000000;first.on_before_lock=before_lock;
     add(0,0,0,0);add(0,0,0,0);run();
-    assert(idle_locks==1&&before_locks==1&&wake_clean_requests==1); // Real scheduler flushes before automatic lock.
+    // 出图成功：唤醒回原页走正常 36 相差分，不再补完整 48 相全刷。
+    // Successful lock present: the wake uses the ordinary 36-phase differential, no complete refresh.
+    assert(idle_locks==1&&before_locks==1&&wake_clean_requests==0);
     reset();idle_minutes=1;time_step=60000000;shake_activity=true;
     add(0,0,0,0);run();assert(!idle_locks);
     reset();idle_minutes=1;time_step=60000000;shake_activity=true;
-    add(0,0,0,0);add(0,0,0,0);run();assert(idle_locks==1&&wake_clean_requests==1); /* Activity is consumed once, not latched. */
+    add(0,0,0,0);add(0,0,0,0);run();assert(idle_locks==1&&wake_clean_requests==0); /* Activity is consumed once, not latched; a kept lock art needs no complete refresh. */
     reset();idle_minutes=0;time_step=600000000;
     add(0,0,0,0);add(0,0,0,0);run();assert(!idle_locks);
     reset();idle_minutes=1;time_step=600000000;online_busy=true;

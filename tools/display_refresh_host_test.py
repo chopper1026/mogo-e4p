@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """中文：编译真实刷新策略与波形目录回归。/ English: Compile real refresh-policy and waveform-catalog regressions."""
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix="display-refresh-") as directory:
     work = Path(directory)
-    common = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined"]
+    common = [shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined"]
     includes = ["-Imain", "-Imain/display", "-Imain/settings", "-Imain/app"]
     binary = work / "refresh"
     subprocess.run(common + ["-Itools/display_host_stubs", "-Icomponents/e0470_page_turn/include"] + includes + [

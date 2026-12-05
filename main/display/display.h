@@ -70,6 +70,10 @@ bool display_local_feedback_ready(void);
 /// 启动：在供电守卫内建立白底并提交已绘好的开机画面。
 /// Boot: establish a white baseline under the power guard and present the prepared splash.
 enum EpdDrawError update_display_boot_frame(EpdiyHighlevelState* hl);
+/// 请求下一次整屏 GC16 只驱动变化像素：唤醒/解锁首帧用，避免整屏白闪黑闪；失败仍按普通全刷重试。
+/// Ask the next whole-screen GC16 to drive changed pixels only: for the first wake/unlock frame without the
+/// whole-screen white/black flash; a failure still retries as an ordinary full refresh.
+void display_request_diff_refresh(void);
 enum EpdDrawError update_display_mode(EpdiyHighlevelState* hl, enum EpdDrawMode mode);
 /// 普通页面切换使用真实差分 GL16；未变化像素不进入 dirty map。
 /// True differential GL16 for ordinary page transitions; unchanged pixels stay clean.
@@ -116,6 +120,15 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl);
 /// 物理清白后，以完整48相GC16整屏提交现有前缓冲。/ Physically clear the panel, then present the existing front buffer with complete 48-phase GC16.
 enum EpdDrawError update_display_full_clean(EpdiyHighlevelState* hl);
 
+/// 面板修复：不看 framebuffer 的整屏盲刷，专治刷新中途断电留下的条纹。
+/// Panel repair: a blind full-screen drive that ignores the framebuffer, for the stripes a power
+/// cut in the middle of a refresh leaves behind.
+/// 返回最终整屏输出结果；失败时调用方不能报告成功。/ Return the final full-frame result; callers must not report success on failure.
+enum EpdDrawError display_panel_repair(EpdiyHighlevelState* hl);
+/// 面板画面未知（供电或扫描故障）时返回真：调用方必须先清白重刷，不能差分。
+/// True while the panel optical frame is unknown after a power or scan fault: the caller must clear
+/// and repaint, never drive a differential on top of it.
+bool display_panel_needs_repair(void);
 /// 图片页清除旧光学状态，再驱动完整灰阶。/ Clear the prior optical state and drive the full gray ladder for images.
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl);
 /// 阅读开书首帧只做一轮清理，再驱动完整灰阶，减少黑闪。/ Reader entry image frame uses one cleanup cycle before the full gray ladder.

@@ -163,6 +163,12 @@ int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int f
 /// only tidy [erase then black] rows change. data holds `phases` phases (GL16 layout).
 void e0470_boost_black_column(uint8_t (*data)[16][4], int phases);
 
+/// 把每个 (to,from) 像素对的动作段整体左移到第 0 相：内容与相数不变，相等的像素对
+/// 由调用方另行置保持；src 与 dst 可指向同一块内存。dst 容量 frames×16×4 字节。
+/// / Shift every (to,from) pair's action run to phase 0, keeping content and frame count;
+/// equal pairs are the caller's business; src and dst may alias. dst holds frames×16×4 bytes.
+void e0470_waveform_left_align(const uint8_t (*src)[16][4], int frames, uint8_t (*dst)[16][4]);
+
 /// 生成 E0470_WAVEFORM 与 E0470_FOLLOW_WAVEFORM 的表。必须在第一次刷新之前调用一次。
 /// / Build E0470_WAVEFORM and E0470_FOLLOW_WAVEFORM. Call once before the first refresh.
 void e0470_waveform_init(void);

@@ -295,7 +295,7 @@ if len(sys.argv)>1:
     preview=Path(sys.argv[2]);preview.mkdir(parents=True,exist_ok=True)
 else:
     preview=None
-with tempfile.TemporaryDirectory(prefix='mogo-power-') as folder:
+with tempfile.TemporaryDirectory(prefix='mogo-power-',dir=None) as folder:
     work=Path(folder);c,binary=work/'test.c',work/'test';c.write_text(code)
     (work/'esp_heap_caps.h').write_text('#include <stddef.h>\n#define MALLOC_CAP_SPIRAM 1\n#define MALLOC_CAP_8BIT 2\nvoid *heap_caps_malloc(size_t,int);\nvoid *heap_caps_calloc(size_t,size_t,int);\n')
     font=(ROOT/'main/assets/builtin.ttf').read_bytes()

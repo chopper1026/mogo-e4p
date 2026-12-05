@@ -189,6 +189,29 @@ void app_time_service_poll(bool idle) {
         }
     }
     const int64_t monotonic = esp_timer_get_time();
+    // 补跑先于常规节奏：它只在已联通的承载上跑，所以不看开关、也不占开机尝试预算。
+    // Catch-up runs ahead of the regular cadence: it only uses a live bearer, so it ignores the
+    // switch and spends no per-boot attempt budget.
+    if (!atomic_load(&s_running) &&
+        network_service_catchup_wants(NETWORK_USE_TIME,
+            // 补跑同样要等本服务的冷却窗口过去，否则失败补偿跑会每 2.5 秒重来一次。
+            // The catch-up also waits for this service's own cooldown, otherwise a failing rerun
+            // would retry every 2.5 seconds.
+            monotonic >= s_next_attempt_us &&
+            app_time_sync_clock_valid((uint32_t)time(NULL)) &&
+            pmu_battery_percent(device_power_get()) >= CLOCK_MIN_BATTERY_PERCENT)) {
+        uint32_t utc = 0;
+        const esp_err_t err = network_service_sync_time(&utc, true);
+        network_service_catchup_finish(NETWORK_USE_TIME, err == ESP_OK);
+        // 补跑成功就重置本服务的内置计时器：按"刚校准"记账（6 小时节奏从头算、清开机尝试预算），
+        // 不再落 5 分钟冷却；失败才用冷却兜住下一次重试。
+        // A successful catch-up resets this service's own timers: the record counts as fresh (the
+        // six-hour cadence restarts and the per-boot budget clears) with no five-minute cooldown;
+        // only a failure falls back to the cooldown.
+        if (err == ESP_OK && app_time_sync_clock_valid(utc)) app_time_service_note_success(utc);
+        else s_next_attempt_us = esp_timer_get_time() + CLOCK_RETRY_US;
+        ESP_LOGI("clock", "catch-up calibration: %s", esp_err_to_name(err));
+    }
     if (atomic_load(&s_running) || monotonic < s_next_attempt_us) return;
     // 用户开关优先；关着就不做任何后台联网，也不推进尝试预算。
     // The user switch wins: while off there is no background networking and no attempt budgeting.
@@ -217,10 +240,20 @@ void app_time_service_poll(bool idle) {
     int percent = pmu_battery_percent(pmu);
     if (percent >= 0 && percent < CLOCK_MIN_BATTERY_PERCENT && !pmu_battery_charging(pmu)) return;
     s_next_attempt_us = monotonic + CLOCK_RETRY_US;
+    // 自动开 Wi-Fi 关闭时不自行拉起射频：没有已联通承载就放弃本轮，冷却已在上方给出，
+    // 既不每轮询读状态，也不占用开机尝试预算。
+    // Cooldown is armed above. With auto Wi-Fi off the radio is never raised here: without a live
+    // bearer this round stands down instead of reading status on every poll or spending budget.
+    // 站下之前记一笔补跑：这个开关只管"主动开射频"，等链路自己连上后再把这次对时补回来。
+    // Record the catch-up before standing down: the switch only governs raising a radio, so this
+    // round is repaid as soon as any bearer is live.
+    if (!network_service_auto_wifi_allowed()) {
+        network_service_catchup_note(NETWORK_USE_TIME, true);
+        return;
+    }
     const esp_err_t err = start_clock_worker(false);
     if (err != ESP_OK) {
-        if (err == ESP_ERR_NO_MEM) ESP_LOGW("clock", "background calibration deferred: no task memory");
-        return;
+        if (err == ESP_ERR_NO_MEM) ESP_LOGW("clock", "background calibration deferred: no task memory");        return;
     }
     // 失败也要记预算：attempt 记在尝试开始，冷却由 next_attempt_us 与策略头共同兜底。
     // Failures budget too: the attempt is recorded at start, with cooldown from next_attempt_us
