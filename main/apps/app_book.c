@@ -24,8 +24,8 @@
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
  * 冻结修订：正文首屏只用当前章或已就绪的选中目录标题；恢复书缺失的目录在开书时准备，避免首次切章等待。
  * Frozen revision: first paint uses the current chapter or a ready selected TOC title. Prepare missing TOCs for recovered books on open to avoid a wait on the first chapter jump.
- * 冻结修订（2026-12-05）：本地夜间实验可绑定四键任意手势，仅在纯正文切换，保留竖屏开启限制；不加入全局或九宫格。
- * Frozen revision (2026-12-05): any gesture on the four keys may toggle local Night mode in the bare reader; preserve portrait-only activation and exclude global shortcuts and the tap grid.
+ * 冻结修订（2026-12-05）：应用户要求在标准固件提供夜间模式，不增设系统显示开关。阅读按键仅在纯正文切换，保留竖屏开启限制；不加入全局或九宫格。
+ * Frozen revision (2026-12-05): provide Night mode in standard firmware at the user’s request, with no system display setting. Reader keys toggle it only in the bare reader; preserve portrait-only activation and exclude global shortcuts and the tap grid.
  * 冻结修订（2026-12-02）：仅在上键的动作选择器增加「锁屏」，使实体上键可进入锁屏并在待机时唤醒；其余三键与九宫格不增加该项。
  * Frozen revision (2026-12-02): add Lock only to the physical Up key so it can lock and wake from standby; leave the other keys and tap grid unchanged.
  * 冻结修订（2026-11-28）：为让四键平等可配置，按机身顺序选中、左、右或上键，再独立设置单击、双击、长按；保留旧绑定与音量开关。正文可直接换章；为缩短长列表，动作面板用半屏双列，不增加翻页步骤。

@@ -54,7 +54,7 @@ enum EpdDrawError display_refresh_screen(EpdiyHighlevelState *hl, display_refres
                                          unsigned flags);
 
 #if MOGO_READER_NIGHT_27
-/// 核对本地夜间正文意图是否可用，不触发刷新。/ Check local night text availability without a refresh.
+/// 核对夜间正文意图是否可用，不触发刷新。/ Check night text availability without a refresh.
 bool display_refresh_night_text_available(void);
 #endif
 

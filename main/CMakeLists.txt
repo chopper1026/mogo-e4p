@@ -350,6 +350,6 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
 
-if(MOGO_READER_NIGHT_27)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_READER_NIGHT_27=1)
-endif()
+# 所有固件均编入夜间模式；仅宿主夹具可省略此宏来对照日间路径。
+# Include Night mode in every firmware build; host fixtures may omit this define for daytime comparisons.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_READER_NIGHT_27=1)

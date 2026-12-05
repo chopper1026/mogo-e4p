@@ -14,8 +14,8 @@
  * User continues Settings drag tuning: shorten preview preparation only; retain short DU pulses, release GL16 and recovery.
  * 冻结（用户修订）：设置列表用 6 相 DU，成功的预览沿用既有空闲关电期限；仅在空闲 GL16 定稿内定向补白，不改其他页面与全刷策略。
  * Frozen (user revision): Settings uses six-phase DU and keeps the existing idle power cutoff after successful previews. Reinforce white only in the idle settle; other pages and full recovery stay unchanged.
- * 本地例外：夜间手刷最多单次清白，确认清白完整才用 27 号重画；清白或重画失败均延后恢复，其他场景不变。
- * Local exception: manual night refresh attempts one clear, redraws with recipe 27 only after a complete clear, and defers recovery on either failure. Other paths are unchanged.
+ * 夜间阅读：夜间手刷最多单次清白，确认清白完整才用 27 号重画；清白或重画失败均延后恢复，其他场景不变。
+ * Night reading: manual night refresh attempts one clear, redraws with recipe 27 only after a complete clear, and defers recovery on either failure. Other paths are unchanged.
  * 用户继续优化跟手：连续 DU 预览可复用可信基准的重叠区；首次预览、抬手定稿与故障继续完整绘制。
  * Reuse trusted overlap for sustained DU previews; keep full viewport painting for first preview, settle and recovery.
  * 用户修订：所有推屏及欠载恢复与 OTA 擦写共用递归锁；无升级任务时保持原波形、范围和节奏。

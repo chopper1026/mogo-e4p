@@ -9,10 +9,10 @@
  * the five trim-cut pushes to the vendor's 18 by consuming that row's leading holds, keeping
  * phase count, frame timing and every other transition unchanged. The imbalance is a panel
  * issue: 18-24 erases against 13 black pushes for the new glyphs.
- * 本地自用例外（2026-12-04）：普通纯文字翻页保持 27 号实测的 46 相不变。
- * 夜间手刷保留单轮清白；为排查首翻残影，用 27 号的白底转换重画，白到白保持，默认及发布关闭。
- * Local-use exception (2026-12-04): keep the measured 46-phase recipe 27 for ordinary text turns.
- * Keep one white clear and use recipe 27 for redraw with white-to-white held to isolate first-turn ghosting; still off in default and release builds.
+ * 冻结修订（2026-12-05）：应用户要求在标准固件提供夜间模式，普通夜间文字翻页仍用 46 相 27 号。
+ * 夜间手刷保留单轮清白，用 27 号的白底转换重画，白到白保持；日间波形不变。
+ * Frozen revision (2026-12-05): provide Night mode in standard firmware at the user’s request; retain the 46-phase recipe 27 for ordinary night text turns.
+ * Keep one white clear for manual night refresh and redraw using recipe 27 with white-to-white held; leave daytime waveforms unchanged.
  * 用户 2026-10-19 反馈阅读页数秒后回灰：纯白目标改用水波纹已验证的完整擦白列，
  * 其余灰阶、文字软化与帧时序不变。
  * User report 2026-10-19: reader pages drift gray within seconds; pure-white targets now
@@ -53,9 +53,9 @@
  * that but keeps the vendor equal pairs, so dilation's unchanged pixels took a white-black trip
  * and drew a thin outline. Illustration pages now have their own derivative: dark pairs keep
  * the erase, equal pairs hold.
- * 冻结修订（2026-12-04）：量产日间表不变；本机夜间普通翻页只用 27 号。
+ * 冻结修订（2026-12-04）：日间表不变；夜间普通翻页只用 27 号。
  * 相等灰度补驱限黑白端点，不增加相数，不保留对照波形入口。
- * Frozen revision (2026-12-04): leave shipping daytime tables intact and use only recipe 27 for local night turns.
+ * Frozen revision (2026-12-04): leave daytime tables intact and use only recipe 27 for ordinary night turns.
  * Same-state top-up is limited to black and white endpoints without adding phases.
  * There is no runtime entry for comparison waveforms.
  */
