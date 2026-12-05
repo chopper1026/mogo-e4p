@@ -553,6 +553,19 @@ esp_err_t board_sd_sync(void) {
     return ESP_OK;
 }
 
+esp_err_t board_sd_wait_until_mounted(uint32_t timeout_ms) {
+    int64_t start = esp_timer_get_time();
+    for (;;) {
+        bool mounted = false;
+        portENTER_CRITICAL(&state_lock);
+        mounted = probe_state == 2 && cached_info.mounted;
+        portEXIT_CRITICAL(&state_lock);
+        if (mounted) return ESP_OK;
+        if (esp_timer_get_time() - start >= (int64_t)timeout_ms * 1000) return ESP_ERR_TIMEOUT;
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+}
+
 esp_err_t board_sd_format(void) {
     board_sd_info_t current;
     (void)board_sd_get_info(&current);

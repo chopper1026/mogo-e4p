@@ -20,6 +20,12 @@ typedef struct book_epub book_epub_t;
 esp_err_t book_epub_open(const char *path, book_epub_t **out);
 /// 关闭 ZIP 并释放目录，可传 NULL。/ Close ZIP and free the index; NULL is allowed.
 void book_epub_close(book_epub_t *book);
+/// 浅睡切 P05 前关闭 ZIP（连带底层文件句柄）；保留 source_path 以便唤醒后重开。
+/// / Close the ZIP (and its underlying file handle) before P05 is cut in light sleep; keep source_path to reopen on wake.
+void book_epub_suspend_io(book_epub_t *book);
+/// 唤醒重挂后按 source_path 重开 ZIP；开失败保持关闭，下次读取自然失败，不崩溃。
+/// / Reopen the ZIP by source_path after the remount; a failed open stays closed so the next read fails gracefully.
+void book_epub_resume_io(book_epub_t *book);
 /// 是否使用书内自带字体（CSS @font-face 或包内 TTF）；默认开启。关掉后正文回到系统字体，
 /// 已经装进槽的字体要等关书才还回去。/ Whether to use embedded faces (CSS @font-face or a
 /// packaged TTF); on by default. Turning it off puts body text back on the system face; faces

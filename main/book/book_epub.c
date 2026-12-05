@@ -1036,6 +1036,23 @@ void book_epub_close(book_epub_t *book) {
     zip_close(book->zip); free(book->visible_index); free(book->navigation);
     free(book->chapters); free(book->faces); free(book);
 }
+
+// 浅睡切 P05 前关闭 ZIP（连带底层文件句柄）；保留 source_path 以便唤醒后重开。
+// Close the ZIP (and its underlying file handle) before P05 is cut in light sleep; keep source_path to reopen on wake.
+void book_epub_suspend_io(book_epub_t *book) {
+    if (!book) return;
+    if (book->zip) { zip_close(book->zip); book->zip = NULL; }
+}
+
+// 唤醒重挂后按 source_path 重开 ZIP；开失败保持关闭，下次读取自然失败，不崩溃。
+// Reopen the ZIP by source_path after the remount; a failed open stays closed so the next read fails gracefully.
+void book_epub_resume_io(book_epub_t *book) {
+    if (!book) return;
+    if (!book->zip && book->source_path[0]) {
+        esp_err_t err = zip_open(book->source_path, &book->zip);
+        if (err != ESP_OK) ESP_LOGW(TAG, "epub zip reopen failed: %s", esp_err_to_name(err));
+    }
+}
 // 书内字体装在全局字体槽里，换书由阅读页自己收尾；缺省的 close 也还回去。
 // Embedded faces live in global font slots; the reader page closes the old book first, and
 // the default close hands them back as well.

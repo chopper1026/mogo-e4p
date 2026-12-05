@@ -92,6 +92,12 @@ esp_err_t ttf_font_open(const char* path);
 /// 上一次 `ttf_font_open` 失败是否来自卡上 I/O（而非文件本身无效）。
 /// Whether the last `ttf_font_open` failed on card I/O rather than an invalid file.
 bool ttf_font_open_io_error(void);
+/// 浅睡切 P05 前关闭所有卡上字库的 fd；内置/内嵌（内存）字体不持有 fd，跳过。
+/// / Close every card-backed font fd before P05 is cut in light sleep; built-in/embedded (memory) faces hold no fd.
+void ttf_font_suspend_io(void);
+/// 唤醒重挂后按各自路径重开卡上字库 fd；开失败保持关闭，下次读取自然失败，不崩溃。
+/// / Reopen card-backed font fds by path after the remount; a failed open stays closed so the next read fails gracefully.
+void ttf_font_resume_io(void);
 esp_err_t ttf_font_open_builtin(void);
 bool ttf_font_is_builtin(void);
 bool ttf_font_path_is_builtin(const char* path);

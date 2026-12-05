@@ -69,6 +69,8 @@
 #include "display.h"
 #include "display_refresh.h"
 #include "frontlight.h"
+#include "book_source.h"
+#include "ttf_font.h"
 #include "ota_online.h"
 #include "time_service.h"
 #include "driver/gpio.h"
@@ -154,6 +156,7 @@ static bool draw_wallpaper(uint8_t *framebuffer) {
 static cst836u_handle_t s_tp;
 static sc7a20h_handle_t s_acc;
 static bool s_acc_was_on;
+static bool s_sd_parked; // 浅睡切 P05 前已卸载 TF 卡，唤醒后须重挂并恢复句柄 / SD unmounted before P05 cut; remount and restore handles on wake
 
 typedef enum {
     SLEEP_TRACE_KEY, SLEEP_TRACE_PICKUP, SLEEP_TRACE_JOBS_BUSY,
@@ -292,6 +295,24 @@ static void periph_suspend(bool host_off) {
     bool cut_ls_rails = app_settings_cellular_capability_known()
                      && !app_settings_cellular_capable()
                      && app_settings_lock_style() != APP_LOCK_STYLE_CLOCK;
+    // 切 P05 前必须先卸载 TF 卡并关掉所有书/字库句柄，否则唤醒后卡处于掉电未初始化态，
+    // 阅读页一读就失败退出。与 kiiko/原厂一致：先 park(卸载) 再切电；卸载失败则不切 P05。
+    // Before cutting P05, unmount the TF card and close every book/font handle; otherwise the
+    // card stays powered-down and uninitialized on wake and the reader fails its first read and
+    // exits. Matches kiiko/vendor: park (unmount) first, then cut power; skip the cut if parking fails.
+    if (cut_ls_rails) {
+        ttf_font_suspend_io();
+        book_suspend_io();
+        esp_err_t sd = board_sd_sync();
+        if (sd != ESP_OK) {
+            ESP_LOGW(TAG, "sd sync %s, keep rails", esp_err_to_name(sd));
+            ttf_font_resume_io();
+            book_resume_io();
+            cut_ls_rails = false;
+        } else {
+            s_sd_parked = true;
+        }
+    }
     board_set_light_sleep_rail_cut(cut_ls_rails);
     esp_err_t ioe = board_ioe_sleep(host_off);
     if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
@@ -307,6 +328,18 @@ static void periph_suspend(bool host_off) {
 // Deep-sleeping touch only wakes via TP_RST; the accelerometer comes back with its pre-sleep config.
 static void periph_resume(void) {
     (void)board_ioe_wake();
+    // P05 恢复后重挂 TF 卡并恢复书/字库句柄；先等挂载完成，避免阅读页首读失败退出。
+    // After P05 is restored, remount the TF card and restore the book/font handles; wait for the
+    // mount to finish before the reader redraws so its first read does not fail and exit.
+    if (s_sd_parked) {
+        s_sd_parked = false;
+        esp_err_t sd = board_sd_remount();
+        if (sd != ESP_OK) ESP_LOGW(TAG, "sd remount %s", esp_err_to_name(sd));
+        esp_err_t mounted = board_sd_wait_until_mounted(3000);
+        if (mounted != ESP_OK) ESP_LOGW(TAG, "sd mount wait %s", esp_err_to_name(mounted));
+        ttf_font_resume_io();
+        book_resume_io();
+    }
     // 醒后恢复用户睡前的前光状态；切换失败也继续叫醒触摸与加速度计。
     // Restore the user's frontlight state; wake touch/accelerometer even if it fails.
     frontlight_resume();

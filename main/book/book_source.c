@@ -35,6 +35,24 @@ void book_close(void) {
     if (s_book.file) fclose(s_book.file);
     free(s_book.entries); memset(&s_book, 0, sizeof(s_book));
 }
+
+// 浅睡切 P05 前关闭所有书源的文件句柄；不释放书源，唤醒后按各自路径重开。
+// Close every book source's file handle before P05 is cut in light sleep; the source is kept,
+// and on wake each is reopened by its own path.
+void book_suspend_io(void) {
+    if (s_book.file) { fclose(s_book.file); s_book.file = NULL; }
+    if (s_mobi) book_mobi_suspend_io(s_mobi);
+    if (s_epub) book_epub_suspend_io(s_epub);
+}
+
+// 唤醒重挂后按各自路径重开书源文件句柄；开失败保持关闭，下次读取自然失败，不崩溃。
+// Reopen each book source's file handle by path after the remount; a failed open stays closed
+// so the next read fails gracefully.
+void book_resume_io(void) {
+    if (!s_book.file && s_book.path[0]) s_book.file = fopen(s_book.path, "rb");
+    if (s_mobi) book_mobi_resume_io(s_mobi);
+    if (s_epub) book_epub_resume_io(s_epub);
+}
 void book_set_embedded_fonts(bool on) {
     if (s_epub) book_epub_set_fonts_enabled(s_epub, on);
 }

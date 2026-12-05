@@ -352,6 +352,7 @@ static void txt_cache_save(const char* source, const book_txt_t* b) {
 
 esp_err_t book_txt_open(book_txt_t *b, const char *path) {
     b->file = fopen(path, "rb"); if (!b->file) return ESP_ERR_NOT_FOUND;
+    snprintf(b->path, sizeof(b->path), "%s", path); // 浅睡卸载后按此路径重开 / reopen by this path after the light-sleep unmount
     if (fseek(b->file, 0, SEEK_END)) return ESP_FAIL;
     long size = ftell(b->file);
     if (size < 0 || (unsigned long)size > UINT32_MAX || size > LONG_MAX - 4) return ESP_ERR_INVALID_SIZE;
