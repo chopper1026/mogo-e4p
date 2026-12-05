@@ -95,6 +95,9 @@
 #define KEY_CONFIRM_DELAY_MS 20
 #define KEY_SAMPLE_PERIOD_MS 10
 #define KEY_LOCK_BATT_POLL_US (2LL * 1000 * 1000)
+// 留出欠压余量：仅原始电池电压至少 3.6 V 时才放宽静态待机采样。
+// Keep an undervoltage margin: relax static standby sampling only at 3.6 V raw or above.
+#define KEY_LOCK_IDLE_MIN_MV 3600
 #define KEY_WAKE_BATT_REUSE_US (10LL * 1000)
 
 // TCA9555 P17 = Port1 bit7。 / TCA9555 P17 = Port1 bit7.
@@ -1118,7 +1121,7 @@ static int64_t s_batt_last_save_us;
 // confirmation window (µs; -1 when outside the window).
 static int64_t s_batt_full_since_us = -1;
 static int64_t s_batt_poll_us;
-static bool s_batt_poll_reusable;
+static bool s_batt_poll_reusable, s_batt_lock_idle;
 
 static esp_err_t rtc_init(void) {
     uint8_t ctrl[2] = {0};
@@ -1428,6 +1431,33 @@ static void poll_battery(void) {
     }
     s_batt_poll_us = now;
     s_batt_poll_reusable = have_v && have_i && (s_cx == NULL || have_chg);
+    // 必须有有效的 CX 输入/充电状态；仅“不在充电”不代表没接电源。
+    // Require valid CX input/charge status; not charging alone does not imply external power is absent.
+    s_batt_lock_idle = have_v && have_i && have_chg && (charger_status & 0x1f) == 0 &&
+                      mv >= KEY_LOCK_IDLE_MIN_MV && ma <= 0;
+}
+
+int64_t device_power_lock_sleep_limit_us(int64_t max_us) {
+    const int64_t now = esp_timer_get_time();
+    if (max_us > KEY_LOCK_BATT_POLL_US) {
+        const int64_t age = now - s_batt_poll_us;
+        if (!s_ready || !s_charger_configured || s_charger_uv_shutdown || !s_batt_poll_reusable ||
+            !s_batt_lock_idle || age < 0 || age >= KEY_LOCK_BATT_POLL_US) {
+            max_us = KEY_LOCK_BATT_POLL_US;
+        }
+    }
+    if (s_ready && s_charger_configured && s_charger_resume_us != 0) {
+        // 待恢复时不放宽；若到期已尝试却失败，沿用短轮询重试，不连续立即唤醒。
+        // Never extend with recovery pending; after a failed due attempt, retry on the short cadence rather than spinning.
+        if (max_us > KEY_LOCK_BATT_POLL_US) max_us = KEY_LOCK_BATT_POLL_US;
+        if (s_batt_poll_us < s_charger_resume_us) {
+            const int64_t remaining = s_charger_resume_us - now;
+            const int64_t delay = remaining > KEY_SAMPLE_PERIOD_MS * 1000
+                ? remaining : KEY_SAMPLE_PERIOD_MS * 1000;
+            if (delay < max_us) max_us = delay;
+        }
+    }
+    return max_us;
 }
 
 // 只合并浅睡检查中紧邻的成功采样；到期维护、失败或时钟回退必须重读。
@@ -1655,8 +1685,12 @@ device_power_key_action_t device_power_sample_lock_key(device_power_key_releases
     if (held) *held = down;
     const device_power_key_action_t action = take_key_action_locked(releases);
     key_unlock();
-    if (s_ready && !tracking_pair && !down && action == DEVICE_POWER_KEY_NONE &&
-        esp_timer_get_time() - s_batt_poll_us >= KEY_LOCK_BATT_POLL_US) poll_battery();
+    const int64_t now = esp_timer_get_time();
+    const bool due = now < s_batt_poll_us || now - s_batt_poll_us >= KEY_LOCK_BATT_POLL_US;
+    const bool resume_due = s_charger_configured && s_charger_resume_us != 0 && now >= s_charger_resume_us &&
+                            (s_batt_poll_us < s_charger_resume_us || due);
+    if (s_ready && (resume_due || (due && !tracking_pair && !down && action == DEVICE_POWER_KEY_NONE)))
+        poll_battery();
     return action;
 }
 

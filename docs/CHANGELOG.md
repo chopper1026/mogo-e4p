@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 电池状态正常且未接外部电源时，普通静态锁屏的浅睡定时检查由每 2 秒放宽到最长 30 秒，减少无操作时的唤醒；时钟锁屏、按键和拿起唤醒照旧。/ With a healthy battery and no external power, static lock screens extend the light-sleep timer from two to up to 30 seconds to reduce idle wakes. Clock locks and key/pickup wake behavior are unchanged.
+
 - 标准固件开放夜间模式，开机仍是日间，不增加系统「显示」设置。普通文字书可从阅读工具「更多」切换，也可在「阅读设置 → 操作 → 按键控制」绑定任一键的单击、双击或长按。竖屏开启、任意方向关闭。夜间临时关闭抗锯齿和阅读背景、隐藏插图并使用普通翻页，退出后恢复日间偏好。/ Standard firmware includes Night mode, starts in daytime, and adds no system Display setting. Use the reader’s More menu or assign Night mode to a single press, double press, or hold on any reader button. Enable in portrait and disable in any orientation. It temporarily disables antialiasing and reading backgrounds, hides illustrations and uses ordinary turns, restoring daytime preferences on exit.
 
 - 缩短阅读线虚线的线段和间隔，加深日间线色；夜间模式的阅读线与正文同用纯白，避免新线先于新字显形。/ Shorten reading-guide dashes and gaps and darken the daytime guides. Night mode uses the same pure white for guides and text so new guides do not use a faster gray transition.

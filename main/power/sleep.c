@@ -32,6 +32,8 @@
  * Frozen revision (2026-12-02): Up wakes light sleep only with a matching Lock binding; PIN and shutdown policy still apply.
  * 冻结修订（2026-12-03）：开启电源键双击后，浅睡须同键双击才唤醒，减少误触；首击不唤醒外设或取消定时关机。保留上键、拿起、密码与彻底关机策略。
  * Frozen revision (2026-12-03): double-click mode also requires a Power pair to wake from lock; the first click neither resumes peripherals nor cancels timed shutdown. Preserve Up, pickup, PIN and power-off policies.
+ * 冻结修订（2026-12-05）：为减少待机空唤醒，仅静态锁屏且电源采样确认可延长时允许最长 30 秒浅睡；时钟、手势追踪、充电恢复与定时关机保留较早时机。
+ * Frozen revision (2026-12-05): to reduce idle wakes, allow up to 30 seconds only on static locks with a qualifying power sample; preserve earlier clock, gesture, recharge recovery and shutdown timing.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
  */
@@ -108,6 +110,7 @@ static const char* TAG = "read_pico";
 static bool s_lock_feedback_visible;
 
 #define APP_LOCK_KEY_POLL_US (2LL * 1000 * 1000)
+#define APP_LOCK_IDLE_POLL_US (30LL * 1000 * 1000)
 #define POWER_KEY_GESTURE_POLL_US 10000LL
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
@@ -543,7 +546,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             continue;
         }
         const bool power_pair_pending = power_first_us && esp_timer_get_time() - power_first_us <= POWER_KEY_DOUBLE_US;
-        if (hl && !power_held && !power_pair_pending && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) {
+        const bool clock_lock = hl && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK;
+        if (clock_lock && !power_held && !power_pair_pending) {
             // 只在清醒绘屏期间快采，停用时保留本轮短按；回到循环顶部先处理输入和原截止时间。
             // Sample keys during the awake scan, retain its short press, then recheck inputs and the original deadline.
             (void)device_power_key_sampler_enable(true);
@@ -558,14 +562,17 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             if (board_set_up_key_wakeup(arm_up) == ESP_OK) up_armed = arm_up;
             else up_gpio_ok = false;
         }
-        int64_t sleep_us = APP_LOCK_KEY_POLL_US;
+        int64_t sleep_us = hl && !clock_lock && ble_stopped && (arm_up || !up_armed)
+            ? APP_LOCK_IDLE_POLL_US : APP_LOCK_KEY_POLL_US;
         if (up_enabled && (!up_gpio_ok || up_key.down || up_key.wait_release || up_key.pending || !ble_stopped))
             sleep_us = UP_KEY_POLL_MS * 1000;
         const bool power_fast_poll = power_double && (power_held || power_pair_pending || !ble_stopped);
         if (power_fast_poll) sleep_us = POWER_KEY_GESTURE_POLL_US;
+        sleep_us = device_power_lock_sleep_limit_us(sleep_us);
         if (!ble_stopped || (!arm_up && up_armed)) {
             // 停栈或关闭唤醒源失败时不进浅睡；锁屏画面保持不动。/ Stay awake if BLE teardown or waking-source disarm failed; leave the face unchanged.
-            vTaskDelay(pdMS_TO_TICKS(sleep_us / 1000));
+            const TickType_t ticks = pdMS_TO_TICKS(sleep_us / 1000);
+            vTaskDelay(ticks ? ticks : 1);
             continue;
         }
         if (deadline_us) {

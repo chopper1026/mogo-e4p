@@ -268,9 +268,12 @@ void device_power_drain_events(void);
 /// releases 可为 NULL；只在返回 SHORT 时提供短按的实际采样时间（微秒）。
 /// releases may be NULL; only SHORT supplies the actual release sample times (microseconds).
 device_power_key_action_t device_power_take_key_action(device_power_key_releases_t *releases);
-/// 锁屏双击专用：返回动作、抬手样本及按住状态；非追踪时保留低频电量采样。
-/// Locked double-click sampling returns actions, release samples and held state; poll the battery only at the idle cadence.
+/// 锁屏双击专用：返回动作、抬手样本及按住状态；非追踪时低频采样，充电恢复到期优先。
+/// Locked double-click sampling returns actions, release samples and held state; poll at the idle cadence or for due charger recovery.
 device_power_key_action_t device_power_sample_lock_key(device_power_key_releases_t *releases, bool *held, bool tracking_pair);
+/// 限制锁屏等待时长（正微秒）：用最近电源状态限制长等待，并对齐待执行的充电恢复。
+/// Limit a locked wait (positive microseconds) using the recent power sample and any pending recharge recovery.
+int64_t device_power_lock_sleep_limit_us(int64_t max_us);
 /// 抽干事件队列；若有电源键短按返回 true。
 /// / Drain the queue; true if a power-key short press was seen.
 bool device_power_take_key_short(void);

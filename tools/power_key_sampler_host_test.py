@@ -267,6 +267,17 @@ int main(void) {
     s_batt_poll_us -= KEY_LOCK_BATT_POLL_US;
     assert(device_power_sample_lock_key(&releases, &held, false) == DEVICE_POWER_KEY_NONE && !held);
     assert(atomic_load(&battery_polls) == before_battery + 1);
+    s_charger_configured = true;
+    s_charger_resume_us = s_batt_poll_us + 200000;
+    assert(device_power_sample_lock_key(&releases, &held, true) == DEVICE_POWER_KEY_NONE && !held);
+    assert(atomic_load(&battery_polls) == before_battery + 1);
+    // 强制恢复期限已到，而常规电池采样还未到期。/ Make recovery due before ordinary battery sampling is due.
+    s_batt_poll_us = esp_timer_get_time() - 30000;
+    s_charger_resume_us = s_batt_poll_us + 10000;
+    assert(device_power_sample_lock_key(&releases, &held, true) == DEVICE_POWER_KEY_NONE && !held);
+    assert(atomic_load(&battery_polls) == before_battery + 2);
+    assert(device_power_sample_lock_key(&releases, &held, true) == DEVICE_POWER_KEY_NONE && !held);
+    assert(atomic_load(&battery_polls) == before_battery + 2);
     return 0;
 }
 '''

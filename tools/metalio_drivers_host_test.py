@@ -598,7 +598,7 @@ void batt_log_observe(batt_log_state_t *state,const batt_log_sample_t *sample){
     for name in ('bq_read_voltage', 'bq_read_current', 'bq_read_soc',
                  'batt_compensated_mv', 'batt_curve_soc', 'batt_effective_soc', 'batt_filter_step', 'batt_full_now',
                  'poll_key', 'poll_battery', 'wake_battery_snapshot_reusable',
-                 'device_power_poll', 'device_power_take_key_wakeup'):
+                 'device_power_lock_sleep_limit_us', 'device_power_poll', 'device_power_take_key_wakeup'):
         code += function(name, path) + '\n'
     return code
 
@@ -610,7 +610,7 @@ static void reset_wake_poll(void){
     s_charger_resume_us=0;s_charger_next_us=10000000;s_charger_uv_shutdown=false;
     memset(&s_snap,0,sizeof(s_snap));memset(&s_batt_filter,0,sizeof(s_batt_filter));
     batt_cal_init(&s_batt_cal,s_soc_curve,now_us);
-    s_batt_poll_reusable=false;s_batt_poll_us=0;s_batt_saved_permille=-1;
+    s_batt_poll_reusable=s_batt_lock_idle=false;s_batt_poll_us=0;s_batt_saved_permille=-1;
     s_batt_full_since_us=-1;s_batt_last_save_us=now_us;s_batt_charging_last=false;
     s_key_down=s_key_long_fired=s_key_long_pending=false;
     s_key_releases.older_us=s_key_releases.latest_us=0;
@@ -660,6 +660,33 @@ int main(void){
     now_us+=2000000;assert(!device_power_take_key_wakeup() && observations==before+1);
     reset_wake_poll();s_ready=false;before=rx_count;
     assert(!device_power_take_key_wakeup() && rx_count==before);
+    const int64_t long_wait=30000000, short_wait=2000000;
+    reset_wake_poll();assert(device_power_lock_sleep_limit_us(long_wait)==short_wait);
+    assert(!device_power_take_key_wakeup());
+    assert(device_power_lock_sleep_limit_us(long_wait)==long_wait);
+    assert(device_power_lock_sleep_limit_us(10000)==10000);
+    now_us+=short_wait;assert(device_power_lock_sleep_limit_us(long_wait)==short_wait);
+    now_us=s_batt_poll_us-1;assert(device_power_lock_sleep_limit_us(long_wait)==short_wait);
+    for(unsigned condition=0;condition<8;++condition){
+        reset_wake_poll();
+        if(condition==0)devices[0x6b].regs[CX_REG_STATUS1]=1; // 插电但未充电 / Plugged in, not charging.
+        if(condition==1)devices[0x6b].regs[CX_REG_STATUS1]=9;
+        if(condition==2){devices[0x55].regs[8]=0x0f;devices[0x55].regs[9]=0x0e;} // 3599 mV
+        if(condition==3)fail_read_reg=CX_REG_STATUS1;
+        if(condition==4)s_charger_configured=false;
+        if(condition==5)s_cx=NULL;
+        if(condition==6){devices[0x55].regs[BQ_REG_CURRENT]=1;devices[0x55].regs[BQ_REG_CURRENT+1]=0;}
+        if(condition==7)s_charger_uv_shutdown=true;
+        assert(!device_power_take_key_wakeup() && device_power_lock_sleep_limit_us(long_wait)==short_wait);
+    }
+    reset_wake_poll();poll_battery();s_charger_resume_us=now_us+200000;
+    assert(device_power_lock_sleep_limit_us(long_wait)==200000);
+    assert(device_power_lock_sleep_limit_us(10000)==10000);
+    now_us=s_charger_resume_us;
+    assert(device_power_lock_sleep_limit_us(long_wait)==10000);
+    assert(!device_power_take_key_wakeup() && !s_charger_resume_us);
+    s_charger_resume_us=s_batt_poll_us;
+    assert(device_power_lock_sleep_limit_us(long_wait)==short_wait);
     puts("PASS: real wake key/battery/charger paths, adjacent sample reuse, exact expiry, key reads, active polls, error retries, clock rollback, charger deadlines and logging");
 }
 '''
@@ -774,7 +801,9 @@ static bool lock_clock_tick(EpdiyHighlevelState *hl){
     if(scenario==25 || (scenario==20 && clock_ticks%30==1)){++clock_refreshes;now_us+=500000;return true;}
     return false;
 }
-static uint64_t timer_us;
+static uint64_t timer_us, first_timer_us;
+static bool power_idle;
+static int64_t power_sleep_limit;
 static bool device_power_key_sampler_enable(bool enabled){bool previous=key_sampling;key_sampling=enabled;return previous;}
 static app_lifecycle_light_t app_lifecycle_prepare_light(void){return (app_lifecycle_light_t){jobs_ready,ble_stopped};}
 static void cache_wake_restore_snapshot(void){}
@@ -818,12 +847,27 @@ static device_power_key_action_t device_power_sample_lock_key(device_power_key_r
     power_action=DEVICE_POWER_KEY_NONE;
     return result;
 }
-static int esp_sleep_enable_timer_wakeup(uint64_t usec){assert(usec>0&&usec<=APP_LOCK_KEY_POLL_US);timer_us=usec;return scenario==7?ESP_FAIL:ESP_OK;}
+static int64_t device_power_lock_sleep_limit_us(int64_t max_us){
+    const int64_t limit=power_sleep_limit ? power_sleep_limit : power_idle ? APP_LOCK_IDLE_POLL_US : APP_LOCK_KEY_POLL_US;
+    return max_us<limit ? max_us : limit;
+}
+static int esp_sleep_enable_timer_wakeup(uint64_t usec){
+    assert(usec>0&&usec<=APP_LOCK_IDLE_POLL_US);
+    if(!first_timer_us)first_timer_us=usec;
+    timer_us=usec;
+    return scenario==7?ESP_FAIL:ESP_OK;
+}
 static int esp_sleep_disable_wakeup_source(int source){assert(source==ESP_SLEEP_WAKEUP_TIMER);return ESP_OK;}
 static int app_s31_light_sleep_start(void){
     assert(!key_sampling);
     ++sleep_count;assert(sleep_count<2000 && ble_stopped);
     assert(!nvs_reads&&!nvs_writes&&!nvs_commits&&!live_logs&&!saved_logs);
+    if(scenario==38){
+        now_us+=100000;
+        wake_causes=1UL<<ESP_SLEEP_WAKEUP_GPIO;
+        devices[0x20].regs[1]=0x7f;
+        return ESP_OK;
+    }
     if(scenario>=30&&scenario<=37){
         const int64_t end=now_us+(int64_t)timer_us;
         const int64_t second=scenario==32?650000:310000;
@@ -890,7 +934,8 @@ static void reset_sleep(int next){
     double_power=power_held=false;power_clicks=consumed_lock_presses=0;power_action=DEVICE_POWER_KEY_NONE;
     wake_causes=0;parked=no_ioe=false;
     suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=pclk_wake_resets=last_wake=0;
-    assert(!calibration_locked);log_locks=log_wakes=0;timer_us=0;
+    assert(!calibration_locked);log_locks=log_wakes=0;timer_us=first_timer_us=0;
+    power_idle=false;power_sleep_limit=0;
     nvs_fault=0;saved_size=pending_size=0;
     nvs_reads=nvs_writes=nvs_commits=nvs_closes=live_logs=saved_logs=0;
     summary[0]=0;devices[0x20].regs[1]=0xff;
@@ -1066,6 +1111,25 @@ int main(void){
 #endif
     puts("PASS: actual sleep/SC shared IRQ key and pickup, prelatched motion before IOE checks, short-sleep filtering, arm/config failures, bounded stuck line, BLE/jobs fallback and sleep errors");
     EpdiyHighlevelState hl={0};
+    reset_sleep(20);pickup_setting=false;power_idle=true;
+    assert(sleep_wait_as_locked(acc,now_us+65000000,&hl)==APP_WAKE_TIMEOUT);
+    assert(first_timer_us==30000000&&sleep_count==3&&timer_us==5000000&&!clock_ticks);
+    reset_sleep(20);pickup_setting=false;
+    assert(sleep_wait_as_locked(acc,now_us+4500000,&hl)==APP_WAKE_TIMEOUT);
+    assert(first_timer_us==2000000&&sleep_count==3&&timer_us==500000);
+    reset_sleep(38);pickup_setting=false;power_idle=true;
+    const int64_t gpio_start=now_us;
+    assert(sleep_wait_as_locked(acc,0,&hl)==APP_WAKE_KEY);
+    assert(first_timer_us==30000000&&sleep_count==1&&now_us-gpio_start<300000);
+    reset_sleep(31);pickup_setting=false;power_idle=true;double_power=true;
+    assert(sleep_wait_as_locked(acc,0,&hl)==APP_WAKE_KEY);
+    assert(first_timer_us==30000000&&timer_us==POWER_KEY_GESTURE_POLL_US&&power_clicks==2);
+    reset_sleep(20);pickup_setting=false;power_idle=true;power_sleep_limit=200000;
+    assert(sleep_wait_as_locked(acc,now_us+200000,&hl)==APP_WAKE_TIMEOUT);
+    assert(first_timer_us==200000&&sleep_count==1);
+    reset_sleep(20);pickup_setting=false;power_idle=true;clock_style=true;
+    assert(sleep_wait_as_locked(acc,now_us+4500000,&hl)==APP_WAKE_TIMEOUT);
+    assert(first_timer_us==2000000&&sleep_count==2&&clock_refreshes==1);
     reset_sleep(23);clock_style=true;pickup_setting=false;
     assert(sleep_wait_as_locked(acc,now_us+600000000,&hl)==APP_WAKE_KEY);
     assert(clock_refreshes==1&&!sleep_count&&resume_count==1&&!ioe_wake_count&&key_sampling);
