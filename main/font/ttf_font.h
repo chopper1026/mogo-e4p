@@ -271,6 +271,9 @@ int ttf_get_stroke_adjust_fine(void);
 /// 绘制时使用灰阶覆盖或二值边缘，复用同一份字形缓存，不改变字宽。/ Select gray coverage or binary edges while drawing, reusing glyphs without changing advances.
 void ttf_set_antialias(bool enabled);
 bool ttf_get_antialias(void);
+/// 临时选择弱档覆盖率曲线，返回旧值。关闭抗锯齿优先；仅在串行绘制时使用并恢复。
+/// Temporarily select the weak coverage curve and return the previous flag. Off takes precedence; restore after serialized drawing.
+bool ttf_swap_weak_antialias(bool weak);
 int ttf_get_weight(void);
 
 void ttf_font_cache_clear(void);

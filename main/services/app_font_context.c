@@ -175,7 +175,7 @@ bool app_font_activate_system(void) {
 }
 
 static bool reading_antialias_enabled(void) {
-    return !s_reading_antialias_suppressed && app_settings_book_antialias();
+    return !s_reading_antialias_suppressed && app_settings_book_antialias() != APP_BOOK_AA_OFF;
 }
 
 void app_font_suppress_reading_antialias(bool suppress) {

@@ -2695,13 +2695,13 @@ static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *name) {
                      EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
     ttf_set_antialias(prior_aa);ttf_font_select(prior_slot);
 }
-static void draw_font_pair(uint8_t *fb, EpdRect card, const char *title, const char *value, bool locked) {
+static void draw_font_pair(uint8_t *fb, EpdRect card, const char *title, const char *value, ui_icon_t icon) {
     ui_text_box(fb, (EpdRect){card.x+20, card.y+8, 244, card.height-16}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
     EpdRect value_box = {card.x+278, card.y+8, card.width-332, card.height-16};
     if (!strcmp(title, "阅读字体")) draw_reading_font_name(fb, value_box, value);
     else ui_text_box(fb, value_box, 24, value, EPD_DRAW_ALIGN_RIGHT, false);
     ui_draw_icon(fb, card.x+card.width-20, card.y+card.height/2, 26,
-                 locked ? UI_ICON_LOCK : UI_ICON_CHEVRON_RIGHT, 0x38);
+                 icon, 0x38);
     ui_hairline(fb, card.y+card.height-1, card.x+20, card.width-40, 0xa0);
 }
 static void reader_weight_value(char *out,size_t size,int steps){
@@ -2715,25 +2715,22 @@ static void draw_font_settings(uint8_t* fb) {
     draw_sheet(fb, reader_font_top(), "字体与排版");
     draw_sheet_back(fb, reader_font_top());
     draw_reader_size_slider(fb, s_px);
-    draw_font_pair(fb, s_font_card, "阅读字体", ttf_font_display_name(), false);
+    draw_font_pair(fb, s_font_card, "阅读字体", ttf_font_display_name(), UI_ICON_CHEVRON_RIGHT);
     char weight_value[20];reader_weight_value(weight_value,sizeof(weight_value),app_settings_book_weight_fine());
-    draw_font_pair(fb, s_weight_card, "字重", weight_value, false);
-    draw_font_pair(fb, s_title_style_card, "标题样式", reader_title_style_name(app_settings_book_title_style()), false);
-    draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进", false);
-    const EpdRect toggles[] = {s_bookfont_card, s_antialias_card};
-    const char *const names[] = {"书内字体", "抗锯齿"};
+    draw_font_pair(fb, s_weight_card, "字重", weight_value, UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, s_title_style_card, "标题样式", reader_title_style_name(app_settings_book_title_style()), UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进", UI_ICON_CHEVRON_RIGHT);
+    const EpdRect row = s_bookfont_card;
+    ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-130, row.height-16}, 27, "书内字体", EPD_DRAW_ALIGN_LEFT, false);
+    draw_reading_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, app_settings_book_fonts());
+    ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
     const bool night_locked = reader_night_active();
-    const bool on[] = {app_settings_book_fonts(), !night_locked && app_settings_book_antialias()};
-    for (int i = 0; i < 2; ++i) {
-        EpdRect row = toggles[i];
-        ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-130, row.height-16}, 27, names[i], EPD_DRAW_ALIGN_LEFT, false);
-        EpdRect track = {row.x+row.width-90, row.y+row.height/2-19, 69, 39};
-        if (i == 1 && night_locked) ui_reader_settings_locked_switch(fb, track, on[i]);
-        else draw_reading_switch(fb, track, on[i]);
-        ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
-    }
+    const app_book_antialias_t aa = night_locked ? APP_BOOK_AA_OFF : app_settings_book_antialias();
+    draw_font_pair(fb, s_antialias_card, "抗锯齿",
+                   aa == APP_BOOK_AA_WEAK ? "弱" : aa == APP_BOOK_AA_OFF ? "关闭" : "标准",
+                   night_locked ? UI_ICON_LOCK : UI_ICON_ROTATE_CW);
     static const char *const rule_names[] = {"无", "虚线", "点线", "实线"};
-    draw_font_pair(fb, s_rule_card, "阅读线", rule_names[app_settings_book_reading_line()], false);
+    draw_font_pair(fb, s_rule_card, "阅读线", rule_names[app_settings_book_reading_line()], UI_ICON_CHEVRON_RIGHT);
     ttf_set_antialias(prior_aa);
 }
 
@@ -2751,14 +2748,14 @@ static void draw_reader_more(uint8_t *fb) {
     }
     draw_sheet(fb, reader_more_top(), "更多");
     draw_sheet_back(fb, reader_more_top());
-    draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页", false);
-    draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置", false);
-    draw_font_pair(fb, reader_more_rect(2), "划线笔记", hl_summary, false);
+    draw_font_pair(fb, reader_more_rect(0), "阅读统计", "时长与翻页", UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, reader_more_rect(1), "书签列表", "已保存的位置", UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, reader_more_rect(2), "划线笔记", hl_summary, UI_ICON_CHEVRON_RIGHT);
     draw_font_pair(fb, reader_more_rect(3), "阅读背景", night_locked ? "夜间暂停" :
-                   ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)), night_locked);
+                   ui_reader_bg_settings_summary(bg_summary, sizeof(bg_summary)), night_locked ? UI_ICON_LOCK : UI_ICON_CHEVRON_RIGHT);
 #if MOGO_READER_NIGHT_27
     if (reader_night_switch_visible())
-        draw_font_pair(fb, reader_more_rect(4), "夜间模式", night_locked ? "开启" : "关闭", false);
+        draw_font_pair(fb, reader_more_rect(4), "夜间模式", night_locked ? "开启" : "关闭", UI_ICON_CHEVRON_RIGHT);
 #endif
 }
 
@@ -5662,6 +5659,7 @@ static void reader_open_describe(const char *path) {
     // and is a no-op for TXT.
     s_book_fonts_applied = app_settings_book_fonts();
     book_set_embedded_fonts(s_book_fonts_applied);
+    book_layout_set_weak_antialias(app_settings_book_antialias() == APP_BOOK_AA_WEAK);
     copy_text(s_reader_session.book.path, sizeof(s_reader_session.book.path), path);
 #if MOGO_READER_NIGHT_27
     // 识别书源后再应用夜间用墨，漫画仍用日间绘制。/ Apply night ink after identifying the source; comics retain daytime rendering.
@@ -8075,9 +8073,14 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             if (reader_night_active()) return APP_REDRAW_NONE;
             lock_draw();
             invalidate_prep();
-            bool on = !app_settings_book_antialias();
-            bool ok = app_settings_set_book_antialias(on);
-            if (ok) ttf_set_antialias(on);
+            const app_book_antialias_t current = app_settings_book_antialias();
+            const app_book_antialias_t next = current == APP_BOOK_AA_STANDARD ? APP_BOOK_AA_WEAK :
+                current == APP_BOOK_AA_WEAK ? APP_BOOK_AA_OFF : APP_BOOK_AA_STANDARD;
+            const bool ok = app_settings_set_book_antialias(next);
+            if (ok) {
+                ttf_set_antialias(next != APP_BOOK_AA_OFF);
+                book_layout_set_weak_antialias(next == APP_BOOK_AA_WEAK);
+            }
             unlock_draw();
             if (!ok) {
                 copy_text(s_reader_notice, sizeof(s_reader_notice), "保存失败，请重试");

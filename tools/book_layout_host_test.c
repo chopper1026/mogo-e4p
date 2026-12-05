@@ -62,6 +62,12 @@ EpdRect test_guide_rects[4096];
 // check that measuring follows the runs.
 static unsigned test_slot_ready_mask = 1u;
 static int test_slot;
+static bool weak_curve;
+bool ttf_swap_weak_antialias(bool weak) {
+    bool prior = weak_curve;
+    weak_curve = weak;
+    return prior;
+}
 // 每个槽每字额外加宽，用来把“量宽到底走了哪个槽”变成看得见的折行差异。
 // Extra per-glyph width per slot, so which slot measured a glyph shows up as a wrap change.
 static int test_slot_advance[TTF_FONT_SLOTS];

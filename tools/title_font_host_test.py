@@ -116,6 +116,28 @@ static uint8_t *owned_font_copy(const char *path,size_t *bytes){
  FILE *file=fopen(path,"rb");assert(file);assert(!fseek(file,0,SEEK_END));long size=ftell(file);assert(size>0);rewind(file);
  uint8_t *data=heap_caps_malloc((size_t)size,3);assert(fread(data,1,(size_t)size,file)==(size_t)size&&!fclose(file));*bytes=(size_t)size;return data;
 }
+static void check_weak_antialias(void){
+ const char *sample="圆润文字 Oo";
+ const int px=38, width=ttf_text_width_px(px,sample);
+ uint8_t rasters[4][sizeof(pixels)];
+ for(int vertical=0;vertical<2;++vertical){
+  size_t black[3]={0},gray[3]={0};
+  for(int mode=0;mode<4;++mode){
+   bool prior=ttf_swap_weak_antialias(mode==1||mode==3);assert(!prior);
+   ttf_set_antialias(mode<2);record_coverage=true;memset(pixels,15,sizeof(pixels));
+   if(vertical)ttf_draw_text_px_vertical(pixels,120,8,26,"圆润文字",0,0,15);
+   else ttf_draw_text_px_fitted(pixels,20,74,px,sample,0,width+8,0,15);
+   memcpy(rasters[mode],pixels,sizeof(pixels));
+   assert(ttf_swap_weak_antialias(prior)==(mode==1||mode==3));
+   if(mode<3)for(size_t i=0;i<sizeof(pixels);++i){black[mode]+=pixels[i]==0;gray[mode]+=pixels[i]>0&&pixels[i]<15;}
+  }
+  assert(black[1]>black[0]&&gray[1]>0&&gray[1]<gray[0]&&gray[2]==0);
+  assert(!memcmp(rasters[2],rasters[3],sizeof(pixels)));
+  for(size_t i=0;i<sizeof(pixels);++i)assert(rasters[0][i]!=0||rasters[1][i]==0);
+ }
+ assert(ttf_text_width_px(px,sample)==width);ttf_set_antialias(true);
+ puts("PASS: horizontal/vertical Weak AA retains fewer gray pixels and more black, without changing advances or Off");
+}
 int main(int argc,char **argv){
  if(argc==3 && !strcmp(argv[1],"--check-pack")) {
   assert(ttf_font_open(argv[2])==ESP_OK && !ttf_font_is_builtin() && !strcmp(ttf_font_path(),argv[2]));
@@ -143,6 +165,7 @@ int main(int argc,char **argv){
    for(unsigned n=0;n<15;++n)ui_text_title_vc(pixels,200,80,px,title,text,EPD_DRAW_ALIGN_CENTER);
    assert(live==warm&&opens==initial_opens&&active_fd==1&&!strcmp(ttf_font_path(),argv[face+1]));
   }
+  if(!face)check_weak_antialias();
   // 设置字体名称复用实际活动字库；AA开关恢复，字号适配而不换字库。
   // The settings name reuses the real face, restores AA and fits UI sizes without opening another font.
   for(ui_scale=100;ui_scale<=200;ui_scale+=50){

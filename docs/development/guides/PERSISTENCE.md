@@ -15,7 +15,7 @@ The device has 16 MiB of flash but each OTA slot holds 5 MiB. Internal FAT and t
 | --- | --- | --- | --- |
 | 系统语言 / UI locale | `read_pico/setup_state` | v51 保存语言；恢复旧版备份时保留本机语言 / v51 includes locale; older imports retain it | [设置](../../../main/settings/settings.c) |
 | 开机引导步骤 / First-run step | 与语言共用本机字节。步骤码不是页面顺序：原语言/字体/首页/完成码 0–3 保持不变，Wi-Fi 使用 4 / Same local byte as locale; preserve original codes 0–3, append Wi-Fi as 4 | 不导出。恢复 v51 只替换语言位；无既有设置及启动记录才自动引导 / Never exported; restore preserves destination progress. Freshness requires neither legacy profile nor startup record | [启动](../../../main/app_main.c) |
-| 系统/阅读偏好、首页布局、快捷栏 / Settings, Home, quick controls | NVS `read_pico` | TF 根目录 `Pico-settings.backup`；含已定义字段和阅读记录，不是整份 NVS / Defined fields only | [settings.c](../../../main/settings/settings.c)：当前写 v58，兼容读取旧备份 / Writes v58 and reads older formats |
+| 系统/阅读偏好、首页布局、快捷栏 / Settings, Home, quick controls | NVS `read_pico` | TF 根目录 `Pico-settings.backup`；含已定义字段和阅读记录，不是整份 NVS / Defined fields only | [settings.c](../../../main/settings/settings.c)：当前写 v59，兼容读取旧备份 / Writes v59 and reads older formats |
 | 网格书架书名 / Grid shelf captions | NVS `read_pico/shelf_titles`，深色书轨、亚克力各一位 / One bit each for rail and acrylic | v48 起随配置备份迁移 / Included from v48 | 缺失或非法值默认两项均关 / Missing or invalid values default to both off |
 | 网格书架封面进度 / Grid shelf cover progress | NVS `read_pico/shelf_progress`，深色书轨、亚克力各一位 / One bit each for rail and acrylic | v58 起随配置备份迁移；旧备份保留本机设置 / Included from v58; older backups preserve the local setting | 缺失或非法时两项默认开启；只控制封面角标 / Both default on when missing or invalid; affects cover badges only |
 | 书封显示方式、自动联网开关和前光 / Cover framing, automatic network switches and frontlight | `read_pico/lock_png_mode`、`auto_time`、`auto_ota`、`fl_*` | v48 恢复透明书封取景、自动对时和 OTA 开关、前光开关/亮度/色温；无前光的机型不应用硬件 / Restored from v48; apply light only on supported hardware | 图像仍需原路径，服务检查点不迁移 / Images need original paths; service checkpoints are not copied |
@@ -55,9 +55,9 @@ Restore rehearses all NVS writes on an in-memory copy using the actual page allo
 
 便签本使用书架样式编号 6；包含该样式的 v49 备份需要支持便签本的固件，旧固件降级恢复须使用旧固件已保存的兼容备份。/ Notepad uses shelf style ID 6; a v49 backup containing it requires notepad-capable firmware. Before downgrading, retain a compatible backup made on the older firmware.
 
-v48–v58 恢复先校验数据和 WiFi 容量再写入，**不是跨卷回滚事务**。手账为快照替换。备份含明文 WiFi 密码；请妥善保管。要还原实际书架，必须另存 `books/` 目录树（含空目录）和原书。
+v48–v59 恢复先校验数据和 WiFi 容量再写入，**不是跨卷回滚事务**。手账为快照替换。备份含明文 WiFi 密码；请妥善保管。要还原实际书架，必须另存 `books/` 目录树（含空目录）和原书。
 
-v48–v58 validate data and WiFi capacity before writing; later I/O can still fail across stores. Journal snapshots replace rather than merge. Protect plaintext WiFi credentials. Back up the actual `books/` tree, including empty folders, separately.
+v48–v59 validate data and WiFi capacity before writing; later I/O can still fail across stores. Journal snapshots replace rather than merge. Protect plaintext WiFi credentials. Back up the actual `books/` tree, including empty folders, separately.
 
 手势操作写入 `read_pico/fs_gestures`（bit 0 开关，bits 1–2 为窄／标准／宽；合法值 0–5，缺省 3）。v52 备份携带该字节与反码，先校验后恢复；v51 及以前不改本机手势偏好。/ Gesture controls store enablement and edge width together. Backup v52 validates the byte and its complement before applying changes; older backups preserve the local preference.
 
@@ -124,5 +124,7 @@ v56 在 v55 主题背景尾块之后、手账之前追加带 FNV-1a 校验的 10
 v57 在 v56 快捷栏块之后、手账之前追加「电源键双击锁屏／唤醒」布尔值及反码。偏好保存在 `read_pico/pwr_dbl_lock`，缺失或无效默认为关闭；恢复 v56 及更早的配置备份不改动现有偏好。/ V57 adds the double-click power lock/wake byte and its complement after the v56 quick-bar block and before the journal. NVS `read_pico/pwr_dbl_lock` defaults to off when missing or invalid; restoring v56 or earlier leaves the current setting unchanged.
 
 v58 在 v57 电源键偏好之后、手账之前追加封面进度的两位掩码及反码（bit0 深色书轨、bit1 亚克力）。恢复 v57 及更早备份不改动本机的封面进度设置。/ V58 appends the two-bit cover progress mask and its complement after the v57 power-key preference and before the journal (bit 0 rail, bit 1 acrylic). Restoring v57 or older leaves the local cover progress settings unchanged.
+
+v59 在原 `BK_SHAKE` 抗锯齿槽增加值 `2`（弱），不增加尾块；v15–v58 的 `0`（标准）和 `1`（关闭）不变，早于 v15 的晃动标志仍忽略并恢复标准。NVS `read_pico/bk_aa` 保留 `0`（关闭）和 `1`（标准）含义，新增 `2`（弱），缺失或非法回到标准。旧固件不识别 v59 的备份标记。/ V59 adds `2` (Weak) to the existing `BK_SHAKE` AA slot without a new tail. Values `0` (Standard) and `1` (Off) for v15–v58 are unchanged; pre-v15 shake flags are ignored and restore Standard. NVS `read_pico/bk_aa` keeps `0` (Off) and `1` (Standard) and adds `2` (Weak); missing or invalid values default to Standard. Older firmware does not recognize the v59 backup marker.
 
 上键「锁屏」使用编号 16，复用已有上键单击、双击和长按字段，不新增备份块。左、中、右键及九宫格不接受该编号；不支持这个编号的旧固件无法恢复含此绑定的备份。/ Up Lock uses ID 16 in the existing Up single, double and hold fields with no new backup block. Other keys and the tap grid reject the ID. Older firmware without ID 16 support cannot restore a backup containing the binding.

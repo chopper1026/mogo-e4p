@@ -341,7 +341,7 @@ static bool s_pickup_wake;
 static uint8_t s_book_px = 48;
 static uint8_t s_book_weight = 2;
 static int8_t s_book_weight_fine;
-static bool s_book_antialias = true;
+static app_book_antialias_t s_book_antialias = APP_BOOK_AA_STANDARD;
 static char s_book_background[288];
 static uint8_t s_reader_full_pages = DISPLAY_REFRESH_READER_CLEANUP_DEFAULT;
 static uint8_t s_reader_turn_effect;
@@ -785,8 +785,9 @@ void app_settings_init(void) {
     uint8_t fine = 32;
     if(nvs_get_u8(h,NVS_KEY_BOOK_WEIGHT_FINE,&fine)==ESP_OK && fine<=64)
         s_book_weight_fine=(int)fine-APP_BOOK_WEIGHT_FINE_MAX;
-    uint8_t antialias = 1;
-    s_book_antialias = nvs_get_u8(h, NVS_KEY_BOOK_AA, &antialias) != ESP_OK || antialias != 0;
+    uint8_t antialias;
+    s_book_antialias = nvs_get_u8(h, NVS_KEY_BOOK_AA, &antialias) == ESP_OK && antialias <= APP_BOOK_AA_WEAK
+        ? (app_book_antialias_t)antialias : APP_BOOK_AA_STANDARD;
     uint8_t book_px = 48;
     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
     size_t background_len = sizeof(s_book_background);
@@ -1535,15 +1536,16 @@ void app_settings_set_font_path(const char* path) {
 }
 
 int8_t app_settings_book_weight(void) { return (int8_t)s_book_weight - 2; }
-bool app_settings_book_antialias(void) { return s_book_antialias; }
-bool app_settings_set_book_antialias(bool enabled) {
-    if (enabled == s_book_antialias) return true;
+app_book_antialias_t app_settings_book_antialias(void) { return s_book_antialias; }
+bool app_settings_set_book_antialias(app_book_antialias_t mode) {
+    if (mode != APP_BOOK_AA_OFF && mode != APP_BOOK_AA_STANDARD && mode != APP_BOOK_AA_WEAK) return false;
+    if (mode == s_book_antialias) return true;
     nvs_handle_t h;
     if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_BOOK_AA, enabled ? 1 : 0);
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_BOOK_AA, (uint8_t)mode);
     if (err == ESP_OK) err = nvs_commit(h);
     settings_write_close(h);
-    if (err == ESP_OK) s_book_antialias = enabled;
+    if (err == ESP_OK) s_book_antialias = mode;
     return err == ESP_OK;
 }
 int8_t app_settings_book_weight_fine(void) {return s_book_weight_fine;}
@@ -2535,7 +2537,8 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // t appends v55 theme background mode/term; u appends v56 full 10-item quick-bar ordering.
     // v 追加 v57 电源键双击锁屏偏好；w 追加 v58 封面进度显隐。
     // v appends the v57 double-click power-lock preference; w appends v58 cover progress visibility.
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : 0;
+    // x 复用原抗锯齿字段保存弱档，不增尾块。/ x reuses the existing AA field for Weak without adding a tail.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : c == 'x' ? 59 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2731,7 +2734,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETw" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETx" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -2740,9 +2743,10 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     f[BK_LOCK] = !portable_format && s_lock_style == APP_LOCK_STYLE_BOOK_COVER ? 0 : s_lock_style;
     if (portable_format && s_lock_cover_crop) f[BK_LOCK] |= BACKUP_LOCK_COVER_CROP_BIT;
     f[BK_BOOK_PX] = s_book_px;
-    // v15复用已退役的晃动标志保存关闭抗锯齿；旧备份始终恢复开启。
-    // v15 reuses the retired shake flag for disabled AA; older backups always restore AA on.
-    f[BK_SHAKE] = s_book_antialias ? 0 : 1;
+    // v15 起 0 为标准、1 为关闭；v59 起另用 2 表示弱，旧格式导出仍用 0。
+    // Since v15, 0 is Standard and 1 is Off; v59 adds 2 for Weak, encoded as 0 in legacy exports.
+    f[BK_SHAKE] = s_book_antialias == APP_BOOK_AA_OFF ? 1 :
+                  portable_format && s_book_antialias == APP_BOOK_AA_WEAK ? 2 : 0;
     f[BK_FULL_PAGES] = s_reader_full_pages;
     f[BK_TURN] = s_reader_turn_effect;
     f[BK_POWER_TURN] = s_reader_power_turn;
@@ -3056,7 +3060,7 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
         f[BK_SYS_SIZE] < 100 || f[BK_SYS_SIZE] > 200 || f[BK_SYS_SIZE] % 10 ||
         f[BK_SYS_CONTRAST] < 100 || f[BK_SYS_CONTRAST] > 140 || f[BK_SYS_CONTRAST] % 10 ||
         lock_style > (version >= 49 ? APP_LOCK_STYLE_BOOK_COVER : version >= 40 ? APP_LOCK_STYLE_CLOCK : version >= 38 ? 4 : 3) || f[BK_BOOK_PX] < BOOK_READER_PX_MIN || f[BK_BOOK_PX] > BOOK_READER_PX_MAX ||
-        f[BK_SHAKE] > 1 || (f[BK_FULL_PAGES] != 0 && f[BK_FULL_PAGES] != 5 &&
+        f[BK_SHAKE] > (version >= 59 ? 2 : 1) || (f[BK_FULL_PAGES] != 0 && f[BK_FULL_PAGES] != 5 &&
                             f[BK_FULL_PAGES] != 10 && f[BK_FULL_PAGES] != 15 &&
                             f[BK_FULL_PAGES] != 30) ||
         f[BK_TURN] > 1 || f[BK_POWER_TURN] > 1 || f[BK_IMMERSIVE] > 1 ||
@@ -3576,8 +3580,9 @@ esp_err_t app_settings_backup_restore(void) {
     int fine_weight=weight.encoded<=4?((int)weight.encoded-2)*APP_BOOK_WEIGHT_SUBSTEPS:(int)weight.encoded-128-APP_BOOK_WEIGHT_FINE_MAX;
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_WEIGHT, fine_weight/APP_BOOK_WEIGHT_SUBSTEPS+2);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_WEIGHT_FINE, fine_weight+APP_BOOK_WEIGHT_FINE_MAX);
-    const bool antialias = version < 15 || backup.flags[BK_SHAKE] == 0;
-    if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_AA, antialias ? 1 : 0);
+    const app_book_antialias_t antialias = backup.flags[BK_SHAKE] == 1 ? APP_BOOK_AA_OFF :
+        backup.flags[BK_SHAKE] == 2 ? APP_BOOK_AA_WEAK : APP_BOOK_AA_STANDARD;
+    if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_AA, (uint8_t)antialias);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_RULE, backup.flags[BK_READING_LINE] & 3);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_RULE_TEXT, (backup.flags[BK_READING_LINE] & 4) ? 1 : 0);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_RULE_OFFSET, rule_offset);

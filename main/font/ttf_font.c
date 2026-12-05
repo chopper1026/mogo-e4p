@@ -2686,11 +2686,18 @@ int ttf_text_left_bearing_px(int pixel_height, const char* text) {
     return (int)floorf(lsb * stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height));
 }
 
-// 线性抗锯齿的中间灰在这块屏上偏亮。按 TTF_COVER_GAMMA 抬覆盖率，半透明边缘更深。
-static uint8_t s_cover[256];
+// 标准曲线按 TTF_COVER_GAMMA 抬覆盖率，半透明边缘更深。
+// The standard curve uses TTF_COVER_GAMMA to darken partially covered edges.
+static uint8_t s_cover[256], s_weak_cover[256];
 static bool s_antialias = true;
+static const uint8_t *s_active_cover = s_cover;
 void ttf_set_antialias(bool enabled) { s_antialias = enabled; }
 bool ttf_get_antialias(void) { return s_antialias; }
+bool ttf_swap_weak_antialias(bool weak) {
+    bool prior = s_active_cover == s_weak_cover;
+    s_active_cover = weak ? s_weak_cover : s_cover;
+    return prior;
+}
 
 /* ---- 绘制 / Draw ---- */
 static void ttf_cover_lut_init(void) {
@@ -2702,13 +2709,17 @@ static void ttf_cover_lut_init(void) {
         if (v < 0) v = 0;
         if (v > 255) v = 255;
         s_cover[i] = (uint8_t)v;
+        // 弱档去掉最淡的外缘，让高覆盖率更早落到实墨，中间仍保留灰阶。
+        // Weak drops the faintest fringe, reaches solid ink earlier and retains intermediate grays.
+        s_weak_cover[i] = i <= 24 ? 0 : i < 96 ? ((i - 24) * 176 + 36) / 72 :
+                          i < 176 ? 176 + ((i - 96) * 79 + 40) / 80 : 255;
     }
     ready = true;
 }
 
 static uint8_t mix_ink(uint8_t alpha, uint8_t fg, uint8_t bg) {
     if (!s_antialias) return alpha >= 128 ? fg : bg;
-    return (uint8_t)(bg + s_cover[alpha] * ((int)fg - (int)bg) / 255);
+    return (uint8_t)(bg + s_active_cover[alpha] * ((int)fg - (int)bg) / 255);
 }
 
 static void observe_glyph(const ttf_glyph_observer_t *observer, size_t start, size_t end,

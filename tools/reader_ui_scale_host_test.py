@@ -96,7 +96,12 @@ static const char *reader_title_style_name(int style){(void)style;return "静页
 static bool app_settings_book_vertical(void){return true;}
 static bool app_settings_book_styles(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
-static bool app_settings_book_antialias(void){return true;}
+typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
+static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_WEAK;}
+static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
+static struct {unsigned count;} s_highlights;
+static bool s_highlights_loaded;
+static bool book_is_epub_comic(void){return false;}
 static unsigned app_settings_book_reading_line(void){return 2;}
 static const char *ttf_font_display_name(void){return "测试字体的名称";}
 static unsigned app_settings_reader_full_pages(void){return 15;}
@@ -116,8 +121,9 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
 unit+=function('ui_text_fit_px',kit)+'\n'
 unit+=function('ui_text_box',kit).replace('void ui_text_box(', 'static void actual_text_box(')+'\n'
 unit+=r'''
-static bool ordinary_turn,ripple_turn,background_paused;
+static bool ordinary_turn,ripple_turn,background_paused,aa_weak_label,aa_off_label;
 static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,enum EpdFontFlags align,bool inv){
+ aa_weak_label|=!strcmp(text,"弱");aa_off_label|=!strcmp(text,"关闭");
  ordinary_turn|=!strcmp(text,"普通");ripple_turn|=!strcmp(text,"水波纹");background_paused|=!strcmp(text,"夜间暂停");
  assert(box.x>=0&&box.y>=0&&box.x+box.width<=684&&box.y+box.height<=1216);
  assert(box.width>0&&box.height>0);last_box=box;actual_text_box(fb,box,px,text,align,inv);
@@ -165,12 +171,12 @@ unit+=r'''
 static bool overlap(EpdRect a,EpdRect b){return a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;}
 static void check_night_controls(uint8_t *fb,bool locked){
  night=locked;
- lock_count=0;draw_font_settings(fb);
+ aa_weak_label=aa_off_label=false;lock_count=0;draw_font_settings(fb);
  EpdRect aa=s_antialias_card;
- assert(lock_count==locked);
- if(locked)assert(lock_x==aa.x+aa.width-90+20&&lock_y==aa.y+aa.height/2);
+ assert(lock_count==locked&&aa_weak_label!=locked&&aa_off_label==locked);
+ if(locked)assert(lock_x==aa.x+aa.width-20&&lock_y==aa.y+aa.height/2);
  lock_count=0;background_paused=false;draw_reader_more(fb);
- EpdRect bg=reader_more_rect(2);
+ EpdRect bg=reader_more_rect(3);
  assert(lock_count==locked&&background_paused==locked);
  if(locked)assert(lock_x==bg.x+bg.width-20&&lock_y==bg.y+bg.height/2);
  s_reader_settings_group=UI_READER_SETTINGS_PAGE;

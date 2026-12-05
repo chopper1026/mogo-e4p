@@ -2004,6 +2004,7 @@ static void test_portable_backup(void) {
         {.configured = 1, .ssid = "Two", .password = "password2"},
     }};
     assert(app_setup_save(UI_LANG_EN, SETUP_DONE));
+    assert(app_settings_set_book_antialias(APP_BOOK_AA_WEAK));
     // 整擦后先导出，不经过书架；后续读写失败不替换此备份，仍可完整恢复。
     // Export before shelf setup on erased flash; subsequent source or card failures must leave this backup restorable.
     erased_volume = true; card_mounted = false;
@@ -2018,6 +2019,7 @@ static void test_portable_backup(void) {
     assert(mkdir(BACKUP_TEMP, 0700) == 0);
     assert((app_settings_backup_save)() == APP_BACKUP_TF_WRITE && rmdir(BACKUP_TEMP) == 0);
     assert(app_settings_set_power_double_lock(false));
+    assert(app_settings_set_book_antialias(APP_BOOK_AA_OFF));
     assert(app_settings_set_shelf_show_cover_progress(1, true));
     assert(app_settings_set_shelf_show_cover_progress(2, false));
     assert(app_settings_set_gestures(true,0));
@@ -2126,6 +2128,7 @@ static void test_portable_backup(void) {
     mount_failure = empty_volume_payload = true;
     assert(app_settings_backup_restore() == APP_RESTORE_INTERNAL_VOLUME);
     mount_failure = empty_volume_payload = false;
+    assert(app_settings_book_antialias()==APP_BOOK_AA_WEAK && loaded_aa==2);
     assert(weather_view.has_city && !weather_view.auto_refresh && !strcmp(weather_view.city.id, "CITY123"));
     assert(saved_profiles.count == 2 && !strcmp(saved_profiles.items[1].ssid, "Two"));
     app_settings_init();
@@ -2144,9 +2147,9 @@ static void test_portable_backup(void) {
     // 逐个移除新增尾块，验证旧版手账偏移和本机偏好保留。
     // Remove one tail block at a time to verify legacy journal offsets and device-local preference retention.
     FILE *file;
-    for (char version_magic='v'; version_magic>='u'; --version_magic) {
-        const long source_end = version_magic=='v' ? journal_offset : v57_end;
-        const long target_end = source_end - 2;
+    for (char version_magic='w'; version_magic>='u'; --version_magic) {
+        const long source_end = version_magic>='v' ? journal_offset : v57_end;
+        const long target_end = source_end - (version_magic=='w' ? 0 : 2);
         file = fopen(BACKUP_FILE, "r+b");
         settings_backup_v1_t legacy_header;
         uint8_t legacy_ext[7];
@@ -2160,6 +2163,17 @@ static void test_portable_backup(void) {
         uint8_t *tail = malloc((size_t)tail_size);
         assert(tail && !fseek(file, source_end, SEEK_SET) && fread(tail, (size_t)tail_size, 1, file)==1);
         legacy_header.magic[7] = version_magic;
+        if (version_magic=='w') {
+            assert(legacy_header.flags[BK_SHAKE]==2);
+            backup_seal(&legacy_header);
+            assert(!backup_valid(&legacy_header));
+            legacy_header.magic[7] = 'x';
+            legacy_header.flags[BK_SHAKE] = 3;
+            backup_seal(&legacy_header);
+            assert(!backup_valid(&legacy_header));
+            legacy_header.magic[7] = version_magic;
+        }
+        legacy_header.flags[BK_SHAKE] = 0;
         backup_seal(&legacy_header);
         uint32_t legacy_hash = backup_shutdown_checksum(&legacy_header, legacy_ext[0], legacy_ext[1], legacy_ext[2]);
         for (unsigned i=0; i<4; ++i) legacy_ext[3+i]=(uint8_t)(legacy_hash >> (8*i));
@@ -2176,7 +2190,9 @@ static void test_portable_backup(void) {
             assert(app_settings_set_power_double_lock(false));
         }
         assert(app_settings_backup_restore()==ESP_OK && app_settings_power_double_lock());
-        assert(app_settings_shelf_show_cover_progress(1) && app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==3);
+        assert(app_settings_book_antialias()==APP_BOOK_AA_STANDARD && loaded_aa==1);
+        assert(app_settings_shelf_show_cover_progress(1)==(version_magic<'w'));
+        assert(app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==(version_magic=='w' ? 2 : 3));
     }
     file = fopen(BACKUP_FILE, "r+b");
     assert(file && fseek(file, -(long)(12 + 10 + BACKUP_PORTABLE_BYTES), SEEK_END) == 0);
@@ -2195,6 +2211,7 @@ static void test_portable_backup(void) {
     assert(!app_settings_reader_volume_reverse() && !app_settings_reader_landscape_notice_muted());
     assert(app_settings_key_binding(APP_KEY_UP, APP_KEY_HOLD)==APP_READER_KEY_NONE);
     assert(app_settings_power_double_lock() && durable_power_double_lock==1);
+    puts("PASS: v59 Weak antialiasing round trip and v58 Standard migration");
     puts("PASS: v58 cover progress and v57 power double-lock round trips, corruption and legacy preservation");
     puts("PASS: v54 key recovery and corruption, v53 reader flags, v52 gestures, portable preference and multi-network round trip, preflight, corruption and v47 preservation");
 }
@@ -2220,7 +2237,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETw",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSETx",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2256,7 +2273,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETw",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSETx",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
     assert(app_settings_set_shutdown_wallpaper(&off));
@@ -2531,13 +2548,17 @@ int main(void) {
     commit_fails=true;assert(!app_settings_set_book_weight_fine(2)&&app_settings_book_weight_fine()==1);commit_fails=false;
     has_fine=false;loaded_weight=4;app_settings_init();assert(app_settings_book_weight_fine()==32);
     assert(app_settings_set_book_weight(1));
-    assert(app_settings_book_antialias());
-    assert(app_settings_set_book_antialias(false)&&loaded_aa==0);
-    s_book_antialias=true;app_settings_init();assert(!app_settings_book_antialias());
-    commit_fails=true;assert(!app_settings_set_book_antialias(true)&&!app_settings_book_antialias());commit_fails=false;
-    assert(app_settings_set_book_antialias(true));
-    loaded_aa=255;app_settings_init();assert(app_settings_book_antialias());
-    assert(app_settings_set_book_antialias(false));
+    assert(app_settings_book_antialias()==APP_BOOK_AA_STANDARD);
+    assert(app_settings_set_book_antialias(APP_BOOK_AA_OFF)&&loaded_aa==0);
+    app_settings_init();assert(app_settings_book_antialias()==APP_BOOK_AA_OFF);
+    commit_fails=true;
+    assert(!app_settings_set_book_antialias(APP_BOOK_AA_WEAK)&&app_settings_book_antialias()==APP_BOOK_AA_OFF);
+    commit_fails=false;
+    assert(app_settings_set_book_antialias(APP_BOOK_AA_WEAK)&&loaded_aa==2);
+    app_settings_init();assert(app_settings_book_antialias()==APP_BOOK_AA_WEAK);
+    assert(!app_settings_set_book_antialias((app_book_antialias_t)3));
+    loaded_aa=255;app_settings_init();assert(app_settings_book_antialias()==APP_BOOK_AA_STANDARD);
+    assert(app_settings_set_book_antialias(APP_BOOK_AA_OFF));
     app_settings_set_reader_key_preset(1);assert(app_settings_reader_hold_action()==APP_READER_KEY_HOME);
     assert(app_settings_system_contrast() == 100);
     assert(app_settings_book_line_spacing() == 130); /* New installations start at the middle slider stop. */
@@ -2787,7 +2808,7 @@ int main(void) {
     assert(app_settings_backup_restore() == ESP_OK);
     assert(history_restores == 1);
     assert(app_settings_book_weight()==1&&app_settings_book_weight_fine()==16);
-    assert(!app_settings_book_antialias()&&loaded_aa==0);
+    assert(app_settings_book_antialias()==APP_BOOK_AA_OFF&&loaded_aa==0);
     assert(app_settings_reader_key_action(0)==APP_READER_KEY_TOOLS && app_settings_reader_key_action(1)==APP_READER_KEY_TOOLS && app_settings_reader_key_action(2)==APP_READER_KEY_REFRESH);
     assert(app_settings_main_refresh_mode()==APP_MAIN_REFRESH_WATER && loaded_main_mode==2);
     assert(app_settings_system_font_size() == 200);
@@ -3001,7 +3022,7 @@ int main(void) {
     assert(ftell(saved)==v11_adjust_at&&fwrite(v11_tail,1,v11_tail_bytes,saved)==v11_tail_bytes);free(v11_tail);
     assert(fflush(saved)==0&&ftruncate(fileno(saved),v12_end-(long)(sizeof(settings_backup_indent_adjust_t)+sizeof(settings_backup_weight_t)))==0&&fclose(saved)==0);
     app_settings_set_book_indent_adjust(12);
-    assert(app_settings_backup_restore()==ESP_OK&&app_settings_book_indent_adjust()==0&&loaded_adjust==20&&app_settings_book_weight()==0&&app_settings_book_antialias());
+    assert(app_settings_backup_restore()==ESP_OK&&app_settings_book_indent_adjust()==0&&loaded_adjust==20&&app_settings_book_weight()==0&&app_settings_book_antialias()==APP_BOOK_AA_STANDARD);
     assert(app_settings_reader_hold_action()==saved_hold.action&&app_settings_reader_key_action(0)==saved_keys.actions[0]);
     assert(app_settings_backup_save()==ESP_OK);
     // v10 按键/网络/阅读数据不变；缺少长按块时恢复返回首页。

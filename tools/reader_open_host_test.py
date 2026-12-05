@@ -173,7 +173,10 @@ book_progress_watch_t *book_progress_watch_create(const char *path){(void)path;i
 void book_progress_watch_destroy(book_progress_watch_t *w){assert(w&&watch_count);--watch_count;free(w);}
 static void app_font_activate_system(void){event('Y');}
 static void app_font_activate_reading(void){event('A');}
+typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
+static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_WEAK;}
 static bool app_settings_book_fonts(void){return embedded;}
+void book_layout_set_weak_antialias(bool weak){assert(!prefetch_borrowed&&weak);}
 int app_settings_book_px(void){event('X');return global_px;}
 static bool app_settings_reader_hide_images(void){return hide_images;}
 #if MOGO_READER_NIGHT_27

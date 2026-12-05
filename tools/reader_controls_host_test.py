@@ -33,13 +33,19 @@ static bool s_clear_confirm,s_scan_pending,s_landscape_notice_open;
 static int64_t s_stats_activity_ms,s_reader_notice_until;
 static unsigned invalidations;
 static void invalidate_prep(void){++invalidations;}
-static bool locked,aa=true,raster_aa=true,save_fail;
+typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
+#define MOGO_READER_NIGHT_27 1
+static bool s_night_enabled;
+static bool book_is_epub_comic(void){return false;}
+static app_book_antialias_t aa=APP_BOOK_AA_STANDARD;
+static bool locked,raster_aa=true,weak_raster,save_fail;
 static void lock_draw(void){assert(!locked);locked=true;}
 static void unlock_draw(void){assert(locked);locked=false;}
-static bool app_settings_book_antialias(void){return aa;}
+static app_book_antialias_t app_settings_book_antialias(void){return aa;}
 static bool vertical_book;
 static bool app_settings_book_vertical(void){return vertical_book;}
-static bool app_settings_set_book_antialias(bool on){assert(locked);if(save_fail)return false;aa=on;return true;}
+static bool app_settings_set_book_antialias(app_book_antialias_t mode){assert(locked);if(save_fail)return false;aa=mode;return true;}
+static void book_layout_set_weak_antialias(bool weak){assert(locked);weak_raster=weak;}
 static void ttf_set_antialias(bool on){assert(locked);raster_aa=on;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static char s_reader_notice[64];
@@ -116,9 +122,17 @@ int main(void){
  s_reader_panel=READER_PANEL_TITLE_STYLE;
  assert(title_back(342,TITLE_STYLE_SHEET_TOP+100)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_TITLE_STYLE);
  assert(title_back(342,1170)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_TITLE_STYLE);
- assert(aa&&raster_aa);assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&!aa&&!raster_aa&&!locked);
- save_fail=true;assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&!aa&&!raster_aa&&!locked&&s_reader_notice_until==2800);
- save_fail=false;assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&aa&&raster_aa&&!locked);
+ invalidations=0;
+ assert(aa==APP_BOOK_AA_STANDARD&&raster_aa&&!weak_raster);
+ assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&aa==APP_BOOK_AA_WEAK&&raster_aa&&weak_raster&&!locked&&invalidations==1);
+ s_night_enabled=true;
+ assert(tap_aa(400,1150)==APP_REDRAW_NONE&&aa==APP_BOOK_AA_WEAK&&weak_raster&&invalidations==1);
+ s_night_enabled=false;
+ save_fail=true;
+ assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&aa==APP_BOOK_AA_WEAK&&raster_aa&&weak_raster&&!locked&&s_reader_notice_until==2800);
+ save_fail=false;
+ assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&aa==APP_BOOK_AA_OFF&&!raster_aa&&!weak_raster&&!locked);
+ assert(tap_aa(400,1150)==APP_REDRAW_PAGE&&aa==APP_BOOK_AA_STANDARD&&raster_aa&&!weak_raster&&!locked);
  assert(tap_aa(35,1150)==APP_REDRAW_NONE&&tap_aa(650,1150)==APP_REDRAW_NONE);
  puts("PASS: AA row/save/cache behavior, seven full-width controls, direct heading entry/reset/return at 100–200%, bottom120px tools priority, modal/input cancellation and physical-key boundary");
 }
