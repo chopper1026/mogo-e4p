@@ -9,6 +9,7 @@
 #include "reader_prefetch.h"
 #include "../services/memory_manager.h"
 #include "book_layout.h"
+#include "cpu_power.h"
 #include "reader_perf.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -70,11 +71,13 @@ static void prep_task(void *arg) {
     (void)arg;
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        app_cpu_power_work_acquire(APP_CPU_WORK_PREFETCH);
         reader_prefetch_lock();
         while (!atomic_load_explicit(&s_prep_stop, memory_order_acquire)) {
             if (reader_prefetch_step() != 0) break;
         }
         reader_prefetch_unlock();
+        app_cpu_power_work_release(APP_CPU_WORK_PREFETCH, 0);
         xSemaphoreGive(s_prep_done);
     }
 }
@@ -121,10 +124,12 @@ const uint8_t *reader_prefetch_frame(size_t page) {
 void reader_prefetch_work_idle(size_t page) {
     if (s_prep_page != (int)page || reader_prefetch_frame(page)) return;
     if (!reader_prefetch_buffer()) return;
+    app_cpu_power_work_acquire(APP_CPU_WORK_PREFETCH);
     const int64_t deadline = esp_timer_get_time() + BOOK_PREP_IDLE_US;
     for (unsigned row = 0; row < 8; ++row) {
         if (reader_prefetch_step() != 0 || esp_timer_get_time() >= deadline) break;
     }
+    app_cpu_power_work_release(APP_CPU_WORK_PREFETCH, 0);
 }
 void reader_prefetch_discard(void) {
     reader_prefetch_invalidate();

@@ -68,6 +68,7 @@
 #include "book_lock_bookmark.h"
 #include "book_ticket.h"
 #include "cache_wake_restore.h"
+#include "cpu_power.h"
 #include "s31_sleep_compat.h"
 #include "display.h"
 #include "display_refresh.h"
@@ -398,6 +399,7 @@ static bool lock_power_key_tick(bool require_double, bool latched, int64_t *firs
 }
 
 static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t deadline_us, EpdiyHighlevelState *hl) {
+    app_cpu_power_prepare_sleep();
     rp_sleep_trace_begin();
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_begin();
@@ -593,6 +595,9 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        // 每次实际入睡前再次确认已降频且 CPU 保持区就绪（时钟锁屏跨分钟局刷切频会撤销保持区）。
+        // Re-confirm idle frequency and CPU retention right before every sleep entry (clock-lock refreshes can disarm it).
+        app_cpu_power_prepare_sleep();
         int64_t t0 = esp_timer_get_time();
         rp_sleep_trace_mark(RP_SLEEP_PHASE_SLEEP_ENTER, 0);
 #if CONFIG_APP_LOCK_SLEEP_TRACE
@@ -935,13 +940,15 @@ void enter_lock_and_sleep(
             result = update_display_full(hl);
             lock_t_panel = esp_timer_get_time();
         } else {
-            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。自动/其他样式/失败保留原清屏。
-            // A successful badge needs no second white clear; GC16 uses its true history. Idle/other/fault paths retain original clearing.
+            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。自动/其他样式/失败保留原清屏，且全程持有 320 MHz 锁。
+            // A successful badge needs no second white clear; GC16 uses its true history. Hold 320 MHz across clear + GC16.
+            app_cpu_power_work_acquire(APP_CPU_WORK_DISPLAY);
             epd_poweron();
             epd_clear();
             lock_t_clear = esp_timer_get_time();
             result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
             lock_t_panel = esp_timer_get_time();
+            app_cpu_power_work_release(APP_CPU_WORK_DISPLAY, 0);
         }
     } else lock_t_clear = lock_t_panel = esp_timer_get_time();
     if (lock_style == 2 && lock_drawn && result == EPD_DRAW_SUCCESS) book_lock_collage_cache_commit(framebuffer);
@@ -981,9 +988,11 @@ void enter_lock_and_sleep(
     device_power_drain_events();
     const bool keep_panel = result == EPD_DRAW_SUCCESS;
     if (!keep_panel) {
+        app_cpu_power_work_acquire(APP_CPU_WORK_DISPLAY);
         epd_poweron();
         epd_clear();
         epd_hl_set_all_white(hl);
+        app_cpu_power_work_release(APP_CPU_WORK_DISPLAY, 0);
     }
     device_power_drain_events();
     ESP_LOGI(TAG, "unlocked keep_panel=%d", (int)keep_panel);

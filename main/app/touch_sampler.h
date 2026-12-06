@@ -26,10 +26,15 @@ typedef struct {
     bool interrupted; ///< 上一帧后读失败或丢帧。/ Read error or dropped frames since the previous sample.
 } touch_frame_t;
 
-// 启动采样任务（core 1 / prio 4 / 5ms 节拍）。false = 创建失败，主循环回退直读。
-// / Start the sampler task (core 1, prio 4, 5ms tick). false = creation failed;
+// 启动采样任务（core 1 / prio 4；按下 5ms 续采，静置等待中断唤醒）。false = 创建失败，主循环回退直读。
+// / Start the sampler task (core 1, prio 4; 5ms while pressed, IRQ wait while idle). false = creation failed;
 // the main loop falls back to direct cst836u_read.
 bool touch_sampler_start(cst836u_handle_t tp);
+
+// 注册触摸边沿唤醒回调（按下/抬手边沿触发，用于即时唤醒静置主循环）。
+// / Register a touch-edge wake callback (fires on press/release edges to wake an idle main loop immediately).
+typedef void (*touch_sampler_wake_cb_t)(void);
+void touch_sampler_set_wake_cb(touch_sampler_wake_cb_t cb);
 
 // 任务是否在跑（决定主循环走队列还是直读）。/ Whether the sampler task is live.
 bool touch_sampler_active(void);

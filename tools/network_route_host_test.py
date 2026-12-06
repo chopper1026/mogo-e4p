@@ -77,6 +77,9 @@ static int esp_netif_set_default_netif(void *netif) {
     default_netif = netif; return ESP_OK;
 }
 static void wifi_transfer_get_status(wifi_transfer_status_t *out) { *out = wifi; }
+static unsigned ps_inhibit_refs;
+static void wifi_transfer_ps_inhibit_acquire(void) { ++ps_inhibit_refs; }
+static void wifi_transfer_ps_inhibit_release(void) { assert(ps_inhibit_refs > 0); --ps_inhibit_refs; }
 static int wifi_transfer_get_saved_wifi(char *ssid, bool *saved) {
     strcpy(ssid, configured ? "saved-network" : ""); *saved = configured; return ESP_OK;
 }

@@ -237,6 +237,7 @@ static esp_err_t acquire_bearer(network_bearer_t bearer, network_use_t use, netw
     if (lease->active && lease->bearer == NETWORK_BEARER_WIFI) {
         if (lease->owns_wifi) atomic_store(&s_wifi_owned_by_business, true);
         atomic_fetch_add(&s_wifi_leases, 1);
+        wifi_transfer_ps_inhibit_acquire();
     }
     else if (lease->active) atomic_fetch_add(&s_cellular_leases, 1);
     if ((lease->bearer == NETWORK_BEARER_WIFI && status.wifi_ready) ||
@@ -662,6 +663,9 @@ esp_err_t network_service_set_route(network_route_t route, network_auto_priority
 
 network_route_t network_service_route(void) { return s_route; }
 network_auto_priority_t network_service_auto_priority(void) { return s_priority; }
+bool network_service_busy(void) {
+    return atomic_load(&s_wifi_leases) > 0 || atomic_load(&s_cellular_leases) > 0;
+}
 
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease) {
     if (!lease) return ESP_ERR_INVALID_ARG;
@@ -695,6 +699,7 @@ esp_err_t network_service_borrow_ready_wifi(network_lease_t *lease) {
         !wifi.sync_only && wifi.network_only && wifi.mode == WIFI_TRANSFER_MODE_STA && select_bearer_netif(NETWORK_BEARER_WIFI)) {
         *lease = (network_lease_t){.bearer = NETWORK_BEARER_WIFI, .use = NETWORK_USE_CLOUDZAO, .active = true};
         atomic_fetch_add(&s_wifi_leases, 1);
+        wifi_transfer_ps_inhibit_acquire();
         error = ESP_OK;
     }
     atomic_store(&s_cellular_control, false);
@@ -769,6 +774,7 @@ void network_service_release(network_lease_t *lease) {
     *lease = (network_lease_t){0};
     if (bearer == NETWORK_BEARER_WIFI) {
         atomic_fetch_sub(&s_wifi_leases, 1);
+        wifi_transfer_ps_inhibit_release();
         stop_unused_business_wifi();
     } else if (bearer == NETWORK_BEARER_CELLULAR) {
         // 优先在业务线程持门归还并回收，避免 UI 轮询先接手驱动停止。

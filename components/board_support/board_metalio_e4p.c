@@ -24,13 +24,16 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "board_i2c.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "soc/gpio_sig_map.h"
 
 #include "board_crashlog.h"
+#include "device_power.h"
 #include "epd_display.h"
 #include "epdiy.h"
 #include "fca9555.h"
@@ -73,6 +76,7 @@
 #define BOARD_TCA_ADDR 0x20
 #define BOARD_TPS_ADDR 0x68
 #define BOARD_TPS_I2C_HZ 100000
+#define BOARD_TPS_WAKEUP_DELAY_US 4000
 #define BOARD_RAIL_SETTLE_MS 80
 
 /* TCA9555 位号：手册 P0x/P1x → 0..15。 */
@@ -425,7 +429,9 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
     s_vcom_ctrl = false;
     s_wakeup = true;
     if (p0_write() != ESP_OK) { s_power_fail_stage = "wake_ioe"; return false; }
-    vTaskDelay(pdMS_TO_TICKS(50));
+    // TPS65185 手册要求 WAKEUP 拉高至少 1.8 ms 后再访问 I2C；对齐原厂等待 4 ms。
+    // TPS65185 requires >=1.8 ms from WAKEUP high to I2C access; match vendor 4 ms delay.
+    esp_rom_delay_us(BOARD_TPS_WAKEUP_DELAY_US);
     uint8_t revid = 0;
     if (tps_probe() != ESP_OK || tps_read(TPS_REG_REVID, &revid) != ESP_OK ||
         tps_write(TPS_REG_UPSEQ0, 0xE4) != ESP_OK ||
@@ -433,7 +439,6 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
     s_pwrup = true;
     s_vcom_ctrl = true;
     if (p0_write() != ESP_OK) { s_power_fail_stage = "pwrup_ioe"; return false; }
-    vTaskDelay(pdMS_TO_TICKS(50));
     bool pgood = false;
     for (int i = 0; i < 200; ++i) {
         uint8_t in0 = 0;
@@ -456,6 +461,9 @@ static bool board_poweron_once(epd_ctrl_state_t* state) {
         vTaskDelay(pdMS_TO_TICKS(1));
     }
     if (!pg_ready || p0_write() != ESP_OK) { s_power_fail_stage = pg_ready ? "final_ioe" : "tps_pg"; return false; }
+    // 关屏时已将 XSTL 切回 GPIO 输出低防漏电；上电使能输出前恢复 LCD DE 信号映射。
+    // XSTL was parked as GPIO output-low on power-off; reconnect LCD DE before enabling output.
+    esp_rom_gpio_connect_out_signal(EPD_PIN_XSTL, LCD_H_ENABLE_PAD_OUT_IDX, false, false);
     state->ep_output_enable = true;
     gpio_set_level(EPD_PIN_XOE, 1);
     s_rails_on = true;
@@ -514,6 +522,10 @@ static bool board_poweroff_checked(epd_ctrl_state_t* state) {
     // 先撤像素驱动至少12us，再公开撤电状态，防止并发马达写提前关闭电源。
     // Lower pixel drive for at least 12 us before publishing off bits, including concurrent motor writes.
     esp_rom_delay_us(12);
+    // XSTL 由 LCD DE 驱动；预置低电平后切回 GPIO，避免关屏后信号线保持高电平漏电。
+    // XSTL is driven by LCD DE; drive low and detach to GPIO output to avoid post-shutdown leakage.
+    gpio_set_level(EPD_PIN_XSTL, 0);
+    esp_rom_gpio_connect_out_signal(EPD_PIN_XSTL, SIG_GPIO_OUT_IDX, false, false);
     s_vcom_ctrl = false;
     s_pwrup = false;
     (void)p0_write();
@@ -621,11 +633,17 @@ esp_err_t board_read_volume_keys(uint8_t* pressed) {
     *pressed = 0;
     if (!s_ioe_ok) return ESP_ERR_INVALID_STATE;
     uint8_t p1 = 0;
-    esp_err_t err = fca9555_read_input(s_ioe, 1, &p1);
-    if (err != ESP_OK) return err;
-    // P10/P11 低有效；P10 音量+，P11 音量-。/ P10/P11 are active low: P10 up, P11 down.
-    if ((p1 & IOE_BIT(IO_VOL_UP)) == 0) *pressed |= BOARD_VOLUME_UP;
-    if ((p1 & IOE_BIT(IO_VOL_DOWN)) == 0) *pressed |= BOARD_VOLUME_DOWN;
+    // 快采任务已按中断 + 100 ms 兜底维护 Port1；命中缓存则跳过重复 I2C 读。
+    // The key sampler maintains Port1 via IRQ + 100 ms fallback; reuse its cache to avoid duplicate I2C reads.
+    if (!device_power_cached_port1(&p1, 150000)) {
+        esp_err_t err = fca9555_read_input(s_ioe, 1, &p1);
+        if (err != ESP_OK) return err;
+    }
+    const uint8_t latched = device_power_take_vol_press_latch();
+    // P10/P11 低有效；合成当前电平与采样任务锁存的短按边沿，避免 30 ms 轮询前松手漏键。
+    // P10/P11 are active low; merge live level with latched press edges so short taps survive 30 ms polling.
+    if ((p1 & IOE_BIT(IO_VOL_UP)) == 0 || (latched & IOE_BIT(IO_VOL_UP)) != 0) *pressed |= BOARD_VOLUME_UP;
+    if ((p1 & IOE_BIT(IO_VOL_DOWN)) == 0 || (latched & IOE_BIT(IO_VOL_DOWN)) != 0) *pressed |= BOARD_VOLUME_DOWN;
     return ESP_OK;
 }
 

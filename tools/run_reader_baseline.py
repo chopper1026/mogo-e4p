@@ -102,6 +102,7 @@ SUITES = {
     "touch_upgrade": [sys.executable, "tools/ft6336u_upgrade_host_test.py"],
     "sleep_compat": [sys.executable, "tools/s31_sleep_compat_host_test.py"],
     "sleep_power": [sys.executable, "tools/sleep_power_host_test.py"],
+    "cpu_power": [sys.executable, "tools/cpu_power_host_test.py"],
     "frontlight": [sys.executable, "tools/frontlight_host_test.py"],
     "board": [sys.executable, "tools/s31_board_host_test.py"],
     "hv_guard": [sys.executable, "tools/epd_power_guard_host_test.py"],

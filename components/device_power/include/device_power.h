@@ -192,6 +192,16 @@ bool device_power_key_sampler_start(void);
 bool device_power_key_sampler_enable(bool enabled);
 /// 锁屏绘屏后暂停快采并保留待处理唤醒；等待在途读取完成。/ Join and pause after a locked display scan, preserving pending wake input.
 void device_power_key_sampler_pause_for_sleep(void);
+/// 注册实体键边沿唤醒回调（锁外调用，供主循环即时醒来与升频）。
+/// Register an edge-wake callback invoked outside the key lock so the main loop wakes and boosts immediately.
+typedef void (*device_power_key_wake_cb_t)(void);
+void device_power_key_sampler_set_wake_cb(device_power_key_wake_cb_t cb);
+/// 复用快采任务缓存的 TCA9555 Port1 快照（含音量键与电源键），避免重复 I2C 轮询。
+/// Reuse the fast sampler's cached TCA9555 Port1 snapshot (volume + power keys) to avoid duplicate I2C reads.
+bool device_power_cached_port1(uint8_t *port1_out, int64_t max_age_us);
+/// 读取并清零采样任务锁存的音量键按下掩码（高有效，位域同 TCA9555 Port1），防止 30 ms 采样前松手漏键。
+/// Take and clear active-high latched volume-key press bits (TCA9555 Port1 mask) so short taps survive 30 ms polling.
+uint8_t device_power_take_vol_press_latch(void);
 
 typedef struct {
     bool enabled;          ///< 自动学习开关 / Automatic learning enabled

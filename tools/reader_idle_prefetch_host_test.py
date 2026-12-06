@@ -187,5 +187,5 @@ with tempfile.TemporaryDirectory() as d:
                 'freertos/FreeRTOS.h','freertos/semphr.h','freertos/task.h']:
   path=folder/header;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('#pragma once\n')
  c=folder/'test.c';exe=folder/'test';c.write_text(unit)
- subprocess.run(['cc','-DMOGO_READER_NIGHT_27=1','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),str(c),'-o',str(exe)],check=True)
+ subprocess.run(['cc','-DMOGO_READER_NIGHT_27=1','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I'+str(folder),'-I'+str(root/'main/book'),'-I'+str(root/'main/services'),'-I'+str(root/'main/power'),str(c),'-o',str(exe)],check=True)
  subprocess.run([str(exe)],check=True,timeout=30)

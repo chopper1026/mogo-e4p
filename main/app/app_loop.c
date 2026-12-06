@@ -90,6 +90,7 @@
 #include "settings.h"
 #include "haptics.h"
 #include "sleep.h"
+#include "cpu_power.h"
 #include "frontlight.h"
 #include "time_service.h"
 #include "weather_service.h"
@@ -141,13 +142,51 @@ void touch_diag_block(const char* src, int64_t t0_us) {
 }
 #endif  // CONFIG_TOUCH_DIAG
 
-// 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
-// Touch reports far faster than the panel; idle this long per loop.
+// 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久；无交互空闲时放宽节拍并由边沿通知立即唤醒。
+// Touch reports far faster than the panel; idle this long per active loop, or longer when idle with edge wakeup.
 #define LOOP_TICK_MS 5
+#define LOOP_IDLE_TICK_MS 25
 // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 750
 #define MEDIA_POLL_INTERVAL_MS 500
+
+#if defined(ESP_PLATFORM)
+static TaskHandle_t s_loop_task;
+
+// 触摸或实体键边沿立即升频并唤醒主循环，消除空闲节拍延迟。
+// Boost CPU and wake the main loop immediately on touch or hardware-key edges.
+static void app_loop_wake_from_input(void) {
+    app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
+    TaskHandle_t task = s_loop_task;
+    if (task) xTaskNotifyGive(task);
+}
+#endif
+
+static void app_loop_wait_ms(uint32_t ms, bool interruptible) {
+#if defined(ESP_PLATFORM)
+    if (interruptible) {
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
+        return;
+    }
+#else
+    (void)interruptible;
+#endif
+    vTaskDelay(pdMS_TO_TICKS(ms));
+}
+
+static void app_loop_sync_cpu_work(app_cpu_work_t work, bool active, bool *held, uint32_t release_tail_ms) {
+    if (active == *held) return;
+    if (active) app_cpu_power_work_acquire(work);
+    else app_cpu_power_work_release(work, release_tail_ms);
+    *held = active;
+}
+
+static void app_loop_release_sleep_cpu_work(bool *usb_held, bool *net_held, bool *ble_held) {
+    app_loop_sync_cpu_work(APP_CPU_WORK_USB, false, usb_held, 0);
+    app_loop_sync_cpu_work(APP_CPU_WORK_NETWORK, false, net_held, 0);
+    app_loop_sync_cpu_work(APP_CPU_WORK_BLE_ACTIVE, false, ble_held, 0);
+}
 
 static int64_t s_lock_ignore_until_ms;
 static int64_t s_power_short_first_us;
@@ -866,10 +905,21 @@ void app_loop_run(const app_loop_config_t* config) {
     // are replayed on wake; if the task cannot start, the loop reads directly.
     touch_sampler_start(config->tp);
     (void)device_power_key_sampler_start();
+#if defined(ESP_PLATFORM)
+    s_loop_task = xTaskGetCurrentTaskHandle();
+    touch_sampler_set_wake_cb(app_loop_wake_from_input);
+    device_power_key_sampler_set_wake_cb(app_loop_wake_from_input);
+#endif
+    // 首帧与采样任务就绪后释放启动 320 MHz 持锁，保留短尾窗便于立即操作。
+    // Release the boot 320 MHz hold once the first frame and samplers are ready, keeping a short tail.
+    app_cpu_power_work_release(APP_CPU_WORK_BOOT, APP_CPU_ACTIVE_HOLD_MS);
 
     // 上一轮是否切过页/换过屏；只有这种残留导航才丢弃，普通刷新阻塞期间的点击必须放行。
     // Whether the previous iteration changed screens; only such stale navigation is dropped.
     bool just_transitioned = false;
+    bool cpu_usb_held = false;
+    bool cpu_net_held = false;
+    bool cpu_ble_held = false;
     app_input_touch_filter_t touch_filter = {0};
     while (true) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
@@ -1067,6 +1117,7 @@ void app_loop_run(const app_loop_config_t* config) {
             // / One short pulse per single-finger press edge; replayed frames never repeat and multitouch, read errors and USB storage stay silent.
             if (err == ESP_OK && pressed && touch.count == 1 && !usb_storage_active()) haptics_pulse();
         }
+        if (pressed || released || replayed) app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
         if (ctx.now_ms - last_network_poll_ms >= 500) {
             last_network_poll_ms = ctx.now_ms;
             app_weather_reap_cancelled();
@@ -1295,7 +1346,10 @@ void app_loop_run(const app_loop_config_t* config) {
             } else {
                 TD_TIME("pmu_poll", key_action = device_power_take_key_action(&releases));
             }
-            if (key_action != DEVICE_POWER_KEY_NONE) last_input_ms = ctx.now_ms;
+            if (key_action != DEVICE_POWER_KEY_NONE) {
+                last_input_ms = ctx.now_ms;
+                app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
+            }
             if (key_action == DEVICE_POWER_KEY_LONG) s_power_short_first_us = 0;
             if (!quick_lock_requested && require_power_double && key_action == DEVICE_POWER_KEY_SHORT &&
                 !power_dialog_open && ctx.now_ms >= s_lock_ignore_until_ms &&
@@ -1327,7 +1381,9 @@ void app_loop_run(const app_loop_config_t* config) {
                     if (reader_power_lock) {
                         prepare_lock(&ctx, current, true, true);
                         main_lock_boundary();
+                        app_loop_release_sleep_cpu_work(&cpu_usb_held, &cpu_net_held, &cpu_ble_held);
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
+                        app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
                         discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                         display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1376,8 +1432,10 @@ void app_loop_run(const app_loop_config_t* config) {
                         prepare_lock(&ctx, current, true, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
+                        app_loop_release_sleep_cpu_work(&cpu_usb_held, &cpu_net_held, &cpu_ble_held);
                         enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                              !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
+                        app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
                         discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                         display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1487,8 +1545,10 @@ void app_loop_run(const app_loop_config_t* config) {
                 menu_pressed = UI_MENU_HIT_NONE;
                 prepare_lock(&ctx, current, true, true);
                 main_lock_boundary();
+                app_loop_release_sleep_cpu_work(&cpu_usb_held, &cpu_net_held, &cpu_ble_held);
                 enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                      current == &app_book && app_book_reader_body_visible(), lock_light_only());
+                app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
                 discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                 ble_drain_input();
                 last_ble_input = ble_pt_input_serial();
@@ -1528,15 +1588,31 @@ void app_loop_run(const app_loop_config_t* config) {
                 app_present(&ctx, current, APP_REDRAW_FULL);
             }
         }
-        if (ctx.user_activity) { last_input_ms = ctx.now_ms; ctx.user_activity = false; }
+        if (ctx.user_activity) {
+            last_input_ms = ctx.now_ms;
+            ctx.user_activity = false;
+            app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
+        }
         uint32_t ble_input = ble_pt_input_serial();
-        if (ble_input != last_ble_input) { last_ble_input = ble_input; last_input_ms = ctx.now_ms; }
+        if (ble_input != last_ble_input) {
+            last_ble_input = ble_input;
+            last_input_ms = ctx.now_ms;
+            app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
+        }
         unsigned requested_idle = app_settings_auto_lock_minutes();
         // 纯联网不续期无操作计时；文件传书会话与联网 OTA 仍阻止自动锁屏。
         // Network-only WiFi must not renew idle time; file sessions and online OTA still block automatic lock.
         wifi_transfer_status_t transfer;
         wifi_transfer_get_status(&transfer);
         const bool transfer_busy = transfer.state != WIFI_TRANSFER_STOPPED && !transfer.network_only;
+        const bool net_active = network_service_busy() || transfer_busy || pico_online_busy() ||
+            app_weather_busy() || current == &app_transfer ||
+            transfer.state == WIFI_TRANSFER_STARTING ||
+            (transfer.state != WIFI_TRANSFER_STOPPED && transfer.mode == WIFI_TRANSFER_MODE_STA && !transfer.network_ready);
+        app_loop_sync_cpu_work(APP_CPU_WORK_USB, usb_storage_active(), &cpu_usb_held, APP_CPU_ACTIVE_HOLD_MS);
+        app_loop_sync_cpu_work(APP_CPU_WORK_NETWORK, net_active, &cpu_net_held, APP_CPU_ACTIVE_HOLD_MS);
+        app_loop_sync_cpu_work(APP_CPU_WORK_BLE_ACTIVE, ble_pt_scanning() || ble_pt_connecting(), &cpu_ble_held, APP_CPU_ACTIVE_HOLD_MS);
+        wifi_transfer_set_idle_power_save(!net_active);
         bool idle_blocked = usb_storage_active() || transfer_busy || pico_online_busy() || current == &app_transfer ||
             current->holds_pmu || power_dialog_open || touch.touched ||
             ctx.request_app || ctx.request_menu || ctx.request_return;
@@ -1552,8 +1628,10 @@ void app_loop_run(const app_loop_config_t* config) {
             prepare_lock(&ctx, current, false, true);
             extern const app_desc_t app_book;
             main_lock_boundary();
+            app_loop_release_sleep_cpu_work(&cpu_usb_held, &cpu_net_held, &cpu_ble_held);
             enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
+            app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
             discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
             display_request_full_refresh();
             ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1643,6 +1721,7 @@ void app_loop_run(const app_loop_config_t* config) {
             ctx.request_return = false;
             ctx.consumed = true;
             just_transitioned = true;
+            app_cpu_power_note_activity(APP_CPU_ACTIVE_HOLD_MS);
             s_power_short_first_us = 0;
             (void)device_power_key_sampler_enable(false);
             app_navigation_apply_request(&ctx, &current, &menu_open, &menu_leaf,
@@ -1661,11 +1740,37 @@ void app_loop_run(const app_loop_config_t* config) {
                     td_replays, td_replay_frames);
         }
 #endif
-        // 连续列表相位期间缩短等待；每次仍读触摸，并给其他任务让出一个调度周期。
-        // Reduce waits during continuous list phases; poll touch each time and yield one scheduling tick.
+        // 连续列表相位期间缩短等待；无交互空闲时放宽至 LOOP_IDLE_TICK_MS，并由输入边沿即时唤醒。
+        // Keep short ticks while active; relax to LOOP_IDLE_TICK_MS when idle and wake immediately on input edges.
 #if CONFIG_READER_PERF
         reader_perf_finish(false);
 #endif
-        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+        const bool loop_idle = touch_sampler_active() && touch_sampler_pending() == 0 &&
+            !touch.touched && !was_touched && !gesture.active &&
+            !ui_click_feedback_active() && !app_quick_layer_is_open() && !quick_input_owned &&
+            !power_dialog_open && !menu_open &&
+            key_hold.key < 0 && !key_hold.pending.active &&
+            !up_key.gesture.down && !up_key.gesture.pending && s_power_short_first_us == 0 &&
+            !ctx.request_app && !ctx.request_menu && !ctx.request_return && !just_transitioned &&
+            ctx.now_ms - last_input_ms >= APP_CPU_ACTIVE_HOLD_MS;
+        uint32_t wait_ms = loop_idle ? LOOP_IDLE_TICK_MS : LOOP_TICK_MS;
+        if (loop_idle && global_keys_allowed(&ctx, current)) {
+            const bool reader = uses_reader_keys(current);
+            const bool up_bound = mapped_gesture(APP_KEY_UP, APP_KEY_SINGLE, reader) ||
+                mapped_gesture(APP_KEY_UP, APP_KEY_DOUBLE, reader) ||
+                mapped_gesture(APP_KEY_UP, APP_KEY_HOLD, reader);
+            if (up_bound) {
+                // 上键（GPIO61）无运行态中断；按距下次 30 ms 采样截止时间夹紧等待，避免漏掉短按。
+                // Up key (GPIO61) has no runtime IRQ; clamp wait to the next 30 ms poll deadline so short taps are not missed.
+                const int64_t up_elapsed = ctx.now_ms - up_key.poll_ms;
+                if (up_elapsed >= UP_KEY_POLL_MS) {
+                    wait_ms = LOOP_TICK_MS;
+                } else if (up_elapsed >= 0) {
+                    const uint32_t up_remain = (uint32_t)(UP_KEY_POLL_MS - up_elapsed);
+                    if (up_remain < wait_ms) wait_ms = up_remain ? up_remain : 1u;
+                }
+            }
+        }
+        app_loop_wait_ms(wait_ms, loop_idle);
     }
 }

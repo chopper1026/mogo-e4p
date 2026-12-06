@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #pragma once
-static inline void wifi_transfer_service_poll(void) {}
-
 #include "common.h"
+static inline void wifi_transfer_service_poll(void) {}
+static inline void wifi_transfer_set_idle_power_save(bool enable) { (void)enable; }
+static inline void wifi_transfer_ps_inhibit_acquire(void) {}
+static inline void wifi_transfer_ps_inhibit_release(void) {}
 #define WIFI_TRANSFER_STOPPED 0
 #define WIFI_TRANSFER_STARTING 1
 #define WIFI_TRANSFER_READY 2

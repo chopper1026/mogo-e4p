@@ -23,12 +23,15 @@
 #include "battery_log.h"
 #include "battery_calibration.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 #include <sys/time.h>
 #include <time.h>
 
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_app_desc.h"
 #include "esp_random.h"
@@ -94,6 +97,8 @@
 // recheck only delays confirmation; the press time stays at the first low sample.
 #define KEY_CONFIRM_DELAY_MS 20
 #define KEY_SAMPLE_PERIOD_MS 10
+#define KEY_IDLE_POLL_MS 100
+#define KEY_VOL_MASK 0x03
 #define KEY_LOCK_BATT_POLL_US (2LL * 1000 * 1000)
 // 留出欠压余量：仅原始电池电压至少 3.6 V 时才放宽静态待机采样。
 // Keep an undervoltage margin: relax static standby sampling only at 3.6 V raw or above.
@@ -134,6 +139,55 @@ static SemaphoreHandle_t s_key_mutex;
 static portMUX_TYPE s_key_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_key_task;
 static bool s_key_sampling;
+static bool s_key_vol_down;
+static bool s_key_wake_pending;
+static void (*s_key_wake_cb)(void);
+static atomic_uchar s_p1_cache_val = 0xff;
+static atomic_uchar s_vol_press_latch;
+static atomic_llong s_p1_cache_us;
+#if defined(ESP_PLATFORM)
+static bool s_key_irq_installed;
+static bool s_key_irq_armed;
+
+static void IRAM_ATTR key_ioe_isr(void *arg) {
+    (void)arg;
+    BaseType_t hp = pdFALSE;
+    if (s_key_task != NULL) {
+        vTaskNotifyGiveFromISR(s_key_task, &hp);
+    }
+    if (hp == pdTRUE) portYIELD_FROM_ISR();
+}
+
+static void key_irq_arm(void) {
+    const gpio_num_t pin = (gpio_num_t)CONFIG_BOARD_IOE_INT_GPIO;
+    if (!s_key_irq_installed) {
+        gpio_config_t io = {
+            .pin_bit_mask = 1ULL << (unsigned)pin,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_ENABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_NEGEDGE,
+        };
+        if (gpio_config(&io) != ESP_OK) return;
+        esp_err_t isr = gpio_install_isr_service(0);
+        if (isr != ESP_OK && isr != ESP_ERR_INVALID_STATE) return;
+        if (gpio_isr_handler_add(pin, key_ioe_isr, NULL) != ESP_OK) return;
+        s_key_irq_installed = true;
+    } else {
+        (void)gpio_set_intr_type(pin, GPIO_INTR_NEGEDGE);
+        (void)gpio_intr_enable(pin);
+    }
+    s_key_irq_armed = true;
+}
+
+static void key_irq_disarm(void) {
+    if (!s_key_irq_armed) return;
+    const gpio_num_t pin = (gpio_num_t)CONFIG_BOARD_IOE_INT_GPIO;
+    (void)gpio_intr_disable(pin);
+    (void)gpio_set_intr_type(pin, GPIO_INTR_DISABLE);
+    s_key_irq_armed = false;
+}
+#endif
 
 static void key_lock(void) {
     portENTER_CRITICAL(&s_key_init_mux);
@@ -1218,6 +1272,25 @@ static void poll_key(void) {
 
     const bool down = (p1 & KEY_POWER_MASK) == 0;
     const int64_t now = esp_timer_get_time();
+    const uint8_t vol_pressed = (uint8_t)(~p1 & KEY_VOL_MASK);
+    const bool vol_down = vol_pressed != 0;
+    if (vol_pressed) {
+        atomic_fetch_or_explicit(&s_vol_press_latch, vol_pressed, memory_order_relaxed);
+    }
+    if (vol_down != s_key_vol_down) {
+        s_key_vol_down = vol_down;
+        if (vol_down) s_key_wake_pending = true;
+    }
+    atomic_store_explicit(&s_p1_cache_val, p1, memory_order_relaxed);
+    atomic_store_explicit(&s_p1_cache_us, now, memory_order_release);
+#if defined(ESP_PLATFORM)
+    // Port0 边沿（例如 TPS PWR_GOOD 变化）也会拉低共享 INT#；读一次 Port0 释放低电平，确保下次按键可触发下降沿。
+    // Port0 edges (e.g. TPS PWR_GOOD) also assert the shared INT#; clear Port0 when still low so the next key edge fires.
+    if (gpio_get_level((gpio_num_t)CONFIG_BOARD_IOE_INT_GPIO) == 0) {
+        uint8_t p0 = 0;
+        (void)fca9555_read_input(ioe, 0, &p0);
+    }
+#endif
     if (down && !s_key_down) {
         // 同一轮询内复查：毛刺挺不过 20 ms，真实按住两次都为低；读失败按未按下处理。
         // / Recheck inside the same poll: a glitch does not outlast 20 ms while a real hold stays
@@ -1225,14 +1298,22 @@ static void poll_key(void) {
         vTaskDelay(pdMS_TO_TICKS(KEY_CONFIRM_DELAY_MS));
         uint8_t again = 0;
         if (fca9555_read_input(ioe, 1, &again) != ESP_OK) return;
+        const uint8_t again_vol = (uint8_t)(~again & KEY_VOL_MASK);
+        if (again_vol) {
+            atomic_fetch_or_explicit(&s_vol_press_latch, again_vol, memory_order_relaxed);
+        }
+        atomic_store_explicit(&s_p1_cache_val, again, memory_order_relaxed);
+        atomic_store_explicit(&s_p1_cache_us, esp_timer_get_time(), memory_order_release);
         if ((again & KEY_POWER_MASK) != 0) return;
         s_key_down = true;
         s_key_down_us = now;
         s_key_long_fired = false;
+        s_key_wake_pending = true;
     } else if (down && s_key_down) {
         if (!s_key_long_fired && now - s_key_down_us >= (int64_t)KEY_LONG_MS * 1000) {
             s_key_long_fired = true;
             s_key_long_pending = true;
+            s_key_wake_pending = true;
         }
     } else if (!down && s_key_down) {
         s_key_down = false;
@@ -1240,21 +1321,42 @@ static void poll_key(void) {
         if (!s_key_long_fired && held_us >= (int64_t)KEY_DEBOUNCE_MS * 1000) {
             s_key_releases.older_us = s_key_releases.latest_us;
             s_key_releases.latest_us = now;
+            s_key_wake_pending = true;
         }
     }
 }
 
-// 仅快采按键，不读电量、不访问文件或绘屏；停用后阻塞等待恢复通知。
-// Sample keys only: no battery, file or display work; block for a resume notification when disabled.
+// 仅快采按键，不读电量、不访问文件或绘屏；静置时由 GPIO2 中断唤醒并 100 ms 兜底，停用后阻塞等待恢复通知。
+// Sample keys only: no battery, file or display work; idle waits on GPIO2 IRQ with 100 ms fallback, disabled blocks on notify.
 static void key_sampler_task(void *arg) {
     (void)arg;
     for (;;) {
         key_lock();
         const bool active = s_key_sampling;
         if (active) poll_key();
+        const bool fast = s_key_down || s_key_vol_down;
+#if defined(ESP_PLATFORM)
+        const bool use_irq = !fast && s_key_irq_armed;
+#else
+        (void)fast;
+#endif
+        void (*wake_cb)(void) = s_key_wake_pending ? s_key_wake_cb : NULL;
+        s_key_wake_pending = false;
         key_unlock();
-        if (active) vTaskDelay(pdMS_TO_TICKS(KEY_SAMPLE_PERIOD_MS));
-        else (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (wake_cb) wake_cb();
+        if (active) {
+#if defined(ESP_PLATFORM)
+            if (use_irq) {
+                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(KEY_IDLE_POLL_MS));
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(KEY_SAMPLE_PERIOD_MS));
+            }
+#else
+            vTaskDelay(pdMS_TO_TICKS(KEY_SAMPLE_PERIOD_MS));
+#endif
+        } else {
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        }
     }
 }
 
@@ -1282,9 +1384,21 @@ bool device_power_key_sampler_enable(bool enabled) {
         s_key_releases = (device_power_key_releases_t){0};
         s_key_long_pending = false;
         if (s_key_down) s_key_long_fired = true;
+        s_key_vol_down = false;
+        s_key_wake_pending = false;
+        atomic_store_explicit(&s_vol_press_latch, 0, memory_order_relaxed);
+        atomic_store_explicit(&s_p1_cache_us, 0, memory_order_release);
         s_snap.pending_events = 0;
+#if defined(ESP_PLATFORM)
+        key_irq_disarm();
+#endif
     }
-    if (s_key_sampling && !previous) xTaskNotifyGive(s_key_task);
+    if (s_key_sampling && !previous) {
+#if defined(ESP_PLATFORM)
+        key_irq_arm();
+#endif
+        xTaskNotifyGive(s_key_task);
+    }
     key_unlock();
     return previous;
 }
@@ -1292,7 +1406,34 @@ bool device_power_key_sampler_enable(bool enabled) {
 void device_power_key_sampler_pause_for_sleep(void) {
     key_lock();
     s_key_sampling = false;
+    s_key_vol_down = false;
+    s_key_wake_pending = false;
+    atomic_store_explicit(&s_vol_press_latch, 0, memory_order_relaxed);
+    atomic_store_explicit(&s_p1_cache_us, 0, memory_order_release);
+#if defined(ESP_PLATFORM)
+    key_irq_disarm();
+#endif
     key_unlock();
+}
+
+void device_power_key_sampler_set_wake_cb(device_power_key_wake_cb_t cb) {
+    key_lock();
+    s_key_wake_cb = cb;
+    key_unlock();
+}
+
+bool device_power_cached_port1(uint8_t *port1_out, int64_t max_age_us) {
+    if (port1_out == NULL || max_age_us <= 0) return false;
+    const int64_t ts = atomic_load_explicit(&s_p1_cache_us, memory_order_acquire);
+    if (ts <= 0) return false;
+    const int64_t now = esp_timer_get_time();
+    if (now < ts || now - ts > max_age_us) return false;
+    *port1_out = atomic_load_explicit(&s_p1_cache_val, memory_order_relaxed);
+    return true;
+}
+
+uint8_t device_power_take_vol_press_latch(void) {
+    return atomic_exchange_explicit(&s_vol_press_latch, 0, memory_order_acq_rel);
 }
 
 static void poll_battery(void) {

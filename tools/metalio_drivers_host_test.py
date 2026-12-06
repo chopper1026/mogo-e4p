@@ -570,10 +570,14 @@ def wake_poll_source():
     for name in ('port_ok', 'xfer_read', 'fca9555_read_input'):
         code += function(name, tca) + '\n'
     code += r'''
+#include <stdatomic.h>
 static i2c_master_dev_handle_t s_bq;
 static struct fca9555_dev_t wake_ioe={.dev=&devices[0x20],.timeout_ms=100};
 static fca9555_handle_t board_fca9555(void){return &wake_ioe;}
-static bool s_key_down,s_key_long_fired,s_key_long_pending;
+static bool s_key_down,s_key_long_fired,s_key_long_pending,s_key_vol_down,s_key_wake_pending;
+static atomic_uchar s_p1_cache_val = 0xFF;
+static atomic_uchar s_vol_press_latch = 0;
+static atomic_int_least64_t s_p1_cache_us = 0;
 static device_power_key_releases_t s_key_releases;
 static int64_t s_key_down_us;
 static bool key_locked,logging;
@@ -703,6 +707,7 @@ def sleep_source(diagnostics=True):
     code += r"""
 typedef enum { DEVICE_POWER_KEY_NONE, DEVICE_POWER_KEY_SHORT, DEVICE_POWER_KEY_LONG } device_power_key_action_t;
 typedef struct { int64_t older_us, latest_us; } device_power_key_releases_t;
+static inline void app_cpu_power_prepare_sleep(void) {}
 """
     pair = (ROOT/'main/power/power_key_pair.h').read_text()
     code += pair[pair.index('#define POWER_KEY_DOUBLE_US'):] + '\n'
