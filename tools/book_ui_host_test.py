@@ -581,6 +581,7 @@ static bool legacy_category_recover(void){return true;}
 bool book_cover_jobs_quiesce(unsigned timeout_ms){assert(timeout_ms==250||timeout_ms==2000);return true;}
 """
 unit += "static bool reader_orientation_portrait(void){return false;}\nstatic bool reader_orientation_sync(void){return false;}\n"
+unit += "static bool reader_sync_font_layout(bool force);\n"
 unit += function("set_reader_view") + "\n"
 unit += function("ble_pt_action_for_usage", source.parents[2] / "components/ble_page_turner/src/ble_page_turner.c") + "\n"
 unit += f'\n#include "{source.parents[1] / "book/reader_reflow.h"}"\n'
@@ -601,6 +602,16 @@ for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reade
     unit += function(name) + "\n"
 turn_src = function("turn_page")
 assert ".save = NULL" in turn_src and "reader_progress_note_turn(chapter_changed);" in turn_src
+unit += r"""
+static char s_font_path[192];
+static uint64_t s_font_layout_key, test_reader_layout_key = 10;
+static const char *ttf_font_path(void){return test_system_face ? "system.ttf" : "reader.ttf";}
+static uint64_t ttf_font_layout_key(void){return test_system_face ? 99 : test_reader_layout_key;}
+static bool reader_reflow_build(void);
+static void reader_excerpt_reposition(void){}
+"""
+unit += function("reader_sync_font_layout") + "\n"
+unit += function("on_font_changed") + "\n"
 assert turn_src.count("save_progress(") == 1
 assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress(") < turn_src.index("skip_hidden_image_pages(")
 present = function("present")
@@ -1267,10 +1278,21 @@ int main(void) {
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!s_toc_jump_open);
     // 目录统一切系统字形；返回正文与长按返回都恢复阅读字形。
     // TOC switches to the system face; both return paths restore the reader face.
-    s_text="body";set_reader_view(TOC);assert(test_system_face&&!test_draw_locked);
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&!test_system_face);
+    const int font_reflows_before=test_reflows;
+    s_text="body";strcpy(s_font_path,"reader.ttf");s_font_layout_key=test_reader_layout_key;
+    set_reader_view(TOC);assert(test_system_face&&!test_draw_locked);
+    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&!test_system_face&&test_reflows==font_reflows_before);
     set_reader_view(TOC);
-    assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&!test_system_face);
+    assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&!test_system_face&&test_reflows==font_reflows_before);
+    // 目录期间真正换了字体布局，返回时在推屏前根据文本锚点重排一次。
+    // A real layout change during TOC reflows around the byte anchor before returning to presentation.
+    s_page=1;s_jump_page=1;s_jump_offset=145;
+    set_reader_view(TOC);++test_reader_layout_key;
+    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&test_reflows==font_reflows_before+1);
+    assert(!reader_sync_font_layout(false)&&reader_page_offset(s_page)==145);
+    on_font_changed(&ctx);
+    assert(test_reflows==font_reflows_before+2&&!reader_sync_font_layout(false)&&reader_page_offset(s_page)==145);
+    s_jump_offset=SIZE_MAX;
     s_text=NULL;set_reader_view(TOC);
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==SHELF&&test_system_face);
     s_view=READING;s_text="body";

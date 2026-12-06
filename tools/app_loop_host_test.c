@@ -88,7 +88,8 @@ void app_device_settings_request_memory(bool return_to_origin) {
 bool reader_prefetch_trim(void) { return true; }
 void reader_prefetch_lock(void) {}
 void reader_prefetch_discard(void) {}
-void reader_prefetch_invalidate(void) {}
+static int font_prefetch_invalidations;
+void reader_prefetch_invalidate(void) {++font_prefetch_invalidations;}
 void reader_prefetch_unlock(void) {}
 size_t ttf_font_cache_clear_all(void) { return 0; }
 size_t ttf_font_preview_cache_clear(void) { return 0; }
@@ -265,6 +266,12 @@ void ui_fill_rect_fast(EpdRect area,uint8_t gray,uint8_t *fb) {
 static bool media_test, sd_font, saved_sd_font;
 static bool mounted_steps[32], present_steps[32];
 static int media_lost, media_ready, builtin_opens, font_opens, probes, remounts, loss_step;
+static bool check_font_frame;
+static int font_relayouts, font_frames;
+static void font_changed(app_ctx_t *ctx) {
+    assert(ctx->consumed && font_opens==1 && font_prefetch_invalidations==1);
+    ++font_relayouts;
+}
 static bool fl_ready, fl_on;
 static app_reader_key_action_t key_actions[3], key_hold_action, key_double_action, up_key_action;
 static bool up_key_steps[32];
@@ -526,6 +533,7 @@ static void leave(app_ctx_t*c) {(void)c;exits++;}
 static void render(app_ctx_t*c,uint8_t*f) {
     (void)c;(void)f;
     if(battery_test){if(!base_renders)battery_first_frame=battery_cached;battery_shown=battery_cached;}
+    if(check_font_frame&&font_opens){assert(font_relayouts==1);++font_frames;}
     ++base_renders;
 }
 static void home_enter(app_ctx_t*c) {c->leaf=0;enters++;home_enters++;}
@@ -620,6 +628,7 @@ static void reset(void) {
     nav_arms=nav_draws=nav_full_arms=nav_area_draws=0;nav_armed=NULL;
     main_source_visible=main_target_visible=true;
     media_test=sd_font=saved_sd_font=false;media_lost=media_ready=builtin_opens=font_opens=probes=remounts=0;loss_step=-1;
+    check_font_frame=false;font_relayouts=font_frames=font_prefetch_invalidations=0;
     memset(mounted_steps,0,sizeof(mounted_steps));memset(present_steps,0,sizeof(present_steps));
     long_keys=0;
     home_on_touch=home_on_tick=home_on_key=start_second=start_book=false;
@@ -1152,6 +1161,13 @@ int main(void) {
     // 开机首帧前已加载保存字体，因此首个手势无需再被延迟字体切换取消。
     // The saved font is ready before the first frame, so the first gesture is no longer cancelled.
     assert(events[UI_GESTURE_PRESS]==1&&events[UI_GESTURE_TAP]==1&&font_opens==1);
+    // 重试换字体的第一帧前，必须先作废预绘并交给页面重排。
+    // A font retry invalidates prefetch and relayouts the page before the first new-face frame.
+    reset();media_test=saved_sd_font=check_font_frame=true;time_step=1000000;
+    mounted_steps[1]=mounted_steps[2]=mounted_steps[3]=true;
+    first.on_font_changed=font_changed;
+    add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();
+    assert(font_relayouts==1&&font_frames==1);
     reset();first.owns_keys=true;add(650,1150,1,0);add(0,0,0,0);add(240,1500,1,0);add(0,0,0,0);add(400,1500,1,0);run();
     assert(!keys[1]&&!keys[2]&&fulls==2&&menus==2);
     reset();add(650,1150,1,0);add(0,0,0,0);

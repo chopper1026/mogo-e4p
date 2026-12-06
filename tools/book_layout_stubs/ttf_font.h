@@ -17,6 +17,7 @@ typedef struct {
     uint8_t slot;
 } ttf_run_t;
 bool ttf_swap_weak_antialias(bool weak);
+uint32_t ttf_font_draw_failures(void);
 void ttf_draw_set_runs(const ttf_run_t* runs, size_t count);
 int ttf_font_select(int slot);
 int ttf_font_selected(void);

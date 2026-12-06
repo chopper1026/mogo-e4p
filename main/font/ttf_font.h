@@ -80,6 +80,9 @@ typedef enum {
 void ttf_font_set_failure_hook(
     void (*fn)(uint32_t codepoint, int gid, int pixel_height, ttf_font_failure_t reason)
 );
+/// 返回累计绘制期缺字次数；调用方可按前后差值判断本片绘制是否完整。
+/// Monotonic count of glyphs missing during draws; callers diff before/after to detect incomplete slices.
+uint32_t ttf_font_draw_failures(void);
 
 /// 灰阶字覆盖率伽马。小于 1 抬中间覆盖率，抗锯齿边缘更深；满墨仍是 0。
 /// Coverage gamma for gray glyphs. Below 1 lifts mid coverage so AA edges are darker; full ink stays 0.
@@ -152,6 +155,14 @@ const char* ttf_font_display_name(void);
 /// 已知随附字体的中文名称；未知名称原样返回。/ Chinese names for bundled fonts; unknown names pass through.
 const char* ttf_font_localized_name(const char* stem);
 bool ttf_font_ready(void);
+/// 0 号槽发生流式读错，正等待字体所有者重载。/ Slot 0 had a streaming read error and awaits an owner reload.
+bool ttf_font_needs_reload(void);
+/// 仅在预绘交还后调用；完整装载成功才替换旧槽并返回 true。
+/// Call after prefetch hands back ownership; replaces the old slot and returns true only after a complete load.
+bool ttf_font_retry_source(void);
+/// 0 号槽稳定分页签名，相同字体的普通重开不改变它；不能用它判定流式内容完整性。
+/// Stable slot-0 layout signature across ordinary reloads of the same face, not proof of stream integrity.
+uint64_t ttf_font_layout_key(void);
 /// 只检查当前字体的字符映射与常驻轮廓表存在性，不读卡、不生成字形或切换字体。
 /// Check only the active cmap and resident outline table, without card reads, rasterization or font changes.
 bool ttf_font_has_text(const char *text);

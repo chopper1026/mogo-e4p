@@ -72,11 +72,8 @@ static const char* system_path(char fallback[TTF_FONT_PATH_MAX]) {
 
 static bool activate_face(const char* path, bool lock_stream, bool stream_only, bool *stashed_out) {
     if (stashed_out) *stashed_out = false;
-    // 已装载同路径就不再碰卡：周期性重试每次 stat 都是一次 SD 读，读错的那个周期
-    // 会把阅读页静默换成内建字体。字体未装载或要换目标时才做校验。
-    // Skip the card when the same face is already loaded: every periodic retry does a stat,
-    // and one failed read silently swapped the reading page to the built-in face. Validate
-    // only when nothing is loaded or the target differs.
+    // 同路径的恢复只在明确的重试边界处理，不由视图或锁屏切换触发。
+    // Handle same-path recovery only at the explicit retry boundary, not during view or lock transitions.
     if (ttf_font_ready() && !strcmp(ttf_font_path(), path)) return false;
     struct stat st = {0};
     bool builtin = ttf_font_path_is_builtin(path);
@@ -203,6 +200,16 @@ bool app_font_activate_reading(void) {
 }
 
 bool app_font_retry_active(void) {
+    if (ttf_font_needs_reload() && !pico_boot_recovery()) {
+        char fallback[TTF_FONT_PATH_MAX];
+        const char* target = s_reading ? app_settings_font_path() : system_path(fallback);
+        if (!strcmp(target, ttf_font_path())) {
+            if (!ttf_font_retry_source()) return false;
+            s_rejected[0] = 0;
+            ui_nav_status_font_context(s_reading, true);
+            return true;
+        }
+    }
     return s_reading ? app_font_activate_reading() : app_font_activate_system();
 }
 

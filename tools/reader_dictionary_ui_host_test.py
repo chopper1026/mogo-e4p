@@ -59,7 +59,9 @@ static void unlock_draw(void){}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static bool usb_storage_active(void){return storage;}
 static const char *s_font_path="reader.ttf",*active_font="reader.ttf";
+static uint64_t s_font_layout_key,active_font_layout_key;
 static const char *ttf_font_path(void){return active_font;}
+static uint64_t ttf_font_layout_key(void){return active_font_layout_key;}
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++draws;}
 EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb,const reader_selection_t *s,const book_layout_glyph_t *g,size_t n,bool vertical){(void)fb;(void)vertical;uint32_t a,b;assert(reader_selection_range(s,g,n,&a,&b));return(EpdRect){10,120,120,45};}
 ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t *v,int x,int y){

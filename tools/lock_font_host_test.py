@@ -41,7 +41,7 @@ static app_book_antialias_t app_settings_book_antialias(void){return reading_aa;
 static void ttf_set_antialias(bool enabled){aa=enabled;}
 static char chosen[288]="/fonts/system.ttf",reader[288]="/fonts/reader.ttf",active[288]="builtin",missing[288],io_error[288];
 static char stashed_face[288];
-static bool stashed_valid,can_stash=true;
+static bool stashed_valid,can_stash=true,needs_reload;
 static unsigned opens,stream_opens,push_calls,pop_calls;
 static int mock_stat(const char *path,struct stat *st){
  if(!*path || !strncmp(path,"/absent/",8) || !strcmp(path,missing)){errno=ENOENT;return -1;}
@@ -54,6 +54,12 @@ static const char *app_settings_system_font_path(void){return chosen;}
 static const char *app_settings_font_path(void){return reader;}
 static const char *app_settings_fonts_dir(void){return "/absent/fonts";}
 static bool ttf_font_ready(void){return active[0]!=0;}
+static bool ttf_font_needs_reload(void){return active[0]!=0&&needs_reload;}
+static bool retry_candidate_fails;
+static bool ttf_font_retry_source(void){
+ if(!needs_reload)return false;
+ ++opens;if(retry_candidate_fails)return false;needs_reload=false;return true;
+}
 static const char *ttf_font_path(void){return active;}
 static bool ttf_font_is_builtin(void){return !strcmp(active,"builtin");}
 static bool ttf_font_path_is_builtin(const char *path){return !*path||!strcmp(path,"builtin");}
@@ -61,7 +67,7 @@ static int ttf_font_count(void){return 0;}
 static void ttf_font_scan(void){}
 static const ttf_font_item_t *ttf_font_item(int index){(void)index;return NULL;}
 static bool ttf_font_open_io_error(void){return false;}
-static int ttf_font_open(const char *path){++opens;if(!strcmp(path,missing)||!strcmp(path,corrupt)){active[0]=0;return -1;}snprintf(active,sizeof(active),"%s",path);return ESP_OK;}
+static int ttf_font_open(const char *path){++opens;if(!strcmp(path,missing)||!strcmp(path,corrupt)){active[0]=0;return -1;}snprintf(active,sizeof(active),"%s",path);needs_reload=false;return ESP_OK;}
 static int ttf_font_open_stream(const char *path){++stream_opens;return ttf_font_open(path);}
 static int ttf_font_open_builtin(void){return ttf_font_open("builtin");}
 static int ttf_font_push_stream(const char *path,bool *stashed){
@@ -175,6 +181,15 @@ int main(void){
  app_font_suppress_reading_antialias(false);assert(aa&&reading_aa==APP_BOOK_AA_WEAK);
  reading_aa=APP_BOOK_AA_OFF;app_font_activate_reading();assert(!aa);
  app_font_suppress_reading_antialias(true);app_font_suppress_reading_antialias(false);assert(!aa&&reading_aa==APP_BOOK_AA_OFF);
+ // 普通激活不抢跑；候选失败不拉黑、不改路径，下一次安全边界才提交。
+ // Normal activation does not preempt retry; a failed candidate preserves the path, with a later boundary committing it.
+ strcpy(reader,"/fonts/reader.ttf");missing[0]=0;app_font_activate_reading();
+ before=opens;needs_reload=true;retry_candidate_fails=true;
+ assert(!app_font_activate_reading()&&opens==before&&needs_reload);
+ assert(!app_font_retry_active()&&opens==before+1&&needs_reload&&!strcmp(active,reader)&&!s_rejected[0]);
+ retry_candidate_fails=false;
+ assert(app_font_retry_active()&&opens==before+2&&!needs_reload&&!strcmp(active,reader));
+ assert(!app_font_retry_active()&&opens==before+2);
  app_font_begin_lock(NULL);app_font_end_lock(NULL);
  puts("PASS: tickets from reader/system use the same system face/scale; wake restores reader context; missing card/font falls back safely without overwriting saved choices");
 }

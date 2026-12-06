@@ -153,6 +153,7 @@ SUITES = {
     "font_cache": [sys.executable, "tools/ttf_block_cache_host_test.py"],
     "glyph_cache": [sys.executable, "tools/ttf_glyph_cache_host_test.py"],
     "glyph_retry": [sys.executable, "tools/ui_glyph_retry_host_test.py"],
+    "font_read_recovery": [sys.executable, "tools/ttf_read_recovery_host_test.py"],
     "ui_hanzi": [sys.executable, "tools/ui_hanzi_host_test.py"],
     "images": [sys.executable, "tools/reader_images_host_test.py"],
     "packed_fill": [sys.executable, "tools/packed_fill_host_test.py"],

@@ -1410,6 +1410,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 app_input_cancel_gesture(&ctx, current, &gesture);
                 ctx.consumed = true;
                 menu_pressed = UI_MENU_HIT_NONE;
+                if (current->on_font_changed) current->on_font_changed(&ctx);
                 if (menu_open) {
                     present_menu(&ctx, current, menu_leaf, &feedback);
                 } else {

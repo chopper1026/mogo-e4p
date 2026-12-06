@@ -542,6 +542,7 @@ static unsigned s_chapter_lead_row_height;
 // 竖排首页为题头预留的列宽；横排为 0。/ Columns reserved for a vertical heading; 0 horizontally.
 static unsigned s_chapter_lead_width;
 static char s_font_path[192];
+static uint64_t s_font_layout_key;
 static reader_session_t s_reader_session;
 // 迁移期间保留页面的借用视图；已接收章节只由会话释放，交接后统一重绑定。
 // Keep borrowed page views during migration; only the session frees adopted chapters and handoffs rebind together.
@@ -721,6 +722,7 @@ static void fit_fixed_text(char* text, int px, int width);
 static void free_book(void);
 static void save_progress(void);
 static void invalidate_prep(void);
+static bool reader_sync_font_layout(bool force);
 static void prepare_inline_image(void);
 static void release_page_images(void);
 static void sort_shelf(app_ctx_t* ctx);
@@ -2107,7 +2109,10 @@ static void set_reader_view(book_view_t view) {
     else app_font_activate_system();
     s_view = view;
     unlock_draw();
-    if (view == READING) (void)reader_orientation_sync();
+    if (view == READING) {
+        (void)reader_orientation_sync();
+        (void)reader_sync_font_layout(false);
+    }
 }
 
 /* ---- 阅读工具层 / Reader overlays ---- */
@@ -5409,6 +5414,7 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
     if (book_chapter_title(chapter, s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title)) != ESP_OK)
         snprintf(s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title), ui_tr("第 %u 节"), (unsigned)chapter + 1);
     copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+    s_font_layout_key = ttf_font_layout_key();
     s_message[0] = 0;
     unlock_draw();
     prepare_inline_image();
@@ -5484,6 +5490,7 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
     if (book_chapter_title(chapter, s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title)) != ESP_OK)
         snprintf(s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title), ui_tr("第 %u 节"), (unsigned)chapter + 1);
     copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+    s_font_layout_key = ttf_font_layout_key();
     s_message[0] = 0;
     unlock_draw();
     prepare_inline_image();
@@ -7253,6 +7260,7 @@ static app_redraw_t select_reading_font_item(app_ctx_t* ctx, const ttf_font_item
                  s_px, (int)app_settings_book_fonts(), embedded_slots, item->path);
     }
     copy_text(s_font_path, sizeof(s_font_path), item->path);
+    s_font_layout_key = ttf_font_layout_key();
     save_progress();
     return APP_REDRAW_PAGE;
 }
@@ -8642,6 +8650,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
             if (chapter >= book_chapter_count()) return APP_REDRAW_NONE;
             save_progress();
             set_reader_view(READING);
+            if (s_view != READING) return APP_REDRAW_PAGE;
             if (load_chapter_at(ctx, chapter, 0, false, book_navigation_anchor((size_t)target),
                                 book_navigation_source_offset((size_t)target))) {
                 reader_excerpt_reposition();
@@ -9509,7 +9518,7 @@ static app_redraw_t dictionary_tick(app_ctx_t *ctx) {
     if (s_view != READING || !s_text || s_dictionary_chapter != s_reader_session.position.chapter ||
         s_dictionary_selection.generation != book_layout_generation() ||
         s_dictionary_selection.page != s_reader_session.position.page || usb_storage_active() ||
-        strcmp(s_font_path, ttf_font_path())) return dictionary_dismiss();
+        strcmp(s_font_path, ttf_font_path()) || s_font_layout_key != ttf_font_layout_key()) return dictionary_dismiss();
     if (s_dictionary_view.loading && (!ctx->touch || !ctx->touch->touched) &&
         reader_dictionary_poll(&s_dictionary_result)) {
         s_dictionary_view.loading = false;
@@ -10188,6 +10197,35 @@ static app_redraw_t shelf_author_tick(app_ctx_t *ctx) {
     s_shelf_author_rows = rows;
     return APP_REDRAW_AREA;
 }
+// 目录借用不把同一个字体当作新布局；故障恢复则强制更新题头和分页，哪怕快速签名相同。
+// A directory borrow does not change an identical layout; recovery refreshes heading and pagination even if the layout key matches.
+static bool reader_sync_font_layout(bool force) {
+    if (s_view != READING || !s_text || (!force && !strcmp(s_font_path, ttf_font_path()) &&
+        s_font_layout_key == ttf_font_layout_key())) return false;
+    const size_t anchor = reader_page_offset(s_reader_session.position.page);
+    dictionary_cancel();
+    save_progress();
+    lock_draw();
+    invalidate_prep();
+    refresh_chapter_lead();
+    const bool ok = reader_reflow_build();
+    if (ok) {
+        s_jump_page = s_reader_session.position.page = book_layout_page_for_offset(anchor);
+        s_jump_offset = anchor;
+        copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+        s_font_layout_key = ttf_font_layout_key();
+    }
+    unlock_draw();
+    if (ok) reader_excerpt_reposition();
+    else { free_book(); s_view = SHELF; copy_text(s_message, sizeof(s_message), "字体重排失败，请重新打开图书"); }
+    return true;
+}
+
+static void on_font_changed(app_ctx_t *ctx) {
+    (void)ctx;
+    (void)reader_sync_font_layout(true);
+}
+
 static app_redraw_t on_tick(app_ctx_t* ctx) {
     // 回放结束后才画一次最新档位；按住期间不插入后台整页重画。/ Paint only the latest post-replay value; defer incidental page redraws while held.
     if (s_reader_slider >= 0) return reader_slider_tick(ctx);
@@ -10319,19 +10357,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     warm_shelf_lock_cover(ctx);
     if (ctx->request_app) return APP_REDRAW_NONE;
-    // 目录暂借系统字体，不应把正文按系统字体重新分页。/ The directory borrows the system face without repaginating the reader.
-    if (s_view == READING && s_text && strcmp(s_font_path, ttf_font_path())) {
-        size_t off = book_layout_page_start_offset(s_reader_session.position.page);
-        save_progress();
-        lock_draw();
-        invalidate_prep();
-        bool ok = reader_session_build_layout(&s_reader_session, reader_session_content(&s_reader_session), body_rect(), s_px);
-        if (ok) s_reader_session.position.page = book_layout_page_for_offset(off);
-        copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
-        unlock_draw();
-        if (!ok) { free_book(); s_view = SHELF; copy_text(s_message, sizeof(s_message), "字体重排失败，请重新打开图书"); }
-        return APP_REDRAW_PAGE;
-    }
+    if (reader_sync_font_layout(false)) return APP_REDRAW_PAGE;
     reader_prefetch_idle(ctx);
     return APP_REDRAW_NONE;
 }
@@ -10496,6 +10522,7 @@ const app_desc_t app_book = {
 #endif
     .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
     .on_media_lost = book_on_media_lost, .on_media_ready = book_on_media_ready,
+    .on_font_changed = on_font_changed,
     .on_before_lock = before_lock, .on_lock_persist = lock_persist, .on_main_key = shelf_main_key,
     .on_deferred_press = cancel_auto_resume, .gesture_long_drag = dictionary_long_drag,
     .gesture_capture_drag = book_gesture_capture_drag,

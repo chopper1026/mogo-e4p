@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "settings.h"
@@ -65,6 +66,11 @@ static void* ttf_raster_alloc(size_t size) {
 #define TTF_WGHT_MAX 800
 #define TTF_WGHT_DEF 300
 #define TTF_GATHER_MAX 96
+// 失败候选在安全边界限流，不在逐字绘制中重开。/ Throttle failed candidates at the owner boundary, not inside glyph draws.
+#define TTF_RECOVERY_RETRY_US (750 * 1000)
+#define TTF_RECOVERY_INVALID_RETRY_US (30 * 1000 * 1000)
+// SFNT 头与最多 32 条表目录。/ SFNT header and at most 32 table records.
+#define TTF_SFNT_HEADER_BYTES (12u + 32u * 16u)
 static const char* TAG = "ttf_font";
 
 static const char* const k_font_dirs[] = {
@@ -174,6 +180,12 @@ typedef struct {
     bool f_gvar_ready;
     ttf_glyph_cache_t f_glyphs;
     ttf_bbox_entry_t f_bbox[TTF_BBOX_CACHE_SIZE];
+    uint64_t f_layout_key; ///< 常驻表与目录的分页签名，不用于验证流式字节 / Layout signature of resident tables and directory, not stream identity
+    int64_t f_retry_after_us; ///< 字体所有者的下次恢复尝试 / Owner's next recovery attempt
+    uint32_t f_file_size; ///< 已打开句柄的字节长度 / Size of the open file
+    uint32_t f_failed_offset; ///< 首次未完成的精确字节请求 / First incomplete exact byte request
+    uint32_t f_failed_length; ///< 零表示没有待恢复的请求 / Zero means no pending recovery
+    int f_load_io_errno; ///< 装载期间遇到的瞬时 I/O 错误 / Transient I/O error during loading
     bool f_used;           ///< 槽位已被占用 / the slot is in use
 } ttf_slot_t;
 
@@ -269,8 +281,16 @@ static void put_be32(uint8_t* p, uint32_t v) {
     p[3] = (uint8_t)v;
 }
 
+static bool font_io_error(int error) {
+    return error == EIO || error == EINTR || error == EBUSY || error == ENODEV || error == ETIMEDOUT;
+}
+
 static bool io_read_raw(uint32_t offset, void *dst, size_t n) {
-    return ttf_font_source_read(&s_cur->f_source, offset, dst, n, bench_on ? &bench.read_us : NULL);
+    const bool loading_file = !font_ready && font_fd >= 0;
+    if (loading_file) errno = 0;
+    const bool ok = ttf_font_source_read(&s_cur->f_source, offset, dst, n, bench_on ? &bench.read_us : NULL);
+    if (!ok && loading_file && font_io_error(errno)) s_cur->f_load_io_errno = errno;
+    return ok;
 }
 
 static void io_reset(void) {
@@ -279,10 +299,6 @@ static void io_reset(void) {
 
 static void io_unmap(void) {
     ttf_font_source_unmap(&s_cur->f_source);
-}
-
-static bool io_ensure(void) {
-    return ttf_block_cache_ensure(&s_cur->f_blocks);
 }
 
 static bool io_from_map(uint32_t off, size_t n, void *dst) {
@@ -301,24 +317,35 @@ static ttf_block_source_t block_source(void) {
     };
 }
 
-static bool file_read_at(uint32_t offset, void* dst, size_t n) {
-    if (n == 0) return true;
-    if (font_mem != NULL) {
-        if (io_from_map(offset, n, dst)) return true;
-        return io_read_raw(offset, dst, n);
+static uint64_t layout_hash_add(uint64_t hash, const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= data[i];
+        hash *= 1099511628211ULL;
     }
-    if (font_fd < 0) return false;
-    if (io_from_map(offset, n, dst)) return true;
+    return hash;
+}
+
+static bool file_read_at(uint32_t offset, void *dst, size_t n) {
+    if (n == 0 || io_from_map(offset, n, dst)) return true;
+    // 装载时直接读；分块预读只服务已就绪的流式字形。/ Load directly; block prefetch serves only ready stream faces.
+    if (font_mem != NULL || !font_ready) return io_read_raw(offset, dst, n);
+    if (font_fd < 0 || s_cur->f_failed_length || (uint64_t)offset + n > s_cur->f_file_size) return false;
     const ttf_block_source_t source = block_source();
-    return ttf_block_cache_read(&s_cur->f_blocks, &source, offset, dst, n);
+    if (ttf_block_cache_read(&s_cur->f_blocks, &source, offset, dst, n)) return true;
+    // 元数据无法证明重开后未常驻的轮廓仍同源。保留旧度量和字形，交给所有者完整装载后再换槽。
+    // Metadata cannot prove reopened stream data belongs to this face. Keep old metrics and glyphs until the owner commits a full load.
+    s_cur->f_failed_offset = offset;
+    s_cur->f_failed_length = (uint32_t)n;
+    return false;
 }
 
 static void io_touch(uint32_t off, uint32_t len) {
-    if (len == 0 || io_mapped_covers(off, len)) return;
+    if (len == 0 || font_fd < 0 || s_cur->f_failed_length || io_mapped_covers(off, len)) return;
     ttf_block_cache_touch(&s_cur->f_blocks, off, len);
 }
 
 static void io_flush_touches(void) {
+    if (font_fd < 0 || s_cur->f_failed_length) return;
     const ttf_block_source_t source = block_source();
     ttf_block_cache_flush(&s_cur->f_blocks, &source);
 }
@@ -481,6 +508,7 @@ static void open_diag_begin(const char *path) {
 
 static void open_diag_fail(ttf_font_open_stage_t stage, int err_no, const char *tag4, uint32_t need_bytes) {
     if (!s_record_open_diag) return;
+    if (font_io_error(err_no)) s_open_io_error = true;
     s_open_diag.stage = stage;
     s_open_diag.err_no = err_no;
     s_open_diag.io_error = s_open_io_error;
@@ -538,13 +566,11 @@ static int open_font_file(const char* preferred) {
     // Record only the target file's failure; a later successful fallback must not erase it.
     if (fd < 0) {
         const int saved_errno = errno;
-        s_open_io_error = saved_errno == EIO || saved_errno == EINTR || saved_errno == EBUSY || saved_errno == ENODEV;
         open_diag_fail(TTF_OPEN_STAGE_OPEN_ERR, saved_errno, NULL, 0);
     } else if (s_record_open_diag) {
-        const off_t end = lseek(fd, 0, SEEK_END);
-        if (end >= 0) {
-            s_open_diag.file_size = (uint32_t)end;
-            (void)lseek(fd, 0, SEEK_SET);
+        struct stat st = {0};
+        if (fstat(fd, &st) == 0 && st.st_size >= 0 && (uint64_t)st.st_size <= UINT32_MAX) {
+            s_open_diag.file_size = (uint32_t)st.st_size;
         }
     }
     return fd;
@@ -1370,6 +1396,9 @@ static bool pack_glyph_tree(int root_gid) {
         return true;
     }
     if (root_gid < 0 || root_gid >= num_glyphs) return true;
+    // 打包失败后不能命中已被部分覆盖的工作区。/ Failed packing must not leave a hit on the partially overwritten arena.
+    packed_root = -1;
+    packed_weight = -1;
 
     int tree[TTF_TREE_MAX];
     int tree_n = 0;
@@ -1396,6 +1425,9 @@ static bool pack_glyph_tree(int root_gid) {
                     blob, &varied, TTF_GLYF_ARENA - packed, gid
                 )) {
                 used = varied;
+            } else if (s_cur->f_failed_length && gvar_ready && current_weight != wght_def) {
+                // TF 变体读错不是成功的默认字重字形。/ A TF variation read error is not a successful default-weight glyph.
+                return false;
             }
         }
         set_work_loca(gid, packed);
@@ -1551,6 +1583,11 @@ static uint8_t* build_working_font(const uint8_t* header, size_t header_len) {
         }
     }
 
+    for (int i = 0; i < copy_count; i++) {
+        const int k = copy_order[i];
+        s_cur->f_layout_key = layout_hash_add(s_cur->f_layout_key, data + dst_off[k], src[k].length);
+    }
+
     work_loca_off = dst_off[5];
     work_glyf_off = dst_off[1];
     file_loca_len = src[5].length;
@@ -1654,9 +1691,26 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
 // Board diagnostics hook: the firmware wires it to the RTC log while host tests keep it null, so
 // the font layer does not depend on board headers.
 static void (*s_glyph_failure_hook)(uint32_t, int, int, ttf_font_failure_t);
+static uint32_t s_draw_glyph_failures;
 
 void ttf_font_set_failure_hook(void (*fn)(uint32_t, int, int, ttf_font_failure_t)) {
     s_glyph_failure_hook = fn;
+}
+
+uint32_t ttf_font_draw_failures(void) {
+    return s_draw_glyph_failures;
+}
+
+// 轮廓读取或光栅化失败时，仍从常驻 hmtx 读取步进宽度占位，避免整行后续已缓存字符向左塌缩。
+// When outline reading or rasterization fails, still advance by the resident hmtx width so later cached glyphs do not collapse left.
+static int fallback_advance_px(uint32_t codepoint, int pixel_height) {
+    if (!font_ready) return 0;
+    int advance = 0, lsb = 0;
+    int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoint);
+    stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
+    float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
+    int px = (int)lroundf(advance * scale);
+    return px > 0 ? px : 0;
 }
 
 static void note_glyph_failure(uint32_t codepoint, int gid, int pixel_height,
@@ -1939,6 +1993,15 @@ bool ttf_font_ready(void) {
     return s_slots[TTF_FONT_SLOT_SYSTEM].f_ready;
 }
 
+bool ttf_font_needs_reload(void) {
+    const ttf_slot_t *sys = &s_slots[TTF_FONT_SLOT_SYSTEM];
+    return sys->f_ready && sys->f_failed_length != 0;
+}
+
+uint64_t ttf_font_layout_key(void) {
+    return s_slots[TTF_FONT_SLOT_SYSTEM].f_layout_key;
+}
+
 // 仅查常驻 loca 表判定非空白字形是否存在轮廓，不读卡；避免“有 cmap 映射但空轮廓”的符号消失。
 // Check only the resident loca table for non-blank outlines without card I/O, catching blank mapped glyphs.
 static bool slot_glyph_has_outline(const ttf_slot_t *slot, int gid) {
@@ -2078,6 +2141,12 @@ static void unload_here(void) {
     reset_variation();
     packed_root = -1;
     packed_weight = -1;
+    s_cur->f_retry_after_us = 0;
+    s_cur->f_failed_offset = 0;
+    s_cur->f_failed_length = 0;
+    s_cur->f_file_size = 0;
+    s_cur->f_layout_key = 0;
+    s_cur->f_load_io_errno = 0;
     num_glyphs = 0;
     file_glyf_off = 0;
     file_glyf_len = 0;
@@ -2090,13 +2159,13 @@ static void unload_here(void) {
     memset(size_metrics, 0, sizeof(size_metrics));
 }
 
-static esp_err_t load_opened_font_opts(bool allow_table_map) {
+static esp_err_t load_opened_font_opts(bool allow_table_map, bool prepare_blocks) {
     font_file_pos = UINT32_MAX;
-    io_ensure();
+    if (prepare_blocks) (void)ttf_block_cache_ensure(&s_cur->f_blocks);
     io_reset();
     io_unmap();
 
-    uint8_t header[12 + 32 * 16];
+    uint8_t header[TTF_SFNT_HEADER_BYTES];
     errno = 0;
     if (!file_read_at(0, header, sizeof(header))) {
         open_diag_fail(TTF_OPEN_STAGE_HEADER_READ, errno, NULL, sizeof(header));
@@ -2104,6 +2173,20 @@ static esp_err_t load_opened_font_opts(bool allow_table_map) {
         return ESP_FAIL;
     }
 
+    if (font_mem == NULL && font_fd >= 0) {
+        // 在已打开的句柄上取长度，避免 FatFs 定位文件尾。/ Get the open file size without a FatFs seek to EOF.
+        struct stat st = {0};
+        errno = 0;
+        if (fstat(font_fd, &st) != 0 || st.st_size < (off_t)sizeof(header) ||
+            (uint64_t)st.st_size > UINT32_MAX) {
+            open_diag_fail(TTF_OPEN_STAGE_HEADER_READ, errno ? errno : EINVAL, NULL, sizeof(header));
+            abandon_font_source();
+            return ESP_FAIL;
+        }
+        s_cur->f_file_size = (uint32_t)st.st_size;
+    }
+
+    s_cur->f_layout_key = layout_hash_add(14695981039346656037ULL, header, sizeof(header));
     font_data = build_working_font(header, sizeof(header));
     if (font_data == NULL) {
         abandon_font_source();
@@ -2161,7 +2244,7 @@ static esp_err_t load_opened_font_opts(bool allow_table_map) {
 }
 
 static esp_err_t load_opened_font(void) {
-    return load_opened_font_opts(true);
+    return load_opened_font_opts(true, true);
 }
 
 /* ---- 字体槽 / Font slots ---- */
@@ -2391,7 +2474,7 @@ static void log_open_diag_failure(void) {
              s_open_diag.path);
 }
 
-static esp_err_t open_path_here_opts(const char* path, bool allow_table_map, bool allow_fallback) {
+static esp_err_t open_path_here_opts(const char* path, bool allow_table_map, bool allow_fallback, bool prepare_blocks) {
     if (ttf_font_path_is_builtin(path)) {
         return open_builtin_here();
     }
@@ -2419,12 +2502,12 @@ static esp_err_t open_path_here_opts(const char* path, bool allow_table_map, boo
         if (!allow_fallback) return ESP_ERR_NOT_FOUND;
         if (prev_file) {
             font_fd = try_open_path(prev);
-            if (font_fd >= 0) return load_opened_font_opts(allow_table_map);
+            if (font_fd >= 0) return load_opened_font_opts(allow_table_map, prepare_blocks);
         }
         return open_builtin_here() == ESP_OK ? ESP_ERR_NOT_FOUND : ESP_FAIL;
     }
 
-    esp_err_t err = load_opened_font_opts(allow_table_map);
+    esp_err_t err = load_opened_font_opts(allow_table_map, prepare_blocks);
     s_record_open_diag = false;
     if (err != ESP_OK) {
         log_open_diag_failure();
@@ -2435,7 +2518,7 @@ static esp_err_t open_path_here_opts(const char* path, bool allow_table_map, boo
         if (prev_file && strcmp(prev, path) != 0) {
             unload_here();
             font_fd = try_open_path(prev);
-            if (font_fd >= 0 && load_opened_font_opts(allow_table_map) == ESP_OK) return err;
+            if (font_fd >= 0 && load_opened_font_opts(allow_table_map, prepare_blocks) == ESP_OK) return err;
         }
         return open_builtin_here() == ESP_OK ? err : ESP_FAIL;
     }
@@ -2443,7 +2526,7 @@ static esp_err_t open_path_here_opts(const char* path, bool allow_table_map, boo
 }
 
 static esp_err_t open_path_here(const char* path) {
-    return open_path_here_opts(path, true, true);
+    return open_path_here_opts(path, true, true, true);
 }
 
 esp_err_t ttf_font_open_builtin(void) {
@@ -2467,10 +2550,70 @@ esp_err_t ttf_font_open(const char* path) {
 esp_err_t ttf_font_open_stream(const char* path) {
     ttf_font_slots_init();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
-    esp_err_t err = open_path_here_opts(path, false, true);
+    esp_err_t err = open_path_here_opts(path, false, true, true);
     s_cur_index = keep;
     s_cur = &s_slots[keep];
     return err;
+}
+
+bool ttf_font_retry_source(void) {
+    ttf_slot_t *live = &s_slots[TTF_FONT_SLOT_SYSTEM];
+    if (!ttf_font_needs_reload() || esp_timer_get_time() < live->f_retry_after_us) return false;
+    // 旧句柄不再参与绘制，先释放它的 TF 文件名额，仍保留旧槽和位图。
+    // Retire the failed handle before borrowing a TF file slot; the old face and bitmaps remain live.
+    ttf_font_source_abandon(&live->f_source);
+    ttf_slot_t *candidate = heap_caps_calloc(1, sizeof(*candidate), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!candidate) {
+        live->f_retry_after_us = esp_timer_get_time() + TTF_RECOVERY_RETRY_US;
+        return false;
+    }
+    const int keep = s_cur_index;
+    slot_init(candidate);
+    s_cur = candidate;
+    s_cur_index = TTF_FONT_SLOT_SYSTEM;
+    esp_err_t err = open_path_here_opts(live->f_path, false, false, false);
+    const bool same_layout = candidate->f_layout_key == live->f_layout_key;
+    bool transient = s_open_io_error || candidate->f_load_io_errno || s_open_diag.err_no == ENOMEM ||
+        (same_layout && live->f_gvar_ready && !candidate->f_gvar_ready);
+    if (err == ESP_OK && same_layout &&
+        (uint64_t)live->f_failed_offset + live->f_failed_length > candidate->f_file_size) err = ESP_FAIL;
+    if (err == ESP_OK && !transient && same_layout) {
+        // 同一布局先确认原失败区段可读；避免坏扇区让主循环不断换槽整刷。
+        // Probe the failed range for the same layout, so an unreadable sector cannot cause repeated commits and redraws.
+        uint8_t probe[256];
+        for (uint32_t done = 0; done < live->f_failed_length;) {
+            uint32_t len = live->f_failed_length - done;
+            if (len > sizeof(probe)) len = sizeof(probe);
+            if (!io_read_raw(live->f_failed_offset + done, probe, len)) {
+                transient = true;
+                break;
+            }
+            done += len;
+        }
+    }
+    const bool committed = err == ESP_OK && !transient;
+    if (committed) {
+        if (candidate->f_gvar_ready) {
+            int weight = live->f_weight;
+            if (weight < candidate->f_wght_min) weight = candidate->f_wght_min;
+            if (weight > candidate->f_wght_max) weight = candidate->f_wght_max;
+            candidate->f_weight = weight;
+        }
+        // 只交接缓冲区，不带旧文件块或预读请求。/ Transfer storage only, never old blocks or pending reads.
+        candidate->f_blocks = live->f_blocks;
+        ttf_block_cache_reset(&candidate->f_blocks);
+        memset(&live->f_blocks, 0, sizeof(live->f_blocks));
+        s_cur = live;
+        unload_here();
+        *live = *candidate;
+    } else {
+        unload_here();
+        live->f_retry_after_us = esp_timer_get_time() +
+            (transient ? TTF_RECOVERY_RETRY_US : TTF_RECOVERY_INVALID_RETRY_US);
+    }
+    slot_restore(keep);
+    heap_caps_free(candidate);
+    return committed;
 }
 
 esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
@@ -2489,7 +2632,7 @@ esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
             s_glyph_budget.bytes = 0;
         }
         slot_init(&s_slots[TTF_FONT_SLOT_SYSTEM]);
-        err = open_path_here_opts(path, false, false);
+        err = open_path_here_opts(path, false, false, true);
         if (err == ESP_OK) {
             if (stashed != NULL) *stashed = true;
         } else {
@@ -2502,7 +2645,7 @@ esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
             s_stashed_valid = false;
         }
     } else {
-        err = open_path_here_opts(path, false, true);
+        err = open_path_here_opts(path, false, true, true);
     }
     slot_restore(keep);
     return err;
@@ -2777,7 +2920,14 @@ void ttf_draw_text_px_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-        if (glyph == NULL) continue;
+        if (glyph == NULL) {
+            ++s_draw_glyph_failures;
+            int adv = fallback_advance_px(cp, pixel_height);
+            if (observer) observe_glyph(observer, source_start, (size_t)(cursor - text), cp, cursor_x,
+                                       y - ttf_ascender_px(pixel_height), adv, pixel_height);
+            cursor_x += adv;
+            continue;
+        }
 
         if (glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {
@@ -2843,7 +2993,15 @@ void ttf_draw_text_px_spaced_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-        if (glyph == NULL) continue;
+        if (glyph == NULL) {
+            ++s_draw_glyph_failures;
+            int adv = fallback_advance_px(cp, pixel_height);
+            if (observer) observe_glyph(observer, source_start, (size_t)(cursor - text), cp, cursor_x,
+                                       y - ttf_ascender_px(pixel_height), adv + (*cursor ? tracking_px : 0), pixel_height);
+            cursor_x += adv;
+            if (*cursor) cursor_x += tracking_px;
+            continue;
+        }
         if (glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {
                 int yy = y - glyph->top + gy;
@@ -3031,8 +3189,13 @@ int ttf_draw_text_px_rotated(
     const char* cursor = text;
     while (*cursor != '\0') {
         run_apply((size_t)(cursor - text));
-        const glyph_entry_t* glyph = get_glyph(decode_utf8(&cursor), pixel_height);
-        if (glyph == NULL) continue;
+        uint32_t cp = decode_utf8(&cursor);
+        const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        if (glyph == NULL) {
+            ++s_draw_glyph_failures;
+            cell += fallback_advance_px(cp, pixel_height);
+            continue;
+        }
         blit_rotated(framebuffer, x, y, cell, pixel_height, baseline, glyph, fg, bg);
         cell += glyph->advance_x;
     }
@@ -3054,7 +3217,8 @@ int ttf_draw_text_px_vertical_observed(
     // about 0.69 em at a given px, so centring on px pushed halfwidth digits a quarter of a cell to
     // the right and a chapter number came off the ideographs' axis.
     const glyph_entry_t* fullwidth = get_glyph(0x4e00, pixel_height);
-    const int cell_px = fullwidth != NULL && fullwidth->advance_x > 0 ? fullwidth->advance_x : pixel_height;
+    int fullwidth_adv = fullwidth != NULL ? fullwidth->advance_x : fallback_advance_px(0x4e00, pixel_height);
+    const int cell_px = fullwidth_adv > 0 ? fullwidth_adv : pixel_height;
     int cell = 0;
     const char* cursor = text;
     uint32_t previous_cp = 0;
@@ -3074,7 +3238,15 @@ int ttf_draw_text_px_vertical_observed(
         uint32_t draw_cp = cp;
         bool rotate = false;
         const glyph_entry_t* glyph = vertical_glyph_for(cp, pixel_height, &draw_cp, &rotate);
-        if (glyph == NULL) continue;
+        if (glyph == NULL) {
+            ++s_draw_glyph_failures;
+            int adv = fallback_advance_px(cp, pixel_height);
+            observe_glyph(observer, source_start, (size_t)(cursor - text), cp, x, y + cell,
+                          cell_px, adv + (*cursor ? tracking_px : 0));
+            cell += adv;
+            if (*cursor != '\0') cell += tracking_px;
+            continue;
+        }
         if (cp >= '0' && cp <= '9') {
             if (!(previous_cp >= '0' && previous_cp <= '9'))
                 digit_run_rotates = vertical_digit_run_rotates(cursor);
@@ -3132,14 +3304,14 @@ static bool cjk_spacing_point(uint32_t cp) {
 // Vertical column height: the same advance ttf_draw_text_px_vertical produces, without inking,
 // so a caller can reserve room for it.
 int ttf_vertical_text_height_px(int pixel_height, const char* text, int tracking_px) {
-    if (text == NULL) return 0;
+    if (!font_ready || text == NULL) return 0;
     pixel_height = clamp_px(pixel_height);
     int total = 0;
     const char* cursor = text;
     while (*cursor != '\0') {
-        const glyph_entry_t* glyph = get_glyph(decode_utf8(&cursor), pixel_height);
-        if (glyph == NULL) continue;
-        total += glyph->advance_x;
+        uint32_t cp = decode_utf8(&cursor);
+        const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        total += glyph != NULL ? glyph->advance_x : fallback_advance_px(cp, pixel_height);
         if (*cursor != '\0') total += tracking_px;
     }
     return total;
@@ -3181,6 +3353,7 @@ void ttf_draw_text_px_fitted_observed(
         run_apply(source_start);
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        if (glyph == NULL) ++s_draw_glyph_failures;
         if (glyph && glyph->bitmap) {
             for (int gy = 0; gy < glyph->height; ++gy) {
                 int yy = y - glyph->top + gy;
@@ -3192,7 +3365,7 @@ void ttf_draw_text_px_fitted_observed(
             }
         }
         int glyph_x = cursor_x;
-        if (glyph) cursor_x += glyph->advance_x;
+        cursor_x += glyph ? glyph->advance_x : fallback_advance_px(cp, pixel_height);
         if (*cursor) {
             const char* peek = cursor;
             uint32_t next = decode_utf8(&peek);
@@ -3230,7 +3403,11 @@ void ttf_draw_text_px_bw(
         run_apply((size_t)(cursor - text));
         uint32_t cp = decode_utf8(&cursor);
         const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-        if (glyph == NULL) continue;
+        if (glyph == NULL) {
+            ++s_draw_glyph_failures;
+            cursor_x += fallback_advance_px(cp, pixel_height);
+            continue;
+        }
 
         if (glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {

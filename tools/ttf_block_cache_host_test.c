@@ -14,6 +14,7 @@
 
 static unsigned reads, seeks, raw_reads, allocations, live;
 static int fail_alloc = -1, fail_read, fail_seek;
+static bool poison_on_fail_read;
 static size_t read_limit;
 static int64_t ticks, measured;
 static uint32_t position;
@@ -32,7 +33,11 @@ void heap_caps_free(void *pointer) {
 int64_t esp_timer_get_time(void) { return ++ticks; }
 ssize_t cache_test_read(int source_fd, void *out, size_t size) {
     ++reads;
-    if (fail_read) { --fail_read; return -1; }
+    if (fail_read) {
+        --fail_read;
+        if (poison_on_fail_read && size > 0) memset(out, 0xa5, size > 64 ? 64 : size);
+        return -1;
+    }
     if (read_limit && size > read_limit) size = read_limit;
     return read(source_fd, out, size);
 }
@@ -149,6 +154,14 @@ int main(void) {
     assert(!ttf_block_cache_read(&a, &input, 20 * TTF_IO_BLOCK, out, 1) && position == UINT32_MAX);
     fail_read = 1;
     assert(!ttf_block_cache_read(&a, &input, 21 * TTF_IO_BLOCK, out, 1) && position == UINT32_MAX);
+    // 淘汰旧槽并发生部分写入后读错时，旧槽必须已失效，不能带着脏内容继续命中。
+    // When evicting an occupied slot fails after partial overwrite, the old block must be invalidated.
+    ttf_block_cache_reset(&a); counters();
+    for (unsigned i = 0; i < TTF_IO_SLOTS; ++i) check_read(&a, i * TTF_IO_BLOCK, 16);
+    poison_on_fail_read = true; fail_read = 1;
+    assert(!ttf_block_cache_read(&a, &input, TTF_IO_SLOTS * TTF_IO_BLOCK, out, 16));
+    poison_on_fail_read = false;
+    check_read(&a, 0, 64);
     ttf_block_cache_reset(&a); counters(); read_limit = 17;
     assert(!ttf_block_cache_read(&a, &input, 0, out, 18));
     assert(a.f_io_fill[0] == 17 && reads == 1);

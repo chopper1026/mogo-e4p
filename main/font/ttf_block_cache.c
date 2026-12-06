@@ -93,6 +93,11 @@ static bool io_load_block(ttf_block_cache_t *cache, const ttf_block_source_t *so
         if (source->read_us != NULL) *source->read_us += esp_timer_get_time() - t0;
         return false;
     }
+    // 发起读卡前先令淘汰槽失效：若 read 写入部分字节后失败，旧块不会带着脏内容继续命中。
+    // Invalidate the victim slot before reading so a partial write followed by an error cannot poison the old block.
+    io_base[slot] = UINT32_MAX;
+    io_fill[slot] = 0;
+    io_age[slot] = 0;
     ssize_t got = read(source->fd, dst, TTF_IO_BLOCK);
     if (source->read_us != NULL) *source->read_us += esp_timer_get_time() - t0;
     if (got <= 0) {

@@ -1507,9 +1507,13 @@ void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
     }
     map->complete = false;
     s_glyph_out = map;
+    const uint32_t failures_before = ttf_font_draw_failures();
     const bool prior_weak = ttf_swap_weak_antialias(s_weak_antialias);
     draw_page_impl(fb, page, rect, px);
     ttf_swap_weak_antialias(prior_weak);
+    // 预绘片段若发生缺字，标记游标失败并由调用方作废整帧，避免把残缺预绘直接翻上屏。
+    // Mark a prefetch slice failed if any glyph failed to draw so callers discard the incomplete frame.
+    if (s_idle_draw && ttf_font_draw_failures() != failures_before) s_idle_draw->failed = true;
     s_glyph_out = NULL;
     map->complete = !s_idle_draw || (s_idle_draw->complete && !s_idle_draw->failed);
 }

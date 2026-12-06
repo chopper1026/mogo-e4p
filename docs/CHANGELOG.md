@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- TF 卡字体临时读错时，缺字仍保留原字宽，避免后续文字挤位；不采用缺字的预绘页，字体恢复后按原阅读位置重排并刷新。/ Preserve advances when a TF font temporarily fails, discard incomplete prefetched pages, and reflow at the same reading position once the font recovers.
+
 ## v1.3.0 · 2026-12-06
 
 - 开启阅读背景时，增强正文文字黑度，减少发灰。/ Make body text darker and reduce its gray appearance when a reading background is enabled.

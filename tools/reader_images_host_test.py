@@ -214,11 +214,13 @@ static unsigned s_chapter_lead_height,s_chapter_lead_row_height;
 static unsigned s_chapter_lead_width;
 static int s_px=10,s_view=READING;
 static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[32],s_font_path[128];
+static uint64_t s_font_layout_key;
 static int load_error,reflow_failures,reflows;
 static void lock_draw(void){assert(!locked);locked=true;}
 static void unlock_draw(void){assert(locked);locked=false;}
 book_kind_t book_kind(void){return BOOK_KIND_EPUB;}
 static const char *ttf_font_path(void){return "font";}
+static uint64_t ttf_font_layout_key(void){return 1;}
 esp_err_t book_chapter_title(size_t chapter,char *out,size_t cap){snprintf(out,cap,"chapter%zu",chapter);return ESP_OK;}
 void html_text_free(html_text_t *text){
  free(text->utf8);free(text->blocks);free(text->runs);for(size_t i=0;i<text->image_count;++i)free(text->images[i]);free(text->images);memset(text,0,sizeof(*text));

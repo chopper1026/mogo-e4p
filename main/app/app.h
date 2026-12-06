@@ -159,6 +159,9 @@ struct app_desc_s {
     /// TF 首次挂载或显式重新挂载后，页面按需更新目录与封面缓存。
     /// Refresh page-owned listings or cover caches after a first or explicit TF mount.
     void (*on_media_ready)(app_ctx_t* ctx);
+    /// 字体重试已换槽且预绘已作废；在首次推屏前更新页面布局，不推屏。
+    /// Font retry committed a face and invalidated prefetch; update layout before the first push without presenting here.
+    void (*on_font_changed)(app_ctx_t* ctx);
     /// 锁屏前轻量收尾（取消弹层/预绘/方向与内存统计）；不含慢速持久写盘时由 on_lock_persist 延后至推屏后、进睡前提交。
     /// Lightweight pre-lock preparation (cancel overlays/prefetch/orientation and capture stats); slow durable writes move to on_lock_persist after presentation and before sleep.
     void (*on_before_lock)(app_ctx_t* ctx);
