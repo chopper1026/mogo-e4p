@@ -56,24 +56,6 @@ bool pmu_battery_charging(const pmu_snapshot_t *);
     (stubs / "esp_log.h").write_text("#define ESP_LOGW(...) ((void)0)\n#define ESP_LOGI(...) ((void)0)\n")
     with (stubs / "common.h").open("a") as output:
         output.write("\n#define tskIDLE_PRIORITY 0u\n#define ESP_ERR_NOT_FOUND 2\n")
-    (stubs / "network_service.h").write_text("""#pragma once
-#include <stdbool.h>
-#include <stdint.h>
-typedef int esp_err_t;
-#define ESP_OK 0
-#ifndef ESP_ERR_NOT_FOUND
-#define ESP_ERR_NOT_FOUND 2
-#endif
-#include "network_policy.h"
-typedef struct { int bearer; bool owns_wifi, owns_cellular, active; } network_lease_t;
-esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease);
-bool network_service_auto_wifi_allowed(void);
-bool network_service_catchup_wants(network_use_t use, bool can_run);
-void network_service_catchup_finish(network_use_t use, bool got_valid);
-void network_service_catchup_note(network_use_t use, bool pending);
-bool network_service_wait_ready(network_lease_t *lease, uint32_t timeout_ms);
-void network_service_release(network_lease_t *lease);
-""")
     network_stub = work / "network_service_stub.c"
     network_stub.write_text("""#include \"network_service.h\"
 #include \"wifi_transfer.h\"

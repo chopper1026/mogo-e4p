@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -37,12 +38,10 @@ def gen_network_route() -> Path:
     exec(compile(source[:cut], "network_route_host_test.py", "exec"), ns)
     from home_cover_cache_host_test import function
     unit = ns["MODEL"]
-    names = ("catchup_any", "network_catchup_poll_ready", "network_service_catchup_note",
-             "network_service_catchup_waiting", "network_service_catchup_wants",
-             "network_service_catchup_finish", "network_service_request_wifi_close",
-             "resolve_ready_bearer", "saved_wifi", "start_wifi_for_lease",
-             "network_service_poll", "network_service_get_status", "network_service_acquire",
-             "network_service_wait_ready", "network_service_release", "network_service_set_enabled")
+    # 符号清单直接取自 fixture 的抽取清单，避免这里再抄一份而与 fixture 脱节。
+    # Take the extracted-symbol list from the fixture itself so the two cannot drift apart.
+    start = source.index("for name in (")
+    names = re.findall(r'"([a-z_][a-z0-9_]*)"', source[start:source.index("):", start)])
     src = ns["SOURCE"]
     for name in names:
         unit += function(name, src) + "\n"
@@ -130,17 +129,18 @@ CASES = [
     ("ota_auto", ["tools/ota_auto_host_test.c"],
      ["-std=c11", "-Ibuild/_verify/ota_work", "-Imain/ota"]),
     ("time_restore", ["build/_verify/time_service_restore.c"],
-     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable", "-Ibuild/_verify"]),
     ("time_scheduler", ["build/_verify/time_service_scheduler.c"],
-     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable", "-Ibuild/_verify"]),
     ("time_lease", ["build/_verify/time_service_lease.c"],
-     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable", "-Ibuild/_verify"]),
     ("time_ntp", ["build/_verify/time_service_ntp.c"],
-     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable"]),
+     ["-std=c11", "-Wno-unused-function", "-Wno-unused-variable", "-Ibuild/_verify"]),
     ("weather", ["tools/weather_service_host_test.c"],
      ["-std=gnu11", "-Wno-deprecated-declarations", "-Wno-misleading-indentation",
       "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable",
       "-Ibuild/_verify/posix_stubs", "-Ibuild/_verify/weather_work/stubs", "-Imain/services",
+      "-Icomponents/restore_nvs/include",
       "-Imain/time", "-Imain/ota", "-Itools", "-Imanaged_components/espressif__cjson/cJSON"]),
 ]
 

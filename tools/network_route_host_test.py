@@ -82,6 +82,7 @@ static int s_catchup_active = -1;
 static int64_t s_catchup_next_us;
 static bool s_ready_seen;
 static atomic_bool s_wifi_close_pending;
+static void network_catchup_poll_ready(bool ready);
 #define pdMS_TO_TICKS(ms) (ms)
 static void vTaskDelay(unsigned ms) {
     now_us += (int64_t)ms * 1000;
@@ -98,7 +99,6 @@ static void wifi_transfer_get_status(wifi_transfer_status_t *out) { *out = wifi;
 static int wifi_transfer_get_saved_wifi(char *ssid, bool *saved) {
     strcpy(ssid, configured ? "saved-network" : ""); *saved = configured; return ESP_OK;
 }
-#define ESP_LOGW(...) ((void)0)
 static esp_err_t ble_conflict, cell_start_error;
 static esp_err_t ble_pt_network_check(void) { return ble_conflict; }
 static int wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_peak_token_t admitted) {
