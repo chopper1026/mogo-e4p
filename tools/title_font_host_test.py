@@ -168,10 +168,14 @@ static void check_weak_antialias(void){
   }
   assert(black[1]>black[0]&&gray[1]>0&&gray[1]<gray[0]&&gray[2]==0);
   assert(!memcmp(rasters[2],rasters[3],sizeof(pixels)));
-  for(size_t i=0;i<sizeof(pixels);++i)assert(rasters[0][i]!=0||rasters[1][i]==0);
+  for(size_t i=0;i<sizeof(pixels);++i){
+   assert(rasters[0][i]!=0||rasters[1][i]==0);
+   // 弱档与关闭同在一半覆盖率落到纯黑，但弱档保留其他灰阶。/ Weak shares Off's black threshold but keeps grays elsewhere.
+   assert((rasters[1][i]==0)==(rasters[2][i]==0));
+  }
  }
  assert(ttf_text_width_px(px,sample)==width);ttf_set_antialias(true);
- puts("PASS: horizontal/vertical Weak AA retains fewer gray pixels and more black, without changing advances or Off");
+ puts("PASS: horizontal/vertical Weak AA shares the 50% black threshold with Off, retains grays and preserves advances");
 }
 int main(int argc,char **argv){
  if(argc==3 && !strcmp(argv[1],"--check-pack")) {

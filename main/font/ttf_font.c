@@ -2728,10 +2728,10 @@ static void ttf_cover_lut_init(void) {
         if (v < 0) v = 0;
         if (v > 255) v = 255;
         s_cover[i] = (uint8_t)v;
-        // 弱档去掉最淡的外缘，让高覆盖率更早落到实墨，中间仍保留灰阶。
-        // Weak drops the faintest fringe, reaches solid ink earlier and retains intermediate grays.
+        // 弱档保留淡边截止点；覆盖率达到一半即为实墨，以下仍保留灰阶过渡。
+        // Weak keeps the fringe cutoff, reaches solid ink at half coverage and retains grays below it.
         s_weak_cover[i] = i <= 24 ? 0 : i < 96 ? ((i - 24) * 176 + 36) / 72 :
-                          i < 176 ? 176 + ((i - 96) * 79 + 40) / 80 : 255;
+                          i < 128 ? 176 + ((i - 96) * 79 + 16) / 32 : 255;
     }
     ready = true;
 }

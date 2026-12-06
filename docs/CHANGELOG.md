@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 进一步加深正文弱抗锯齿：在约 50% 字形覆盖率时落到纯黑，仍保留灰阶平滑。/ Darken weak antialiasing further: reach solid black at about 50% glyph coverage while retaining gray smoothing.
+
 ## v1.2.9 · 2026-12-06
 
 - 页眉、页脚可分别选择「电量百分比 · 电量图标」。/ Headers and footers can independently show both the battery percentage and icon.
