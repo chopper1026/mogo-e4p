@@ -55,6 +55,7 @@
 #include "memory_peak.h"
 #include "board_sd.h"
 #include "settings.h"
+#include "network_service.h"
 #include "../settings/ui_language.h"
 #include "ttf_font.h"
 #include "ui_gesture.h"
@@ -225,6 +226,7 @@ static void prepare_qr(void) {
 }
 
 typedef enum { TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD, TRANSFER_SYNC,
+    TRANSFER_ADVANCED,
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     TRANSFER_CLOUDZAO,
 #endif
