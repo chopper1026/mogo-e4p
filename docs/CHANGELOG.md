@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复 EPUB 中章前诗句等嵌套段落丢失书内字体的问题；未用到的样式不再抢占字体槽。/ Fix embedded fonts disappearing from nested EPUB text such as chapter epigraphs; unused rules no longer claim font slots.
+- EPUB 最多同时保留 4 套书内字体，阅读字体不计入这个上限。/ EPUB can retain up to four embedded faces at once, excluding the reading font.
 - TF 卡字体临时读错时，缺字仍保留原字宽，避免后续文字挤位；不采用缺字的预绘页，字体恢复后按原阅读位置重排并刷新。/ Preserve advances when a TF font temporarily fails, discard incomplete prefetched pages, and reflow at the same reading position once the font recovers.
 
 ## v1.3.0 · 2026-12-06

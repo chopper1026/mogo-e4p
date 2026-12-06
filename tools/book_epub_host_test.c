@@ -6,19 +6,163 @@
  * 冻结：仅用于主机测试。/ Frozen: Host tests only.
  */
 #include "book_epub.h"
+#include "ttf_font.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-// Match the source tests' font fallback and ownership without linking the hardware font engine.
-static unsigned font_open_calls;
+// 缺省拒绝字体；选定的夹具模拟四个书内槽和一套损坏字体，不链接光栅引擎。
+// Reject faces by default; the chosen fixture simulates four embedded slots and one bad face without the rasterizer.
+static unsigned font_open_calls, font_slots;
+static bool allow_book_faces;
+static char font_attempts[8][32];
+#ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+size_t book_epub_test_free_bytes = 16u * 1024u * 1024u;
+#endif
 int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
-    (void)len; (void)label;
-    ++font_open_calls;
+    unsigned attempt = font_open_calls++;
+    if (allow_book_faces) {
+        assert(attempt < sizeof(font_attempts) / sizeof(font_attempts[0]));
+        assert(len >= 4 && !memcmp(data, "\0\1\0\0", 4));
+        snprintf(font_attempts[attempt], sizeof(font_attempts[0]), "%s", label);
+    }
     free(data);
-    return -1;
+    if (!allow_book_faces || font_slots == TTF_FONT_SLOTS - 1u || !strcmp(label, "Broken")) return -1;
+#ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+    assert(book_epub_test_free_bytes >= len);
+    book_epub_test_free_bytes -= len;
+#endif
+    return (int)++font_slots;
 }
-void ttf_font_close_embedded(void) {}
+void ttf_font_close_embedded(void) { font_slots = 0; }
+
+static const blk_t *find_block(const html_text_t *text, const char *expected) {
+    size_t len = strlen(expected);
+    for (size_t i = 0; i < text->count; ++i) {
+        const blk_t *block = &text->blocks[i];
+        if (block->len == len && !memcmp(text->utf8 + block->offset, expected, len)) return block;
+    }
+    assert(!"expected text block not found");
+    return NULL;
+}
+
+static void assert_block_slots(const html_text_t *text, size_t index, const char *expected,
+                               const uint8_t *slots, size_t count) {
+    assert(index < text->count);
+    const blk_t *block = &text->blocks[index];
+    assert(block->len == strlen(expected) && !memcmp(text->utf8 + block->offset, expected, block->len));
+    assert(block->run_count == count);
+    for (size_t i = 0; i < count; ++i) assert(text->runs[block->run_first + i].slot == slots[i]);
+}
+
+static void used_book_faces(book_epub_t *book) {
+    allow_book_faces = true;
+    font_open_calls = 0;
+    html_text_t text = {0};
+    assert(book_epub_load(book, 0, &text) == ESP_OK);
+    assert(text.image_count == 1 && font_open_calls == 0 && !text.runs);
+    html_text_free(&text);
+
+    book_epub_set_fonts_enabled(book, false);
+    assert(book_epub_load(book, 1, &text) == ESP_OK && font_open_calls == 0 && !text.runs);
+    html_text_free(&text);
+    book_epub_set_fonts_enabled(book, true);
+    assert(book_epub_load(book, 1, &text) == ESP_OK && text.count == 4);
+    assert(font_open_calls == 4);
+    assert(!strcmp(font_attempts[0], "Heading") && !strcmp(font_attempts[1], "Broken") &&
+           !strcmp(font_attempts[2], "Verse") && !strcmp(font_attempts[3], "Note"));
+    assert_block_slots(&text, 0, "章", (uint8_t[]){1}, 1);
+    assert_block_slots(&text, 1, "诗一", (uint8_t[]){2}, 1);
+    assert_block_slots(&text, 2, "诗二", (uint8_t[]){2}, 1);
+    assert_block_slots(&text, 3, "文注末", (uint8_t[]){0, 3, 0}, 3);
+    html_text_free(&text);
+
+    assert(book_epub_load(book, 2, &text) == ESP_OK && font_open_calls == 5);
+    assert(!strcmp(font_attempts[4], "Later"));
+    assert_block_slots(&text, 0, "以后", (uint8_t[]){4}, 1);
+    html_text_free(&text);
+
+    assert(book_epub_load(book, 3, &text) == ESP_OK && font_open_calls == 5 && font_slots == 4);
+    assert_block_slots(&text, 0, "末章", (uint8_t[]){4}, 1);
+    assert_block_slots(&text, 1, "正文", NULL, 0);
+    html_text_free(&text);
+
+    assert(book_epub_load(book, 1, &text) == ESP_OK && font_open_calls == 5);
+    assert_block_slots(&text, 1, "诗一", (uint8_t[]){2}, 1);
+    html_text_free(&text);
+    allow_book_faces = false;
+}
+
+static void font_review_regressions(book_epub_t* book, const char* path) {
+    html_text_t text = {0};
+    allow_book_faces = true;
+    font_open_calls = 0;
+    if (strstr(path, "_runs")) {
+        size_t offset = 0;
+        assert(book_epub_load_anchor(book, 0, "late", &offset, &text) == ESP_OK);
+        assert(font_open_calls == 2 && !strcmp(font_attempts[0], "Common") &&
+               !strcmp(font_attempts[1], "Late"));
+        assert(text.count == 2 && text.run_count == 2 && text.blocks[0].run_count == 1);
+        assert(text.runs[0].slot == 1 && text.runs[0].len == HTML_RUN_MAX + 8);
+        assert(offset == text.blocks[1].offset && text.link_count == 1);
+        assert(text.links[0].offset == offset && text.links[0].len == strlen("后来"));
+        assert_block_slots(&text, 1, "后来", (uint8_t[]){2}, 1);
+    } else if (strstr(path, "_body")) {
+        assert(book_epub_load(book, 0, &text) == ESP_OK && text.count == 6);
+        assert(font_open_calls == 2 && !strcmp(font_attempts[0], "DefaultFace") &&
+               !strcmp(font_attempts[1], "Verse"));
+        assert_block_slots(&text, 0, "继承", (uint8_t[]){1}, 1);
+        assert_block_slots(&text, 1, "诗句", (uint8_t[]){2}, 1);
+        assert_block_slots(&text, 2, "恢复", (uint8_t[]){1}, 1);
+        assert_block_slots(&text, 3, "覆写", NULL, 0);
+        assert_block_slots(&text, 4, "末段", (uint8_t[]){2}, 1);
+        assert_block_slots(&text, 5, "外段", (uint8_t[]){1}, 1);
+        html_text_free(&text);
+        assert(book_epub_load(book, 1, &text) == ESP_OK && text.count == 2 && font_open_calls == 2);
+        assert_block_slots(&text, 0, "显式", (uint8_t[]){2}, 1);
+        assert_block_slots(&text, 1, "不继承", NULL, 0);
+        for (size_t chapter = 2; chapter < 4; ++chapter) {
+            html_text_free(&text);
+            size_t offset = SIZE_MAX;
+            assert(book_epub_load_anchor(book, chapter, "outside", &offset, &text) == ESP_OK);
+            assert(text.count == 2 && font_open_calls == 2);
+            assert_block_slots(&text, 0, "列表诗句", (uint8_t[]){2}, 1);
+            assert_block_slots(&text, 1, "列表外正文", (uint8_t[]){1}, 1);
+            assert(offset == strlen("列表诗句") + 1 && offset == text.blocks[1].offset);
+            assert(text.link_count == 1 && text.links[0].offset == offset &&
+                   text.links[0].len == strlen("列表外正文") &&
+                   text.links[0].href_len == strlen("#outside") &&
+                   !memcmp(text.strings + text.links[0].href, "#outside", strlen("#outside")));
+        }
+#ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+    } else if (strstr(path, "_budget")) {
+        bool gated = strstr(path, "_gated") != NULL;
+        book_epub_test_free_bytes = 2600u * 1024u;
+        assert(book_epub_load(book, 0, &text) == ESP_OK && text.count == 3);
+        assert(font_open_calls == 2 && !strcmp(font_attempts[0], "Small") &&
+               !strcmp(font_attempts[1], "Poem"));
+        assert_block_slots(&text, 0, "大标题", (uint8_t[]){2}, 1);
+        assert_block_slots(&text, 1, "正文", (uint8_t[]){1}, 1);
+        assert_block_slots(&text, 2, "诗句", (uint8_t[]){2}, 1);
+        html_text_free(&text);
+        book_epub_test_free_bytes = 4000u * 1024u;
+        assert(book_epub_load(book, 0, &text) == ESP_OK && font_open_calls == (gated ? 4u : 3u));
+        assert(!strcmp(font_attempts[2], "Big"));
+        assert_block_slots(&text, 0, "大标题", (uint8_t[]){3}, 1);
+        if (gated) {
+            assert(!strcmp(font_attempts[3], "Unfit"));
+            assert_block_slots(&text, 1, "正文", (uint8_t[]){4}, 1);
+            assert_block_slots(&text, 2, "诗句", (uint8_t[]){4}, 1);
+        }
+#endif
+    } else assert(!"unknown font regression fixture");
+    html_text_free(&text);
+    allow_book_faces = false;
+#ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+    book_epub_test_free_bytes = 16u * 1024u * 1024u;
+#endif
+}
+
 static void recovered_toc(const char *path, bool open_only) {
     book_epub_t *book = NULL;
     html_text_t text = {0};
@@ -75,15 +219,27 @@ int main(int argc, char **argv) {
             printf("epub duplicate stylesheet IDs fixture passed: %s\n", argv[a]);
             continue;
         }
+        if (strstr(argv[a], "good_font_review_")) {
+            font_review_regressions(book, argv[a]);
+            book_epub_close(book);
+            printf("epub font regression fixture passed: %s\n", argv[a]);
+            continue;
+        }
+        if (strstr(argv[a], "good_used_book_faces")) {
+            used_book_faces(book);
+            book_epub_close(book);
+            printf("epub embedded font binding fixture passed: %s\n", argv[a]);
+            continue;
+        }
         if (strstr(argv[a], "good_cross_chapter_opt")) {
             assert(book_epub_chapter_count(book) == 4);
-            // 先关书内字体加载 ch0，再启用字体验证命中 CSS 缓存时仍补装字体，且不重复尝试已失败字体。
-            // Load ch0 with embedded fonts off, then re-enable fonts and verify a CSS cache hit still preloads once.
+            // 先关书内字体加载 ch0，再验证启用后复用 CSS 缓存仍尝试装载实际使用的字体。
+            // Load ch0 with fonts off, then re-enable fonts and verify a cache hit still attempts to load the used face.
             font_open_calls = 0;
             book_epub_set_fonts_enabled(book, false);
             html_text_t text = {0};
             assert(book_epub_load(book, 0, &text) == ESP_OK);
-            assert(!font_open_calls && text.count >= 2 && text.blocks[1].align == 1 && text.image_count == 1);
+            assert(!font_open_calls && find_block(&text, "正文一")->align == 1 && text.image_count == 1);
             unsigned w = 0, h = 0;
             assert(book_epub_image_dimensions(book, 0, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
@@ -96,18 +252,18 @@ int main(int argc, char **argv) {
             assert(book_epub_load(book, 1, &text) == ESP_OK && text.image_count == 0);
             html_text_free(&text);
             book_epub_set_fonts_enabled(book, true);
-            assert(book_epub_load(book, 2, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_load(book, 2, &text) == ESP_OK && find_block(&text, "正文二")->align == 1 && text.image_count == 1);
             assert(font_open_calls == 1);
             assert(book_epub_image_dimensions(book, 2, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
-            // 再次加载同深度 ch2 命中已预装标记，不再触发字体预装。
-            // Reloading ch2 reuses the preloaded cached CSS without re-entering font loading.
-            assert(book_epub_load(book, 2, &text) == ESP_OK && text.blocks[0].align == 1 && text.image_count == 1);
+            // 再次加载同深度 ch2 不重复尝试已拒绝字体。
+            // Reloading ch2 does not retry the rejected face.
+            assert(book_epub_load(book, 2, &text) == ESP_OK && find_block(&text, "正文二")->align == 1 && text.image_count == 1);
             assert(font_open_calls == 1);
             html_text_free(&text);
             // 更深目录的 ch3 必须按新深度重定基 url()，图片尺寸仍可解析。
             // Deeper ch3 must rebase url() for its depth so its background image still resolves.
-            assert(book_epub_load(book, 3, &text) == ESP_OK && text.count >= 1 && text.blocks[0].align == 1 && text.image_count == 1);
+            assert(book_epub_load(book, 3, &text) == ESP_OK && find_block(&text, "正文三")->align == 1 && text.image_count == 1);
             assert(book_epub_image_dimensions(book, 3, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
             book_epub_close(book);

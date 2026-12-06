@@ -131,6 +131,7 @@ def main():
         work = Path(temp)
         exe = work / 'test'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
+                        '-DMOGO_EPUB_TEST_HEAP_BUDGET',
                         '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
                         '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
                         str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
@@ -417,6 +418,76 @@ def main():
                 '<html><head><link rel="stylesheet" href="../../styles/book.css"/></head>'
                 '<body><p class="center">正文三</p></body></html>')
         case('good_cross_chapter_opt', cross_chapter_opt)
+        def used_book_faces(files):
+            # 未匹配的选择器、图片占位符都不能占槽；启用后共享 CSS 的下一章仍可装载新字体。
+            # Unmatched selectors and image placeholders must not claim slots; cached CSS can still supply new faces.
+            files['OPS/styles/book.css'] = (
+                '@font-face{font-family:Heading;src:url("../fonts/heading-subset.ttf");}'
+                '.absent{font-family:Unused}.ornament{font-family:Unused}'
+                'body{font-family:Missing} div{font-family:Missing}'
+                'h2{font-family:Heading}.verse{font-family:Missing,Broken,Verse,Heading}'
+                '.note{font-family:Note}.later{font-family:Later,Verse}'
+                '.overflow{font-family:Overflow,Later}.overflow-default{font-family:Overflow}')
+            for name in ('heading-subset', 'Verse', 'Unused', 'Broken', 'Note', 'Later', 'Overflow'):
+                files[f'OPS/fonts/{name}.ttf'] = b'\x00\x01\x00\x00' + b'\x00' * 64
+            prefix = '<html><head><link rel="stylesheet" href="../styles/book.css"/></head><body>'
+            chunks = (
+                '<div class="ornament"><img src="../images/unused.png"/></div><p>序</p>',
+                '<h2>章</h2><div class="verse"><p style="text-align:center">诗一</p><p>诗二</p></div>'
+                '<p>文<span class="note">注</span>末</p>',
+                '<p class="later">以后</p>',
+                '<p class="overflow">末章</p><p class="overflow-default">正文</p>',
+            )
+            for i, chunk in enumerate(chunks, 1):
+                files[f'OPS/text/part {i}&x.xhtml'] = prefix + chunk + '</body></html>'
+        case('good_used_book_faces', used_book_faces)
+        def font_review_runs(files):
+            files['OPS/styles/book.css'] = (
+                '.a{font-family:Common,BackupA}.b{font-family:Common,BackupB}'
+                '.late{font-family:Late}')
+            for name in ('Common', 'Late', 'BackupA', 'BackupB'):
+                files[f'OPS/fonts/{name}.ttf'] = b'\x00\x01\x00\x00' + bytes(64)
+            spans = '<span class="a">A</span><span class="b">B</span>' * 16388
+            files['OPS/text/part 1&x.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../styles/book.css"/></head><body>'
+                f'<p>{spans}</p><p class="late" id="late"><a href="#late">后来</a></p></body></html>')
+        case('good_font_review_runs', font_review_runs)
+
+        def font_review_body(files):
+            files['OPS/pkg/book.opf'] = files['OPS/pkg/book.opf'].replace(
+                'media-type="application/xhtml+xml"', 'media-type="text/html"')
+            files['OPS/styles/book.css'] = (
+                'html{font-family:Verse}body{font-family:DefaultFace}.verse{font-family:Missing,Verse}'
+                '.plain{font-family:serif}')
+            for name in ('DefaultFace', 'Verse'):
+                files[f'OPS/fonts/{name}.ttf'] = b'\x00\x01\x00\x00' + bytes(64)
+            head = '<head><link rel="stylesheet" href="../styles/book.css"/></head>'
+            files['OPS/text/part 1&x.xhtml'] = (
+                '<!DOCTYPE html><html>' + head + '<p>继承</p><p class="verse">诗句'
+                '<p>恢复</p><div class="verse"><p class="plain">覆写</p><p>末段</div>'
+                '<p>外段</p></html>')
+            files['OPS/text/part 2&x.xhtml'] = (
+                '<html>' + head + '<body class="verse"><p>显式</p>'
+                '<p class="plain">不继承</p></body></html>')
+            for index, endings in ((3, ''), (4, '</p></li>')):
+                files[f'OPS/text/part {index}&x.xhtml'] = (
+                    '<html>' + head + '<body><div class="verse"><ul><li><p>列表诗句'
+                    + endings + '</ul></div><p id="outside"><a href="#outside">列表外正文</a>'
+                    '</p></body></html>')
+        case('good_font_review_body', font_review_body)
+
+        def font_review_budget(files, gated=False):
+            prefix = 'Unfit,' if gated else ''
+            files['OPS/styles/book.css'] = (
+                'h1{font-family:Big,Poem}'
+                f'.prose{{font-family:{prefix}Small}}.verse{{font-family:{prefix}Poem}}')
+            for name, kib in (('Big', 900), ('Small', 150), ('Poem', 160), ('Unfit', 1100)):
+                files[f'OPS/fonts/{name}.ttf'] = b'\x00\x01\x00\x00' + bytes(kib * 1024 - 4)
+            files['OPS/text/part 1&x.xhtml'] = (
+                '<html><head><link rel="stylesheet" href="../styles/book.css"/></head><body>'
+                '<h1>大标题</h1><p class="prose">正文</p><p class="verse">诗句</p></body></html>')
+        case('good_font_review_budget', font_review_budget)
+        case('good_font_review_budget_gated', lambda files: font_review_budget(files, gated=True))
         case('bad_escape', replace_opf('../text/part%201%26x.xhtml#start', '../../../escape.xhtml'))
         case('bad_url', replace_opf('../text/part%201%26x.xhtml#start', 'https://example.org/a.xhtml'))
         for name, href in (

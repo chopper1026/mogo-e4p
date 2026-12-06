@@ -17,21 +17,28 @@
 #define HTML_TEXT_MAX_BYTES (4u * 1024u * 1024u)
 #define HTML_TEXT_MAX_BLOCKS 16384u
 #define HTML_RUN_MAX 32768u
+#define HTML_FONT_CANDIDATE_BITS 4u
+#define HTML_FONT_CANDIDATE_MASK 0x0fu
 
 /// 块内一段同字体的字节区间。/ A same-face byte span inside one block.
 typedef struct {
     size_t offset; ///< 相对块起点的字节偏移 / Byte offset from the block start
     size_t len; ///< 字节数 / Byte count
-    uint8_t slot; ///< 字体槽，0 为系统字体 / Font slot, 0 for the system face
+    uint8_t slot; ///< 字体槽，0 为阅读字体 / Font slot, 0 for the reading face
 } html_run_t;
 
-/// 把 CSS font-family 的名字解析成字体槽；返回 0 表示用系统字体。
-/// Resolve a CSS font-family name to a font slot; 0 means the system face.
+/// 把 CSS font-family 的名字解析成字体槽，或在收集模式下解析成 1–15 的字体编号；0 表示未匹配。
+/// Resolve a CSS name to a font slot, or to a face ID (1–15) in collection mode; 0 is a miss.
 typedef uint8_t (*html_font_resolver_fn)(void* ctx, const char* family, size_t len);
+
+/// 记录输出文字的候选编号，低半字节优先；无候选时不调用。
+/// Observe emitted text candidates, lowest nibble first; not called for an empty list.
+typedef void (*html_font_observer_fn)(void* ctx, uint32_t candidates);
 
 typedef struct {
     html_font_resolver_fn resolve; ///< 解析回调；NULL 时全部走系统字体 / NULL keeps every run on the system face
     void* ctx; ///< 回调上下文 / Callback context
+    html_font_observer_fn observe; ///< 非空时仅收集需求，不写 run 表 / If set, collect demand without writing runs
 } html_font_map_t;
 
 typedef struct {
@@ -99,14 +106,19 @@ esp_err_t html_to_blocks_with_css_anchor(const char* html, size_t len,
                                           const char* anchor, size_t* anchor_offset,
                                           html_text_t* out);
 /// 目录标题没有 id 时，以原 XHTML 标签位置定位，仍在同一次排版解析中换算正文偏移。
-/// 另带字体解析：CSS font-family 命中的槽会被记进 run 表，供逐段换字体排版使用。
-/// Resolve a source tag position to normalized text during the same parse. The font map turns
-/// CSS font-family names into slots and records them as runs for per-span typesetting.
+/// 字体映射可生成实际槽的 run 表，或仅观察文字使用的候选。
+/// Resolve a source tag position to normalized text during the same parse. The font map can
+/// either emit runs with ready slots or observe the candidates used by text.
 esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                                           const char* css, size_t css_len,
                                           const html_font_map_t* fonts,
                                           const char* anchor, size_t source_offset,
                                           size_t* text_offset, html_text_t* out);
+/// 用相同的 HTML/CSS 重放字体选择，只给无 run 表的原输出添加实际字体槽；失败仍可用原正文。
+/// Replay face selection with the same HTML/CSS and add only resolved runs to the original runless output;
+/// on failure the original text remains usable.
+esp_err_t html_text_resolve_fonts(const char* html, size_t len, const char* css, size_t css_len,
+                                 const html_font_map_t* fonts, html_text_t* text);
 /// 解码链接中的 &amp; 与 %XX；无法解码的字节保持原样，容量不足返回 false。
 /// Decode &amp; and %XX escapes inside a link path or fragment; invalid escapes pass through unchanged.
 bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, size_t* out);

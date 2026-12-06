@@ -8,7 +8,7 @@
 #include "epdiy.h"
 #include <stdbool.h>
 #include <stddef.h>
-#define TTF_FONT_SLOTS 4
+#define TTF_FONT_SLOTS 5
 #define TTF_FONT_SLOT_SYSTEM 0
 /// 绘制期的字体切换点：从 offset 起改用 slot，直到下一个切换点。
 /// A face switch while drawing: bytes from `offset` use `slot` until the next switch.

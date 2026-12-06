@@ -9,7 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define TTF_FONT_SLOTS 5
+
 void ttf_font_close_embedded(void);
-/// 宿主替身：一律拒绝，书内字体在测试里回退系统字体。
-/// Host shim: always declines, so embedded faces fall back to the system face under test.
+/// 宿主替身：由各测试模拟装载或拒绝。/ Host shim: each test simulates loading or rejection.
 int ttf_font_open_mem(uint8_t* data, size_t len, const char* label);

@@ -14,5 +14,10 @@ static inline void heap_caps_free(void *p) { free(p); }
 /// 主机上没有 PSRAM 预算这回事：报一个宽裕的固定值，好让“剩余空间够不够”的判断照常走。
 /// There is no PSRAM budget on the host: report a comfortable constant so the "is there room
 /// left" checks still take their normal path.
+#ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+extern size_t book_epub_test_free_bytes;
+static inline size_t heap_caps_get_free_size(int caps) { (void)caps; return book_epub_test_free_bytes; }
+#else
 static inline size_t heap_caps_get_free_size(int caps) { (void)caps; return (size_t)16 * 1024 * 1024; }
+#endif
 static inline size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return (size_t)16 * 1024 * 1024; }

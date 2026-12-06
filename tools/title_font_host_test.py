@@ -378,13 +378,14 @@ int main(int argc,char **argv){
  ttf_font_unload();assert(!active_fd&&!ttf_font_ready()&&!ttf_font_has_text(text));
  // 每次失败/换槽都交还镜像；首次块工作区保留后，重复退出的常驻占用不增长。
  // Failed/replaced slots release images; after initial block workspaces persist, repeated exits retain constant resident bytes.
+ _Static_assert(TTF_FONT_SLOTS == 5 && TTF_FONT_SLOT_SYSTEM == 0, "one system face and four embedded faces");
  size_t warm_live=0;
  for(unsigned round=0;round<20;++round){
   assert(ttf_font_open_builtin()==ESP_OK&&ttf_font_is_builtin()&&ttf_font_selected()==0);
   int slots[TTF_FONT_SLOTS-1];
   for(unsigned i=0;i<TTF_FONT_SLOTS-1;++i){
    size_t bytes;uint8_t *data=owned_font_copy(argv[1],&bytes);slots[i]=ttf_font_open_mem(data,bytes,"embedded");
-   assert(slots[i]>0&&ttf_font_slot_ready(slots[i])&&ttf_font_selected()==0&&ttf_font_slot_has_text(slots[i],text));
+   assert(slots[i]==(int)i+1&&ttf_font_slot_ready(slots[i])&&ttf_font_selected()==0&&ttf_font_slot_has_text(slots[i],text));
   }
   size_t before=live,bytes;uint8_t *overflow=owned_font_copy(argv[1],&bytes);
   assert(ttf_font_open_mem(overflow,bytes,"overflow")==-1&&live==before);

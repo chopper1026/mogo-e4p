@@ -186,6 +186,7 @@ SUITES = {
     "screenshot": [sys.executable, "tools/screenshot_host_test.py"],
     "haptics_shortcut": [sys.executable, "tools/haptics_shortcut_host_test.py"],
     "book": ["bash", "tools/run_book_host_tests.sh"],
+    "epub": ["bash", "tools/run_epub_host_tests.sh"],
     "book_toc": [sys.executable, "tools/test_book_toc.py"],
     "toc_progress_jump": [sys.executable, "tools/toc_progress_jump_host_test.py"],
     "lcd_frame": [sys.executable, "tools/test_lcd_frame_lifecycle.py"],

@@ -66,6 +66,7 @@ typedef struct {
     char family[EPUB_FACE_NAME_CAP];
     char path[EPUB_PATH_CAP]; ///< ZIP 内路径 / In-zip path
     int zip_index;
+    size_t size; ///< 解压后的字体字节数 / Uncompressed face size
     uint8_t slot; ///< 装载后的字体槽，0 表示还没装 / Loaded slot, 0 while not loaded
     bool failed; ///< 装过且失败，不再重试 / Tried and failed, never retried
 } epub_face_t;
@@ -128,8 +129,6 @@ struct book_epub {
     size_t css_cache_depth; ///< 样式缓存对应的章节目录深度 / Chapter directory depth for cached CSS
     int css_cache_links[EPUB_CSS_CACHE_LINKS_MAX]; ///< 样式缓存对应的有序样式 ZIP 下标 / Ordered stylesheet ZIP indices for cached CSS
     size_t css_cache_link_count; ///< 样式缓存对应的样式表数量 / Stylesheet count for cached CSS
-    size_t css_cache_face_count; ///< 预装字体时已知书内字体数 / Known face count when cached CSS preloaded fonts
-    bool css_cache_fonts_preloaded; ///< 样式缓存已执行字体预装 / Cached CSS already preloaded faces
 };
 typedef struct {
     uint32_t count;
@@ -1836,6 +1835,8 @@ static void font_stem_of(const char* name, char out[EPUB_FACE_NAME_CAP]) {
 // the scan runs first.
 static void face_add(book_epub_t* book, const char* family, const char* path, int zip_index) {
     if (!family[0] || !path[0] || book->face_count >= EPUB_FACE_MAX) return;
+    size_t size = zip_entry_size(book->zip, zip_index);
+    if (size < 64 || size > EPUB_FACE_SIZE_MAX) return;
     for (size_t i = 0; i < book->face_count; ++i) {
         if (!strcasecmp(book->faces[i].family, family)) return;
     }
@@ -1854,6 +1855,7 @@ static void face_add(book_epub_t* book, const char* family, const char* path, in
     snprintf(face->family, sizeof(face->family), "%s", family);
     snprintf(face->path, sizeof(face->path), "%s", path);
     face->zip_index = zip_index;
+    face->size = size;
 }
 
 // 按文件名认一遍包里的字体。按魔数逐条嗅探要给每个条目解压一次，代价太高，
@@ -1884,48 +1886,119 @@ static void epub_scan_faces(book_epub_t* book) {
 // `no PSRAM for 393408 px (free 269720)`).
 #define EPUB_FACE_RESERVE (1600u * 1024u)
 
-static uint8_t epub_load_face(book_epub_t* book, epub_face_t* face) {
-    size_t size = zip_entry_size(book->zip, face->zip_index);
-    if (size < 64 || size > EPUB_FACE_SIZE_MAX) return 0;
-    if (size + EPUB_FACE_RESERVE >
-        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) {
-        ESP_LOGW(TAG, "face %s needs %u KB; PSRAM left is short of the reserve",
-                 face->family, (unsigned)(size / 1024));
-        return 0;
-    }
+static bool epub_face_has_room(const epub_face_t* face, size_t free_bytes) {
+    if (face->size + EPUB_FACE_RESERVE <= free_bytes) return true;
+    ESP_LOGW(TAG, "face %s needs %u KB; PSRAM left is short of the reserve",
+             face->family, (unsigned)(face->size / 1024));
+    return false;
+}
+
+static void epub_load_face(book_epub_t* book, epub_face_t* face) {
+    size_t size = face->size;
+    if (!epub_face_has_room(face, heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) return;
     uint8_t* data = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (data == NULL) return 0;
-    if (zip_extract(book->zip, face->zip_index, data, size) != ESP_OK) {
+    if (data == NULL) return;
+    esp_err_t err = zip_extract(book->zip, face->zip_index, data, size);
+    if (err != ESP_OK) {
         heap_caps_free(data);
-        return 0;
+        face->failed = err != ESP_ERR_NO_MEM;
+        return;
     }
     int slot = ttf_font_open_mem(data, size, face->family);
     if (slot <= 0) {
         // 引擎在失败时已经释放了这块内存，这里不能再碰。
         // The engine already freed the bytes on failure; they must not be touched again.
+        face->failed = true;
         ESP_LOGW(TAG, "embedded face %s rejected (%u KB)", face->family, (unsigned)(size / 1024));
-        return 0;
+        return;
     }
+    face->slot = (uint8_t)slot;
     ESP_LOGI(TAG, "embedded face %s -> slot %d (%u KB)", face->family, slot,
              (unsigned)(size / 1024));
-    return (uint8_t)slot;
 }
 
-// CSS font-family 到字体槽。按需装载：只装这本书真正用到的字体，槽满或装不上就回退。
-// CSS font-family to a font slot. Loaded on demand, so only the faces this book really uses
-// are inflated; a full or unwilling slot falls back to the system face.
-static uint8_t epub_face_slot(void* ctx, const char* family, size_t len) {
-    book_epub_t* book = ctx;
-    if (!book->fonts_enabled || len == 0 || len >= EPUB_FACE_NAME_CAP) return 0;
-    for (size_t i = 0; i < book->face_count; ++i) {
-        epub_face_t* face = &book->faces[i];
-        if (face->failed || strlen(face->family) != len) continue;
-        if (strncasecmp(face->family, family, len)) continue;
-        if (face->slot == 0) face->slot = epub_load_face(book, face);
-        if (face->slot == 0) face->failed = true;
-        return face->slot;
+#define EPUB_FACE_MASK_COUNT (1u << EPUB_FACE_MAX)
+#define EPUB_FACE_MASK_WORD_BITS 32u
+_Static_assert(EPUB_FACE_MAX <= 32u / HTML_FONT_CANDIDATE_BITS,
+               "font candidates must fit in one packed list");
+
+typedef struct {
+    book_epub_t* book;
+    // 下标为此前候选的集合；只有集合里的字体全部不可用，当前字体才有需求。
+    // Index by the set of preceding candidates; all of them must be unavailable for this demand.
+    uint32_t prefixes[EPUB_FACE_MAX][EPUB_FACE_MASK_COUNT / EPUB_FACE_MASK_WORD_BITS];
+    unsigned order[EPUB_FACE_MAX];
+    unsigned seen;
+} epub_font_plan_t;
+
+static uint8_t epub_face_id(void* ctx, const char* family, size_t len) {
+    const epub_font_plan_t* plan = ctx;
+    if (len == 0 || len >= EPUB_FACE_NAME_CAP) return 0;
+    for (size_t i = 0; i < plan->book->face_count; ++i) {
+        const epub_face_t* face = &plan->book->faces[i];
+        if (!face->failed && strlen(face->family) == len && !strncasecmp(face->family, family, len))
+            return (uint8_t)(i + 1);
     }
     return 0;
+}
+
+static void epub_note_faces(void* ctx, uint32_t candidates) {
+    epub_font_plan_t* plan = ctx;
+    unsigned prefix = 0;
+    for (; candidates; candidates >>= HTML_FONT_CANDIDATE_BITS) {
+        unsigned index = (candidates & HTML_FONT_CANDIDATE_MASK) - 1u;
+        if (!plan->order[index]) plan->order[index] = ++plan->seen;
+        plan->prefixes[index][prefix / EPUB_FACE_MASK_WORD_BITS] |=
+            UINT32_C(1) << (prefix % EPUB_FACE_MASK_WORD_BITS);
+        if (plan->book->faces[index].slot) break;
+        prefix |= 1u << index;
+    }
+}
+
+static bool epub_face_needed(const epub_font_plan_t* plan, size_t index, unsigned unavailable) {
+    if (!plan->order[index]) return false;
+    // 枚举不可用集合的子集，最多 256 种，不依赖章节文字或标签数量。
+    // Enumerate subsets of the unavailable faces, at most 256 regardless of chapter size.
+    for (unsigned prior = unavailable;; prior = (prior - 1u) & unavailable) {
+        if (plan->prefixes[index][prior / EPUB_FACE_MASK_WORD_BITS] &
+            (UINT32_C(1) << (prior % EPUB_FACE_MASK_WORD_BITS))) return true;
+        if (!prior) return false;
+    }
+}
+
+// 优先让较小的当前候选占用 PSRAM；候选失败时才考虑同一段的下一套字体。
+// Admit smaller eligible faces first; a run's fallback only competes once its preferred faces fail.
+static void epub_admit_faces(const epub_font_plan_t* plan, size_t resident) {
+    book_epub_t* book = plan->book;
+    unsigned unavailable = 0;
+    while (resident < TTF_FONT_SLOTS - 1u) {
+        size_t best = book->face_count;
+        size_t free_bytes = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        unsigned original = unavailable;
+        for (size_t i = 0; i < book->face_count; ++i) {
+            const epub_face_t* face = &book->faces[i];
+            if (face->slot || (unavailable & (1u << i)) || !epub_face_needed(plan, i, unavailable)) continue;
+            if (!epub_face_has_room(face, free_bytes)) {
+                unavailable |= 1u << i;
+                continue;
+            }
+            if (best == book->face_count || face->size < book->faces[best].size ||
+                (face->size == book->faces[best].size && plan->order[i] < plan->order[best])) best = i;
+        }
+        // 先重扫刚解锁的回退项，再用 PSRAM；它们可能比当前候选更小。
+        // Rescan newly unblocked fallbacks before spending PSRAM: they may be smaller than the current choice.
+        if (unavailable != original) continue;
+        if (best == book->face_count) return;
+        epub_load_face(book, &book->faces[best]);
+        if (book->faces[best].slot) ++resident;
+        else unavailable |= 1u << best;
+    }
+}
+
+static uint8_t epub_face_slot(void* ctx, const char* family, size_t len) {
+    const epub_font_plan_t* plan = ctx;
+    uint8_t id = epub_face_id(ctx, family, len);
+    return id ? plan->book->faces[id - 1u].slot : 0;
 }
 
 static const char* css_find_key(const char* at, const char* end, const char* key) {
@@ -2013,107 +2086,6 @@ static void css_add_faces(book_epub_t* book, const char* css_path, const char* c
         if (index >= 0) face_add(book, sc->family, sc->path, index);
     }
     free(sc);
-}
-
-// 一个待装载的候选：字体表下标和它的字节数，用来按大小排序。
-// One load candidate: index into the face table plus its byte size, for size ordering.
-typedef struct {
-    size_t face;
-    size_t size;
-} face_pick_t;
-
-// CSS 的 font-family 是候选列表，第一个认得出来的才有意义；这里只挑出还没装载的名字，
-// 交给调用方排序后再装。
-// A CSS font-family is a candidate list and only the first known name counts. This picks the
-// names that are not loaded yet and leaves the ordered loading to the caller.
-static void epub_collect_picks(book_epub_t* book, const char* value, const char* end,
-                               face_pick_t* picks, size_t* pick_n) {
-    for (const char* p = value; p < end;) {
-        while (p < end && (space(*p) || *p == ',')) ++p;
-        const char* name = p;
-        while (p < end && *p != ',') ++p;
-        const char* name_end = p;
-        while (name_end > name && space(name_end[-1])) --name_end;
-        if (name_end > name && (*name == '"' || *name == '\'')) {
-            char quote = *name++;
-            if (name_end > name && name_end[-1] == quote) --name_end;
-        }
-        if (name_end <= name) continue;
-        size_t len = (size_t)(name_end - name);
-        for (size_t i = 0; i < book->face_count; ++i) {
-            epub_face_t* face = &book->faces[i];
-            if (face->failed || strlen(face->family) != len) continue;
-            if (strncasecmp(face->family, name, len)) continue;
-            if (!face->slot) {
-                bool known = false;
-                for (size_t k = 0; k < *pick_n; ++k) {
-                    if (picks[k].face == i) { known = true; break; }
-                }
-                if (!known && *pick_n < EPUB_FACE_MAX) {
-                    picks[*pick_n].face = i;
-                    picks[*pick_n].size = zip_entry_size(book->zip, face->zip_index);
-                    ++*pick_n;
-                }
-            }
-            break;
-        }
-    }
-}
-
-// 样式表里真正“选字体”的 font-family 在这里一次装完；@font-face 块跳过——那是在给字体
-// 本身命名，装它只会白占槽位。
-// 装载必须走这条浅栈路径：挂在解析回调上的话，它压在 html_text 的规则表与解析器帧之上，
-// 再叠一次 inflate 就把主任务的 8 KB 栈顶穿了（实测溢出点）。
-// Pre-load every face the stylesheet actually selects, skipping @font-face blocks, which name a
-// face rather than select one and would only waste a slot.
-// Loading has to happen on this shallow stack: driven from the parse callback it sits on top of
-// html_text's rule table and parser frames, and one more inflate overruns the 8 KB main stack --
-// which is exactly where the overflow was measured.
-static void epub_preload_faces(book_epub_t* book, const char* css, size_t len) {
-    if (!book->fonts_enabled || css == NULL || len == 0 || book->face_count == 0) return;
-    face_pick_t picks[EPUB_FACE_MAX];
-    size_t pick_n = 0;
-    const char* end = css + len;
-    for (const char* at = css; at < end;) {
-        const char* open = memchr(at, '{', (size_t)(end - at));
-        if (open == NULL) break;
-        const char* shut = memchr(open + 1, '}', (size_t)(end - open - 1));
-        if (shut == NULL) break;
-        bool at_rule = false;
-        for (const char* p = at; p < open; ++p) {
-            if (space(*p)) continue;
-            at_rule = *p == '@';
-            break;
-        }
-        if (!at_rule) {
-            const char* value = css_find_key(at, open, "font-family");
-            if (value != NULL) {
-                const char* stop = value;
-                while (stop < open && *stop != ';') ++stop;
-                epub_collect_picks(book, value, stop, picks, &pick_n);
-            }
-        }
-        at = shut + 1;
-    }
-    // 小字体先装：它们才是正文里反复用的那些，大字体只影响少数标题字。这样预算不够时
-    // 被跳过的总是那个最贵的。
-    // Smallest first: those are the ones body text keeps using, while a big face only covers a
-    // handful of heading glyphs. When the budget runs out it is then always the priciest face
-    // that gets skipped.
-    for (size_t i = 0; i + 1 < pick_n; ++i) {
-        for (size_t j = i + 1; j < pick_n; ++j) {
-            if (picks[j].size < picks[i].size) {
-                face_pick_t swap = picks[i];
-                picks[i] = picks[j];
-                picks[j] = swap;
-            }
-        }
-    }
-    for (size_t i = 0; i < pick_n; ++i) {
-        epub_face_t* face = &book->faces[picks[i].face];
-        uint8_t slot = epub_face_slot(book, face->family, strlen(face->family));
-        if (slot == 0) face->failed = true;
-    }
 }
 
 // <link> 的解析缓冲。1.2 KB 压在解析循环的每一轮上，而 css_add_faces 就在下面被调用，
@@ -2302,8 +2274,6 @@ static char *chapter_css(book_epub_t *book, const char *chapter_path,
         book->css_cache_depth = depth;
         memcpy(book->css_cache_links, links, link_count * sizeof(links[0]));
         book->css_cache_link_count = link_count;
-        book->css_cache_face_count = 0;
-        book->css_cache_fonts_preloaded = false;
         *borrowed = true;
         return book->css_cache;
     }
@@ -2321,30 +2291,44 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     bool css_borrowed = false;
     char *css = chapter_css(book, zip_entry_name(book->zip, book->chapters[i].zip_index),
                             text, len, &css_len, &css_borrowed);
-    // 先装字体再解析：装载挂在解析回调上，inflate 会压在 html_text 的解析器帧之上，
-    // 主任务栈就是那样被顶穿的。内联 style 里的写法仍由回调兜底。
-    // Load the faces before parsing: driven from the parse callback the inflate sits on top of
-    // html_text's parser frames, which is how the main stack got overrun. Inline styles still
-    // fall back to the callback.
-    if (!css_borrowed || !book->css_cache_fonts_preloaded ||
-        book->css_cache_face_count != book->face_count) {
-        epub_preload_faces(book, css, css_len);
-        if (css_borrowed && book->fonts_enabled) {
-            book->css_cache_fonts_preloaded = true;
-            book->css_cache_face_count = book->face_count;
+    epub_font_plan_t plan = {.book = book};
+    html_font_map_t fonts = {.resolve = epub_face_slot, .ctx = &plan};
+    bool use_fonts = book->fonts_enabled && book->face_count != 0;
+    size_t resident = 0;
+    if (use_fonts) {
+        for (size_t j = 0; j < book->face_count; ++j) if (book->faces[j].slot) ++resident;
+    }
+    // 槽满时不会装入新字体，直接用实际槽解析，不因未使用的字体重放章节。
+    // Full slots cannot admit another face; resolve immediately even if unused faces remain registered.
+    if (use_fonts && resident < TTF_FONT_SLOTS - 1u) {
+        for (size_t j = 0; j < book->face_count; ++j) {
+            const epub_face_t* face = &book->faces[j];
+            if (!face->slot && !face->failed) {
+                fonts.resolve = epub_face_id;
+                fonts.observe = epub_note_faces;
+                break;
+            }
         }
     }
-    html_font_map_t fonts = {0};
-    if (book->fonts_enabled && book->face_count) {
-        fonts.resolve = epub_face_slot;
-        fonts.ctx = book;
-    }
     err = html_to_blocks_with_css_target(text, len, css, css_len,
-                                         fonts.resolve ? &fonts : NULL,
+                                         use_fonts ? &fonts : NULL,
                                          anchor, source_offset, anchor_offset, out);
-    if (err == ESP_OK) chapter_breaks_prepare(book, i, out);
+    if (err == ESP_OK && plan.seen) {
+        epub_admit_faces(&plan, resident);
+        for (size_t j = 0; j < book->face_count; ++j) {
+            if (!plan.order[j] || !book->faces[j].slot) continue;
+            fonts.resolve = epub_face_slot;
+            fonts.observe = NULL;
+            // 样式重放只分配实际槽的 run；失败时保留首遍正文与链接。
+            // Replay allocates only resolved runs; on failure keep the first pass's text and links.
+            (void)html_text_resolve_fonts(text, len, css, css_len, &fonts, out);
+            break;
+        }
+    }
     if (!css_borrowed) free(css);
-    free(text); return err;
+    free(text);
+    if (err == ESP_OK) chapter_breaks_prepare(book, i, out);
+    return err;
 }
 esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,
                                 size_t *anchor_offset, html_text_t *out) {

@@ -41,7 +41,7 @@ typedef struct {
 
 /// 同时驻留的字体数。0 号槽固定给系统字体，1..N 按需装载书籍内嵌字体。
 /// Resident faces. Slot 0 is always the system face; slots 1..N hold embedded book faces.
-#define TTF_FONT_SLOTS 4
+#define TTF_FONT_SLOTS 5
 #define TTF_FONT_SLOT_SYSTEM 0
 
 /// 持有阅读绘制锁时盘点所有槽位、工作区和字形的唯一堆分配；回调不得修改或分配。

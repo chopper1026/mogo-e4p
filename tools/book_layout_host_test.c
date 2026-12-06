@@ -1103,21 +1103,22 @@ int main(void) {
     assert(book_layout_page_count()==1&&book_layout_page_image(0)==-1&&!book_layout_page_image_count(0));
     book_layout_set_images_visible(true);html_text_free(&composed);
 
-    // 按 run 换字体：槽 2 的每个字更宽。量宽没跟着 run 走的话，三个字仍然挤在一行里。
-    // Per-run faces: slot 2 is wider per glyph. If measuring ignored the runs, all three
+    // 按 run 换字体：槽 4 的每个字更宽。量宽没跟着 run 走的话，三个字仍然挤在一行里。
+    // Per-run faces: slot 4 is wider per glyph. If measuring ignored the runs, all three
     // glyphs would still fit on one line.
     {
         const char* runs_text = "甲甲乙";
         blk_t run_block = {.offset = 0, .len = 9, .image = -1, .run_first = 0, .run_count = 2};
-        html_run_t run_spans[] = {{0, 3, 1}, {3, 6, 2}};
+        html_run_t run_spans[] = {{.offset = 0, .len = 3, .slot = 1},
+                                  {.offset = 3, .len = 6, .slot = 4}};
         EpdRect run_box = {40, 0, 80, 60};
         const int old_cjk = test_cjk_advance;
         test_cjk_advance = 10;
-        test_slot_ready_mask = 0x7u;
-        // 槽 2 单字 75px：一行 80px 只放得下一个，槽 1 的 10px 三个都放得下。
-        // Slot 2 is 75 px per glyph: only one fits an 80 px line, whereas all three 10 px
+        test_slot_ready_mask = 1u | (1u << 1) | (1u << 4);
+        // 槽 4 单字 75px：一行 80px 只放得下一个，槽 1 的 10px 三个都放得下。
+        // Slot 4 is 75 px per glyph: only one fits an 80 px line, whereas all three 10 px
         // glyphs of slot 1 fit easily.
-        test_slot_advance[2] = 65;
+        test_slot_advance[4] = 65;
         book_layout_set_spacing(150, 0);
         book_layout_set_chapter_lead(0, 0);
         book_layout_set_first_line_indent(0);
@@ -1138,7 +1139,7 @@ int main(void) {
         capture_lines = false;
         book_layout_set_runs(NULL, 0);
         test_slot_ready_mask = 1u;
-        test_slot_advance[2] = 0;
+        test_slot_advance[4] = 0;
         test_cjk_advance = old_cjk;
     }
 

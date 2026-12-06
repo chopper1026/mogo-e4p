@@ -247,6 +247,16 @@ int main(void) {
     assert_runs_cover(&t);
     html_text_free(&t);
 
+    // body 字体是继承的默认值，不能覆盖内层容器；之后的普通段落仍继承 body。
+    // The body face is inherited, not reapplied over a nested container; the next paragraph still inherits body.
+    t = parse_faces("<body><div class='verse'><p>甲<span>乙</span></p></div><p>丙</p></body>",
+                    "body{font-family:A;text-align:center}.verse{font-family:B}", "甲乙\n丙");
+    assert(t.count == 2 && t.blocks[0].align == 1 && t.blocks[1].align == 1);
+    assert(t.blocks[0].run_count == 1 && t.runs[t.blocks[0].run_first].slot == 2);
+    assert(t.blocks[1].run_count == 1 && t.runs[t.blocks[1].run_first].slot == 1);
+    assert_runs_cover(&t);
+    html_text_free(&t);
+
     // 每块的 run 从自己的块首重新开始，上一段的字体不跨段。
     // Each block restarts its runs at its own first byte; a face never spans blocks.
     t = parse_faces("<p><span class='a'>甲</span></p><p>乙<span class='a'>丙</span></p>",
@@ -254,6 +264,31 @@ int main(void) {
     assert(t.count == 2);
     assert(t.blocks[0].run_count == 1 && t.runs[0].slot == 1 && t.runs[0].len == 3);
     assert(t.blocks[1].run_count == 2 && t.runs[1].slot == 0 && t.runs[2].slot == 1);
+    assert_runs_cover(&t);
+    html_text_free(&t);
+
+    // 只重放字体；分配失败不能丢掉第一遍解析出的正文、图片或脚注链接。
+    // Replay faces only; allocation failure must preserve the first pass's text, image and note link.
+    const char* replay_html = "<body><p id='start'>甲<a href='#fn1' epub:type='noteref'>"
+                              "<img src='icon.png'/></a><br/>乙</p><img src='real.png'/></body>";
+    const char* replay_css = "body{font-family:A}";
+    const html_font_map_t replay_fonts = {.resolve = resolve_faces};
+    assert(html_to_blocks_with_css(replay_html, strlen(replay_html), replay_css,
+                                   strlen(replay_css), &t) == ESP_OK);
+    assert(t.count == 3 && t.image_count == 1 && t.link_count == 1 && t.anchor_count == 1);
+    char* original_text = t.utf8;
+    blk_t* original_blocks = t.blocks;
+    html_test_fail_after = 2;
+    assert(html_text_resolve_fonts(replay_html, strlen(replay_html), replay_css, strlen(replay_css),
+                                   &replay_fonts, &t) == ESP_ERR_NO_MEM);
+    assert(t.utf8 == original_text && t.blocks == original_blocks && !t.runs && t.run_count == 0);
+    assert(t.image_count == 1 && t.link_count == 1 && t.anchor_count == 1);
+    html_test_fail_after = -1;
+    assert(html_text_resolve_fonts(replay_html, strlen(replay_html), replay_css, strlen(replay_css),
+                                   &replay_fonts, &t) == ESP_OK);
+    assert(t.utf8 == original_text && t.blocks == original_blocks && t.run_count == 2);
+    assert(t.image_count == 1 && t.link_count == 1 && t.anchor_count == 1);
+    assert(t.blocks[0].run_count == 1 && t.blocks[1].run_count == 1 && t.blocks[2].run_count == 0);
     assert_runs_cover(&t);
     html_text_free(&t);
 
