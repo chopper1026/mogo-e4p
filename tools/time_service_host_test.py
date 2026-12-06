@@ -219,9 +219,10 @@ static bool s_config_busy,s_time_active,s_time_automatic,s_time_cancel,s_stoppin
 static uint32_t s_time_pending_utc;
 enum {WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_READY};
 static struct {int state;} s_status;
-static int impl_result,impl_calls,cancel_reads;
+static int impl_result,impl_calls,cancel_reads, power_save_disables;
+static void wifi_transfer_set_idle_power_save(bool enabled){assert(!enabled&&s_time_active&&s_config_busy);++power_save_disables;}
 static bool cancel_time_sync(bool automatic_only){++cancel_reads;return !s_time_active||(!automatic_only||s_time_automatic);}
-static esp_err_t sync_time_impl(uint32_t *utc){assert(s_time_active&&s_config_busy);++impl_calls;*utc=wall;return impl_result;}
+static esp_err_t sync_time_impl(uint32_t *utc){assert(s_time_active&&s_config_busy&&power_save_disables==impl_calls+1);++impl_calls;*utc=wall;return impl_result;}
 static esp_err_t sync_time_online_impl(uint32_t *utc){return sync_time_impl(utc);}
 '''+function('sync_time_run',root/'components/wifi_transfer/wifi_transfer.c')+r'''
 int main(void){uint32_t utc;

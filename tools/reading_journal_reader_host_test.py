@@ -16,6 +16,7 @@ unit = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "book_file_path.h"
 #define ESP_OK 0
 enum {READING,SHELF,CATEGORIES,SEARCH,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_BACKGROUND};
 typedef struct {int64_t now_ms;} app_ctx_t;
@@ -120,6 +121,8 @@ int main(void){
     assert(s_view==SHELF&&category_suspends==2&&keyboard_ends==2&&category_resets==2);
     s_view=SHELF;s_shelf_selecting=true;before_lock(&ctx);
     assert(!s_shelf_selecting&&s_view==SHELF&&category_suspends==3&&selections_cleared==3&&shelf_restores==3);
+    strcpy(s_reader_session.book.path,"/sdcard/highlights/Book.txt");s_text="note";
+    lock_persist(&ctx);assert(latest==1);
     puts("PASS: actual reader timing excludes panels/shelf/unloaded/sleep/backward/gapped/idle intervals; before_lock is write-free with live snapshot and lock_persist commits cleanly");
 }
 '''
@@ -128,5 +131,5 @@ with tempfile.TemporaryDirectory(prefix="journal-reader-") as directory:
     env, compiler = toolchain(work)
     source, binary = work / "test.c", work / "test"
     source.write_text(unit)
-    subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(source), "-o", str(binary)], env=env, check=True)
+    subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I", str(ROOT / "main/book"), str(source), "-o", str(binary)], env=env, check=True)
     subprocess.run([str(binary)], env=env, check=True)
