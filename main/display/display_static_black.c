@@ -48,7 +48,7 @@ bool display_static_black_changed(const EpdiyHighlevelState *hl, EpdRect a, EpdR
 }
 
 static bool pack_frame(EpdiyHighlevelState *hl, EpdRect a, int w, int h,
-                       bool stable_only, bool full_body, uint8_t hold, const EpdRect *chrome,
+                       bool stable_only, bool full_body, bool body_black_topup, uint8_t hold, const EpdRect *chrome,
                        bool reinforce_black, bool reinforce_white, bool *changed) {
     bool outside_drive = false;
     const int x1 = a.x + a.width, y1 = a.y + a.height, stride = w / 2;
@@ -72,13 +72,14 @@ static bool pack_frame(EpdiyHighlevelState *hl, EpdRect a, int w, int h,
             const bool body = inside_row && x >= a.x && x < x1;
             const bool bar = (x >= start0 && x < end0) || (x >= start1 && x < end1);
             const unsigned target = body || bar || stable_only ? pixel(front, x) : old;
-            const bool body_equal = body && full_body && target != 0 &&
+            const bool body_equal = body && full_body && (target != 0 || body_black_topup) &&
                 !(reinforce_white && target == STATIC_WHITE_SLOT);
             if (((body || bar) && target != old) || body_equal) {
                 diff[x] = (uint8_t)((target << 4) | old);
                 *changed |= target != old;
             } else {
-                const bool black = !body && reinforce_black && old == 0 && (!stable_only || target == 0);
+                const bool body_black = body && !full_body && body_black_topup && old == 0 && target == 0;
+                const bool black = body_black || (!body && reinforce_black && old == 0 && (!stable_only || target == 0));
                 const bool white = !body && reinforce_white && (old & target) == 15 &&
                     e0470_white_field_contains(&paper, x);
                 diff[x] = black ? 0 : white ? STATIC_WHITE_CODE : hold;
@@ -119,9 +120,10 @@ static bool draw(EpdiyHighlevelState *hl, const EpdWaveform *waveform,
         }
     }
     const uint8_t hold = full_body ? 0xee : 0xff;
+    bool body_black_topup = false;
     if (full_body) {
         for (int f = 0; f < base->phases; ++f)
-            if (e0470_phase_action(base, f, 0, 0) || e0470_phase_action(base, f, 14, 14) ||
+            if (e0470_phase_action(base, f, 14, 14) ||
                 (white_phase >= 0 && e0470_phase_action(base, f, STATIC_WHITE_SLOT, STATIC_WHITE_SLOT))) return false;
     }
     const int w = epd_width(), h = epd_height();
@@ -131,8 +133,9 @@ static bool draw(EpdiyHighlevelState *hl, const EpdWaveform *waveform,
     if (!lut) return false;
     memcpy(lut, base->luts, bytes);
     unsigned pushes = 0;
-    // 00 和 DD 分别代表区外静态黑和静态白；有背景时，仅在原 DD 保持时借用该编码。
-    // Reserve 00 and DD for static outside black and white; in the background table DD must originally hold.
+    // 00 和 DD 分别代表区外静态黑和静态白；有背景时，原 DD 须保持，原 00 须全保持或与末尾补黑逐相一致。
+    // Reserve 00 and DD for static outside black and white; in full_body mode DD must originally hold
+    // and original 00 must either hold or match the trailing black pushes phase-for-phase.
     for (int f = base->phases - 1; f >= 0; --f) {
         if (!full_body) lut[f][15][3] &= 0xfc;
         if (white_phase >= 0) {
@@ -151,7 +154,29 @@ static bool draw(EpdiyHighlevelState *hl, const EpdWaveform *waveform,
         heap_caps_free(lut);
         return false;
     }
-    const bool outside_drive = pack_frame(hl, a, w, h, stable_only, full_body, hold, chrome,
+    bool zero_all = true, match_all = true;
+    for (int f = 0; f < base->phases; ++f) {
+        const int orig = e0470_phase_action(base, f, 0, 0);
+        const int built = (lut[f][0][0] >> 6) & 3;
+        if (orig != 0) zero_all = false;
+        if (orig != built) match_all = false;
+    }
+    if (full_body) {
+        if (!zero_all && !match_all) {
+            heap_caps_free(lut);
+            return false;
+        }
+        body_black_topup = !zero_all;
+    } else if (!stable_only) {
+        // 周期局刷补偿同时覆盖局刷区内外未变纯黑，消除区域内外深浅断层。
+        // Periodic partial-update reinforcement covers unchanged black both inside and outside the area.
+        body_black_topup = pushes > 0;
+    } else {
+        // 无背景阅读翻页：当源表 (0,0) 与末尾补黑逐相一致时，正文内未变纯黑同帧补推。
+        // Plain reader turns: reinforce in-body unchanged black when the source table's (0,0) matches the trailing pushes.
+        body_black_topup = !zero_all && match_all;
+    }
+    const bool outside_drive = pack_frame(hl, a, w, h, stable_only, full_body, body_black_topup, hold, chrome,
                                           pushes > 0, white_phase >= 0, &changed);
     if ((!chrome && !outside_drive) || (chrome && !changed)) {
         heap_caps_free(lut);

@@ -77,12 +77,18 @@ int main(void) {
         for (int f = 7; f < p->phases; ++f) pushes += e0470_phase_action(p, f, 0, 15) == 1;
         assert(pushes >= 4);
         if (i == 1) {
-            int white_actions = 0;
-            for (int f = 0; f < p->phases; ++f) {
-                assert(!e0470_phase_action(p, f, 0, 0) && !e0470_phase_action(p, f, 14, 14));
+            int white_actions = 0, black_topup = 0, tail_seen = 0;
+            for (int f = p->phases - 1; f >= 0; --f) {
+                const int b15 = e0470_phase_action(p, f, 0, 15);
+                const int b00 = e0470_phase_action(p, f, 0, 0);
+                const int want = (b15 == 1 && tail_seen < 4) ? 1 : 0;
+                if (b15 == 1) ++tail_seen;
+                assert(b00 == want);
+                black_topup += b00 == 1;
+                assert(!e0470_phase_action(p, f, 14, 14) && !e0470_phase_action(p, f, 13, 13));
                 white_actions += e0470_phase_action(p, f, 15, 15) != 0;
             }
-            assert(white_actions > 0);
+            assert(black_topup == 4 && white_actions > 0);
         }
     }
 
@@ -156,8 +162,8 @@ int main(void) {
         assert(first_black >= 0 && last <= (int)soft->phases - 4);
         assert(!erase_after_black);
     }
-    // 普通纯文字翻页复用这套已验证文字序列：相同灰阶全保持，不能改字形目标或原厂水波纹表。
-    // Ordinary text turns share these proven text phases: equal grays hold, retaining glyph targets and the vendor ripple table.
+    // 普通纯文字翻页复用这套已验证文字序列：非黑相同灰阶全保持，未变纯黑 (0,0) 在 15→0 末尾 4 拍单向补黑。
+    // Ordinary text turns share these proven text phases: non-black equal grays hold, and unchanged black (0,0) gets 4 trailing darken pushes aligned to 15->0.
     const EpdWaveformPhases* raw=e0470_waveform_phases(&E0470_WAVEFORM,MODE_GL16);
     unsigned held=0,edge_runs=0;
     for(int to=0;to<16;++to) {
@@ -170,7 +176,7 @@ int main(void) {
             if(old_run>old_max)old_max=old_run;
             if(new_run>new_max)new_max=new_run;
             old_same+=e0470_phase_action(raw,f,to,to)!=0;
-            assert(e0470_phase_action(soft,f,to,to)==0);
+            if (to > 0) assert(e0470_phase_action(soft,f,to,to)==0);
         }
         held+=old_same>0;
         if(to>0&&to<15) {
@@ -178,6 +184,16 @@ int main(void) {
             assert(new_max<=old_max);edge_runs+=new_max<old_max;
         }
     }
+    int text_topup = 0, text_tail = 0;
+    for (int f = soft->phases - 1; f >= 0; --f) {
+        const int b15 = e0470_phase_action(soft, f, 0, 15);
+        const int b00 = e0470_phase_action(soft, f, 0, 0);
+        const int want = (b15 == 1 && text_tail < 4) ? 1 : 0;
+        if (b15 == 1) ++text_tail;
+        assert(b00 == want);
+        text_topup += b00 == 1;
+    }
+    assert(text_topup == 4);
     assert(held==16&&edge_runs>=10);
     // 水波纹：白列仍是原厂（黑→白 18 次擦白、中灰→白保留前导擦除），
     // 只把 to=0 的黑列补到 18 次，37 相与 8 带 44 拍不变。
@@ -235,23 +251,68 @@ int main(void) {
             black += e0470_phase_action(full_page, f, 0, from) == 1;
         assert(black == 18);
     }
-    // 背景表固定 29 相：黑→白连续 21 拍，末尾 3 相保持。
-    // The background table keeps 29 phases: 21 consecutive white pushes from black, then three holds.
+    // 背景表固定 33 相（取消二次黑饱和裁剪）：黑→白连续 21 拍，末尾 3 相保持。
+    // The background table keeps 33 phases (no second black-sat cut): 21 consecutive white pushes from black, then three holds.
     s_bg_path = "card:/backgrounds/paper.bmp";
     const EpdWaveform* bg = display_reader_bg_waveform();
     const EpdWaveformPhases* bgp = e0470_waveform_phases(bg, MODE_GL16);
     assert(bgp && bgp->luts && !bgp->phase_times);
-    assert(bgp->phases == 29);
+    assert(bgp->phases == 33);
     for (int f = 0; f < bgp->phases; ++f)
-        assert(e0470_phase_action(bgp, f, 15, 0) == (f >= 5 && f < 26 ? 2 : 0));
-    // 逐相锁定旧版灰→白：前段单向推白、间隔 2 相、补 6 拍白、末尾保持 3 相。
-    // Check every phase of the old gray-to-white sequence: white pushes, 2 holds, 6 more pushes, 3 holds.
-    static const int first_push[15] = {0, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 11};
+        assert(e0470_phase_action(bgp, f, 15, 0) == (f >= 9 && f < 30 ? 2 : 0));
+    // 逐相锁定旧版灰→白（33 相右对齐到第 30 相前）：前段单向推白、间隔 2 相、补 6 拍白、末尾保持 3 相。
+    // Check every phase of the old gray-to-white sequence right-aligned before phase 30: white pushes, 2 holds, 6 more pushes, 3 holds.
+    static const int first_push[15] = {0, 5, 6, 6, 6, 7, 7, 8, 8, 9, 9, 10, 11, 12, 15};
     for (int from = 1; from < 15; ++from)
         for (int f = 0; f < bgp->phases; ++f) {
-            const int expected = ((f >= first_push[from] && f < 18) || (f >= 20 && f < 26)) ? 2 : 0;
+            const int expected = ((f >= first_push[from] && f < 22) || (f >= 24 && f < 30)) ? 2 : 0;
             assert(e0470_phase_action(bgp, f, 15, from) == expected);
         }
+    // 背景表无二次黑饱和裁剪：33 相、末尾 3 相保持、to=0 保持 18 拍推黑；
+    // 全部 to=1..14、任意 from!=to 完整保留与无背景水波纹基底一致的黑饱和段与灰阶尾。
+    // Background table without second black-sat cut: 33 phases, three trailing holds, 18 black
+    // pushes for to=0, and every to=1..14 (from!=to) keeps the plain water base's full black
+    // saturation run and gray tail.
+    for (int from = 1; from < 16; ++from) {
+        int bg_black = 0;
+        for (int f = 0; f < bgp->phases; ++f) bg_black += e0470_phase_action(bgp, f, 0, from) == 1;
+        assert(bg_black == 18);
+    }
+    // 未变纯黑 (0,0) 在 15→0 末尾 4 拍（26..29）单向补黑，无擦白、末尾 3 相保持。
+    // Unchanged black (0,0) gets 4 trailing darken pushes (26..29) aligned with 15->0, no erase and 3 trailing holds.
+    for (int f = 0; f < bgp->phases; ++f)
+        assert(e0470_phase_action(bgp, f, 0, 0) == (f >= 26 && f < 30 ? 1 : 0));
+    for (int to = 1; to < 15; ++to) {
+        for (int from = 0; from < 16; ++from) {
+            if (from == to) {
+                for (int f = 0; f < bgp->phases; ++f) assert(e0470_phase_action(bgp, f, to, from) == 0);
+                continue;
+            }
+            for (int f = bgp->phases - 3; f < bgp->phases; ++f)
+                assert(e0470_phase_action(bgp, f, to, from) == 0);
+            int ar = 0, er = 0, sr = 0;
+            while (ar < ripple->phases && !e0470_phase_action(ripple, ar, to, from)) ++ar;
+            while (ar + er < ripple->phases && e0470_phase_action(ripple, ar + er, to, from) == 2) ++er;
+            while (ar + er + sr < ripple->phases && e0470_phase_action(ripple, ar + er + sr, to, from) == 1) ++sr;
+            int zr = ripple->phases;
+            while (zr > ar && !e0470_phase_action(ripple, zr - 1, to, from)) --zr;
+
+            int ab = 0, eb = 0, sb = 0;
+            while (ab < bgp->phases && !e0470_phase_action(bgp, ab, to, from)) ++ab;
+            while (ab + eb < bgp->phases && e0470_phase_action(bgp, ab + eb, to, from) == 2) ++eb;
+            while (ab + eb + sb < bgp->phases && e0470_phase_action(bgp, ab + eb + sb, to, from) == 1) ++sb;
+            int zb = bgp->phases;
+            while (zb > ab && !e0470_phase_action(bgp, zb - 1, to, from)) --zb;
+
+            const int tail_len = zr - (ar + er + sr);
+            assert(zb == bgp->phases - 3);
+            assert(zb - (ab + eb + sb) == tail_len);
+            for (int i = 0; i < tail_len; ++i)
+                assert(e0470_phase_action(bgp, ab + eb + sb + i, to, from) ==
+                       e0470_phase_action(ripple, ar + er + sr + i, to, from));
+            assert(sb == sr);
+        }
+    }
     // 插图页派生表：深色对保留前导擦白（旧字落到图片灰时从白轨落位，不留字形），相等对
     // 仍置保持（脏区膨胀带上的未变化像素不会被黑白往返推出一圈细线）。背景派生表只保
     // 前半段的裁剪，深色对的前导擦白为 0。

@@ -2,9 +2,10 @@
 #pragma once
 #include "epdiy.h"
 
-/// 普通纯文字翻页：白底到中灰的少量回浅脉冲提前，to=0 补回原厂 18 次推黑。
-/// Plain text turns: advance a few gray-edge settling pulses and restore the vendor's
-/// 18 black pushes for to=0.
+/// 普通纯文字翻页：白底到中灰的少量回浅脉冲提前，to=0 补回原厂 18 次推黑，
+/// 未变纯黑 (0,0) 在 15→0 末尾补 4 拍单向推黑以消除新旧字重叠发花。
+/// Plain text turns: advance a few gray-edge settling pulses, restore the vendor's
+/// 18 black pushes for to=0, and reinforce unchanged black (0,0) on the last four 15->0 pushes.
 const EpdWaveform* display_reader_text_waveform(void);
 
 /// 阅读页整页输出：原厂 GL16 序列，纯白目标沿用主页水波纹的完整擦白列，
@@ -29,14 +30,18 @@ const EpdWaveform* display_reader_water_waveform(void);
 /// 无背景设置分支的水波纹基底，供统一目录显式选择。/ Background-independent water base for explicit catalog selection.
 const EpdWaveform* display_reader_water_base_waveform(void);
 
-/// 背景页派生表：在水波纹表上再裁擦除与白/黑饱和，to=0 增黑保留；相数更少，
-/// 深色图形上的黑闪更短。白列不跟随裁剪，改用主页水波纹已验证的 24 拍，旧字转白才擦得净。
+/// 背景页派生表：在水波纹表上仅再裁擦除与白饱和（33 相，不二次裁黑饱和），to=0 增黑 18 拍，
+/// 全部 to=1..14 完整保留与无背景表一致的 13 拍（to=4 为 12 拍）黑饱和段，未变纯黑 (0,0)
+/// 在 15→0 末尾补 4 拍单向推黑以消除方格/点阵或旧字重合灰点，深色对剥前导擦白、其余非白等灰保持。
+/// 白列黑→白连续 21 拍、灰→白沿用主页水波纹单向序列，末尾保持 3 相。
 /// page 与 water accessor 在背景开启时都会返回这张表。
-/// Background derivative: the water table trimmed once more on erase and both saturation
-/// runs while keeping the to=0 boost; fewer phases and shorter black flashing over dark
-/// graphics. The white column skips the trim and keeps the main water table's verified 24
-/// pushes, so erased text reaches pure white. Both page and water accessors return it while
-/// a background is set.
+/// Background derivative: 33-phase second-pass trim of the water table on erase and white
+/// saturation only (no second black-saturation cut), keeping 18-push to=0, full 13-push
+/// (12 for to=4) black saturation across every to=1..14 pair, and 4 trailing darken pushes on
+/// unchanged black (0,0) aligned to 15->0 to eliminate gray dots over grid/dots or prior text,
+/// while stripping dark-pair erase and holding non-black equal grays. The white column uses
+/// 21 black-to-white pushes and the main-water one-way gray-to-white runs before three holds.
+/// Both page and water accessors return it while a background is set.
 const EpdWaveform* display_reader_bg_waveform(void);
 
 /// 插图页派生表：与背景表同源，但深色对保留前导擦白（旧字落到图片灰也从白轨落位），

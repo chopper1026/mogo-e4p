@@ -58,6 +58,24 @@
  * Frozen revision (2026-12-04): leave daytime tables intact and use only recipe 27 for ordinary night turns.
  * Same-state top-up is limited to black and white endpoints without adding phases.
  * There is no runtime entry for comparison waveforms.
+ * 冻结修订（2026-12-06）：用户反馈开启阅读背景后文字变灰变淡，实测 29 相零增时补强后改用方案 2：
+ * 取消背景派生表的二次黑饱和裁剪（BG_TRIM_SAT_CUT=0），相数由 29 相调整为 33 相，全部 to=1..14
+ *（无论白底还是灰底起点）完整保留与无背景表及 37 相归一表一致的 13 拍（to=4 为 12 拍）黑饱和段；
+ * 同时针对文字压在方格/点阵或旧字重合处出现灰点的问题，给背景表与无背景普通文字翻页表的未变纯黑
+ * (0,0) 均在 15→0 末尾补 4 拍单向推黑（不擦白、不增相数、无黑闪），其余非白等灰 (1..14,1..14) 仍全保持；
+ * 末尾 3 相保持、to=0 补黑 18 拍、白列（黑→白 21 拍与主页单向灰→白）及深色对剥擦白不变；
+ * 独立插图表保留 BG_IMAGE_SAT_CUT=4（33 相），无背景水波纹与夜间表均不变。
+ * Frozen revision (2026-12-06): after user testing of the 29-phase zero-cost boost for pale
+ * background text, switch to option 2: stop second-pass black-saturation trimming on the
+ * background derivative (BG_TRIM_SAT_CUT=0), moving it from 29 to 33 phases so every to=1..14
+ * pair (from both white and gray backgrounds) retains the full 13-push (12 for to=4) black
+ * saturation run matching the plain reader and 37-phase normalize tables. To eliminate gray
+ * dots where glyphs land on isolated 1px grid/dot points or prior text, also reinforce
+ * unchanged black (0,0) with 4 trailing darken pushes aligned to 15->0 on both the background
+ * table and the plain text-turn table (no erase, no extra phases, no flashing) while keeping
+ * non-black equal pairs (1..14) held. Trailing three holds, 18-push to=0, white column
+ * (21-push black-to-white plus main-water one-way gray-to-white), dark-pair erase stripping,
+ * the illustration table (BG_IMAGE_SAT_CUT=4, 33 phases), plain water and night tables stay unchanged.
  */
 #include "display_reader_waveform.h"
 #include "display_main_waveform.h"
@@ -69,18 +87,22 @@
 #include <stdbool.h>
 #include <string.h>
 
-// 背景页二次裁剪参数：在 37 相水波纹表上再收余量，目标 28 相上下。
-// Second-pass trim for background pages: shave more slack off the 37-phase water table,
-// aiming for roughly 28 phases.
+// 背景页二次裁剪参数：在 37 相水波纹表上仅收擦除与白饱和余量、不二次裁黑饱和（33 相）。
+// Second-pass trim for background pages: shave erase and white-saturation slack off the 37-phase
+// water table while keeping black saturation uncut (33 phases).
 #define BG_TRIM_ERASE_MAX 7
-#define BG_TRIM_SAT_CUT 4
+#define BG_TRIM_SAT_CUT 0
 #define BG_TRIM_WHITE_SAT_CUT 3
 #define BG_TRIM_HOLD 3
 #define BG_BLACK_TO_WHITE_PUSHES 21
-// 插图页不裁擦除：原厂最长 19 相全留，旧字转图片灰才不会半路停住留下字形。
+// 阅读翻页未变纯黑 (0,0) 末尾单向补黑拍数：对齐 15→0 末段，与栏位静态黑补偿一致。
+// Trailing darken pushes for unchanged black (0,0) on reader turns: aligned with 15->0 and chrome reinforcement.
+#define READER_BLACK_TOPUP_PUSHES 4
+// 插图页不裁擦除：原厂最长 19 相全留，旧字转图片灰才不会半路停住留下字形；黑饱和裁切维持 4 拍（33 相）。
 // Illustration pages keep the vendor erase uncut (19 phases max), so an old glyph turning
-// into an image gray cannot stall halfway and leave its shape behind.
+// into an image gray cannot stall halfway and leave its shape behind; black sat cut stays at 4 (33 phases).
 #define BG_IMAGE_ERASE_MAX 19
+#define BG_IMAGE_SAT_CUT 4
 
 static uint8_t s_data[E0470_GL16_FRAMES][16][4];
 static const EpdWaveformPhases s_phases = {E0470_GL16_FRAMES, (const uint8_t*)s_data, NULL};
@@ -139,6 +161,30 @@ static void copy_white_column(uint8_t (*dst)[16][4]) {
         memcpy(dst[f][15], water->luts + ((size_t)f * 16 + 15) * 4, 4);
 }
 
+// 表字节布局与裁表工具一致：data[frame][to][from/4]，每字节高位起 4 个 2bit 动作。
+// Same byte layout as the trim tool: data[frame][to][from/4], four 2-bit actions MSB-first.
+static int bg_get(const uint8_t (*data)[16][4], int f, int to, int from) {
+    return (data[f][to][from / 4] >> (6 - 2 * (from % 4))) & 3;
+}
+static void bg_set(uint8_t (*data)[16][4], int f, int to, int from, int v) {
+    const int shift = 6 - 2 * (from % 4);
+    data[f][to][from / 4] =
+        (uint8_t)((data[f][to][from / 4] & ~(3u << shift)) | ((unsigned)v << shift));
+}
+
+// 未变纯黑 (0,0) 借用 15→0 末尾 4 拍单向补黑，压实文字重叠与方格/点阵重合灰点，不擦白、无黑闪。
+// Reinforce unchanged black (0,0) on the last four 15->0 pushes (no erase, no flash)
+// so glyphs overlapping prior text or grid/dots stay solid black.
+static void add_black_topup(uint8_t (*data)[16][4], int frames) {
+    int topup = 0;
+    for (int f = frames - 1; f >= 0 && topup < READER_BLACK_TOPUP_PUSHES; --f) {
+        if (bg_get(data, f, 0, 15) == 1) {
+            bg_set(data, f, 0, 0, 1);
+            ++topup;
+        }
+    }
+}
+
 static void set_action(int phase, int to, int action) {
     // from=15 占该字节最低两位；其余三对不变。/ from=15 occupies only the lowest two bits.
     s_data[phase][to][3] = (uint8_t)((s_data[phase][to][3] & ~3u) | (unsigned)action);
@@ -180,6 +226,7 @@ const EpdWaveform* display_reader_text_waveform(void) {
     }
     copy_white_column(s_data);
     e0470_boost_black_column(s_data, E0470_GL16_FRAMES);
+    add_black_topup(s_data, E0470_GL16_FRAMES);
     s_waveform.temp_intervals = E0470_TEXTTURN_WAVEFORM.temp_intervals;
     s_ready = true;
     return &s_waveform;
@@ -230,17 +277,6 @@ static const EpdWaveform* water_table(void) {
 // Dark-pair ceiling: a pair with both from and to at or below it counts as text moving
 // over dark art and gets its leading white erase stripped.
 #define BG_DARK_MAX 7
-
-// 表字节布局与裁表工具一致：data[frame][to][from/4]，每字节高位起 4 个 2bit 动作。
-// Same byte layout as the trim tool: data[frame][to][from/4], four 2-bit actions MSB-first.
-static int bg_get(const uint8_t (*data)[16][4], int f, int to, int from) {
-    return (data[f][to][from / 4] >> (6 - 2 * (from % 4))) & 3;
-}
-static void bg_set(uint8_t (*data)[16][4], int f, int to, int from, int v) {
-    const int shift = 6 - 2 * (from % 4);
-    data[f][to][from / 4] =
-        (uint8_t)((data[f][to][from / 4] & ~(3u << shift)) | ((unsigned)v << shift));
-}
 
 // 原厂对深色对的骨架是「先冲白轨擦除、再压黑轨饱和、灰尾落位」——深底图片上的
 // 文字足迹每次翻页都整段白→黑往返，这就是黑闪。对角迁移（白→黑）没有擦除、直接
@@ -320,10 +356,10 @@ static void bg_copy_white_column(uint8_t (*data)[16][4], int frames,
 
 // 两张派生表共用二次裁剪、黑列补强与等灰保持；其白列由调用方分别设置。
 // The derivatives share trimming, black-column boost and equal-gray holds; callers set their white columns.
-static int build_bg_derivative(uint8_t (*data)[16][4], int erase_max, bool strip_dark_erase) {
+static int build_bg_derivative(uint8_t (*data)[16][4], int erase_max, int sat_cut, bool strip_dark_erase) {
     const EpdWaveformPhases* base = e0470_waveform_phases(water_table(), MODE_GL16);
     if (!base || !base->luts || base->phases != E0470_GL16_FRAMES || base->phase_times) return 0;
-    const e0470_trim_t trim = {erase_max, BG_TRIM_SAT_CUT, BG_TRIM_WHITE_SAT_CUT, BG_TRIM_HOLD};
+    const e0470_trim_t trim = {erase_max, sat_cut, BG_TRIM_WHITE_SAT_CUT, BG_TRIM_HOLD};
     const int frames = e0470_waveform_trim(base, &trim, data);
     if (!frames) return 0;
     e0470_boost_black_column(data, frames);
@@ -340,10 +376,12 @@ static int build_bg_derivative(uint8_t (*data)[16][4], int erase_max, bool strip
 
 const EpdWaveform* display_reader_bg_waveform(void) {
     if (s_bg_ready) return &s_bg_waveform;
-    // 纯文字页：深色对也剥掉前导擦白，深底图形上的黑闪最短。
-    // Text pages: dark pairs lose their leading erase too, the shortest flash over dark art.
-    const int frames = build_bg_derivative(s_bg_data, BG_TRIM_ERASE_MAX, true);
+    // 纯文字页：深色对剥掉前导擦白、不二次裁黑饱和（33 相），保住全部字边黑度与较短黑闪。
+    // Text pages: strip dark-pair leading erase without cutting black saturation again (33 phases)
+    // to preserve full glyph-edge darkness while keeping flash short over dark art.
+    const int frames = build_bg_derivative(s_bg_data, BG_TRIM_ERASE_MAX, BG_TRIM_SAT_CUT, true);
     if (!frames) return water_table();
+    add_black_topup(s_bg_data, frames);
     // 从灰恢复原来的主页白列；黑→白单独延长推白段，末尾仍保持 3 相。
     // Restore the old main-water sequence from gray; extend only black-to-white, leaving three trailing holds.
     bg_copy_white_column(s_bg_data, frames, display_main_water_waveform(), 1);
@@ -367,7 +405,7 @@ const EpdWaveform* display_reader_image_waveform(void) {
     // settle on an image gray from the white rail and leave no shape; equal pairs still hold,
     // so the pixels dilation drags along no longer take a white-black trip that draws a thin
     // outline.
-    const int frames = build_bg_derivative(s_image_data, BG_IMAGE_ERASE_MAX, false);
+    const int frames = build_bg_derivative(s_image_data, BG_IMAGE_ERASE_MAX, BG_IMAGE_SAT_CUT, false);
     if (!frames) return water_table();
     bg_copy_white_column(s_image_data, frames, water_table(), 0);
     s_image_phases = (EpdWaveformPhases){.phases = frames, .luts = (const uint8_t*)s_image_data, .phase_times = NULL};

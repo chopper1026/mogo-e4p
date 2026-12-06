@@ -483,6 +483,13 @@ void e0470_waveform_init(void) {
     const int gl = e0470_waveform_trim(&e0470_full_gl16_phases, &trim, e0470_gl16_data);
     assert(gc == E0470_GC16_FRAMES);
     assert(gl == E0470_GL16_FRAMES);
+    // 裁表会砍掉默认 GC16/GL16 的黑饱和段（12/13 拍），导致设置、书架、时钟与各类系统 UI 偏灰；
+    // 在基础表初始化时统一把 to=0 补回 18 拍连续推黑，占用前导保持相，不增相数、不动灰阶与白列。
+    // Trimming cuts default GC16/GL16 black saturation to 12/13 pushes and leaves settings, shelf,
+    // clock and system UI pale; restore to=0 to 18 consecutive black pushes here from leading
+    // holds without adding phases or altering grays, white column or trailing holds.
+    e0470_boost_black_column(e0470_gc16_data, E0470_GC16_FRAMES);
+    e0470_boost_black_column(e0470_gl16_data, E0470_GL16_FRAMES);
 
     // 胶囊拖动表：底灰压 4 相、白擦 8 相的近似序列，中途与松手提交都接受其
     // 近似结果（2026-10-25 取消两段定稿）；其他转换全部保持。

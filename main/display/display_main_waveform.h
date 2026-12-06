@@ -10,7 +10,8 @@ const EpdWaveform* display_main_shelf_exit_waveform(void);
 /// 水波纹与普通切页共用：端点单向驱动，中灰变色保留完整序列，等灰保持；调用者决定是否错相。
 /// Shared by water and ordinary transitions: directional endpoints, complete changed midgray sequences and held equal grays; callers choose staggering.
 const EpdWaveform* display_main_water_waveform(void);
-/// 快刷首帧保留原DU并保持所有等值像素，亚克力首帧不驱动。/ Fast first pass retains original DU while holding every equal pair, including skipped acrylic.
+/// 快刷首帧保留原DU并保持非黑等值像素，未变纯黑 (0,0) 在 15→0 末尾补 4 拍单向推黑，亚克力首帧不驱动。
+/// Fast first pass retains original DU, holds non-black equal pairs and reinforces unchanged black (0,0) on the last four 15->0 pushes.
 const EpdWaveform* display_main_bw_waveform(void);
 
 /// 普通模式灰边交错，端点/相数/推动数量不变；OOM回退原柔和灰阶。

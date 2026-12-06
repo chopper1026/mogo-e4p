@@ -4,7 +4,7 @@
  *
  * E0470A01（684×1216，40pin）的 epdiy 波形。
  * 自行调整屏幕波形会使设备失去保修。
- *   E0470_WAVEFORM         默认：裁剪 GC16 36 相 / GL16 37 相 + 50/50 阈值 DU
+ *   E0470_WAVEFORM         默认：裁剪 GC16 36 相 / GL16 37 相（to=0 统一补回 18 拍推黑）+ 50/50 阈值 DU
  *   E0470_FULL_WAVEFORM    GC16 / GL16 各 48 相，一个温度档 0-50°C
  *   E0470_GRAY8_WAVEFORM   8 灰阶：GC16 / GL16 各 30 相，灰阶少一半换来整屏约 360ms
  *   E0470_FOLLOW_WAVEFORM  跟随 DU：8 帧（黑 7 / 白 8），用于触摸笔迹
@@ -14,7 +14,7 @@
  *
  * epdiy waveforms for the E0470A01 (684×1216, 40-pin).
  * Changing panel waveforms voids the warranty.
- *   E0470_WAVEFORM         Default: trimmed GC16 36 / GL16 37 + 50/50 threshold DU
+ *   E0470_WAVEFORM         Default: trimmed GC16 36 / GL16 37 (to=0 boosted to 18 black pushes) + 50/50 threshold DU
  *   E0470_FULL_WAVEFORM    GC16 / GL16 48 phases each, one 0–50°C temp range
  *   E0470_GRAY8_WAVEFORM   8-gray: GC16 / GL16 30 phases; half the steps, ~360 ms full
  *   E0470_FOLLOW_WAVEFORM  Follow DU: 8 frames (black 7 / white 8) for touch ink
