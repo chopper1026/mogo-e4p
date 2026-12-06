@@ -83,6 +83,9 @@ esp_err_t board_sd_format(void);
 /// 已挂载则卸载落盘。探测未完成返回 ESP_ERR_NOT_FINISHED。
 /// / Unmount if mounted so writes land. ESP_ERR_NOT_FINISHED while probing.
 esp_err_t board_sd_sync(void);
+/// 阻塞等待异步探测/挂载完成（已挂载返回 ESP_OK，超时返回 ESP_ERR_TIMEOUT）。
+/// / Block until the async probe/mount finishes (ESP_OK when mounted, ESP_ERR_TIMEOUT on timeout).
+esp_err_t board_sd_wait_until_mounted(uint32_t timeout_ms);
 
 #ifdef __cplusplus
 }

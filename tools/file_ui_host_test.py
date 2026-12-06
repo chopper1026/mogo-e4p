@@ -6,6 +6,7 @@ English: Real file-page rendering, touch boundaries and font regressions with op
 """
 import argparse
 from pathlib import Path
+import os
 import platform
 import subprocess
 import tempfile
@@ -162,8 +163,17 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
             flags += ["-I" + str(folder)]
         units = [work / "test.c", work / "assets.c"] + [ROOT / "main/font" / name for name in (
             "ttf_font.c", "ttf_font_source.c", "ttf_block_cache.c", "ttf_glyph_cache.c", "ui_font.c", "ui_hanzi.c")]
-        linker = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
-        subprocess.run(flags + list(map(str, units)) + [linker, "-lm", "-lz", "-o", str(work / "test")], env=env, check=True)
+        # --gc-sections/dead_strip 只是给测试程序瘦身；Windows 的 lld-link 不认 --gc-sections，
+        # 直接省掉这个链接参数（等价于不裁剪），否则这些套件在 Windows 上一律链接失败。
+        # The shrink flags are optional; lld-link on Windows rejects --gc-sections, so drop the
+        # linker argument there instead of failing every suite that shares this helper.
+        linker = ("-Wl,-dead_strip" if platform.system() == "Darwin"
+                  else "" if os.name == "nt" else "-Wl,--gc-sections")
+        # Windows 没有 -lm/-lz 这类 POSIX 库名（zlib 由测试桩的 miniz 头替代），一并省略。
+        # Windows has no -lm/-lz library names (zlib is replaced by the miniz test shim), so drop them.
+        posix_libs = [] if os.name == "nt" else ["-lm", "-lz"]
+        link_args = [arg for arg in (linker, *posix_libs, "-o", str(work / "test")) if arg]
+        subprocess.run(flags + list(map(str, units)) + link_args, env=env, check=True)
         subprocess.run([str(work / "test"), str(output)], env=env, check=True)
     for raw in output.glob("*.raw"):
         image = Image.frombytes("L", (684, 1216), raw.read_bytes()).point(lambda v: v * 17 // 16)

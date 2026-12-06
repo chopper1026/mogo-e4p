@@ -31,6 +31,11 @@ def unit():
 #define UI_SEL_INSET 4
 static int s_pressed=-1;
 static wifi_transfer_status_t s_status;
+// app_transfer.c 的切片（枚举 → render）里现在包含空闲兜底 idle_stop_due()，它读会话标志；
+// 该标志原本定义在切片之外，这里补一个等价替身。
+// The app_transfer.c slice (enum → render) now carries idle_stop_due(), which reads the session
+// flag; that flag lives outside the slice, so provide an equivalent stand-in here.
+static bool s_session_started;
 static int ui_content_width(void){return 604;}
 static void ui_draw_button(uint8_t *fb,EpdRect r,const char *s,bool on){
     (void)on;ui_draw_control_frame(fb,r,8,0);ui_text_box(fb,r,24,s,EPD_DRAW_ALIGN_CENTER,false);

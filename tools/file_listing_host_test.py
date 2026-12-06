@@ -3,7 +3,7 @@ English: Test real-directory listing growth, filtering, paging and failure clean
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 from home_cover_cache_host_test import function
@@ -175,6 +175,6 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build") as folder:
     (directories[-1] / "single.txt").write_bytes(b"content")
     source_file, binary = work / "test.c", work / "test"
     source_file.write_text(unit)
-    subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+    subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(source_file), "-o", str(binary)], check=True)
     subprocess.run([str(binary), *(str(directory) for directory in directories)], check=True)

@@ -4,6 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import re,subprocess,tempfile
+import shutil
 root=Path(__file__).resolve().parents[1]
 source=(root/'components/ble_page_turner/src/ble_page_turner.c').read_text()
 def function(name):
@@ -34,7 +35,7 @@ static uint8_t s_bond_count;
 static atomic_bool s_recent_requested;
 static bool s_link_up,s_connecting;
 static char s_reconnect_addr[18],s_pending_addr[18];
-static uint32_t s_reconnect_at,s_retry_after_ms;
+static uint32_t s_reconnect_at,s_retry_after_ms;static uint8_t s_reconnect_fail;
 static char s_start_failure[160],s_failure[128];
 static int commits,handles,connects,connect_error,boot_tries;
 static char connected_addr[18];
@@ -79,9 +80,9 @@ int main(void){
  snprintf(s_reconnect_addr,sizeof(s_reconnect_addr),"%s",b);snprintf(s_pending_addr,sizeof(s_pending_addr),"%s",b);
  ble_pt_forget(b);assert(s_bond_count==2&&!s_reconnect_addr[0]&&!s_pending_addr[0]&&!handles);
  ble_pt_reconnect_recent();reconnect_recent_requested();assert(connects==2&&!strcmp(connected_addr,a));
- // 主动关闭取消排队；失败只尝试一次，后续重试仍走原4秒退避。
- // Explicit off cancels requests; failures start once and retain the original four-second retry policy.
- ble_pt_reconnect_recent();boot_tries=2;ble_pt_cancel_recent();reconnect_recent_requested();assert(connects==2&&boot_tries==2);ble_pt_reset_failure();assert(!boot_tries);
+ // 主动关闭取消排队；失败只尝试一次，之后按4秒起的指数退避重试。
+ // Explicit off cancels requests; failures start once, then retry on the four-second-based exponential back-off.
+ ble_pt_reconnect_recent();boot_tries=2;ble_pt_cancel_recent();reconnect_recent_requested();assert(connects==2&&boot_tries==2);ble_pt_reset_failure();assert(!boot_tries&&!s_reconnect_fail);
  connect_error=ESP_FAIL;ble_pt_reconnect_recent();reconnect_recent_requested();assert(connects==3&&!strcmp(s_reconnect_addr,a));
  reconnect_recent_requested();assert(connects==3);
  puts("PASS: recent successful peer ordering/reload, no repeated NVS writes, coalesced asynchronous quick-connect, existing-link protection, explicit-off cancellation and forgotten-target removal");
@@ -91,5 +92,5 @@ poll=function('poll_locked');assert poll.index('if (!s_running) return;')<poll.i
 assert 'BLE_PT_RECONNECT_MS' in poll and '!s_scanning' in poll
 with tempfile.TemporaryDirectory(prefix='kiiko-ble-recent-') as tmp:
  p=Path(tmp);(p/'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\nenum {ESP_OK,ESP_FAIL};\n');(p/'test.c').write_text(unit)
- subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined','-I'+tmp,'-I'+str(root/'components/ble_page_turner/include'),str(p/'test.c'),'-o',str(p/'test')],check=True)
+ subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=address,undefined','-I'+tmp,'-I'+str(root/'components/ble_page_turner/include'),str(p/'test.c'),'-o',str(p/'test')],check=True)
  subprocess.run([str(p/'test')],check=True)

@@ -138,6 +138,13 @@ bool ttf_font_open_io_error(void);
 /// Structured diagnostics from the most recent target font open attempt (preserved across fallback restores).
 const ttf_font_open_diag_t* ttf_font_last_open_diag(void);
 const char* ttf_font_open_stage_name(ttf_font_open_stage_t stage);
+
+/// 浅睡切 P05 前关闭所有卡上字库的 fd；内置/内嵌（内存）字体不持有 fd，跳过。
+/// / Close every card-backed font fd before P05 is cut in light sleep; built-in/embedded (memory) faces hold no fd.
+void ttf_font_suspend_io(void);
+/// 唤醒重挂后按各自路径重开卡上字库 fd；开失败保持关闭，下次读取自然失败，不崩溃。
+/// / Reopen card-backed font fds by path after the remount; a failed open stays closed so the next read fails gracefully.
+void ttf_font_resume_io(void);
 esp_err_t ttf_font_open_builtin(void);
 bool ttf_font_is_builtin(void);
 bool ttf_font_path_is_builtin(const char* path);

@@ -468,6 +468,15 @@ void e0470_boost_black_column(uint8_t (*data)[16][4], int phases) {
     }
 }
 
+// 左对齐的公开入口：文字翻页表在构建时直接调用上面的 static 版本，阅读水波纹快表
+// 需要同一能力，于是导出这一层薄包装。
+// Public entry for left alignment: the text-turn table calls the static version while it is
+// built; the reader water fast table needs the same ability, so this thin wrapper exports it.
+void e0470_waveform_left_align(const uint8_t (*src)[16][4], int frames, uint8_t (*dst)[16][4]) {
+    if (src == NULL || dst == NULL || frames <= 0) return;
+    e0470_left_align(src, frames, dst);
+}
+
 void e0470_waveform_init(void) {
     e0470_follow_lut_build(E0470_FOLLOW_FRAMES, e0470_follow_data);
     e0470_follow_lut_build(1, e0470_apply_data);

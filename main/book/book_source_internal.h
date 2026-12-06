@@ -12,6 +12,7 @@
 #define BOOK_CHAPTER_MAX 2048
 #define BOOK_TXT_NAV_MAX 4096
 #define BOOK_CHAPTER_BYTES_MAX (96 * 1024)
+#define BOOK_TXT_PATH_MAX 512 ///< TXT 源路径上限，浅睡重挂后重开用 / TXT source path cap, used to reopen after remount
 typedef struct {
     uint32_t offset; ///< 原文件偏移 / Original file offset
     char title[128]; ///< UTF-8 标题，长标题按字符边界截断 / UTF-8 title, truncated at a character boundary
@@ -23,6 +24,7 @@ typedef struct {
 } book_txt_nav_t;
 typedef struct {
     FILE *file; ///< 文件句柄 / File handle
+    char path[BOOK_TXT_PATH_MAX]; ///< 源路径，浅睡切 P05 卸载后重开用 / Source path, reopened after unmount following P05 cut
     book_entry_t *entries; ///< PSRAM 目录 / PSRAM index
     size_t count; ///< 排版分段数 / Layout segment count
     book_txt_nav_t *nav; ///< 仅 Part 回退时构建的逻辑目录 / Logical TOC built only for Part fallback

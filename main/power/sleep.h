@@ -34,9 +34,14 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
 /// 使用系统字体定稿独立关机画面，失败时不执行下电。/ Settle independent shutdown art with the system face; a failed present blocks power-off.
 bool app_shutdown_present(EpdiyHighlevelState *hl);
 
-/// light_only 为假时显示独立关机画面后断电；为真时先显示锁屏浅睡，定时到期再切换关机图。
-/// With light_only false, show independent shutdown art before power-off; otherwise show the lock until waking or timed shutdown.
-void enter_lock_and_sleep(
+/// light_only 为假时锁屏出图后立即断电交接；为真时按待机设置浅睡，定时档到时彻底关机。
+/// With light_only false, power down after the lock art; true follows the light-sleep setting, powering off at expiry for timed styles.
+/// 返回锁屏出图是否成功：成功时面板、front 与 back 都停在锁屏图上，醒来后原页只需一次正常 36 相差分 GC16；
+/// 出图失败（面板画面未知）返回 false，调用方随后必须请求完整 48 相整屏全刷来清残影。
+/// Returns whether the lock art presented: on success the panel and both frame references hold the lock image,
+/// so the first page after wake is one ordinary 36-phase differential GC16; a failed present (unknown panel
+/// state) returns false and the caller must request the complete 48-phase full refresh to clear ghosting.
+bool enter_lock_and_sleep(
     EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc, cst836u_handle_t touch,
     bool reader_background, bool light_only
 );

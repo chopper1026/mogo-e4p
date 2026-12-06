@@ -81,6 +81,11 @@ bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return tru
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void);
+/* USB 读卡期间持最高主频的电源钩子：宿主环境没有 esp_pm，用空实现顶住链接。
+ * Power hooks that hold the max frequency while the card is exposed; the host has no esp_pm,
+ * so empty definitions keep the unit linkable. */
+void app_power_policy_usb_begin(void) {}
+void app_power_policy_usb_end(void) {}
 bool ui_avatar_quiesce(unsigned timeout_ms);
 '''
 UNIT = r'''
@@ -169,5 +174,8 @@ with tempfile.TemporaryDirectory() as d:
         header=p/name;header.parent.mkdir(parents=True,exist_ok=True);header.write_text('#include "usb_stub.h"\n')
     (p/'test.c').write_text(UNIT)
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',
-                    '-fno-omit-frame-pointer',f'-I{p}',f'-I{ROOT / "main/services"}',f'-I{ROOT / "main"}',str(p/'test.c'),'-o',str(p/'test')],check=True)
+                    '-fno-omit-frame-pointer',f'-I{p}',f'-I{ROOT / "main/services"}',f'-I{ROOT / "main"}',
+                    # usb_storage.c 现在引用 power_policy.h（USB 读卡期间持最高主频），这里补上该目录。
+                    # usb_storage.c now includes power_policy.h (max frequency while the card is exposed).
+                    f'-I{ROOT / "main/power"}',str(p/'test.c'),'-o',str(p/'test')],check=True)
     subprocess.run([str(p/'test')],check=True)

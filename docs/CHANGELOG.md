@@ -230,6 +230,41 @@ User-visible changes by release; see [README](../README.md) for usage.
 - 移除锁屏图片显示数量限制。
 - 修复阅读票据封面不显示的问题。
 - 还原标题样式逻辑，TXT 不再支持标题样式。
+## v1.1.3 本地自动开 Wi-Fi 开关 / Local auto-Wi-Fi switch · 2026-12-03
+
+- 无线网络页头右侧新增「高级」入口（与左侧返回图标同高、留白对称），高级页内提供「自动打开 Wi-Fi」开关，默认开启并即时保存。
+- 关闭后，自动对时、天气自动刷新与自动升级检查不再自己把 Wi-Fi 拉起来，只在已连通的 WiFi 或 4G 上联网；这些后台任务的计时节奏不变。
+- 手动路径不受影响：快捷栏开关、传书页、手动对时与手动检查更新照常。
+- 本机无编译器与固件环境，宿主回归与编译由 CI 验证，真机未验证。
+
+- The wireless page header gains a "高级" entry on the right, mirrored to the back icon's height and margin; the advanced page holds an "自动打开 Wi-Fi" switch that defaults on and saves immediately.
+- With it off, automatic time sync, weather refresh and update checks never raise Wi-Fi themselves and use only an already connected Wi-Fi or cellular bearer; their cadence is unchanged.
+- Manual paths are untouched: the quick switch, the transfer page, manual time sync and manual update checks behave as before.
+- No compiler or firmware toolchain locally, so host regressions and the build are verified by CI; nothing is verified on the device yet.
+
+## v1.1.3 本地耗电优化（续）/ Local power tuning, continued · 2026-12-02
+
+- 锁屏浅睡的兜底定时从固定 2 秒改为 2/4/8/10 秒退避，时钟锁屏的等待直接对齐到下一个整分钟；按键与拿起仍由硬件中断唤醒，响应不变。
+- 蓝牙拆栈失败不再让整段锁屏醒着空转：改为每 10 秒重试一次拆栈，成功后立刻进浅睡。
+- 静止页面的触摸采样节拍从固定 5 毫秒放宽到 30 毫秒，一有输入立刻回到 5 毫秒。
+- 静止门槛从 900 毫秒收紧到 300 毫秒，静止轮询同步放宽到 30 毫秒。
+- 边界、回退与验证见 [S31 耗电优化](development/guides/POWER.md)。
+
+- The locked-sleep fallback timer now backs off 2/4/8/10 s instead of a fixed 2 s, and the clock lock face aligns its wait to the next whole minute; keys and pickup still wake from hardware interrupts, so press latency is unchanged.
+- A failed Bluetooth teardown no longer keeps the whole lock awake: it retries every 10 s and enters light sleep as soon as it succeeds.
+- Touch sampling on a static page widens from 5 ms to 30 ms and tightens back immediately on input.
+- The idle gate tightens from 900 ms to 300 ms and the idle poll widens to 30 ms.
+- Boundaries, rollback and verification: [S31 power tuning](development/guides/POWER.md).
+
+## v1.1.3 本地耗电优化 / Local power tuning · 2026-12-01
+
+- 新增 S31 运行时降频：活动时 320 MHz，页面静止约 0.9 秒后降到 80 MHz 并把空闲轮询放宽到 20 ms；面板扫描与推屏期间由显示出口锁回最高主频。不启用 IDF 自动浅睡。
+- 蓝牙翻页器自动重连改为 4/8/16/32/60 秒指数退避，链路建立或主动重连后清零，避免翻页器关机或离开范围时持续扫描。
+- 细节、边界与回退见 [S31 耗电优化](development/guides/POWER.md)。
+
+- S31 runtime frequency scaling: 320 MHz while active, 80 MHz after about 0.9 s of quiet with a 20 ms idle poll; every panel output regains max frequency through the display render lock. Automatic light sleep stays off.
+- BLE page-turner auto-reconnect now backs off 4/8/16/32/60 s, reset by a real link or an explicit reconnect, so a powered-off or out-of-range remote no longer keeps scanning.
+- Details, boundaries and rollback: [S31 power tuning](development/guides/POWER.md).
 
 ## v1.1.3 · 2026-11-17
 

@@ -49,6 +49,35 @@ esp_err_t network_service_set_route(network_route_t route, network_auto_priority
 network_route_t network_service_route(void);
 network_auto_priority_t network_service_auto_priority(void);
 
+/// 自动任务是否可以自行开射频：开关关闭时只有已联通的承载才算可用。
+/// Whether automatic work may raise a radio: with the switch off, only an already connected
+/// bearer counts as available.
+bool network_service_auto_wifi_allowed(void);
+
+/* ---- 补跑队列 / Catch-up queue ---- */
+/// 记录“上次没拿到有效数据”：置位待补跑，拿到有效数据后清位。补跑不受自动开 Wi-Fi 开关约束。
+/// Record "no valid data last time": arm the catch-up slot, clear it once valid data arrives.
+/// Catch-up ignores the auto Wi-Fi switch because it only runs on a live bearer.
+void network_service_catchup_note(network_use_t use, bool pending);
+/// 是否还有任一会需要在联网就绪后补跑（关闭方据此延后关闭射频）。
+/// Whether any use still needs a catch-up run once a bearer is ready; closers defer on this.
+bool network_service_catchup_waiting(void);
+/// 现在是否轮到该任务补跑；can_run 为假时不占槽位，避免无人的任务把队列卡住。
+/// 同一次联网窗口内每个业务最多补跑 3 次（失败后 2.5→5→10 秒退避），用完就留到下次连上。
+/// Whether this use is next in the catch-up queue; a caller that cannot run now never claims it.
+/// Each use gets at most three attempts per live-bearer window (backing off 2.5 → 5 → 10 s after
+/// failures); once spent it waits for the next connection.
+bool network_service_catchup_wants(network_use_t use, bool can_run);
+/// 结束一次补跑：got_valid 为真则清位；无论成败都释放槽位并留出下一次的间隔。
+/// Finish one catch-up run: clear the flag when valid data arrived, release the slot either way.
+void network_service_catchup_finish(network_use_t use, bool got_valid);
+/// 请求关闭 Wi-Fi：有补跑任务时延后到队列排空，返回 false 表示已延后，电源仍开着。
+/// 延后不等于不关：队列一空（或链路掉了）就真的关射频，没补到的任务留到下一次连上再补。
+/// Ask to close Wi-Fi: deferred until the catch-up queue drains; false means it was deferred and
+/// the radio stays up. Deferral never means never closing: the radio is stopped as soon as the
+/// queue is empty (or the bearer dropped), and unfinished entries wait for the next live bearer.
+bool network_service_request_wifi_close(void);
+
 /// Acquire the user-selected bearer. Forced routes fail closed; AUTO follows priority.
 esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease);
 /// 只借用已经就绪的纯联网 STA；不启动无线、不回退。/ Borrow only a ready network-only STA; no radio start or fallback.

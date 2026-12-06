@@ -41,11 +41,36 @@ void pico_online_get_status(pico_update_status_t *out) { *out = update; }
 esp_err_t pico_online_check_auto(void) { ++checks; if (start_error) return start_error; busy = true; update.state = PICO_UPDATE_CHECKING; return ESP_OK; }
 void pico_online_request_cancel(void) { ++cancel_signals; }
 void pico_online_cancel_join(void) { ++cancels; busy = false; update.state = PICO_UPDATE_CANCELLED; }
+typedef enum { NETWORK_USE_TIME = 0, NETWORK_USE_WEATHER, NETWORK_USE_OTA } network_use_t;
+// 补跑队列的宿主替身：只有升级这一路会被置位，其余保持关闭。
+// Host stand-ins for the catch-up queue: only the update path can be armed here.
+static bool test_catchup_wants, test_catchup_waiting;
+static network_use_t test_catchup_use;
+static int test_catchup_finish_count;
+#ifdef ESP_PLATFORM
+// 只有 ESP_PLATFORM 分支会调用这个开关；放在同一条条件里，避免未使用静态函数告警。
+// Only the ESP_PLATFORM branch reads this switch, so it lives behind the same guard.
+static bool network_service_auto_wifi_allowed(void) { return true; }
+#endif
+static bool network_service_catchup_wants(network_use_t use, bool can_run) {
+    (void)can_run; test_catchup_use = use; return test_catchup_wants;
+}
+static bool network_service_catchup_waiting(void) { return test_catchup_waiting; }
+static void network_service_catchup_note(network_use_t use, bool pending) { (void)use; (void)pending; }
+static void network_service_catchup_finish(network_use_t use, bool got_valid) {
+    (void)use; (void)got_valid; ++test_catchup_finish_count;
+}
 #define time(...) wall
 #include "../main/ota/ota_auto.c"
 
 static void reset(void) {
     s_loaded = s_checking = s_pending = s_attempted = s_cancelling = false;
+    s_catchup_running = false; test_catchup_wants = test_catchup_waiting = false;
+    test_catchup_use = NETWORK_USE_TIME; test_catchup_finish_count = 0;
+    // note/waiting 只在 ESP_PLATFORM 分支被调用；在两条分支里都触达一次，避免未使用告警。
+    // note/waiting are read only on the ESP_PLATFORM path; touch them once so neither build warns.
+    network_service_catchup_note(NETWORK_USE_OTA, false);
+    (void)network_service_catchup_waiting();
     s_last_attempt = 0; s_next_us = 15000000; s_attempt_us = 0;
     enabled = credentials = true; busy = false; start_error = ESP_OK;
     checks = cancels = saves = cancel_signals = 0; stored = 0; mono = 15000000; wall = 1800000000;

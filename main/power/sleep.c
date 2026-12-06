@@ -36,6 +36,22 @@
  * Frozen revision (2026-12-05): to reduce idle wakes, allow up to 30 seconds only on static locks with a qualifying power sample; preserve earlier clock, gesture, recharge recovery and shutdown timing.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
+ * 用户修订：锁屏浅睡的兜底定时从 2 秒退避到 30 秒（2→4→8→16→30），时钟档把定时对齐到分钟边界；
+ * 蓝牙拆栈失败改为每 10 秒重试并慢速等按键，不再让整段锁屏醒着空转。
+ * User revision: the locked-wait fallback timer backs off from 2 s to 30 s (2→4→8→16→30) and the
+ * clock style aligns its wait to the minute boundary; a failed Bluetooth teardown retries every 10 s
+ * and polls slowly instead of spinning awake for the whole lock.
+ * 冻结：沿用实际后缓冲，不把圆锁当白色；不增加帧副本。按键与拿起始终由硬件中断唤醒，
+ * 退避只作用于"漏掉中断"的那条兜底定时，夜间长按与拿起响应不变。
+ * Frozen: Retain true history including the badge and add no frame copy. Keys and pickup always
+ * wake from hardware interrupts; the back-off only touches the missed-interrupt fallback timer,
+ * so press and pickup latency stays unchanged.
+ * 用户修订 2026-12-05：锁屏出图不再一律清白重刷——锁屏图与面板当前帧（真实后缓冲）差异低于阈值时
+ * 只差分整屏（变化像素才被驱动，全透明书封甚至完全不出图）；差异大或面板画面未知时才 epd_clear + from-white。
+ * User revision 2026-12-05: the lock face no longer always clears and repaints; when the lock art differs
+ * from the panel's true back buffer by less than a threshold the whole screen is only differential (changed
+ * pixels driven, and an exact match skips the output), which also removes the whole-screen white and black
+ * flashes of the transparent cover. Only a large difference or an unknown panel frame keeps epd_clear + from-white.
  */
 #include "app_lifecycle.h"
 #include "ui_builtin_image.h"
@@ -72,6 +88,8 @@
 #include "display.h"
 #include "display_refresh.h"
 #include "frontlight.h"
+#include "book_source.h"
+#include "ttf_font.h"
 #include "ota_online.h"
 #include "time_service.h"
 #include "driver/gpio.h"
@@ -114,6 +132,23 @@ static bool s_lock_feedback_visible;
 #define POWER_KEY_GESTURE_POLL_US 10000LL
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
+// 兜底定时固定 30 秒：按键（IOE_INT，低电平唤醒）与拿起（ACC INT1）都是硬件唤醒，这条定时
+// 只补"漏掉中断"的一路，所以取长档不改变正常按键响应；代价是漏中断时最长盲 30 秒，换来锁
+// 一整夜的唤醒次数从约 2900 次降到约 960 次。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
+// 节拍本身就是浅睡之外的一笔固定开销。此前 2->4->8->16->30 的逐次翻倍已去掉：起跳 2 秒没有
+// 响应收益，只有耗电代价。
+// A fixed 30 s fallback: keys (IOE_INT, level wake) and pickup (ACC INT1) wake through hardware,
+// so this timer only covers a missed interrupt and the long tier never changes key latency. The
+// 30 s cap (user decision, 2026-12-03) trades a 30 s blind window for roughly a third of the wakes
+// across a night. Every wake reads the PMU key and battery and may read the accelerometer, a fixed
+// cost outside sleep. The earlier 2->4->8->16->30 ramp is dropped: a 2 s first poll buys no latency,
+// only drain.
+// 时钟锁屏只按分钟换字：把定时直接对齐到分钟边界，一次醒一次刷。
+// The clock lock face only changes by the minute, so align the timer to the boundary.
+#define APP_LOCK_CLOCK_ALIGN_MAX_US (70LL * 1000 * 1000)
+// 蓝牙拆栈失败时不再每 2 秒醒着空转：按这个间隔重试拆栈，其间慢速等按键。
+// A failed Bluetooth teardown no longer spins awake every 2 s: retry at this interval.
+#define APP_LOCK_BLE_RETRY_US (10LL * 1000 * 1000)
 // PMU 确认后仍未掉 EN 时恢复调用方，禁止无限等待。/ Restore the caller if EN stays high after acknowledgement instead of waiting forever.
 #define HOST_EN_DROP_WAIT_MS 5000
 
@@ -142,9 +177,30 @@ static bool draw_wallpaper(uint8_t *framebuffer) {
                 ? UI_WALLPAPER_MODE_FIT : UI_WALLPAPER_MODE_CROP);
 }
 
+// 锁屏图与面板当前帧的差异占比（按 4bit 像素逐点比较）。
+// 差异小说明锁屏几乎就是当前页，整屏清白重刷只会白闪一下，直接差分整屏 GC16 更柔和也更快；
+// 差异大仍走 epd_clear + from-white，保证锁屏干净不残影。
+// Difference ratio between the lock art and the panel's current frame (4-bit pixels).
+// A small ratio means the lock face is nearly the current page, so the full white clear is only a flash and
+// a differential full GC16 is gentler and faster; a large ratio keeps epd_clear + from-white so the lock
+// face stays clean.
+#define LOCK_ART_KEEP_PAGE_PERMILLE 120
+static unsigned lock_art_diff_permille(const uint8_t *target, const uint8_t *shown, size_t bytes) {
+    if (!target || !shown || !bytes) return 1000u;
+    size_t different = 0;
+    for (size_t i = 0; i < bytes; ++i) {
+        const uint8_t a = target[i], b = shown[i];
+        if (a == b) continue;
+        if ((a & 0xF0u) != (b & 0xF0u)) ++different;
+        if ((a & 0x0Fu) != (b & 0x0Fu)) ++different;
+    }
+    return (unsigned)(different * 1000u / ((size_t)bytes * 2u));
+}
+
 static cst836u_handle_t s_tp;
 static sc7a20h_handle_t s_acc;
 static bool s_acc_was_on;
+static bool s_sd_parked; // 浅睡切 P05 前已卸载 TF 卡，唤醒后须重挂并恢复句柄 / SD unmounted before P05 cut; remount and restore handles on wake
 
 typedef enum {
     SLEEP_TRACE_KEY, SLEEP_TRACE_PICKUP, SLEEP_TRACE_JOBS_BUSY,
@@ -276,6 +332,32 @@ static void periph_suspend(bool host_off) {
     // Fade the frontlight gently down to dark first before parking rails, sleeping or powering off.
     frontlight_suspend();
     if (board_buzzer_score_busy()) (void)board_buzzer_score_stop();
+    // 无 4G（无摄像头）且非锁屏时钟时，浅睡额外切掉 P05 与触摸 P12 省待机电流；
+    // 4G 机型 P12 与摄像头/4G 复位共用不能拉低，锁屏时钟每分钟重画不做触摸重配，故两者都不切。
+    // Without 4G (no camera) and not in clock-lock, also cut P05 and touch P12 in light sleep to save standby current;
+    // 4G units share P12 with camera/4G reset so it cannot drop, and clock-lock redraws every minute without touch reconfig, so neither is cut.
+    bool cut_ls_rails = app_settings_cellular_capability_known()
+                     && !app_settings_cellular_capable()
+                     && app_settings_lock_style() != APP_LOCK_STYLE_CLOCK;
+    // 切 P05 前必须先卸载 TF 卡并关掉所有书/字库句柄，否则唤醒后卡处于掉电未初始化态，
+    // 阅读页一读就失败退出。与 kiiko/原厂一致：先 park(卸载) 再切电；卸载失败则不切 P05。
+    // Before cutting P05, unmount the TF card and close every book/font handle; otherwise the
+    // card stays powered-down and uninitialized on wake and the reader fails its first read and
+    // exits. Matches kiiko/vendor: park (unmount) first, then cut power; skip the cut if parking fails.
+    if (cut_ls_rails) {
+        ttf_font_suspend_io();
+        book_suspend_io();
+        esp_err_t sd = board_sd_sync();
+        if (sd != ESP_OK) {
+            ESP_LOGW(TAG, "sd sync %s, keep rails", esp_err_to_name(sd));
+            ttf_font_resume_io();
+            book_resume_io();
+            cut_ls_rails = false;
+        } else {
+            s_sd_parked = true;
+        }
+    }
+    board_set_light_sleep_rail_cut(cut_ls_rails);
     esp_err_t ioe = board_ioe_sleep(host_off);
     if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
     if (sc7a20h_powered(s_acc)) {
@@ -292,6 +374,18 @@ static void periph_suspend(bool host_off) {
 // Deep-sleeping touch only wakes via TP_RST; the accelerometer comes back with its pre-sleep config.
 static void periph_resume(void) {
     (void)board_ioe_wake();
+    // P05 恢复后重挂 TF 卡并恢复书/字库句柄；先等挂载完成，避免阅读页首读失败退出。
+    // After P05 is restored, remount the TF card and restore the book/font handles; wait for the
+    // mount to finish before the reader redraws so its first read does not fail and exit.
+    if (s_sd_parked) {
+        s_sd_parked = false;
+        esp_err_t sd = board_sd_remount();
+        if (sd != ESP_OK) ESP_LOGW(TAG, "sd remount %s", esp_err_to_name(sd));
+        esp_err_t mounted = board_sd_wait_until_mounted(3000);
+        if (mounted != ESP_OK) ESP_LOGW(TAG, "sd mount wait %s", esp_err_to_name(mounted));
+        ttf_font_resume_io();
+        book_resume_io();
+    }
     // 醒后恢复用户睡前的前光状态；切换失败也继续叫醒触摸与加速度计。
     // Restore the user's frontlight state; wake touch/accelerometer even if it fails.
     frontlight_resume();
@@ -421,7 +515,9 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     // explicit Bluetooth-off, so the teardown keeps the reconnect target and the main loop
     // restarts the stack after unlock. If the teardown fails, never light-sleep; keep polling
     // awake rather than handing an active controller to the sleep path.
-    const bool ble_stopped = handoff.ble_stopped;
+    // 拆栈失败后仍会重试，成功后本段等待就能真正进浅睡。
+    // The teardown is retried below, so a later success lets this locked wait really sleep.
+    bool ble_stopped = handoff.ble_stopped;
     trace.ble_blocked = !ble_stopped;
     if (!ble_stopped) ESP_LOGW(TAG, "BLE stop before light sleep failed; staying awake");
     // 首次浅睡前抓 CACHE_L1 配置快照；之后每次醒来写回，喂行产能才回得来。
@@ -499,6 +595,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
     (void)system_log_flush(250);
+    int64_t ble_retry_us = esp_timer_get_time();
     for (;;) {
         int64_t now_us = esp_timer_get_time();
         if (up_enabled && lock_up_key_tick(&up_key, up_lock, up_double)) {
@@ -562,18 +659,51 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             if (board_set_up_key_wakeup(arm_up) == ESP_OK) up_armed = arm_up;
             else up_gpio_ok = false;
         }
+        // 停栈失败：绝不把活动控制器送进浅睡，但也不该让整段锁屏醒着空转到早上。
+        // 每 APP_LOCK_BLE_RETRY_US 重试一次拆栈，成功就落到本轮的浅睡；醒着时按键靠轮询，
+        // 等待节奏仍保持 2 秒，这次故障不能把电源键拖慢。
+        // Teardown failed: never hand an active controller to light sleep, and never spin
+        // awake for the whole lock either. Retry the teardown once per retry interval and fall
+        // through to light sleep as soon as it succeeds; awake key detection is polling, so its
+        // 2 s cadence stays and this failure never slows the power key.
+        if (!ble_stopped) {
+            if (now_us - ble_retry_us >= APP_LOCK_BLE_RETRY_US) {
+                ble_retry_us = now_us;
+                const app_lifecycle_light_t retry = app_lifecycle_prepare_light();
+                if (retry.jobs_ready && retry.ble_stopped) {
+                    ble_stopped = true;
+                    trace.ble_blocked = 0;
+                    ESP_LOGI(TAG, "BLE teardown recovered; entering light sleep");
+                }
+            }
+            if (!ble_stopped) {
+                vTaskDelay(pdMS_TO_TICKS(APP_LOCK_KEY_POLL_US / 1000));
+                continue;
+            }
+        }
+        const bool power_fast_poll = power_double && (power_held || power_pair_pending || !ble_stopped);
+        // 空闲锁屏直接取 30 秒兜底，按住/手势/上游条件再把节拍压短；不再从 2 秒逐次翻倍。
+        // A locked idle face takes the 30 s fallback directly; presses, gestures and the upstream
+        // conditions below shorten it. The 2->4->8->16->30 ramp is gone: keys and pickup wake through
+        // hardware, so a longer first poll only saves power and never adds latency.
         int64_t sleep_us = hl && !clock_lock && ble_stopped && (arm_up || !up_armed)
             ? APP_LOCK_IDLE_POLL_US : APP_LOCK_KEY_POLL_US;
         if (up_enabled && (!up_gpio_ok || up_key.down || up_key.wait_release || up_key.pending || !ble_stopped))
             sleep_us = UP_KEY_POLL_MS * 1000;
-        const bool power_fast_poll = power_double && (power_held || power_pair_pending || !ble_stopped);
         if (power_fast_poll) sleep_us = POWER_KEY_GESTURE_POLL_US;
         sleep_us = device_power_lock_sleep_limit_us(sleep_us);
-        if (!ble_stopped || (!arm_up && up_armed)) {
-            // 停栈或关闭唤醒源失败时不进浅睡；锁屏画面保持不动。/ Stay awake if BLE teardown or waking-source disarm failed; leave the face unchanged.
+        if (!arm_up && up_armed) {
             const TickType_t ticks = pdMS_TO_TICKS(sleep_us / 1000);
             vTaskDelay(ticks ? ticks : 1);
             continue;
+        }
+        if (hl && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) {
+            // 时钟档把这一觉直接睡到下一个整分钟：一次唤醒换一次换字，不必每分钟醒 30 次。
+            // Sleep straight to the next whole minute so one wake covers one face update instead
+            // of thirty wakes a minute.
+            const int64_t to_minute_us = lock_clock_next_tick_us();
+            if (to_minute_us > 0 && to_minute_us <= APP_LOCK_CLOCK_ALIGN_MAX_US)
+                sleep_us = to_minute_us + 200000;
         }
         if (deadline_us) {
             int64_t remaining_us = deadline_us - esp_timer_get_time();
@@ -629,7 +759,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
                  (unsigned long)esp_sleep_get_wakeup_causes(), (long long)dt_ms);
 #endif
         const bool power_woke = lock_power_key_tick(power_double, key_latched, &power_first_us, &power_held);
-        if (up_woke || power_woke) {
+        const bool key_polled = device_power_take_key_wakeup();
+        if (up_woke || power_woke || key_polled) {
             wake = APP_WAKE_KEY;
             break;
         }
@@ -854,7 +985,7 @@ void app_restart_host(void) {
     while (true) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
-void enter_lock_and_sleep(
+bool enter_lock_and_sleep(
     EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc, cst836u_handle_t touch,
     bool reader_background, bool light_only
 ) {
@@ -874,7 +1005,9 @@ void enter_lock_and_sleep(
         book_ticket_set_live(NULL);
         pico_boot_clear_resume();
         ESP_LOGW(TAG, "lock postponed while transfer is busy");
-        return;
+        // 这次没出锁屏图：面板画面未知，调用方仍要完整 48 相全刷。
+        // No lock art this time; the panel state is unknown, so the caller keeps the complete refresh.
+        return false;
     }
     // 浅睡唤醒后可能仍需 PIN 验证；校准锁由整个锁屏会话持有。
     // Waking can still require PIN verification; keep calibration locked for the whole session.
@@ -922,21 +1055,47 @@ void enter_lock_and_sleep(
     }
     const int64_t lock_t_art = esp_timer_get_time();
     int64_t lock_t_clear = lock_t_art, lock_t_panel = lock_t_art;
-    // 透明票根和透明书封的画布就是"当前页面+叠加图"，与面板真实状态一致，可以直接差分整屏GC16；
-    // 其他样式把画布刷成了白底，必须先 epd_clear 让面板变白，from-white 的LUT才成立。
+    // 透明票根和透明书封的画布就是"当前页面+叠加图"，与面板真实状态一致，可以直接整屏GC16；
+    // 其他样式把画布刷成了白底，通常必须先 epd_clear 让面板变白，from-white 的LUT才成立。
+    // 但锁屏图与面板当前帧（真实后缓冲，不复制帧）几乎重合时，清白重刷只是一次白闪，只驱动变化像素更合适；
+    // 差异大时仍清白重刷，免得差分把旧灰阶留在屏上；完全重合时干脆不出图。
     // The transparent ticket/cover canvas is the current page plus the overlay, matching the real panel, so a
-    // differential full GC16 is valid; other styles reset the canvas to white and need the clear first.
+    // whole-screen GC16 is valid; other styles reset the canvas to white and normally need the clear first.
+    // When the lock art nearly equals the panel's current frame (the true back buffer, no frame copy), the white
+    // clear is only a flash and a differential over the changed pixels wins; a large difference keeps the clear
+    // so no old gray levels stay on the panel; an exact match skips the output altogether.
     bool keep_page = overlay && lock_drawn;
+    bool same_page = false;
+    bool near_page = false;
+    if (lock_drawn && !display_panel_needs_repair()) {
+        // 供电或扫描故障后面板画面未知，差分没有基准，一律回清白重刷。
+        // After a power or scan fault the panel frame is unknown and a differential has no baseline.
+        const size_t fb_bytes = (size_t)epd_width() / 2u * (size_t)epd_height();
+        const unsigned permille = lock_art_diff_permille(framebuffer, hl->back_fb, fb_bytes);
+        same_page = permille == 0;
+        near_page = permille <= LOCK_ART_KEEP_PAGE_PERMILLE;
+    }
     enum EpdDrawError result = EPD_DRAW_SUCCESS;
     if (feedback_visible) result = update_display_full(hl);
     if (!feedback_visible || result != EPD_DRAW_SUCCESS) {
-        if (keep_page) {
+        if (same_page) {
+            // 锁屏图与面板当前帧完全一致（典型是全透明书封）：没有像素要驱动，直接不出图，
+            // 那一次整屏白闪和随后的黑闪都不会发生。
+            // The lock art equals the panel's current frame (a fully transparent cover): nothing to drive, so
+            // skip the output entirely and neither the whole-screen white flash nor the black one happens.
+            lock_t_clear = lock_t_panel = esp_timer_get_time();
+            result = EPD_DRAW_SUCCESS;
+        } else if (keep_page || near_page) {
+            // 只驱动变化像素：叠加的票根/书封干净落屏，没变的像素不动，不整屏白闪也不整屏黑闪。
+            // Drive only the changed pixels: the overlay lands cleanly while untouched pixels stay put, with
+            // neither the whole-screen white flash nor the whole-screen black one.
             lock_t_clear = esp_timer_get_time();
-            result = update_display_full(hl);
+            result = update_display_mode_diff(hl, MODE_GC16);
             lock_t_panel = esp_timer_get_time();
         } else {
-            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。自动/其他样式/失败保留原清屏。
-            // A successful badge needs no second white clear; GC16 uses its true history. Idle/other/fault paths retain original clearing.
+            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。差异大/其他样式/失败保留原清屏。
+            // A successful badge needs no second white clear; GC16 uses its true history. A large difference,
+            // other styles or a fault keep the original clearing.
             epd_poweron();
             epd_clear();
             lock_t_clear = esp_timer_get_time();
@@ -995,6 +1154,12 @@ void enter_lock_and_sleep(
     }
     (void)device_power_key_sampler_enable(key_sampling);
     ESP_LOGI(TAG, "unlocked");
+    // 返回锁屏出图结果：成功时面板与前后帧都在锁屏图上，醒来回原页走正常 36 相差分；
+    // 出图失败时画面未知，调用方仍需完整 48 相整屏全刷清残影。
+    // Return the lock-present result: on success the panel and both references hold the lock art, so the
+    // page after wake uses the ordinary 36-phase differential; on failure the state is unknown and the
+    // caller still needs the complete 48-phase full refresh to clear ghosting.
+    return keep_panel;
 }
 
 void app_lock_boot_gate(EpdiyHighlevelState *hl, cst836u_handle_t touch, sc7a20h_handle_t acc) {

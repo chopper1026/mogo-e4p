@@ -52,6 +52,7 @@
 #include "../diagnostics/system_log.h"
 #include "app_loop.h"
 #include "network_service.h"
+#include "cellular_service.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "../diagnostics/lock_sleep_trace.h"
 #endif
@@ -77,6 +78,7 @@
 #include "ota_online.h"
 #include "display.h"
 #include "display_refresh.h"
+#include "power_policy.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -144,6 +146,25 @@ void touch_diag_block(const char* src, int64_t t0_us) {
 // 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
 // Touch reports far faster than the panel; idle this long per loop.
 #define LOOP_TICK_MS 5
+// 页面静止且没有任何待处理动作时的轮询周期，以及进入该状态所需的静默时长。
+// 只放宽等待、不改变任何事件语义：一有触摸/按键/切页立刻回到 LOOP_TICK_MS 与最高主频。
+// Poll period for a static page with nothing pending, and the quiet time that enables it.
+// Only the wait changes: any touch, key or transition returns to LOOP_TICK_MS and full speed.
+// 用户 2026-12-02 要求更激进：静默门槛收到 300ms，一次交互结束后 0.3 秒就让出最高主频。
+// The user asked for a more aggressive gate on 2026-12-02: 300 ms, so the max frequency is
+// released 0.3 s after the last input.
+#define LOOP_TICK_IDLE_MS 30
+// 静止页面的触摸采样节拍：页面静止时不必每 5ms 醒一次采样任务；一有输入立刻回到 5ms，
+// 按下沿仍由回放队列保全。
+// Touch sampling period on a static page: the sampler need not wake every 5 ms; any input
+// returns to 5 ms at once and replay keeps the edges.
+// （PMU 取空格仍按 APP_LOCK_POLL_MS 的 200ms：宿主回归把电量采样推进挂在这条路径上，
+// 拉长它会改动状态栏刷新的既有契约，代价是每轮多几千字节总线流量，不值得。）
+// (The PMU action poll keeps APP_LOCK_POLL_MS at 200 ms: the host regression advances battery
+// samples along that path, and widening it changes the status-bar refresh contract for a few
+// thousand bytes of bus traffic per iteration - not worth it.)
+#define LOOP_TOUCH_IDLE_MS 30
+#define LOOP_QUIET_MS 300
 // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
 // Retry the saved SD font shortly after a card appears or mounts.
 #define FONT_RETRY_INTERVAL_MS 750
@@ -855,6 +876,10 @@ void app_loop_run(const app_loop_config_t* config) {
     pico_boot_ready();
     system_log_set_context(current->title, "loop");
     system_log_critical("BOOT_READY", "page=%s", current->title);
+    // 蜂窝与网络初始化推迟到首帧之后：恢复路径已知能力时为近零开销，首帧不再被探测阻塞。
+    // Defer cellular and network init past the first frame: on the resume path with known capability it is near-free, so the first frame is not blocked by probing.
+    cellular_service_init();
+    network_service_init();
     ESP_LOGI(TAG, "UI ready on %s", current->title);
     // 上次崩溃的现场（异常类型与触发地址）：有的话打一遍，串口和屏幕各有一份。
     // The previous panic scene, when there was one: logged here, and shown on the home screen.
@@ -1277,6 +1302,13 @@ void app_loop_run(const app_loop_config_t* config) {
                                power_input_owned || quick_input_owned || menu_open || nav_press_owned, present_page);
 
         ctx.now_ms = esp_timer_get_time() / 1000;
+        // 只有真有输入才升频：本轮后面的解码、排版、菜单反馈与跟随刷新都在这里之后。
+        // 纯空闲轮次留在空闲主频；面板输出另有显示出口的推屏锁，不会在低频上扫面板。
+        // Raise the frequency only for a real input: decoding, layout, menu feedback and live
+        // updates follow this point. A purely idle iteration stays at the idle frequency; panel
+        // output has its own render lock and never scans at the idle frequency.
+        if (touch.touched || err != ESP_OK || pressed || released || ui_click_feedback_active())
+            app_power_policy_active();
 
         const bool power_key_available = device_power_ready() && !current->holds_pmu && !usb_storage_active();
         const bool reader_power_turn = !app_quick_layer_is_open() && !menu_open && current == &app_book &&
@@ -1327,9 +1359,9 @@ void app_loop_run(const app_loop_config_t* config) {
                     if (reader_power_lock) {
                         prepare_lock(&ctx, current, true, true);
                         main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
+                        const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp, true, lock_light_only());
                         discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
-                        display_request_full_refresh();
+                        if (!lock_kept) display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
                         app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -1376,10 +1408,12 @@ void app_loop_run(const app_loop_config_t* config) {
                         prepare_lock(&ctx, current, true, true);
                         extern const app_desc_t app_book;
                         main_lock_boundary();
-                        enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+                        // 同上一处：出图成功走正常 36 相差分，出图失败才完整 48 相全刷。
+                        // Same as above: 36-phase differential on success, complete refresh only on failure.
+                        const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                              !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
                         discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
-                        display_request_full_refresh();
+                        if (!lock_kept) display_request_full_refresh();
                         ctx.now_ms = esp_timer_get_time() / 1000;
                         last_input_ms = ctx.now_ms;
                         app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -1552,10 +1586,17 @@ void app_loop_run(const app_loop_config_t* config) {
             prepare_lock(&ctx, current, false, true);
             extern const app_desc_t app_book;
             main_lock_boundary();
-            enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
+            // 等按键/拿起期间允许降到空闲主频；唤醒后立刻回到最高主频再继续界面。
+            // Allow the idle frequency while waiting for a key or pickup; regain the max frequency on wake.
+            app_power_policy_idle();
+            // 自动锁屏：出图成功时面板与前后帧都在锁屏图上，唤醒回原页走正常 36 相差分，不再整屏 48 相全刷黑一下。
+            // Auto lock: on success the panel and both references hold the lock art, so the page after wake uses
+            // the ordinary 36-phase differential instead of the complete 48-phase refresh.
+            const bool lock_kept = enter_lock_and_sleep(ctx.hl, &s_lock_ignore_until_ms, config->acc, config->tp,
                                  !menu_open && current == &app_book && app_book_reader_body_visible(), lock_light_only());
+            app_power_policy_active();
             discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
-            display_request_full_refresh();
+            if (!lock_kept) display_request_full_refresh();
             ctx.now_ms = esp_timer_get_time() / 1000;
             last_input_ms = ctx.now_ms;
             app_media_poll(&ctx, current, &media_mounted, &media_invalidated);
@@ -1666,6 +1707,23 @@ void app_loop_run(const app_loop_config_t* config) {
 #if CONFIG_READER_PERF
         reader_perf_finish(false);
 #endif
-        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
+        // 空闲让步：页面静止且没有任何待处理动作时，把轮询周期放宽并允许降到空闲主频；
+        // 一有触摸/按键/待切页立刻回到 5ms 与最高主频，交互延迟不变。
+        // Idle back-off: with a static page and nothing pending, widen the poll period and let
+        // runtime PM drop the CPU frequency. Any touch, key or pending transition returns to
+        // 5 ms and full speed, so interaction latency is unchanged.
+        uint32_t loop_wait_ms = LOOP_TICK_MS;
+        const bool loop_busy = touch.touched || err != ESP_OK || ui_click_feedback_active() ||
+            ctx.request_app || ctx.request_menu || ctx.request_return ||
+            menu_open || power_dialog_open || app_quick_layer_is_open() || usb_storage_active();
+        if (!loop_busy && ctx.now_ms - last_input_ms >= LOOP_QUIET_MS) {
+            loop_wait_ms = LOOP_TICK_IDLE_MS;
+            touch_sampler_set_period_ms(LOOP_TOUCH_IDLE_MS);
+            app_power_policy_idle();
+        } else {
+            touch_sampler_set_period_ms(LOOP_TICK_MS);
+            app_power_policy_active();
+        }
+        vTaskDelay(pdMS_TO_TICKS(loop_wait_ms));
     }
 }

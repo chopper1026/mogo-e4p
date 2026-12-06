@@ -109,6 +109,10 @@ static void lifecycle_give(void) { atomic_flag_clear(&s_lifecycle); }
 #define BLE_PT_RECONNECT_MS 4000
 // HCI 0x07 是控制器容量不足。/ HCI 0x07 is Memory Capacity Exceeded.
 #define BLE_PT_HCI_MEM_CAPACITY BLE_HS_HCI_ERR(0x07)
+// 指数退避上限：4/8/16/32/60 秒，之后固定 60 秒一次。翻页器回来时仍能在一个最坏周期内连上。
+// Exponential back-off cap: 4/8/16/32/60 s, then one attempt per minute. A remote that comes
+// back still reconnects within one worst-case interval.
+#define BLE_PT_RECONNECT_MAX_MS 60000
 #define NVS_NS_BLE_STATE "rp_blestate"
 
 // 报告帧与键环的容量。报告一般 8-9 字节，留 16 足够覆盖带 report id 的复合设备。
@@ -180,6 +184,12 @@ static char s_start_failure[192];
 // switching it off is not immediately undone by the retry.
 static char s_reconnect_addr[18];
 static uint32_t s_reconnect_at;
+// 连续失败次数：断链后每次都没连上就翻倍等待，避免「4 秒一次、单次 10 秒」实际变成持续扫描——
+// 翻页器关着或不在范围时，那是常态耗电最大的一条路径。
+// Consecutive failed reconnect attempts: each miss doubles the wait. Without it a 4 s retry with
+// a 10 s connect attempt degenerates into continuous scanning, which is the largest standby drain
+// once the remote is off or out of range.
+static uint8_t s_reconnect_fail;
 // 快捷按钮只排队；在既有生命周期/网络内存闸门放行后，由poll发起一次异步连接。
 // Quick input only queues; poll starts one asynchronous connect after existing lifecycle/network memory gates allow it.
 static atomic_bool s_recent_requested;
@@ -1472,6 +1482,8 @@ static int gap_cb(struct ble_gap_event *event, void *arg) {
             }
             s_conn_handle = event->connect.conn_handle;
             s_link_up = true;
+            // 链路确实建立，重连退避从头开始。/ A real link resets the reconnect back-off.
+            s_reconnect_fail = 0;
             s_connecting = false;  // 链路已建立，"连接中"到此为止 / the link exists, so stop saying "connecting"
             // 链路建立、加密、发现、订阅各打一行：带上时间戳就能看出卡在哪一步。
             // One line each for link up, encryption, discovery and subscription: with timestamps
@@ -1758,6 +1770,9 @@ static void reconnect_recent_requested(void) {
     const ble_pt_bond_t *recent=&s_bonds[s_bond_count-1];
     snprintf(s_reconnect_addr,sizeof(s_reconnect_addr),"%s",recent->addr);
     s_reconnect_at=(uint32_t)(esp_timer_get_time()/1000);
+    // 明确要求重连时从最短间隔开始，不继承上一次的失败退避。
+    // An explicit reconnect request starts from the shortest interval instead of the last back-off.
+    s_reconnect_fail=0;
     // 复用异步连接/扫描取消和原有4秒重试，不等待配对、不扫描未知外设。
     // Reuse asynchronous connect/scan cancellation and the existing four-second retry; never wait for pairing or scan unknown peers.
     if (memory_peak_is_busy(connect_admitted_locked(s_reconnect_addr)))
@@ -2175,6 +2190,7 @@ bool ble_pt_take_start_failure(char *out, size_t cap) {
 
 void ble_pt_reset_failure(void) {
     atomic_store(&s_recent_requested,false);
+    s_reconnect_fail = 0;
     boot_tries_store(0);
     why_store(NULL);
     s_retry_after_ms = 0;
@@ -2200,8 +2216,14 @@ static void poll_locked(void) {
     // fight, which shows up as an unstable connection (CrossMux guards with !scanning_ too).
     if (s_step == STEP_IDLE && !s_pending_addr[0] && !s_link_up && !s_connecting && !s_scanning && s_reconnect_addr[0]) {
         const uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-        if (now - s_reconnect_at >= BLE_PT_RECONNECT_MS) {
+        // 失败一次等得更久：4/8/16/32/60 秒封顶。链路真的建立才清零。
+        // Wait longer after each miss: 4/8/16/32/60 s at most. Only a real link clears the count.
+        const uint8_t shift = s_reconnect_fail < 4 ? s_reconnect_fail : 4;
+        uint32_t wait = BLE_PT_RECONNECT_MS << shift;
+        if (wait > BLE_PT_RECONNECT_MAX_MS) wait = BLE_PT_RECONNECT_MAX_MS;
+        if (now - s_reconnect_at >= wait) {
             s_reconnect_at = now;
+            if (s_reconnect_fail < 6) ++s_reconnect_fail;
             char addr[18];
             snprintf(addr, sizeof(addr), "%s", s_reconnect_addr);
             if (connect_admitted_locked(addr) == ESP_OK)

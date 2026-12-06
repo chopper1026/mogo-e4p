@@ -5,6 +5,7 @@
 English: Actual thumbnail worker/cache under deterministic scheduling, source races and cancellation."""
 from pathlib import Path
 import re,subprocess,tempfile
+import shutil
 from run_reader_baseline import toolchain
 ROOT=Path(__file__).resolve().parents[1]
 header=re.sub(r'^#(?:include|pragma)[^\n]*\n','',(ROOT/'main/services/lock_style_images.h').read_text(),flags=re.M)

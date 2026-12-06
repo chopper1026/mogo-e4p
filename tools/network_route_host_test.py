@@ -64,6 +64,25 @@ static int wifi_marker, cell_marker;
 static void *default_netif;
 static int64_t esp_timer_get_time(void) { return now_us; }
 static bool cancel_at_first_wait(void) { return now_us >= 100000; }
+#define ESP_LOGI(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
+#ifndef ESP_LOGW
+// OTA 子模型会定义自己的 ESP_LOGW；这里给个兜底，避免重复定义（clang 视为 -Werror）。
+// The OTA sub-model defines its own ESP_LOGW; this fallback must not collide with it.
+#define ESP_LOGW(tag, format, ...) do { (void)(tag); (void)(format); } while (0)
+#endif
+// 与被测源码同名的补跑队列状态：fixture 直接抽取函数体，必须由模型提供这些文件级静态量。
+// Catch-up state with the same names as the source: the fixture extracts function bodies, so the
+// model supplies these file-scope statics.
+#define NETWORK_CATCHUP_GAP_US (2500LL * 1000)
+#define NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW 3u
+#define NETWORK_CATCHUP_USES 3
+static bool s_catchup_pending[NETWORK_CATCHUP_USES];
+static unsigned s_catchup_attempts[NETWORK_CATCHUP_USES];
+static int s_catchup_active = -1;
+static int64_t s_catchup_next_us;
+static bool s_ready_seen;
+static atomic_bool s_wifi_close_pending;
+static void network_catchup_poll_ready(bool ready);
 #define pdMS_TO_TICKS(ms) (ms)
 static void vTaskDelay(unsigned ms) {
     now_us += (int64_t)ms * 1000;
@@ -80,7 +99,6 @@ static void wifi_transfer_get_status(wifi_transfer_status_t *out) { *out = wifi;
 static int wifi_transfer_get_saved_wifi(char *ssid, bool *saved) {
     strcpy(ssid, configured ? "saved-network" : ""); *saved = configured; return ESP_OK;
 }
-#define ESP_LOGW(...) ((void)0)
 static esp_err_t ble_conflict, cell_start_error;
 static esp_err_t ble_pt_network_check(void) { return ble_conflict; }
 static int wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_peak_token_t admitted) {
@@ -207,6 +225,11 @@ static void reset(network_route_t route, network_auto_priority_t priority) {
     nested_acquire_error = nested_disable_error = ESP_OK;
     default_calls = cell_status_reads = ready_on_cell_read = 0;
     wifi_starts = wifi_stops = wifi_scans = cell_starts = cell_stops = 0; default_netif = NULL;
+    wifi_starts = wifi_stops = cell_starts = cell_stops = 0; default_netif = NULL;
+    memset(s_catchup_pending, 0, sizeof(s_catchup_pending));
+    memset(s_catchup_attempts, 0, sizeof(s_catchup_attempts));
+    s_catchup_active = -1; s_catchup_next_us = 0; s_ready_seen = false;
+    atomic_store(&s_wifi_close_pending, false);
 }
 '''
 
@@ -702,7 +725,87 @@ int main(void) {
     assert(wifi.network_ready && !wifi_stops);
     network_service_release(&lease);
     assert(wifi_stops == 1 && !wifi.network_ready);
-    puts("PASS: bearer fallback, readiness races, route failures, lease route stability and radio exclusion");
+    // 补跑队列：只在联网就绪上升沿开窗，按 时间→天气→升级 顺序、留出间隔，拿到有效数据才清位。
+    // Catch-up: opens on a ready rising edge, runs time -> weather -> update with a gap, and only a
+    // valid result clears the flag.
+    reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = false;
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_catchup_note(NETWORK_USE_WEATHER, true);
+    network_service_catchup_note(NETWORK_USE_TIME, true);
+    assert(network_service_catchup_waiting());
+    assert(!network_service_catchup_wants(NETWORK_USE_TIME, true));
+    network_service_poll();
+    now_us += 1000000;
+    assert(network_service_catchup_wants(NETWORK_USE_TIME, true));
+    assert(!network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    // 不能跑的时候不占槽位：不会把队列卡死。
+    // A caller that cannot run never claims the slot, so the queue cannot wedge.
+    assert(!network_service_catchup_wants(NETWORK_USE_TIME, false));
+    network_service_catchup_finish(NETWORK_USE_TIME, true);
+    assert(network_service_catchup_waiting());
+    assert(!network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    now_us += 2500000;
+    assert(network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    // 没拿到有效数据：位留着，等下一次连上再补。
+    // No valid data: keep the flag for the next ready window.
+    network_service_catchup_finish(NETWORK_USE_WEATHER, false);
+    assert(network_service_catchup_waiting());
+    now_us += 5000000;   // 失败后按 2.5 秒的倍数退避
+    assert(network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    network_service_catchup_finish(NETWORK_USE_WEATHER, true);
+    assert(!network_service_catchup_waiting());
+    // 有补跑任务时关闭延后；队列排空后由 poll 真正关射频。
+    // A close request defers while catch-up is pending; poll stops the radio once it drains.
+    network_service_catchup_note(NETWORK_USE_OTA, true);
+    wifi_stops = 0;
+    assert(!network_service_request_wifi_close() && !wifi_stops);
+    network_service_catchup_finish(NETWORK_USE_OTA, true);
+    network_service_poll();
+    assert(wifi_stops == 1);
+    // 失败重试有上限：同一次联网窗口内最多 3 次，用完就不再拉起，pending 留到下次连上。
+    // Failures are capped: at most three attempts per live-bearer window, then the pending flag
+    // waits for the next connection instead of hammering the link.
+    reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = false;
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_poll();
+    network_service_catchup_note(NETWORK_USE_WEATHER, true);
+    now_us += 2500000;
+    unsigned attempts = 0;
+    while (network_service_catchup_wants(NETWORK_USE_WEATHER, true)) {
+        ++attempts;
+        network_service_catchup_finish(NETWORK_USE_WEATHER, false);
+        assert(attempts <= NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW);
+        now_us += 12000000;
+    }
+    assert(attempts == NETWORK_CATCHUP_ATTEMPTS_PER_WINDOW);
+    assert(network_service_catchup_waiting());
+    // 重连后是新窗口：重试次数重新给满。
+    // A reconnect opens a new window, so the retry budget refills.
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_STARTING, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=false};
+    network_service_poll();
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_poll();
+    now_us += 2500000;
+    assert(network_service_catchup_wants(NETWORK_USE_WEATHER, true));
+    network_service_catchup_finish(NETWORK_USE_WEATHER, true);
+    assert(!network_service_catchup_waiting());
+
+    // 延后不等于不关：链路一掉就关射频，未补到的任务留着等下次连上。
+    // Deferring never means never closing: a dropped bearer stops the radio at once and the
+    // unfinished entry waits for the next live bearer.
+    reset(NETWORK_ROUTE_WIFI, NETWORK_AUTO_WIFI_FIRST);
+    cellular.enabled = false;
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_READY, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true};
+    network_service_catchup_note(NETWORK_USE_TIME, true);
+    wifi_stops = 0;
+    assert(!network_service_request_wifi_close() && !wifi_stops);
+    wifi = (wifi_transfer_status_t){.state=WIFI_TRANSFER_STARTING, .mode=WIFI_TRANSFER_MODE_STA, .network_ready=false};
+    network_service_poll();
+    assert(wifi_stops == 1);
+    assert(network_service_catchup_waiting());
+    puts("PASS: bearer fallback, readiness races, route failures, lease route stability, radio exclusion and catch-up queue");
 }
 '''
 
@@ -726,6 +829,8 @@ static time_t ota_test_time(time_t *out) {
     return clock_utc;
 }
 #define time ota_test_time
+// OTA 用例要数告警次数，因此先去掉主模型的兜底宏再定义计数版（同一翻译单元内不允许重定义）。
+// This OTA case counts warnings, so drop the base-model fallback macro before redefining it.
 #undef ESP_LOGW
 #define ESP_LOGW(tag, format, error) ((void)(tag), (void)(format), (void)(error), ++warnings)
 static const char *esp_err_to_name(esp_err_t error) { (void)error; return "test-error"; }
@@ -901,7 +1006,11 @@ def main(cases=CASES, extra=""):
                      "network_service_release", "remember_rollback",
                      "restore_cellular_after_wifi_error", "network_service_set_enabled",
                      "local_wifi", "network_service_start_local_wifi", "network_service_scan_wifi", "network_service_scan_sync_hotspots",
-                     "network_service_stop_owned_wifi", "network_service_set_route"):
+                     "network_service_stop_owned_wifi", "network_service_set_route",
+                     "catchup_any", "network_catchup_poll_ready",
+                     "network_service_catchup_note", "network_service_catchup_waiting",
+                     "network_service_catchup_wants", "network_service_catchup_finish",
+                     "network_service_request_wifi_close"):
             unit += function(name, SOURCE) + "\n"
         source, binary = work / "test.c", work / "test"
         source.write_text(unit + extra + cases)

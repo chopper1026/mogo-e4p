@@ -4,7 +4,7 @@ English: Exercise the actual S31 backend across display, power and sleep boundar
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 from home_cover_cache_host_test import function
@@ -57,6 +57,7 @@ static bool s_ioe_ok;
 static atomic_bool s_tps_ok, s_rails_on, s_pwrup, s_vcom_ctrl, s_wakeup;
 static atomic_uchar s_p0_extra;
 static uint8_t s_p1_out, output[2], config[2], inversion[2];
+static bool s_cut_ls_rails;
 static int s_vcom_mv = 1200;
 static unsigned writes, reads, clears, waits, probes, tps_writes;
 static int fail_config = -1;
@@ -138,7 +139,7 @@ for name in ("ioe_write", "ioe_read", "p0_value", "p0_write", "p1_write", "ioe_i
              "power_diag_failed", "board_set_ctrl", "board_set_mode_pins", "tps_set_vcom_mv", "board_poweron_once", "board_poweron", "board_poweroff_checked", "board_poweroff", "board_set_vcom",
              "board_epd_release_drive", "board_sd_detect",
              "board_sd_present", "board_sd_has_cd", "board_ioe_sleep",
-             "board_ioe_wake", "board_tp_rst", "board_touch_reset",
+             "board_ioe_wake", "board_set_light_sleep_rail_cut", "board_tp_rst", "board_touch_reset",
              "board_pwr_pulse", "board_has_motor", "board_motor"):
     unit += function(name, BOARD) + "\n"
 # 同时执行真实控制状态分发；缺少直连回调的板仍要走旧掩码路径。/ Exercise the real dispatcher including fallback without a direct-pin callback.
@@ -154,7 +155,7 @@ static void reset(void) {
     s_ioe_ok = true; s_tps_ok = s_rails_on = false;
     s_pwrup = s_vcom_ctrl = s_wakeup = false;
     s_p0_extra = IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN);
-    s_p1_out = P1_RAIL_MASK;
+    s_p1_out = P1_RAIL_MASK; s_cut_ls_rails = false;
     memset(output, 0, sizeof(output)); memset(config, 0, sizeof(config));
     memset(inversion, 0, sizeof(inversion)); memset(pins, 0, sizeof(pins));
     writes = reads = clears = waits = probes = tps_writes = 0;
@@ -286,6 +287,17 @@ int main(void) {
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert((output[1] & P1_RAIL_MASK) == P1_RAIL_MASK && clears == 3);
     }
+    // 切轨开关只在开启时断开 P05 与触摸 P12；唤醒入口把两轨都恢复。
+    // The rail-cut switch drops P05 and touch P12 only when enabled; the wake entry restores both.
+    reset(); board_poweron(&ctrl_state); board_set_light_sleep_rail_cut(true);
+    assert(board_ioe_sleep(false) == ESP_OK);
+    assert(!(output[0] & IOE_BIT(IO_CAM_SCR)) && !(output[1] & IOE_BIT(IO_TP_RST)));
+    assert(board_ioe_wake() == ESP_OK);
+    assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
+    board_set_light_sleep_rail_cut(false);
+    reset(); board_poweron(&ctrl_state);
+    assert(board_ioe_sleep(false) == ESP_OK);
+    assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
     // 缺失扩展器与方向写入失败不假报唤醒成功。
     // Missing expanders and failed direction writes must not report a successful wake.
     reset(); s_ioe_ok = false;
@@ -325,7 +337,7 @@ with tempfile.TemporaryDirectory(prefix="s31-board-") as folder:
     c, binary = Path(folder) / "test.c", Path(folder) / "test"
     c.write_text(unit)
     for diag in (0,1):
-        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+        subprocess.run([shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-Wno-unused-variable", f"-DCONFIG_DISPLAY_POWER_DIAG={diag}",
                         "-fsanitize=address,undefined", str(c), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True)

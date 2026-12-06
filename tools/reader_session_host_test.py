@@ -3,7 +3,7 @@
 English: Exercise the actual session and HTML cleanup for exclusive sources, chapter handoff and reclamation.
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory() as directory:
     test, binary = folder / "session.c", folder / "session"
     test.write_text(UNIT)
     (folder / "esp_err.h").write_text((ROOT / "tools/book_source_host_stubs/esp_err.h").read_text())
-    flags = ["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+    flags = [shutil.which("cc") or "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
              "-fsanitize=address,undefined", "-I" + str(ROOT / "main/book"),
              "-I" + str(folder),
              "-I" + str(ROOT / "tools/html_text_stubs"),

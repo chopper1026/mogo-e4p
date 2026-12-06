@@ -94,6 +94,7 @@ typedef struct {
     size_t cur_total; ///< 本次总字节 / Request total bytes
     unsigned done_count; ///< 成功提交数 / Successfully committed files
     unsigned changed_count; ///< 提交、删除或进度清理重试成功的次数 / Commits, deletions, or successful progress-cleanup retries
+    unsigned request_count; ///< 网页通讯计数，供手动会话空闲兜底判断 / Web request counter for the manual idle fallback
     esp_err_t last_error; ///< 最近错误 / Last error
 } wifi_transfer_status_t;
 
@@ -115,6 +116,11 @@ bool wifi_transfer_try_stop_if_idle(void);
 bool wifi_transfer_detach_http(bool media_lost);
 /// 拔卡时按拥有者阻止新请求，无需等待控制门。/ Reject new file requests for the removed medium without waiting for the bearer gate.
 void wifi_transfer_block_local_files(uint32_t session_id);
+
+/// 清空网页通讯计数：会话停止或重建时调用，避免调用方把旧计数当成新通讯。
+/// Clear the web request counter; call it when a session stops or is rebuilt so a caller never
+/// mistakes a stale count for fresh traffic.
+void wifi_transfer_reset_request_count(void);
 /// 锁屏浅睡前停用射频；唤醒后按原会话配置恢复。上传中返回 false。
 bool wifi_transfer_pause_for_sleep(void);
 /// 调度繁忙时保留原配置，交由承载控制门退避重试。/ Keep the saved configuration on peak contention for a gated retry.
@@ -124,7 +130,9 @@ void wifi_transfer_get_status(wifi_transfer_status_t *out);
 /// 返回当前 STA/AP netif；指针仅在会话运行期间有效，不转移所有权。
 /// Return the current STA/AP netif; valid only while the session runs, ownership stays here.
 void *wifi_transfer_netif(void);
-/// 控制任务轮询有界连接重试；超时等待断开确认。/ Owner task polls bounded retries and waits for disconnect confirmation on timeout.
+/// 控制任务每500ms驱动有界连接重试：1秒间隔、最多3次、总截止约10秒，超时等待断开确认，失败即停射频。
+/// Owner task polls every 500 ms for bounded retries: one-second spacing, at most three attempts,
+/// a ten-second deadline, waits for disconnect confirmation on timeout, and the radio stops once the round fails.
 void wifi_transfer_service_poll(void);
 /// 多次无断开确认时尝试停驱动；调用者必须持有承载控制门且无 Wi-Fi 租约。
 /// Try stopping the driver after missing disconnect acknowledgments; caller needs the bearer gate and no Wi-Fi leases.

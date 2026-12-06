@@ -4,7 +4,7 @@ English: Exercise the real profiler's generations, completion and heap monitorin
 """
 from pathlib import Path
 import json
-import subprocess
+import shutil, subprocess
 import tempfile
 import summarize_reader_perf as summary
 
@@ -99,7 +99,7 @@ def main():
             path.write_text(content)
         source, binary = folder / "test.c", folder / "test"
         source.write_text(CODE)
-        flags = ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
+        flags = [shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
                  "-fsanitize=address,undefined", "-I" + str(folder), "-I" + str(ROOT / "main"), "-I" + str(ROOT / "main/diagnostics")]
         subprocess.run(flags + [str(source), "-o", str(binary)], check=True)
         output = subprocess.check_output([str(binary)], text=True)

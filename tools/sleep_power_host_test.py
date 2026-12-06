@@ -4,7 +4,7 @@
 # English: Exercise S31 board parking and application power-off, including peripheral restore and failure boundaries.
 from pathlib import Path
 import re
-import subprocess
+import subprocess, shutil
 import tempfile
 from home_cover_cache_host_test import function
 from run_reader_baseline import toolchain
@@ -47,6 +47,7 @@ typedef int app_sleep_mode_t;
 static void *s_ioe = (void *)1;
 static bool s_ioe_ok, s_pwrup, s_vcom_ctrl, s_wakeup;
 static uint8_t s_p0_extra, s_p1_out;
+static bool s_cut_ls_rails;
 static bool rails_on;
 static cst836u_handle_t s_tp;
 static sc7a20h_handle_t s_acc;
@@ -56,6 +57,13 @@ static int step, fault, clears;
 static bool buzzer, acc_on, transfer_ok = true, cellular_ok = true, ota;
 static bool cover_ok = true, avatar_ok = true;
 static bool home_library_quiesce(unsigned ms){assert(ms==2000);return true;}
+static bool cellular_known = true, cellular_capable = false;
+static int lock_style;
+static bool app_settings_cellular_capability_known(void) { return cellular_known; }
+static bool app_settings_cellular_capable(void) { return cellular_capable; }
+static int app_settings_lock_style(void) { return lock_style; }
+static void board_set_light_sleep_rail_cut(bool cut) { s_cut_ls_rails = cut; }
+#define APP_LOCK_STYLE_CLOCK 5
 static bool book_cover_jobs_quiesce(unsigned ms) { assert(ms == 2000); return cover_ok; }
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
@@ -111,6 +119,17 @@ static int ble_pt_stop(int timeout) { assert(timeout == 2000); ++radio_stops; re
 static int fl_pauses, fl_resumes;
 static void frontlight_suspend(void) { ++fl_pauses; }
 static void frontlight_resume(void) { ++fl_resumes; }
+// 新停卡/句柄桩：切 P05 前卸载 TF 卡并关闭书/字库句柄，唤醒重挂后再恢复。
+// New park/remount doubles: the P05 cut unmounts the card and closes book/font handles; wake remounts and reopens them.
+static bool s_sd_parked;
+static int sd_syncs, sd_remounts, sd_mount_waits, font_suspends, font_resumes, book_suspends, book_resumes;
+static esp_err_t board_sd_sync(void) { ++sd_syncs; return ESP_OK; }
+static esp_err_t board_sd_remount(void) { ++sd_remounts; return ESP_OK; }
+static esp_err_t board_sd_wait_until_mounted(uint32_t timeout_ms) { assert(timeout_ms == 3000); ++sd_mount_waits; return ESP_OK; }
+static void ttf_font_suspend_io(void) { ++font_suspends; }
+static void ttf_font_resume_io(void) { ++font_resumes; }
+static void book_suspend_io(void) { ++book_suspends; }
+static void book_resume_io(void) { ++book_resumes; }
 static int app_sync_time_to_pmu(void) { ++syncs; return ESP_OK; }
 static void app_weather_cancel_join(void){}
 static void app_time_service_cancel(void) {}
@@ -160,6 +179,7 @@ static void reset(void) {
     s_p0_extra = IOE_BIT(IO_MOTOR) | IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN);
     output[0] = p0_value();
     s_p1_out = output[1] = P1_RAIL_MASK | IOE_BIT(IO_PWR_PULSE);
+    s_cut_ls_rails = false; cellular_known = true; cellular_capable = false; lock_style = 0;
     rails_on = false; buzzer = acc_on = true; s_acc_was_on = false;
     tp_mode = CST836U_MODE_NORMAL;
     touch_wakes = acc_ups = acc_downs = off_calls = deep_calls = pauses = resumes = 0;
@@ -167,22 +187,38 @@ static void reset(void) {
     cellular_pauses = cellular_resumes = 0;
     transfer_ok = cellular_ok = true; ota = false; soft_supported = false;
     fl_pauses = fl_resumes = 0;
+    s_sd_parked = false;
+    sd_syncs = sd_remounts = sd_mount_waits = 0;
+    font_suspends = font_resumes = book_suspends = book_resumes = 0;
 }
 int main(void) {
     reset(); app_sleep_bind((void *)2, (void *)3); assert(cpu_requests == 1 && trace_replays == 1);
-    // 浅睡与下电均关闭 P14、马达和关机脉冲；P12 触摸复位保持高。
-    // Both light sleep and power-off cut P14, motor and power pulse while keeping touch reset P12 high.
+    // 浅睡与下电均关闭 P14、马达和关机脉冲；无 4G 浅睡切轨时 P05 与 P12 一并断开，唤醒恢复。
+    // Both light sleep and power-off cut P14, motor and power pulse; non-cellular light sleep also drops P05 and P12, restored on wake.
     for (int off = 0; off < 2; ++off) {
         reset(); periph_suspend(off);
         assert(!buzzer && !acc_on && tp_mode == CST836U_MODE_DEEPSLEEP);
-        assert(config[1] == P1_INPUT_MASK && (output[1] & IOE_BIT(IO_TP_RST)));
+        assert(config[1] == P1_INPUT_MASK && !(output[1] & IOE_BIT(IO_TP_RST)));
         assert(!(output[1] & (IOE_BIT(IO_BT_PA_PWR) | IOE_BIT(IO_PWR_PULSE))));
-        assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR))));
-        assert((output[0] & (IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN))) != 0);
+        assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR) | IOE_BIT(IO_CAM_SCR))));
+        assert(output[0] & IOE_BIT(IO_PA_EN));
+        assert(sd_syncs == 1 && font_suspends == 1 && book_suspends == 1 && s_sd_parked);
         periph_resume();
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
+        assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
         assert(fl_pauses == 1 && fl_resumes == 1);
+        assert(sd_remounts == 1 && sd_mount_waits == 1 && font_resumes == 1 && book_resumes == 1 && !s_sd_parked);
+    }
+    // 4G 机型 P12 与摄像头/4G 复位共用，锁屏时钟每分钟重画不重配触摸：两种情况都不切轨。
+    // 4G units share P12 with camera/4G reset and clock-lock redraws without touch reconfig, so neither cuts rails.
+    for (int scenario = 0; scenario < 2; ++scenario) {
+        reset();
+        if (scenario == 0) cellular_capable = true; else lock_style = APP_LOCK_STYLE_CLOCK;
+        periph_suspend(false);
+        assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
+        periph_resume();
+        assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
     }
     reset(); acc_on = false; periph_suspend(false); periph_resume(); assert(!acc_on && !acc_ups);
     // 定时关机唤醒跳过 periph_resume 直接进关机时，连续两次 suspend 不得覆盖已记录的加速度计唤醒需求。
@@ -547,6 +583,5 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     for name, source in (('handoff', unit), ('shutdown', shutdown_unit), ('timed', timed_unit), ('standby-ui', ui_unit), ('up-wake', up_unit)):
         c, exe = Path(folder) / (name + '.c'), Path(folder) / name
         c.write_text(source)
-        subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-Imain/platform', '-Imain/settings', '-Itools/settings_backup_stubs',
-                        str(c), '-o', str(exe)], check=True, env=env)
+        subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-Imain/platform', '-Imain/settings', '-Itools/settings_backup_stubs', str(c), '-o', str(exe)], check=True, env=env)
         subprocess.run([str(exe)], check=True, env=env)

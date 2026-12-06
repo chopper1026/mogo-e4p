@@ -46,6 +46,26 @@ static clock_identity_t sample(ui_lock_clock_face_t *face, bool force) {
     return (clock_identity_t){.minute=face->valid?utc/60:-1,
         .power=(pmu_battery_percent(pmu)+1)*2+(pmu_battery_charging(pmu)?1:0)};
 }
+// 浅睡定时对齐：直接睡到下一个整分钟，时钟档每小时醒 60 次而不是每 2 秒一次。
+// 这里不读 RTC（读次数属于 tick 的重试节拍）：只在锚点失效时退到系统时间。
+// / Align the wait to the next whole minute so the clock style wakes 60 times an hour instead
+// of every 2 s. This reads no RTC (its cadence belongs to tick's retry window) and only falls
+// back to the system clock when the anchor is gone.
+int64_t lock_clock_next_tick_us(void) {
+    const int64_t now = esp_timer_get_time();
+    int64_t utc_us;
+    if (s_anchor_valid && now >= s_anchor_us) {
+        utc_us = (int64_t)s_anchor_utc * INT64_C(1000000) + (now - s_anchor_us);
+    } else {
+        struct timeval tv; gettimeofday(&tv, NULL);
+        utc_us = (int64_t)tv.tv_sec * INT64_C(1000000) + (int64_t)tv.tv_usec;
+    }
+    // 未校时的秒表不是时间：那时的“整分钟”没有意义，让调用方退回普通节拍。
+    // / An unsynchronised clock is not a time: a "whole minute" means nothing there.
+    if (utc_us < INT64_C(1704067200000000) || utc_us >= INT64_C(4102444800000000)) return -1;
+    const int64_t rem_us = utc_us % INT64_C(60000000);
+    return rem_us > 0 ? INT64_C(60000000) - rem_us : INT64_C(60000000);
+}
 bool lock_clock_draw(uint8_t *fb) {
     if (!fb) return false;
     // 密码取消后重建整张白底；分钟 tick 才只清时钟区域。/ Clear the complete PIN backdrop here; minute ticks clear only the clock area.

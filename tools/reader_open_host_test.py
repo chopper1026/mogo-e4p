@@ -5,7 +5,7 @@ English: Run actual open adapters, pending progress and sessions to verify hando
 import argparse
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -445,7 +445,7 @@ def main():
         test, binary = folder / 'open.c', folder / 'open'
         test.write_text(code)
         (folder / 'settings.h').write_text('#pragma once\nint app_settings_book_px(void);\n')
-        flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+        flags = [shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-I' + str(folder), '-I' + str(ROOT / 'main/book'),
                  '-I' + str(ROOT / 'tools/book_source_host_stubs'),
                  '-I' + str(ROOT / 'tools/book_layout_stubs')]

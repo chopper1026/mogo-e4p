@@ -474,6 +474,20 @@ void book_mobi_close(book_mobi_t *b) {
     if (b->file) fclose(b->file);
     free(b->record); free(b->segments); free(b->navigation); free(b);
 }
+
+// 浅睡切 P05 前关闭 MOBI 文件句柄；保留 path 以便唤醒后重开。
+// Close the MOBI file handle before P05 is cut in light sleep; keep path to reopen on wake.
+void book_mobi_suspend_io(book_mobi_t *b) {
+    if (!b) return;
+    if (b->file) { fclose(b->file); b->file = NULL; }
+}
+
+// 唤醒重挂后按 path 重开 MOBI 文件；开失败保持关闭，下次读取自然失败，不崩溃。
+// Reopen the MOBI file by path after the remount; a failed open stays closed so the next read fails gracefully.
+void book_mobi_resume_io(book_mobi_t *b) {
+    if (!b) return;
+    if (!b->file && b->path[0]) b->file = fopen(b->path, "rb");
+}
 size_t book_mobi_chapter_count(const book_mobi_t *b) { return b ? b->count : 0; }
 size_t book_mobi_navigation_count(const book_mobi_t *b) { return b ? b->nav_count ? b->nav_count : b->count : 0; }
 static size_t chapter_at(const book_mobi_t *b, uint32_t offset) {

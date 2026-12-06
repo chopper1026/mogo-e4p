@@ -23,6 +23,17 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
 # Optimize globally for size to keep 5 MiB OTA headroom; hot render, layout, font and decode paths keep -O2 in CMake.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+# 运行时电源管理：活动时锁 320MHz，安静约 0.9 秒后降到 80MHz；面板扫描与推屏由显示出口
+# 持推屏锁回到最高主频。不启用自动浅睡——锁屏浅睡仍由 main/power/sleep.c 的显式事务负责
+# （关 LCD、停 SD、断轨、降引脚），让 IDF 自动浅睡会绕过那套准备。
+# 性能热点由 CMake 的 -O2 保留，全局仍按体积优化以兼容 OTA 槽位，故不启用 COMPILER_OPTIMIZATION_PERF。
+# Runtime PM: 320MHz while active, 80MHz after about 0.9s of quiet; panel scans and
+# presentation regain the max frequency through the display entry points' render lock.
+# Automatic light sleep stays off: the explicit lock-screen transaction in
+# main/power/sleep.c (LCD off, SD parked, rails cut, pins held) still owns it.
+# Hot paths keep -O2 from CMake, so global size optimization stays for OTA headroom and
+# COMPILER_OPTIMIZATION_PERF is deliberately not enabled.
+CONFIG_PM_ENABLE=y
 # 1ms tick：EPD 上电流程里按毫秒轮询 PGOOD，100Hz 的 tick 会把每次等待放大到 10ms
 CONFIG_FREERTOS_HZ=1000
 # 长文件名以 UTF-8 交给界面与 fopen；磁盘 LFN 保持 UTF-16，不需要增加 CP936 表。
@@ -153,6 +164,12 @@ CONFIG_TINYUSB_MSC_BUFSIZE=8192
 CONFIG_TINYUSB_DESC_PRODUCT_STRING="Read Pico SD"
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="MindReset"
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# 启动器：上电不再整份校验 app 镜像（其它复位仍校验），启动日志降到 WARN。
+# Bootloader: skip the full app-image validation on power-on (other resets still validate)
+# and lower boot logs to WARN.
+CONFIG_BOOTLOADER_SKIP_VALIDATE_ON_POWER_ON=y
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 
 # rc76: keep transfer listings and TLS allocations out of internal task RAM.
 CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y

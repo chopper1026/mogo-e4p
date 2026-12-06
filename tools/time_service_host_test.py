@@ -3,7 +3,7 @@
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
-import subprocess, tempfile
+import shutil, subprocess, tempfile
 from home_cover_cache_host_test import function
 root=Path(__file__).resolve().parents[1]
 common=r'''
@@ -64,7 +64,9 @@ int main(void){
 '''
 scheduler=common+r'''
 #include "memory_peak.h"
+#ifndef ESP_ERR_NO_MEM
 #define ESP_ERR_NO_MEM 0x101
+#endif
 typedef int nvs_handle_t;
 enum {WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_STARTING,WIFI_TRANSFER_READY,WIFI_TRANSFER_UPLOADING,WIFI_TRANSFER_ERROR};
 enum {WIFI_TRANSFER_MODE_AP,WIFI_TRANSFER_MODE_STA};
@@ -110,6 +112,16 @@ static int network_service_sync_time(uint32_t *v,bool automatic,bool (*cancelled
  return wifi_transfer_sync_time_auto(v);
 }
 static void network_service_cancel_time_sync(void){}
+static bool network_service_auto_wifi_allowed(void){return true;}
+// 补跑队列的宿主替身：桩里必须自带 use 枚举，否则被测函数认不出 NETWORK_USE_TIME。
+// Host stand-ins for the catch-up queue: the fixture must declare the use enum itself,
+// or the extracted function cannot resolve NETWORK_USE_TIME.
+typedef enum {NETWORK_USE_TIME=0,NETWORK_USE_WEATHER,NETWORK_USE_OTA} network_use_t;
+static bool test_catchup_wants, test_catchup_finish_called;
+static network_use_t test_catchup_use;
+static bool network_service_catchup_wants(network_use_t use,bool can_run){(void)can_run;test_catchup_use=use;return test_catchup_wants;}
+static void network_service_catchup_finish(network_use_t use,bool got_valid){(void)use;(void)got_valid;test_catchup_finish_called=true;}
+static void network_service_catchup_note(network_use_t use,bool pending){(void)use;(void)pending;}
 static bool network_service_take_time_sync(uint32_t *v){return wifi_transfer_take_time_sync(v);}
 static int manual_error,write_error,read_error,pmu_offset;
 static bool pmu_absent;
@@ -260,9 +272,14 @@ int main(void){uint32_t utc=0;
  puts("PASS: actual SNTP helper has one init/deinit, valid UTC only,100ms cancellation checkpoints and20s bounded timeout; failed init never tears down an unowned singleton");
 }
 '''
-with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-',dir='/private/tmp') as folder:
+# 部分 runner 没有 /private/tmp（如 Windows），改用系统临时目录。
+# Some runners have no /private/tmp (Windows); use the system temp directory instead.
+with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-') as folder:
  (Path(folder)/'esp_err.h').write_text('#pragma once\n')
  for name,unit in [('restore',restore),('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
   c=Path(folder)/(name+'.c');binary=Path(folder)/name;c.write_text(unit)
-  subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined','-I'+folder,str(c),'-o',str(binary)],check=True)
+  # clang 系对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；
+  # 用 -Wno-error 把它降级为非致命，仍保留其它 -Werror 行为。
+  # clang flags fixture-only long/unsigned comparisons that gcc accepts; keep every other -Werror.
+  subprocess.run([shutil.which("cc") or "cc",'-std=c11','-Wall','-Wextra','-Werror','-Wno-error=sign-compare','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined','-I'+folder,str(c),'-o',str(binary)],check=True)
   subprocess.run([str(binary)],check=True)

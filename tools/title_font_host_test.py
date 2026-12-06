@@ -4,7 +4,7 @@
 # English: Exercise real active TTF titles, original sizes, file handles, cache reuse and unchanged font assets.
 import os
 import struct
-import subprocess
+import shutil, subprocess
 import tempfile
 from pathlib import Path
 from home_cover_cache_host_test import function
@@ -408,7 +408,7 @@ int main(int argc,char **argv){
         helper += function(name,ROOT/'main/apps/book_toc.c')+'\n'
     unit=unit.replace('int main(int argc,char **argv){',helper+'int main(int argc,char **argv){')
     (work / 'test.c').write_text(unit)
-    flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+    flags = [shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-Wno-unused-variable', '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections',
              '-I' + str(work), '-I' + str(ROOT / 'main/font'), '-I' + str(ROOT / 'main/ui'),
              '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/settings"), '-I' + str(ROOT / 'tools/ui_gesture_stubs')]

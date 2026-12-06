@@ -6,6 +6,7 @@ English: Check every scale, layout/touch bounds, and modal isolation without eag
 """
 from pathlib import Path
 import re, subprocess, tempfile
+import shutil
 
 root=Path(__file__).resolve().parents[1]
 s=(root/'main/apps/app_device_settings.c').read_text()

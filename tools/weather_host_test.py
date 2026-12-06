@@ -89,6 +89,10 @@ esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease) {
     if (wifi_transfer_start(&cfg) != ESP_OK) return ESP_ERR_NOT_FOUND;
     lease->bearer = NETWORK_BEARER_WIFI; lease->owns_wifi = true; lease->active = true; return ESP_OK;
 }
+bool network_service_auto_wifi_allowed(void) { return true; }
+bool network_service_catchup_wants(network_use_t use, bool can_run) {(void)use;(void)can_run;return false;}
+void network_service_catchup_finish(network_use_t use, bool got_valid) {(void)use;(void)got_valid;}
+void network_service_catchup_note(network_use_t use, bool pending) {(void)use;(void)pending;}
 extern void vTaskDelay(unsigned ms);
 bool network_service_wait_ready_cancelable(network_lease_t *lease, uint32_t timeout_ms, bool (*cancelled)(void)) {
     (void)timeout_ms;

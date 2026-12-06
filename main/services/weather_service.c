@@ -46,6 +46,9 @@
 #define WEATHER_CELLULAR_RESPONSE_US (10LL * 1000000)
 #define WEATHER_IO_POLL_MS 200
 #define WEATHER_TASK_STACK_BYTES 8192u
+// 本轮自动刷新是补跑：结果回收时按是否拿到有效预报清位。
+// This automatic round is a catch-up; result collection clears the flag once a forecast arrives.
+static bool s_catchup_running;
 typedef struct weather_search_batch {
     struct weather_search_batch *next;
     unsigned page, count;
@@ -462,6 +465,16 @@ static bool collect_result(void) {
         search_free_batches(&s_result.batches);
         return false;
     }
+    // 补跑这一轮到这里定生死：拿到有效预报就清位，否则留到下一次连上再补。
+    // A catch-up round is settled here: a valid forecast clears the flag, anything else keeps it.
+    if (s_catchup_running) {
+        s_catchup_running = false;
+        network_service_catchup_finish(NETWORK_USE_WEATHER, s_result.has_forecast);
+        // 重置本服务的内置计时器：成功按新数据重新起算 6 小时刷新；失败给一次 5 分钟冷却兜底。
+        // Reset this service's own timer: success restarts the six-hour refresh from the new data,
+        // failure gets one five-minute cooldown as a backstop.
+        s_next_attempt = s_result.has_forecast ? 0 : esp_timer_get_time() + WEATHER_RETRY_US;
+    }
     if (s_request == APP_WEATHER_SEARCH && s_requested_search_generation != s_search_generation) {
         search_free_batches(&s_result.batches);
         s_view.state = APP_WEATHER_IDLE; s_view.notice[0] = 0; ++s_view.revision; return true;
@@ -720,8 +733,34 @@ bool app_weather_poll(bool automatic) {
     if (day != s_display_day || valid != s_display_valid) {
         s_display_day = day; s_display_valid = valid; ++s_view.revision;
     }
-    if (automatic && auto_due(now, valid)) {
-        s_next_attempt = esp_timer_get_time() + WEATHER_RETRY_US;
+    // 自动刷新同样受"自动开 Wi-Fi"约束：没有已联通承载就不自行联网；挡下时记一笔补跑，
+    // 等链路自己连上后补回来（补跑不受该开关约束）。
+    // Automatic refresh obeys the same auto-Wi-Fi switch and never networks without a live bearer;
+    // a blocked round is armed for catch-up instead, which the switch does not govern.
+    // 先把除"能不能开射频"以外的条件算完，最后才决定是否认领补跑槽位：条件不满足时认领会让
+    // 队列空转，必须避免。流程见下。
+    // Work out every condition except the radio gate first, then decide whether to claim a catch-up
+    // slot: claiming on a round that cannot run would leave the queue spinning.
+    const bool weather_due = automatic && s_view.auto_refresh &&
+        (s_view.has_city || !s_auto_attempted) && !s_pending &&
+        esp_timer_get_time() >= s_next_attempt &&
+        s_view.state != APP_WEATHER_CITY_REQUIRED &&
+        (!valid || now >= s_view.forecast.fetched + WEATHER_MAX_AGE_SECONDS ||
+         !weather_day_for(&s_view.forecast, now, true));
+    const bool catchup_turn = weather_due && network_service_catchup_wants(NETWORK_USE_WEATHER, true);
+    if (weather_due && !network_service_auto_wifi_allowed() && !catchup_turn)
+        network_service_catchup_note(NETWORK_USE_WEATHER, true);
+    if (weather_due && (network_service_auto_wifi_allowed() || catchup_turn)) {
+        // 补跑这一轮不落 5 分钟冷却：结束后由 collect_result 按结果重置内置计时器
+        // （拿到有效预报就按新数据重新起算 6 小时刷新，失败才用冷却兜住）。
+        // A catch-up round takes no five-minute cooldown: collect_result resets the service's own
+        // timers from the outcome (fresh forecast restarts the six-hour refresh, failure cools down).
+        if (catchup_turn) {
+            // 补跑这一轮不落冷却，也不推迟内置节奏：结束时按结果重置。
+            // No cooldown or extra delay for a catch-up round; the outcome resets the timer.
+            s_catchup_running = true;
+            s_next_attempt = 0;
+        } else s_next_attempt = esp_timer_get_time() + WEATHER_RETRY_US;
         (void)request_page(APP_WEATHER_FETCH, NULL, 0, false);
     }
     return revision != s_view.revision;

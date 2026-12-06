@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """中文：执行实际升级入口、触摸和开关保存逻辑。/ English: Execute actual upgrade entry, touch handling and switch persistence logic."""
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 from run_reader_baseline import toolchain
@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix="ota-auto-ui-") as directory:
     env, _ = toolchain(work)
     (work / "test.c").write_text(unit)
     binary = work / "test"
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
                     "-fsanitize=address,undefined", "-Itools/ota_stubs", "-Imain/ota",
                     str(work / "test.c"), "-o", str(binary)], cwd=ROOT, env=env, check=True)
     subprocess.run([str(binary)], cwd=ROOT, env=env, check=True)

@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 from pathlib import Path
 import os
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
@@ -67,7 +67,7 @@ int main(void) {
 with tempfile.TemporaryDirectory() as folder:
     c, binary = Path(folder) / 'test.c', Path(folder) / 'test'
     c.write_text(unit)
-    flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror']
+    flags = [shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror']
     if not os.environ.get('HOST_TEST_NO_SANITIZE'):
         flags.append('-fsanitize=address,undefined')
     subprocess.run(flags + [str(c), '-o', str(binary)], check=True)

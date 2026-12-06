@@ -68,6 +68,8 @@ SUITES = {
     "mobi": [sys.executable, "tools/test_book_mobi.py"],
     "azw3": [sys.executable, "tools/test_book_kf8.py"],
     "perf": [sys.executable, "tools/reader_perf_host_test.py"],
+    "offline_compile": [sys.executable, "tools/offline_compile_check.py", "--cc", "cc"],
+    "timer_reset": [sys.executable, "tools/timer_reset_mirror.py"],
     "clock": [sys.executable, "tools/time_service_host_test.py"],
     "lock_clock": [sys.executable, "tools/lock_clock_host_test.py"],
     "lock_sleep_trace": [sys.executable, "tools/lock_sleep_trace_host_test.py"],
@@ -232,6 +234,13 @@ def toolchain(folder):
     if env.get("SDKROOT"):
         compiler += ["-isysroot", env["SDKROOT"]]
     compiler[0] = shutil.which(compiler[0]) or compiler[0]
+    # clang 系对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；
+    # 追加到编译器参数后，所有子进程与包装器都带上同一口径。
+    # clang flags fixture-only long/unsigned comparisons that gcc (CI's cc) accepts; append the
+    # suppression so every child process and wrapper shares one diagnostic口径.
+    _version = run(compiler + ["--version"], env, 30)["output"].lower()
+    if "clang" in _version and not any("sign-compare" in part for part in compiler):
+        compiler = compiler + ["-Wno-sign-compare"]
     source, binary = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
     result = run(compiler + ["-fsanitize=address,undefined", str(source),
@@ -251,6 +260,13 @@ def toolchain(folder):
                            if Path(compiler[0]).is_absolute() else
                            "#!/bin/sh\nexec " + shlex.join(compiler) + ' "$@"\n')
         wrapper.chmod(0o755)
+        # Windows 的 CreateProcess 不认 shebang 包装器，旧测试用 shlex 调 "cc" 会直接失败；
+        # 因此额外写一份 .cmd 转发器（同一编译器、同一参数）。
+        # CreateProcess cannot run the shebang wrappers above, so add a .cmd forwarder with the
+        # same compiler and arguments for the tests that shell out to "cc".
+        if os.name == "nt":
+            quote = subprocess.list2cmdline(compiler)
+            (folder / (name + ".cmd")).write_text("@echo off\r\n" + quote + " %*\r\n")
     # 默认 cc 先解析为绝对路径，避免包装器再次找到自己。/ Resolve a default compiler before its wrapper can find itself.
     env["PATH"] = str(folder) + os.pathsep + env["PATH"]
     return env, compiler + fixture_flags

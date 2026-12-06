@@ -4,7 +4,7 @@
 """Run the real home-entry cache decision against changing last-read paths."""
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1] / "main/apps/app_dashboard.c"
@@ -121,5 +121,5 @@ with tempfile.TemporaryDirectory(prefix="home-recent-") as temp:
     source = Path(temp) / "test.c"
     binary = Path(temp) / "test"
     source.write_text(UNIT, encoding="utf-8")
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(source), "-o", str(binary)], check=True)
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

@@ -7,7 +7,7 @@ from shelf_cover_test_support import declarations, implementation
 import hashlib
 import json
 import os
-import subprocess
+import shutil, subprocess
 import tempfile
 import summarize_reader_memory as summary
 from home_cover_cache_host_test import function
@@ -179,7 +179,7 @@ def main():
         (folder / 'esp_err.h').write_text('#pragma once\ntypedef int esp_err_t;\n')
         source, binary = folder / 'test.c', folder / 'test'
         source.write_text(UNIT)
-        command = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined']
+        command = [shutil.which("cc") or "cc", '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined']
         command += ['-I' + str(folder), '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/settings"), '-I' + str(ROOT / 'main/book'), '-I' + str(ROOT / 'main/font')]
         subprocess.run(command + [str(source), '-o', str(binary)], check=True)
         subprocess.run([str(binary)], check=True)

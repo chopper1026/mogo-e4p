@@ -179,7 +179,7 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  printf("PASS: 13 unique layouts, six reading placements, %d hit points, fixed cover-feedback bounds, move/cancel/swipe/empty/open-failure guards; screen/key/hold shared return routes retain home or shelf category/page; renamed label\n",points);
 }
 '''
-with tempfile.TemporaryDirectory(prefix='kiiko-reading-origin-',dir='/private/tmp') as folder:
+with tempfile.TemporaryDirectory(prefix='kiiko-reading-origin-',dir=None) as folder:
  c=Path(folder)/'test.c';binary=Path(folder)/'test';c.write_text(unit)
  env,compiler=toolchain(Path(folder))
  subprocess.run(compiler+['-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-Imain/settings','-Imain/services','-Imain/book','-g',str(c),'-o',str(binary)],cwd=root,env=env,check=True)

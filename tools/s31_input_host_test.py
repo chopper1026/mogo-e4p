@@ -3,7 +3,7 @@
 English: Validate S31 input adaptation against real driver types without hardware or background work.
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,8 +79,7 @@ int main(void) {
     puts("PASS: S31 input real driver types; 10000 complete/multitouch/raw/error snapshots, unchanged early errors, null arguments and empty frames");
 }
 ''')
-    subprocess.run([
-        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
         "-fsanitize=address,undefined", "-I" + str(work), "-Imain", "-Imain/display",
         "-Icomponents/cst836u/include", str(work / "test.c"),
         "main/platform/s31_input.c", "-o", str(work / "test"),
@@ -91,5 +90,5 @@ int main(void) {
     (work / "epdiy.h").write_text('#error "page contract must not import screen driver"\n')
     (work / "epd_highlevel.h").write_text('#error "page contract must not import backend state"\n')
     (work / "contract.c").write_text('#include "app/app.h"\napp_ctx_t page;\n')
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
+    subprocess.run([shutil.which("cc") or "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsyntax-only",
                     "-I" + str(work), "-Imain", "-Imain/display", str(work / "contract.c")], cwd=ROOT, check=True)

@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 import re
-import subprocess
+import shutil, subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -130,5 +130,5 @@ int main(void){
     with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:
         c, exe = Path(folder)/'test.c',Path(folder)/'test'
         c.write_text(unit)
-        subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/book'),str(c),str(ROOT/'main/ui/ui_image_dither.c'),'-o',str(exe)],check=True)
+        subprocess.run([shutil.which("cc") or "cc",'-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(ROOT/'main/ui'),'-I'+str(ROOT/'main/book'),str(c),str(ROOT/'main/ui/ui_image_dither.c'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)

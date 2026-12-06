@@ -2,7 +2,7 @@
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
-import subprocess
+import shutil, subprocess
 import tempfile
 from home_cover_cache_host_test import function
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +182,6 @@ int main(void){
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     c, exe = Path(folder) / 'test.c', Path(folder) / 'test'
     c.write_text(unit)
-    subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+    subprocess.run([shutil.which("cc") or "cc", '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     str(c), '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
