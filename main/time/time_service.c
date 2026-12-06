@@ -201,7 +201,9 @@ void app_time_service_poll(bool idle) {
             app_time_sync_clock_valid((uint32_t)time(NULL)) &&
             pmu_battery_percent(device_power_get()) >= CLOCK_MIN_BATTERY_PERCENT)) {
         uint32_t utc = 0;
-        const esp_err_t err = network_service_sync_time(&utc, true);
+        // 上游给 sync_time 加了取消回调；补跑沿用同一套取消语义。
+        // Upstream added a cancellation callback to sync_time; the catch-up obeys the same contract.
+        const esp_err_t err = network_service_sync_time(&utc, true, clock_cancelled);
         network_service_catchup_finish(NETWORK_USE_TIME, err == ESP_OK);
         // 补跑成功就重置本服务的内置计时器：按"刚校准"记账（6 小时节奏从头算、清开机尝试预算），
         // 不再落 5 分钟冷却；失败才用冷却兜住下一次重试。
@@ -253,7 +255,8 @@ void app_time_service_poll(bool idle) {
     }
     const esp_err_t err = start_clock_worker(false);
     if (err != ESP_OK) {
-        if (err == ESP_ERR_NO_MEM) ESP_LOGW("clock", "background calibration deferred: no task memory");        return;
+        if (err == ESP_ERR_NO_MEM) ESP_LOGW("clock", "background calibration deferred: no task memory");
+        return;
     }
     // 失败也要记预算：attempt 记在尝试开始，冷却由 next_attempt_us 与策略头共同兜底。
     // Failures budget too: the attempt is recorded at start, with cooldown from next_attempt_us
