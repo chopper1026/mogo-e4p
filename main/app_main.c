@@ -286,15 +286,12 @@ void app_main(void) {
         else app_font_activate_system();
     }
     rp_boot_mark("resume");
-    // 定时关机后的恢复也是解锁转场；锁屏帧校验通过时前后帧与面板一致，首张目标页走差分GC16（正常36相），
-    // 省掉完整48相；只有帧缓存失效（走开机图）时才保留完整48相清残影。
-    // Resume after timed power-off is an unlock transition; when the lock frame validated, both frame
-    // references match the panel so the first target page can use a differential GC16 (normal 36-phase
-    // table) and skip the complete 48-phase output. Only a missed frame cache (splash path) keeps 48-phase.
-    // 开机图路径同样要一次干净首帧，但不必整屏 48 相：只驱动变化像素的整屏 GC16 没有整屏黑闪。
-    // The splash path also needs one clean first frame, but not a whole-screen 48-phase output: a
-    // differential whole-screen GC16 avoids the whole-screen black flash.
-    if (resuming && !restored_lock) display_request_diff_refresh();
+    // 定时关机后的恢复也是解锁转场，首张目标页使用完整 48 相：上游已用 present_boot_frame()
+    // 取代深睡锁屏帧保留，开机图路径不再复用上一屏，因此这里走整屏刷新。
+    // Resume after timed power-off is also an unlock transition; use complete 48-phase GC16 for its
+    // first target frame. Upstream replaced the retained lock frame with present_boot_frame(), so the
+    // splash path never reuses the previous screen and a full refresh is required here.
+    if (resuming) display_request_full_refresh();
     app_loop_run(&(app_loop_config_t){
         .hl = &hl,
         .fb = framebuffer,
