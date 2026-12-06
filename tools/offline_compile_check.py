@@ -47,10 +47,21 @@ def gen_network_route() -> Path:
         unit += function(name, src) + "\n"
     out = VERIFY / "network_route_unit.c"
     out.write_text(unit + ns["CASES"], encoding="utf-8")
+    # 每个错误码都用 #ifndef 兜住：被测单元自己也带一份同名定义且取值不同，
+    # 直接重复定义会被 -Werror=macro-redefined 挡下。/ Guard every code with #ifndef: the
+    # generated units carry their own copies with different values, and plain redefinition
+    # trips -Werror=macro-redefined.
     (VERIFY / "esp_err.h").write_text(
-        "#pragma once\ntypedef int esp_err_t;\n#define ESP_OK 0\n#define ESP_ERR_NOT_FOUND -1\n"
-        "#define ESP_ERR_INVALID_ARG -2\n#define ESP_ERR_INVALID_STATE -3\n#define ESP_ERR_NO_MEM -4\n"
-        "#define ESP_ERR_TIMEOUT -5\n", encoding="utf-8")
+        "#pragma once\ntypedef int esp_err_t;\n"
+        "#ifndef ESP_OK\n#define ESP_OK 0\n#endif\n"
+        "#ifndef ESP_ERR_NOT_FOUND\n#define ESP_ERR_NOT_FOUND -1\n#endif\n"
+        "#ifndef ESP_ERR_INVALID_ARG\n#define ESP_ERR_INVALID_ARG -2\n#endif\n"
+        "#ifndef ESP_ERR_INVALID_STATE\n#define ESP_ERR_INVALID_STATE -3\n#endif\n"
+        "#ifndef ESP_ERR_NO_MEM\n#define ESP_ERR_NO_MEM -4\n#endif\n"
+        "#ifndef ESP_ERR_TIMEOUT\n#define ESP_ERR_TIMEOUT -5\n#endif\n"
+        "#ifndef ESP_ERR_NOT_SUPPORTED\n#define ESP_ERR_NOT_SUPPORTED -6\n#endif\n"
+        "#ifndef ESP_ERR_INVALID_RESPONSE\n#define ESP_ERR_INVALID_RESPONSE -7\n#endif\n",
+        encoding="utf-8")
     return out
 
 

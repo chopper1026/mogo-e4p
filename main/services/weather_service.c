@@ -46,7 +46,6 @@
 #define WEATHER_CELLULAR_RESPONSE_US (10LL * 1000000)
 #define WEATHER_IO_POLL_MS 200
 #define WEATHER_TASK_STACK_BYTES 8192u
-#define WEATHER_REFRESH_SECONDS (6LL * 60 * 60)
 // 本轮自动刷新是补跑：结果回收时按是否拿到有效预报清位。
 // This automatic round is a catch-up; result collection clears the flag once a forecast arrives.
 static bool s_catchup_running;
@@ -746,7 +745,7 @@ bool app_weather_poll(bool automatic) {
         (s_view.has_city || !s_auto_attempted) && !s_pending &&
         esp_timer_get_time() >= s_next_attempt &&
         s_view.state != APP_WEATHER_CITY_REQUIRED &&
-        (!valid || now >= s_view.forecast.fetched + WEATHER_REFRESH_SECONDS ||
+        (!valid || now >= s_view.forecast.fetched + WEATHER_MAX_AGE_SECONDS ||
          !weather_day_for(&s_view.forecast, now, true));
     const bool catchup_turn = weather_due && network_service_catchup_wants(NETWORK_USE_WEATHER, true);
     if (weather_due && !network_service_auto_wifi_allowed() && !catchup_turn)

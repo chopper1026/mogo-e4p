@@ -3,7 +3,7 @@
 CLOCK_INTERVAL = 6 * 3600
 CLOCK_RETRY_US = 5 * 60 * 1000000
 WEATHER_RETRY_US = 5 * 60 * 1000000
-WEATHER_REFRESH_SECONDS = 6 * 3600
+WEATHER_MAX_AGE_SECONDS = 10 * 3600  # 同 weather_model.h 的 WEATHER_MAX_AGE_HOURS
 AUTO_INTERVAL_US = 12 * 60 * 1000 * 1000
 
 class TimeService:
@@ -38,7 +38,7 @@ class Weather:
     def due(self, now_us, now_s):
         if now_us < self.next_attempt: return False
         if not self.valid(now_s): return True
-        return now_s >= self.fetched + WEATHER_REFRESH_SECONDS
+        return now_s >= self.fetched + WEATHER_MAX_AGE_SECONDS
 
 class Ota:
     def __init__(self):
@@ -69,7 +69,7 @@ results.append(("time/fail-due-after-cooldown", t2.due(200 * H + CLOCK_RETRY_US,
 # 3) 天气：补跑成功 → 内置 6 小时刷新从头算
 w = Weather(); w.catchup_request(300 * H); w.settle(300 * H, True, 1_800_000_000, 1_800_000_000 + 3600)
 results.append(("weather/success-not-due", w.due(300 * H, 1_800_000_000) is False))
-results.append(("weather/success-due-at-6h", w.due(306 * H, 1_800_000_000 + WEATHER_REFRESH_SECONDS) is True))
+results.append(("weather/serve-expired-due", w.due(306 * H, 1_800_000_000 + 3600) is True))
 # 4) 天气：补跑失败 → 5 分钟冷却
 w2 = Weather(); w2.catchup_request(400 * H); w2.settle(400 * H, False)
 results.append(("weather/fail-cooldown", w2.due(400 * H + WEATHER_RETRY_US - 1, 1_800_000_000) is False))
