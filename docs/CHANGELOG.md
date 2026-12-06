@@ -5,6 +5,11 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+## v1.2.9 · 2026-12-06
+
+- 页眉、页脚可分别选择「电量百分比 · 电量图标」。/ Headers and footers can independently show both the battery percentage and icon.
+- 移除 CloudZao 注意事项页和确认步骤，保留绑定与传输。/ Remove the CloudZao notices screen and confirmation step without changing pairing or transfers.
+- 降低阅读静置和翻页时的耗电。/ Reduce power consumption while reading idle pages and turning pages.
 - 「阅读工具栏 → 排版 → 抗锯齿」改为「标准／弱／关闭」三档；标准保留原效果，弱档减少正文淡灰外缘并加深笔画，仍留少量灰阶平滑。/ Reader → Typography → Antialiasing now cycles Standard, Weak and Off. Standard is unchanged; Weak reduces pale fringes and gives body text darker strokes while retaining some smoothing.
 - 新增阅读长按划线与注释功能：统一长按选区与查词入口，支持单页不限字数选区（查词仍沿用 32 字／128 字节上限）、保存划线与竖屏多行注释、点击已存划线查看／编辑／重新划线／删除及工具栏「更多 → 划线笔记」列表跳转；划线同步导出至 TF 卡 `/sdcard/highlights/<书名>.txt`，并在 Wi-Fi 传书网页新增「划线笔记」预览、复制与单本／打包下载；同时排除 `/sdcard/highlights/` 下的导出 TXT 进入「最近阅读」与首页续读。/ Add integrated long-press reader highlighting and annotations unified with dictionary lookup: support unlimited single-page selection (keeping the 32-scalar / 128-byte cap for dictionary lookup), saved highlight double-line markers, portrait multi-line note editing, tap-to-inspect/edit/re-highlight/delete, and a Reader → More → Highlights list. Highlights export automatically to `/sdcard/highlights/<title>.txt` and can be previewed, copied, or downloaded individually/merged in the Wi-Fi transfer page; exported TXT files under `/sdcard/highlights/` are excluded from Recent Reading and Home resume.
 - 统一阅读页「书签」与「划线笔记」弹窗为纯白底并借用当前系统字体，同步为内置字库补齐「劃圍圓拖範」五个界面矢量轮廓。/ Switch reader Bookmarks and Highlights sheets to pure white backgrounds using the active system font, and add five missing UI vector outlines (`劃圍圓拖範`) to the built-in font.

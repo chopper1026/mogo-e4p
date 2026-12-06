@@ -62,6 +62,7 @@
 - [docs/ota-release-notes/1.2.6.txt](../ota-release-notes/1.2.6.txt)
 - [docs/ota-release-notes/1.2.7.txt](../ota-release-notes/1.2.7.txt)
 - [docs/ota-release-notes/1.2.8.txt](../ota-release-notes/1.2.8.txt)
+- [docs/ota-release-notes/1.2.9.txt](../ota-release-notes/1.2.9.txt)
 - [docs/user-manual-detailed.zh-CN.json](../user-manual-detailed.zh-CN.json)
 - [docs/user-manual.zh-CN.json](../user-manual.zh-CN.json)
 
