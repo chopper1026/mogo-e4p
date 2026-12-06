@@ -90,6 +90,13 @@ typedef struct{bool enabled,sd_ready;uint32_t current_bytes,backup_bytes,written
 static system_log_status_t s_syslog_ui;
 static void system_log_refresh_sizes(void){}
 static void system_log_get_status(system_log_status_t *out){memset(out,0,sizeof(*out));}
+enum { ESP_MAC_WIFI_STA, ESP_OK = 0 };
+static char s_power_log_mac[18];
+static int esp_read_mac(uint8_t *mac,int type){
+ assert(type==ESP_MAC_WIFI_STA);
+ memcpy(mac,(const uint8_t[]){0x02,0x12,0x34,0x56,0xab,0xcd},6);
+ return ESP_OK;
+}
 static char s_quick_notice[96];
 static void ui_reader_bg_settings_open(void){}
 static void ui_lock_style_open(const uint8_t *fb){(void)fb;}
@@ -119,11 +126,12 @@ unit += fn('settings_version_center_y')+'\n'+fn('settings_scroll_max')+'\n'
 unit += layout+fn('system_font_layout')+'\n'+fn('system_font_item_rect')+'\n'+fn('system_font_sync_button')+'\n'
 unit+='static app_redraw_t font_tap(int x,int y){app_ctx_t *ctx=&font_ctx;ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
 unit+='static app_redraw_t modal_swipe(void){ui_gesture_event_t e={UI_GESTURE_SWIPE_U,400,700};const ui_gesture_event_t*ev=&e;'+modal+'return APP_REDRAW_NONE;}\n'
+unit+=fn('power_log_enter')+'\n'
 unit+='static void upgrade_open(void){s_page=SETTINGS_UPGRADE;}\n'
 unit+='static app_redraw_t main_tap(app_ctx_t*ctx,int x,int y){ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+main+'}\n'
 unit+=r'''
 int main(void){
- app_ctx_t ctx={0};
+ app_ctx_t ctx={.now_ms=1234};
  for(int percent=100;percent<=200;percent+=10){
    scale=percent;s_font_sync_confirm=false;
    system_font_layout_t l=system_font_layout();
@@ -142,6 +150,7 @@ int main(void){
      {SETTINGS_CONFIG,SETTINGS_UPGRADE},{SETTINGS_BATT_CALIBRATION,SETTINGS_POWER_LOG,SETTINGS_CHARGE_CURRENT}};
    for(int group=0;group<5;++group)for(int i=0;i<counts[group];++i){
      s_page=SETTINGS_MAIN;s_quick_notice[0]='x';int center=tops[group]+i*SETTINGS_ROW_H+SETTINGS_ROW_H/2;s_main_scroll=center-500;ctx.request_app=NULL;
+     s_syslog_clear_confirm=true;
      main_tap(&ctx,300,500);
      if(destinations[group][i]>=0)assert((int)s_page==destinations[group][i]);
      else if(destinations[group][i]==-1)assert(ctx.request_app==&app_transfer);
@@ -156,6 +165,10 @@ int main(void){
      else assert(profile_edits>0);
      if(destinations[group][i]==SETTINGS_QUICK_BAR)assert(!s_quick_notice[0]);
      if(destinations[group][i]==SETTINGS_BATT_CALIBRATION)assert(!s_batt_calibration_confirm&&s_batt_calibration_status.total_bins==21&&s_batt_calibration_next_ms==ctx.now_ms+1000);
+     if(destinations[group][i]==SETTINGS_POWER_LOG){
+       assert(!s_syslog_clear_confirm&&s_syslog_next_ms==ctx.now_ms+2000);
+       assert(!strcmp(s_power_log_mac,"02:12:34:56:AB:CD"));
+     }
      s_page=SETTINGS_MAIN;assert(main_tap(&ctx,10,500)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
    }
    s_main_scroll=SETTINGS_SCROLL_MAX;s_page=SETTINGS_MAIN;
