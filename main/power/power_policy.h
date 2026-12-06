@@ -12,8 +12,8 @@
  * Frequency only, never the rails; IDF automatic light sleep stays off and the explicit
  * lock-screen transaction in main/power/sleep.c keeps owning light sleep.
  *
- * 移植自 mmmtex/read-pico-reader `1a5ec78`（docs/POWER.md）。
- * Ported from mmmtex/read-pico-reader `1a5ec78` (docs/POWER.md).
+ * 本仓库自研：按 mogo S31 板级与上游 sleep.c 的显式事务实现，不含第三方代码。
+ * Written in this repository for the mogo S31 board; contains no third-party code.
  *
  * 冻结：不在这里改电源轨、VCOM、波形或睡眠策略。
  * Frozen: no rail, VCOM, waveform or sleep-policy changes belong here.

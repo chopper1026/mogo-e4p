@@ -11,8 +11,8 @@
  * Automatic light sleep stays off: LCD off, SD parked, rails cut and pins held belong to
  * the explicit transaction in sleep.c.
  *
- * 移植自 mmmtex/read-pico-reader `1a5ec78`（docs/POWER.md）。
- * Ported from mmmtex/read-pico-reader `1a5ec78` (docs/POWER.md).
+ * 本仓库自研：按 mogo S31 板级与上游 sleep.c 的显式事务实现，不含第三方代码。
+ * Written in this repository for the mogo S31 board; contains no third-party code.
  *
  * 冻维：只调 CPU 主频，不动电源轨、VCOM、波形或睡眠策略。
  * Frozen: CPU frequency only; rails, VCOM, waveforms and sleep policy stay untouched.

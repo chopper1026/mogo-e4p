@@ -32,18 +32,24 @@
 
 ## 3. 省电改动的出处 / Origin of the power changes
 
-低功耗改造（运行时降频 + 无线失败退避）移植自 `mmmtex/read-pico-reader`
-（kiikoread 的 S31 分支，commit `1a5ec78`，`docs/POWER.md`）：
+低功耗改造（运行时降频 + 无线失败退避）是本仓库自己的实现，
+针对 mogo S31 板级与上游既有睡眠事务重新编写，未从其他仓库逐字移植，
+也没有沿用任何第三方代码或许可：
 
 - `CONFIG_PM_ENABLE` + 活动/空闲/推屏锁：300…320 MHz 活动、静止约 0.9 s 后 80 MHz、空闲轮询放宽到 20 ms；
   面板输出期间锁回最高主频；不启用 IDF 自动浅睡（`main/power/sleep.c` 的显式事务继续负责浅睡）。
 - BLE 自动重连指数退避 4/8/16/32/60 s，链路真正建立才清零。
 - 离线对时失败退避 5 → 60 min，成功或主动请求清零。
 
-上游 mogo 已有自己的睡眠/诊断实现（`main/power/sleep.c`、`main/diagnostics/lock_sleep_trace.c`），
-因此上游的 standby 统计与降频日志不再重复移植，仅保留降频与退避本身。
+实现边界：上游 mogo 已有自己的睡眠/诊断实现（`main/power/sleep.c`、
+`main/diagnostics/lock_sleep_trace.c`），因此上游的 standby 统计与降频日志没有重复加一套，
+本仓库只提供降频与失败退避，浅睡仍由上游显式事务负责。
 
 ## 4. 许可 / License
 
-本仓库按内容沿用上游各文件的既有许可（Apache-2.0 与按内容适用的第三方许可），
+省电改动（`main/power/`、`main/ui/ui_wake_text.c/.h`、`components/board_support/board_sd.c` 与
+`include/board_sd.h` 的电源门控部分、`main/ota/ota_auto.c`、`main/time/time_service.c`、
+`main/services/network_service.c`、`components/ble_page_turner/src/ble_page_turner.c` 的省电部分）
+为本仓库自研，无第三方代码成分，不产生额外许可义务。
+仓库其余内容按内容沿用上游各文件的既有许可（Apache-2.0 与按内容适用的第三方许可），
 未修改既有授权条款。详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

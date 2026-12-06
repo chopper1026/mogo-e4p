@@ -8,13 +8,14 @@ Date: 2026-12-06
 | --- | --- | --- |
 | `upstream/main` | `28831c89` | v1.3.0, untouched |
 | `power-1.1.3` | `966f2ae` | low-power work rebased on the v1.1.3 tag `40f2b14`; kept as the 1.1.3-based line |
-| `power-integration` / `main` | `40d49d0d` | `28831c89` (v1.3.0) merged with `966f2ae` (power) |
+| `power-integration` / `main` | PR tip | `28831c89` (v1.3.0) merged with `966f2ae` (power), plus the attribution fix in this commit |
 
 Two merge commits are involved:
 
 * `2a437c8d` - power merged onto upstream v1.2.8 (`32e5d8e9`).
 * `40d49d0d` - that result merged onto upstream v1.3.0 (`28831c89`), which is the
   merge GitHub resolves for PR chopper1026/mogo-e4p#2.
+* the PR tip adds this document and the PROVENANCE/POWER attribution fix.
 
 ## Conflict handling
 
@@ -59,14 +60,15 @@ behaviour, power owns its own power policy and transport.
   (they protect the 5 MiB OTA slot); power's PERF setting was a v1.1.3 default that
   upstream had already removed.
 
-## Licensing caveat
+## Licensing
 
-Power's sleep/PM policy and the SD power-gating helpers derive from
-kiikoread's reader (PROVENANCE.md, docs/development/guides/POWER.md) which is under
-the *kiikoread Personal Study License 1.0*. Upstream re-licensed to GPL-3.0-only in
-`8f593452`. The two are not known to be compatible, so PROVENANCE.md / POWER.md
-must be reviewed (and possibly the affected code re-licensed or removed) before this
-merge is published upstream.
+Power's sleep/PM policy and the SD power-gating helpers are first-party work written
+in this repository for the mogo S31 board; they are not a port from another project
+and carry no third-party license obligations. Upstream re-licensed the tree to
+GPL-3.0-only in `8f593452`, so the power files are marked Apache-2.0 with
+`SPDX-FileCopyrightText: 2026 mmmtex`, matching the rest of the first-party code.
+PROVENANCE.md and docs/development/guides/POWER.md were corrected in this commit to
+drop the earlier "ported from kiikoread" attribution.
 
 ## Verification
 

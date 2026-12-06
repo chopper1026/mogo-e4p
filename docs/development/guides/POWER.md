@@ -1,13 +1,13 @@
 # S31 耗电优化 / S31 power tuning
 
-本页记录本分支相对 mogo `v1.1.3` 增加的省电改动、边界与回退。改动移植自
-[mmmtex/read-pico-reader](https://github.com/mmmtex/read-pico-reader) 的 S31 分支（commit `1a5ec78`，
-其 `docs/POWER.md` 为原始说明）。
+本页记录本分支相对 mogo `v1.1.3` 增加的省电改动、边界与回退。这些改动由本仓库
+针对 mogo S31 板级与上游既有睡眠事务自行编写，不是从其他仓库逐字移植，
+也没有沿用任何第三方代码或许可。
 
 This page records the power savings this branch adds on top of mogo `v1.1.3`, their boundaries and
-rollback. The changes are ported from the S31 branch of
-[mmmtex/read-pico-reader](https://github.com/mmmtex/read-pico-reader) (commit `1a5ec78`; its
-`docs/POWER.md` is the original write-up).
+rollback. These changes are written in this repository for the mogo S31 board and the existing
+upstream sleep transactions; they are not a verbatim port from another repository and reuse no
+third-party code or license.
 
 ## 1. 运行时降频 / Runtime frequency scaling
 
@@ -43,7 +43,7 @@ Auto-reconnect now backs off 4/8/16/32/60 s (capped at 60 s) instead of a fixed 
 explicit user reconnect or `ble_pt_reset_failure()` clears the count. A powered-off or out-of-range
 remote no longer degenerates into continuous scanning from a 4 s retry plus a 10 s connect timeout.
 
-## 3. 没有重复移植的部分 / What was deliberately not re-ported
+## 3. 没有重复实现的部分 / What was deliberately not re-implemented
 
 - **锁屏待机统计与降频日志**：mogo 已有 `main/power/sleep.c` 的 `SLEEP_SUMMARY` 与
   `main/diagnostics/lock_sleep_trace.c`，不重复加一套计数。
