@@ -30,6 +30,9 @@ Open Quick Settings to enable WiFi, confirm the connection, and set the device c
 `POST /pairings` 必须发送 `integrationId`、Wi-Fi STA MAC (`deviceMac`)、实际运行版本 (`currentVersion`) 和板型 (`boardType`)。mogo 的板型与原厂上报的 `board.type` 一致，为 `metalio-e-ink4-plus`。首次绑定由智控台签发六位码（24 小时）；已有机主时由 CloudZao 签发换固件码（10 分钟），正常换固件无需先解绑。设备以回包的 `expiresIn` 和 `pollInterval` 为准，不在本地写死这两个时长。
 `POST /pairings` requires `integrationId`, the Wi-Fi STA MAC (`deviceMac`), the running version (`currentVersion`), and `boardType`. mogo uses `metalio-e-ink4-plus`, the factory firmware's `board.type`. The control console issues the first-binding code (24 hours); CloudZao issues the firmware-switch code for an existing owner (10 minutes), normally without unlinking. The device follows the returned `expiresIn` and `pollInterval` rather than assuming either lifetime.
 
+向 CloudZao 官方反馈问题时，可到「设置 → 电源管理 → 日志调试」底部查看本机 Wi-Fi MAC 地址。该地址与绑定请求的 `deviceMac` 一致；无需连接 Wi-Fi、插入 TF 卡或开启日志。
+For CloudZao support, find the device Wi-Fi MAC at the bottom of Settings → Power → Log debug. It matches the pairing request’s `deviceMac` and is available without a Wi-Fi connection, TF card or enabled logging.
+
 若领码返回 `409 activation_unavailable`，表示绑定记录异常，或智控台没有签发首次绑定码；不代表设备已经授权。先核对 App 或小程序中的设备绑定记录；已有机主本身不构成解绑理由。
 A `409 activation_unavailable` means the binding record is inconsistent or the control console did not issue a first-binding code. It does not grant authorization. Check the device record in the app or mini-program first; having an existing owner is not itself a reason to unlink.
 

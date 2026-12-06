@@ -116,6 +116,7 @@
 #include "ota_auto.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
+#include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "display.h"
@@ -142,6 +143,7 @@ static char s_notice[96];
 static system_log_status_t s_syslog_ui;
 static bool s_syslog_clear_confirm;
 static int64_t s_syslog_next_ms;
+static char s_power_log_mac[sizeof("00:00:00:00:00:00")];
 
 static const EpdRect s_syslog_toggle_rect = {36, 268, 612, 126};
 static const EpdRect s_syslog_clear_rect = {36, 564, 612, 74};
@@ -1264,6 +1266,23 @@ static const char *charge_current_label(unsigned current) {
     return "暂不可用";
 }
 
+static void power_log_enter(int64_t now_ms) {
+    s_syslog_clear_confirm = false;
+    s_notice[0] = 0;
+    system_log_refresh_sizes();
+    system_log_get_status(&s_syslog_ui);
+    s_syslog_next_ms = now_ms + 2000;
+
+    // 进入时读取 CloudZao 绑定使用的 Wi-Fi STA MAC；绘制只用缓存。
+    // Read the Wi-Fi STA MAC used by CloudZao pairing on entry; rendering only uses the cache.
+    uint8_t mac[6];
+    s_power_log_mac[0] = 0;
+    if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
+        snprintf(s_power_log_mac, sizeof(s_power_log_mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+}
+
 static void power_log_render(uint8_t *fb) {
     back_header(fb, "日志调试");
     section(fb, 224, "系统日志");
@@ -1307,6 +1326,10 @@ static void power_log_render(uint8_t *fb) {
     ui_text_box(fb, (EpdRect){48, 896, 588, 38}, 22, "写入 TF 卡根目录 batt.log，同时输出到串口", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){48, 938, 588, 38}, 22, "卡不在或正在 USB 读卡时自动跳过", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){48, 980, 588, 38}, 22, "关闭后不再创建文件；默认关闭，立即生效", EPD_DRAW_ALIGN_LEFT, false);
+    char mac_line[96];
+    snprintf(mac_line, sizeof(mac_line), ui_tr("本机 Wi-Fi MAC 地址：%s"),
+             s_power_log_mac[0] ? s_power_log_mac : ui_tr("暂不可用"));
+    ui_text_box(fb, (EpdRect){48, 1040, 588, 44}, 24, mac_line, EPD_DRAW_ALIGN_LEFT, false);
     ui_nav_draw(fb, 3);
 }
 
@@ -3195,11 +3218,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         else if(row==1) {
             s_page=SETTINGS_POWER_LOG;
-            s_syslog_clear_confirm=false;
-            s_notice[0]=0;
-            system_log_refresh_sizes();
-            system_log_get_status(&s_syslog_ui);
-            s_syslog_next_ms=ctx->now_ms+2000;
+            power_log_enter(ctx->now_ms);
         }
         else if(row==2) { s_page=SETTINGS_CHARGE_CURRENT; s_notice[0]=0; }
         return APP_REDRAW_PAGE;

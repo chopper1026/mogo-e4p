@@ -6,6 +6,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 ## 未发布 / Unreleased
 
 - 进一步加深正文弱抗锯齿：在约 50% 字形覆盖率时落到纯黑，仍保留灰阶平滑。/ Darken weak antialiasing further: reach solid black at about 50% glyph coverage while retaining gray smoothing.
+- 「设置 → 电源管理 → 日志调试」底部显示本机 Wi-Fi MAC 地址，便于向 CloudZao 官方反馈绑定问题。/ Settings → Power → Log debug shows the device Wi-Fi MAC address for CloudZao support.
 
 ## v1.2.9 · 2026-12-06
 

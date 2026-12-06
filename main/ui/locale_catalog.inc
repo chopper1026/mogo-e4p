@@ -1212,6 +1212,7 @@
 {"本机 IP","本機 IP","Local IP"},
 {"本机 IP：%s","本機 IP：%s","Local IP: %s"},
 {"本机 IP：%s · 已发现 %u 台","本機 IP：%s · 已發現 %u 台","Local IP: %s · %u found"},
+{"本机 Wi-Fi MAC 地址：%s","本機 Wi-Fi MAC 位址：%s","Device Wi-Fi MAC: %s"},
 {"本机作为创建方，等待对方 mogo 加入","本機作為建立方，等待對方 mogo 加入","Host a sync session and wait for the other mogo"},
 {"本机名称","本機名稱","Device name"},
 {"本机已校验 %u 本","本機已校驗 %u 本","Verified %u local books"},
