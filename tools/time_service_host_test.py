@@ -64,7 +64,9 @@ int main(void){
 '''
 scheduler=common+r'''
 #include "memory_peak.h"
+#ifndef ESP_ERR_NO_MEM
 #define ESP_ERR_NO_MEM 0x101
+#endif
 typedef int nvs_handle_t;
 enum {WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_STARTING,WIFI_TRANSFER_READY,WIFI_TRANSFER_UPLOADING,WIFI_TRANSFER_ERROR};
 enum {WIFI_TRANSFER_MODE_AP,WIFI_TRANSFER_MODE_STA};
