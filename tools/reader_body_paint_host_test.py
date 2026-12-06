@@ -130,6 +130,7 @@ static bool ttf_font_is_builtin(void){return !card_face;}
 static int ttf_font_select(int slot){(void)slot;return TTF_FONT_SLOT_SYSTEM;}
 static int ttf_text_width_px(int px,const char *v){(void)v;return px*2;}
 static int ttf_ascender_px(int px){return px*3/4;}
+static void ttf_measure_line_px(int px,const char *v,int *above,int *below){(void)v;*above=px*3/4;*below=px/4;}
 static void ttf_draw_text_px(uint8_t *fb,int x,int y,int px,const char *v,int align,int fg,int bg){(void)fb;(void)x;(void)y;(void)v;(void)align;(void)fg;(void)bg;++footer_card_draws;footer_px=px;footer_top=y-px*3/4;}
 static void fit_fixed_text(char *out,int px,int width){(void)out;(void)px;(void)width;}
 static void copy_text(char *out,size_t cap,const char *in){snprintf(out,cap,"%s",in);}
@@ -163,14 +164,16 @@ unit += re.search(r'typedef enum \{\s*APP_READER_SLOT_BLANK.*?\} app_reader_slot
 unit += re.search(r'typedef struct \{\s*const char \*title;.*?\} reader_chrome_data_t;', (ROOT / 'main/book/reader_chrome.h').read_text(), re.S)[0] + '\n'
 unit += re.search(r'typedef struct \{\s*app_reader_slot_item_t item;.*?\} chrome_slot_t;', chrome.read_text(), re.S)[0] + '\n'
 unit += r'''
+static app_reader_slot_item_t footer_slots[3]={APP_READER_SLOT_CHAPTER,APP_READER_SLOT_BLANK,APP_READER_SLOT_PAGE_PROGRESS};
 static app_reader_slot_item_t app_settings_reader_chrome_item(unsigned bar,unsigned slot){
-    (void)bar;static const app_reader_slot_item_t items[]={APP_READER_SLOT_CHAPTER,APP_READER_SLOT_BLANK,APP_READER_SLOT_PAGE_PROGRESS};return items[slot];
+    (void)bar;return footer_slots[slot];
 }
 static void ui_nav_battery_draw(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;}
-static bool ttf_font_has_text(const char *text){(void)text;return true;}
+static bool font_has_percent=true;
+static bool ttf_font_has_text(const char *text){return font_has_percent||!text||!strchr(text,'%');}
 static bool ui_font_has_text(const char *text){(void)text;return true;}
-static void ui_text_fixed_vc(uint8_t *fb,int x,int cy,int px,const char *text,enum EpdFontFlags align,bool inv){(void)fb;(void)x;(void)cy;(void)px;(void)text;(void)align;(void)inv;}
-static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.date="11-07"};}
+static void ui_text_fixed_vc(uint8_t *fb,int x,int cy,int px,const char *text,enum EpdFontFlags align,bool inv){(void)fb;(void)x;(void)cy;(void)text;(void)align;(void)inv;++chrome_calls;++footer_builtin_draws;footer_px=px;}
+static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.battery=85,.date="11-07"};}
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
 static struct {bool active;char query[8];} s_dictionary_selection;
@@ -191,8 +194,8 @@ static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;}
 #define ui_reader_highlight_draw_saved(...) ((void)hl_glyphs,(void)skip_id)
 #define ui_reader_highlight_menu_draw(...) ((void)0)
 '''
-for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'chrome_face_ready', 'slot_uses_status_face', 'chrome_face_width',
-             'chrome_face_draw', 'slot_measure', 'slot_trim', 'layout_slots', 'slot_place',
+for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'chrome_face_ready', 'chrome_face_width',
+             'chrome_face_draw', 'chrome_face_vc', 'slot_measure', 'slot_trim', 'layout_slots', 'slot_place',
              'slot_battery_icon_left', 'reader_chrome_draw_footer_row'):
     unit += function(name, chrome) + '\n'
 for name in ('clamp_radius', 'ui_fill_round_rect_raw', 'ui_fill_round_rect'):
@@ -254,6 +257,22 @@ int main(void){
     assert(footer_builtin_draws==2&&!footer_card_draws&&footer_px==28);
     puts("PASS: footer falls back to the builtin face at 28 px");
     free(fb);
+    // 五：电量百分比与组合项同样优先走阅读字体，仅在阅读字体缺 '%' 或空轮廓时回退内建。
+    // Five: battery percentage and percentage+icon slots share the reading face and fall back only when '%' is missing.
+    footer_slots[0]=APP_READER_SLOT_BATTERY;footer_slots[1]=APP_READER_SLOT_BLANK;footer_slots[2]=APP_READER_SLOT_BATTERY_ICON;
+    fb=white_frame();
+    card_face=true;font_has_percent=true;footer_builtin_draws=footer_card_draws=0;footer_px=0;
+    draw_reader_outer(fb,2);
+    assert(footer_card_draws==2&&!footer_builtin_draws&&footer_px==28);
+    free(fb);
+    fb=white_frame();
+    card_face=true;font_has_percent=false;footer_builtin_draws=footer_card_draws=0;footer_px=0;
+    draw_reader_outer(fb,2);
+    assert(footer_builtin_draws==2&&!footer_card_draws&&footer_px==28);
+    free(fb);
+    font_has_percent=true;card_face=false;
+    footer_slots[0]=APP_READER_SLOT_CHAPTER;footer_slots[1]=APP_READER_SLOT_BLANK;footer_slots[2]=APP_READER_SLOT_PAGE_PROGRESS;
+    puts("PASS: battery slots use the reading face and fall back on missing '%'");
     // 隐藏后页脚带缩小、文字位置不动；回收给正文的像素不会被外框清掉。
     // Hiding shrinks the footer band without moving text or clearing the pixels reclaimed by the body.
     for(int height=57;height<=121;height+=8){

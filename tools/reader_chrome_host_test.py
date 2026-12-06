@@ -102,9 +102,8 @@ static void invalidate_prep(void){++invalidates;}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static int chrome_face_width(int px,const char *text){int width=0;for(const unsigned char *p=(const unsigned char*)text;*p;++p)if((*p&0xc0)!=0x80)width+=*p<128?px/2:px;return width;}
-static int ui_text_fixed_width_px(int px,const char *text){return chrome_face_width(px,text);}
 static int epd_rotated_display_width(void){return READER_WIDTH;}
-static struct {int text_calls,icon_calls,status_text_calls,text_x,text_y,icon_x,icon_cy;enum EpdFontFlags align;char text[64];} chrome_spy;
+static struct {int text_calls,icon_calls,text_x,text_y,icon_x,icon_cy;enum EpdFontFlags align;char text[64];} chrome_spy;
 static void chrome_spy_reset(void){memset(&chrome_spy,0,sizeof(chrome_spy));}
 static void chrome_face_vc(uint8_t *fb,int x,int center_y,int px,const char *text,enum EpdFontFlags align){
  (void)fb;(void)px;++chrome_spy.text_calls;chrome_spy.text_x=x;chrome_spy.text_y=center_y;chrome_spy.align=align;snprintf(chrome_spy.text,sizeof(chrome_spy.text),"%s",text);
@@ -112,19 +111,13 @@ static void chrome_face_vc(uint8_t *fb,int x,int center_y,int px,const char *tex
 static void chrome_face_draw(uint8_t *fb,int x,int y_top,int px,const char *text,enum EpdFontFlags align){
  (void)fb;(void)px;++chrome_spy.text_calls;chrome_spy.text_x=x;chrome_spy.text_y=y_top;chrome_spy.align=align;snprintf(chrome_spy.text,sizeof(chrome_spy.text),"%s",text);
 }
-static void ui_text_fixed_vc(uint8_t *fb,int x,int center_y,int px,const char *text,enum EpdFontFlags align,bool inverted){
- (void)inverted;++chrome_spy.status_text_calls;chrome_face_vc(fb,x,center_y,px,text,align);
-}
-static void ui_text_fixed(uint8_t *fb,int x,int y_top,int px,const char *text,enum EpdFontFlags align,bool inverted){
- (void)inverted;++chrome_spy.status_text_calls;chrome_face_draw(fb,x,y_top,px,text,align);
-}
 static void ui_nav_battery_draw(uint8_t *fb,int x,int cy){
  (void)fb;++chrome_spy.icon_calls;chrome_spy.icon_x=x;chrome_spy.icon_cy=cy;
 }
 '''
 unit += '\n'.join(re.findall(r'^#define CHROME_.*', source, re.M)) + '\n'
 unit += re.search(r'typedef struct \{\s*app_reader_slot_item_t item;.*?\} chrome_slot_t;', source, re.S)[0] + '\n'
-for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'slot_uses_status_face', 'slot_measure', 'slot_trim', 'layout_slots',
+for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'slot_measure', 'slot_trim', 'layout_slots',
              'slot_place', 'slot_battery_icon_left', 'reader_chrome_draw_header',
              'reader_chrome_draw_footer_row', 'reader_chrome_header_fingerprint'):
     unit += function(name, chrome) + '\n'
@@ -187,7 +180,7 @@ int main(void){
    items[0][slot]=APP_READER_SLOT_BATTERY_ICON;
    chrome_spy_reset();
    reader_chrome_draw_header(NULL,&bd,40);
-   assert(chrome_spy.text_calls==1&&chrome_spy.status_text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
+   assert(chrome_spy.text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
    assert(chrome_spy.align==EPD_DRAW_ALIGN_RIGHT&&chrome_spy.text_y==40&&chrome_spy.icon_cy==40);
    assert(chrome_spy.icon_x-chrome_spy.text_x==CHROME_BATTERY_GAP);
    if(slot==0)assert(chrome_spy.text_x-pct_w==36);
@@ -197,10 +190,28 @@ int main(void){
    items[1][slot]=APP_READER_SLOT_BATTERY_ICON;
    chrome_spy_reset();
    reader_chrome_draw_footer_row(NULL,&bd,1140,28,36,648);
-   assert(chrome_spy.text_calls==1&&chrome_spy.status_text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
+   assert(chrome_spy.text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
    assert(chrome_spy.text_y==1154&&chrome_spy.icon_cy==1154&&chrome_spy.icon_x-chrome_spy.text_x==CHROME_BATTERY_GAP);
    if(slot==2)assert(chrome_spy.icon_x==READER_WIDTH-78&&chrome_spy.text_x==READER_WIDTH-89);
   }
+  // 全部自定义文字槽位在页眉与页脚均通过阅读字体入口绘制，不绕过 chrome_face_* 直接落到内建字体。
+  // Every custom text slot paints through chrome_face_* in header and footer without bypassing to ui_text_fixed*.
+  for(unsigned item=0;item<APP_READER_SLOT_COUNT;++item){
+   items[0][0]=items[0][1]=items[0][2]=APP_READER_SLOT_BLANK;
+   items[1][0]=items[1][1]=items[1][2]=APP_READER_SLOT_BLANK;
+   items[0][2]=(app_reader_slot_item_t)item;
+   items[1][2]=(app_reader_slot_item_t)item;
+   const bool has_text=item!=APP_READER_SLOT_BLANK&&item!=APP_READER_SLOT_ICON_BATTERY;
+   const bool has_icon=item==APP_READER_SLOT_ICON_BATTERY||item==APP_READER_SLOT_BATTERY_ICON;
+   chrome_spy_reset();
+   reader_chrome_draw_header(NULL,&data,40);
+   assert(chrome_spy.text_calls==(has_text?1:0)&&chrome_spy.icon_calls==(has_icon?1:0));
+   chrome_spy_reset();
+   reader_chrome_draw_footer_row(NULL,&data,1140,28,36,648);
+   assert(chrome_spy.text_calls==(has_text?1:0)&&chrome_spy.icon_calls==(has_icon?1:0));
+  }
+  items[0][0]=items[0][1]=APP_READER_SLOT_BLANK;
+  items[0][2]=APP_READER_SLOT_BATTERY_ICON;
   const uint32_t fp_85=reader_chrome_header_fingerprint(&bd);
   bd.charging=true;
   assert(reader_chrome_header_fingerprint(&bd)!=fp_85);

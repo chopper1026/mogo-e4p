@@ -1939,11 +1939,30 @@ bool ttf_font_ready(void) {
     return s_slots[TTF_FONT_SLOT_SYSTEM].f_ready;
 }
 
+// 仅查常驻 loca 表判定非空白字形是否存在轮廓，不读卡；避免“有 cmap 映射但空轮廓”的符号消失。
+// Check only the resident loca table for non-blank outlines without card I/O, catching blank mapped glyphs.
+static bool slot_glyph_has_outline(const ttf_slot_t *slot, int gid) {
+    if (slot->f_cff || slot->f_file_loca == NULL) return true;
+    if (gid < 0 || gid >= slot->f_num_glyphs) return false;
+    const size_t stride = slot->f_loca_long ? 4u : 2u;
+    if ((size_t)(gid + 2) * stride > slot->f_file_loca_len) return false;
+    const uint32_t a = slot->f_loca_long
+        ? be32(slot->f_file_loca + (size_t)gid * 4u)
+        : (uint32_t)be16(slot->f_file_loca + (size_t)gid * 2u) * 2u;
+    const uint32_t b = slot->f_loca_long
+        ? be32(slot->f_file_loca + (size_t)(gid + 1) * 4u)
+        : (uint32_t)be16(slot->f_file_loca + (size_t)(gid + 1) * 2u) * 2u;
+    return b > a;
+}
+
 bool ttf_font_has_text(const char *text) {
     const ttf_slot_t* sys = &s_slots[TTF_FONT_SLOT_SYSTEM];
     if (!sys->f_ready || !text) return false;
     while (*text) {
-        if (!stbtt_FindGlyphIndex(&sys->f_font_info, (int)decode_utf8(&text))) return false;
+        uint32_t cp = decode_utf8(&text);
+        int gid = stbtt_FindGlyphIndex(&sys->f_font_info, (int)cp);
+        if (!gid) return false;
+        if (!blank_glyph_cp(cp) && !slot_glyph_has_outline(sys, gid)) return false;
     }
     return true;
 }

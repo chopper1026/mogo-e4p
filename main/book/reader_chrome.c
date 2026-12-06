@@ -101,15 +101,10 @@ static void slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item
 // line made the same row jump between two apparent sizes.
 static bool chrome_face_ready(const char *text) {
     if (!ttf_font_ready() || ttf_font_is_builtin()) return false;
-    // 阅读字体缺字（如部分中文字库缺 '%'）且内建界面字库覆盖时回退内建，避免符号丢失。
-    // Fall back to the built-in UI face when the reading face lacks a glyph (e.g. '%') covered by builtin.
+    // 阅读字体缺字或空轮廓（如部分中文字库缺 '%'）且内建界面字库覆盖时回退内建，避免符号丢失。
+    // Fall back to the built-in UI face when the reading face lacks a glyph or outline covered by builtin.
     if (text && text[0] && !ttf_font_has_text(text) && ui_font_has_text(text)) return false;
     return true;
-}
-// 电量百分比与状态栏右侧保持同款内建界面字库，避免阅读字体缺 '%' 或空轮廓导致百分号消失。
-// Battery percentages share the status bar's UI face so reading fonts with missing/blank '%' never drop the sign.
-static bool slot_uses_status_face(app_reader_slot_item_t item) {
-    return item == APP_READER_SLOT_BATTERY || item == APP_READER_SLOT_BATTERY_ICON;
 }
 static int chrome_face_width(int px, const char *text) {
     if (!chrome_face_ready(text)) return ui_text_fixed_width_px(px, text);
@@ -146,15 +141,13 @@ static void chrome_face_vc(uint8_t *fb, int x, int center_y, int px, const char 
     ttf_draw_text_px(fb, x, center_y + (above - below) / 2, px, text, align, UI_INK_BLACK, UI_INK_WHITE);
     ttf_font_select(keep);
 }
-// 槽位量宽：与实际绘制所选字体保持一致。
-// Slot metrics: match the face selected during painting.
+// 槽位量宽：全部文字槽位统一走阅读字体面与 28px 字号。
+// Slot metrics: all text slots share the reading face and fixed size.
 static int slot_measure(app_reader_slot_item_t item, const char *text, int px, int *used_px) {
     *used_px = px;
     if (item == APP_READER_SLOT_ICON_BATTERY) return CHROME_ICON_W;
     if (!text[0]) return 0;
-    int width = slot_uses_status_face(item)
-        ? ui_text_fixed_width_px(px, text)
-        : chrome_face_width(px, text);
+    int width = chrome_face_width(px, text);
     if (item == APP_READER_SLOT_BATTERY_ICON) width += CHROME_BATTERY_GAP + CHROME_ICON_W;
     return width;
 }
@@ -317,18 +310,14 @@ void reader_chrome_draw_header(uint8_t *fb, const reader_chrome_data_t *d, int c
         }
         if (slots[i].item == APP_READER_SLOT_BATTERY_ICON) {
             const int battery_left = slot_battery_icon_left(i, slots[i].width, CHROME_LEFT_X, CHROME_RIGHT_X);
-            ui_text_fixed_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
-                             slots[i].text, EPD_DRAW_ALIGN_RIGHT, false);
+            chrome_face_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
+                           slots[i].text, EPD_DRAW_ALIGN_RIGHT);
             ui_nav_battery_draw(fb, battery_left, cy);
             continue;
         }
         if (!slots[i].text[0]) continue;
-        if (slot_uses_status_face(slots[i].item)) {
-            ui_text_fixed_vc(fb, x, cy, slots[i].px, slots[i].text, align, false);
-            continue;
-        }
-        // 其余槽位走阅读字体（缺字时内部回退内建界面字库）。
-        // Remaining slots use the reading face (falling back internally when a glyph is missing).
+        // 全部文字槽位统一走阅读字体（缺字或空轮廓时内部回退内建界面字库）。
+        // All text slots share the reading face (falling back internally when a glyph or outline is missing).
         chrome_face_vc(fb, x, cy, slots[i].px, slots[i].text, align);
     }
 }
@@ -348,16 +337,12 @@ void reader_chrome_draw_footer_row(uint8_t *fb, const reader_chrome_data_t *d,
         }
         if (slots[i].item == APP_READER_SLOT_BATTERY_ICON) {
             const int battery_left = slot_battery_icon_left(i, slots[i].width, left_x, right_x);
-            ui_text_fixed_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
-                             slots[i].text, EPD_DRAW_ALIGN_RIGHT, false);
+            chrome_face_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
+                           slots[i].text, EPD_DRAW_ALIGN_RIGHT);
             ui_nav_battery_draw(fb, battery_left, cy);
             continue;
         }
         if (!slots[i].text[0]) continue;
-        if (slot_uses_status_face(slots[i].item)) {
-            ui_text_fixed(fb, x, top, slots[i].px, slots[i].text, align, false);
-            continue;
-        }
         chrome_face_draw(fb, x, top, slots[i].px, slots[i].text, align);
     }
 }
