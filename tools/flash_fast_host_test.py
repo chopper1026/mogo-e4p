@@ -323,6 +323,32 @@ class FlashTests(unittest.TestCase):
         self.assertFalse(receipt["device_opened"])
         self.assertFalse(receipt["write_started"])
 
+    def test_pinned_flash_stops_before_port_if_rebuilt_image_changed(self):
+        args = ["flash_fast.py", "flash", "--yes", "--build-dir", "build/one-shot", "--port", "/dev/test-only",
+                "--expect-mac", "1c:29:04:d0:48:e0", "--expect-image-sha256", "f" * 64]
+        with self.main_mocks("flash") as (_, opener), patch.object(sys, "argv", args), patch.object(fast, "select_port") as port:
+            with self.assertRaisesRegex(fast.FlashError, "pinned SHA-256"):
+                fast.main()
+            port.assert_not_called()
+            opener.assert_not_called()
+        receipt = json.loads(next(self.folder.glob("*/result.json")).read_text())
+        self.assertEqual(receipt["expected_image_sha256"], args[-1])
+        self.assertFalse(receipt["write_started"])
+        self.assertFalse((self.folder / "config.json").exists())
+
+    def test_matching_pin_flashes_without_replacing_the_default_build(self):
+        args = ["flash_fast.py", "flash", "--yes", "--build-dir", "build/one-shot", "--port", "/dev/test-only",
+                "--expect-mac", "1c:29:04:d0:48:e0", "--expect-image-sha256", self.bundle["image_sha256"]]
+        config = self.folder / "config.json"
+        config.write_text('{"build_dir":"build/normal"}')
+        device = MemoryDevice(self.bundle)
+        with self.main_mocks("flash", device), patch.object(sys, "argv", args):
+            self.assertEqual(fast.main(), 0)
+        receipt = json.loads(next(self.folder.glob("*/result.json")).read_text())
+        self.assertEqual(receipt["expected_image_sha256"], receipt["image_sha256"])
+        self.assertTrue(receipt["flash_verified"])
+        self.assertEqual(json.loads(config.read_text())["build_dir"], "build/normal")
+
     def test_main_success_closes_serial_and_records_actual_write_ranges(self):
         device = MemoryDevice(self.bundle)
         with self.main_mocks("flash", device):
