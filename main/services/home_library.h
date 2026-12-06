@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：首页迷你书库的书目快照、刷新生命周期与有界封面所有权。
  * English: Home mini-library snapshots, refresh lifecycle and bounded cover ownership. */

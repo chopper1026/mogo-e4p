@@ -19,6 +19,29 @@ int main(void) {
     const EpdWaveformPhases* short_table = e0470_waveform_phases(&E0470_FOLLOW_WAVEFORM, 1);
     const EpdWaveformPhases* gray_table = e0470_waveform_phases(&E0470_WAVEFORM, 5);
     assert(short_table && gray_table && short_table->phases == 8);
+    // 默认裁剪 GC16/GL16 统一把 to=0 补回 18 拍连续推黑，末尾保留 3 相保持，且推黑后不出现擦白。
+    // Trimmed default GC16/GL16 both restore 18 consecutive black pushes for to=0 before three trailing holds, with no erase after black.
+    const EpdWaveformPhases* default_tables[2] = {trimmed, gray_table};
+    for (int t = 0; t < 2; ++t) {
+        const EpdWaveformPhases* tab = default_tables[t];
+        for (int from = 1; from < 16; ++from) {
+            int black = 0, first_black = -1, last_black = -1, erase_after_black = 0;
+            for (int f = 0; f < tab->phases; ++f) {
+                const int action = e0470_phase_action(tab, f, 0, from);
+                if (action == 1) {
+                    if (first_black < 0) first_black = f;
+                    last_black = f;
+                    ++black;
+                } else if (action == 2 && first_black >= 0) {
+                    ++erase_after_black;
+                }
+            }
+            assert(black == E0470_BOOST_BLACK_PUSHES && !erase_after_black);
+            assert(first_black >= 0 && last_black <= tab->phases - 1 - E0470_TRIM_HOLD);
+            for (int f = tab->phases - E0470_TRIM_HOLD; f < tab->phases; ++f)
+                assert(e0470_phase_action(tab, f, 0, from) == 0);
+        }
+    }
     const EpdWaveformPhases* original_bw = e0470_waveform_phases(&E0470_WAVEFORM, MODE_DU);
     uint8_t saved_bw[E0470_FULL_DU_FRAMES * 16 * 4], saved_gray[E0470_GL16_FRAMES * 16 * 4];
     assert(original_bw && original_bw->phases == E0470_FULL_DU_FRAMES);
@@ -129,8 +152,19 @@ int main(void) {
     assert(display_main_water_waveform()==water_wave);
     const EpdWaveformPhases* first_table=e0470_waveform_phases(display_main_bw_waveform(),MODE_DU);
     assert(first_table && first_table->phases == 20);
-    for (int from=0;from<16;++from) for (int to=0;to<16;++to) for (int f=0;f<20;++f)
+    int bw_topup = 0, bw_tail = 0;
+    for (int f = 19; f >= 0; --f) {
+        const int b15 = e0470_phase_action(bw, f, 0, 15);
+        const int want00 = (b15 == 1 && bw_tail < 4) ? 1 : 0;
+        if (b15 == 1) ++bw_tail;
+        assert(e0470_phase_action(first_table, f, 0, 0) == want00);
+        bw_topup += want00;
+    }
+    assert(bw_topup == 4);
+    for (int from=0;from<16;++from) for (int to=0;to<16;++to) for (int f=0;f<20;++f) {
+        if (from == 0 && to == 0) continue;
         assert(e0470_phase_action(first_table,f,to,from)==(from==to?0:e0470_phase_action(bw,f,to,from)));
+    }
     assert(!memcmp(saved_bw,bw->luts,sizeof(saved_bw)) && !memcmp(saved_gray,gray_table->luts,sizeof(saved_gray)));
     const EpdWaveform *normal_wave=display_main_normal_waveform();
     const EpdWaveformPhases *normal_table=e0470_waveform_phases(normal_wave,MODE_GL16);

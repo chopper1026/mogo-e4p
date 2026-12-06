@@ -38,9 +38,9 @@ b = source.index('} reader_panel_t;', a) + len('} reader_panel_t;')
 unit += source[a:b] + '\n'
 unit += r'''
 static reader_panel_t s_reader_panel;
-static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent;
+static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent,s_highlight_list_page;
 static bool s_reader_tools_toggle,s_toc_jump_open,s_toc_jump_drag;
-static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error;
+static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error,s_highlight_list_edit;
 static bool selection_present;
 static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
@@ -81,7 +81,7 @@ static void reset(void){
  s_line_spacing=99;s_reader_slider=5;s_reader_tools_toggle=false;
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
- s_bookmark_page=3;selection_present=true;
+ s_bookmark_page=3;s_highlight_list_page=2;s_highlight_list_edit=true;selection_present=true;
  saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
@@ -100,7 +100,7 @@ int main(void){
  app_ctx_t ctx={0};
  assert(BOOK_TOOL_COUNT==5&&!tool_rect(-1).width&&!tool_rect(5).width);
  assert(!reader_chapter_jump_rect(-1).width&&!reader_chapter_jump_rect(2).width);
- assert(!reader_more_rect(-1).width&&!reader_more_rect(3).width);
+ assert(!reader_more_rect(-1).width&&!reader_more_rect(4).width);
  for(int landscape=0;landscape<2;++landscape){
   width=landscape?1216:684;height=landscape?684:1216;
   for(int x=0;x<width;++x)for(int y=READER_BAR_TOP;y<height;++y){
@@ -133,7 +133,7 @@ int main(void){
   assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&invalidated==1&&!saved&&!bookmarked);
  }
  width=684;height=1216;
- for(int i=0;i<3;++i){
+ for(int i=0;i<4;++i){
   EpdRect r=reader_more_rect(i);
   for(int corner=0;corner<4;++corner){
    reset();s_reader_panel=READER_PANEL_MORE;
@@ -141,7 +141,8 @@ int main(void){
    assert(!saved&&!bookmarked);
    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
    if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present);
-   if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
+   if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_HIGHLIGHTS&&!s_highlight_list_page&&!s_highlight_list_edit);
+   if(i==3)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
   }
   const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
   for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
@@ -149,9 +150,9 @@ int main(void){
    assert(tap(&ctx,gaps[point][0],gaps[point][1])==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
   }
  }
- reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,861);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
+ reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,reader_more_top()+57);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
  reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1200)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
- reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,803);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
+ reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,reader_more_top()-1);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
  puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations/reset, inert gutters and dismiss without turning");
 }
 '''
@@ -181,6 +182,9 @@ static const char *s_text="body";
 static bool s_clear_confirm,s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame;
 static bool s_reader_stable_frame,s_reader_tools_toggle;
+#define MOGO_READER_NIGHT_27 1
+static bool s_night_enabled,s_night_turn_pending,comic;
+static bool book_is_epub_comic(void){return comic;}
 static int64_t s_stats_activity_ms,s_reader_notice_until;
 static size_t s_selected_toc;
 static char s_reader_notice[128],s_message[128],s_chapter_heading_title[128];
@@ -237,7 +241,7 @@ static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){
  (void)ctx;++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;
 }
 '''
-for name in ('reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
+for name in ('reader_night_active', 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
              'reader_chapter_bar_title', 'reader_jump_chapter'):
     jump_unit += function(name, BOOK) + '\n'
 jump_unit += r'''
@@ -245,6 +249,7 @@ static void reset_jump(void){
  s_view=READING;s_reader_panel=READER_PANEL_TOOLS;s_text="body";s_clear_confirm=false;
  s_reader_chrome_fp_valid=true;s_reader_footer_pending=true;s_reader_image_refresh_pending=true;
  s_reader_footer_strong=s_water_turn_pending=s_reader_turn_pending=s_reader_text_frame=s_reader_stable_frame=true;
+ s_night_enabled=s_night_turn_pending=comic=false;
  s_reader_tools_toggle=true;s_stats_activity_ms=0;s_reader_notice_until=0;s_selected_toc=0;
  s_reader_notice[0]=s_message[0]=s_chapter_heading_title[0]=0;
  memset(&s_reader_session,0,sizeof(s_reader_session));
@@ -293,6 +298,24 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loaded_chapter==2&&loaded_source==SIZE_MAX&&!loaded_anchor);
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&loaded_chapter==1&&last_skip_dir==1);
 
+ // 夜间正文跳章才请求夜间翻页；不覆盖工具栏、日间、漫画或失败反馈。
+ // Only successful bare night-reader jumps request night output, not tools, day, comics, or failure feedback.
+ reset_jump();s_reader_panel=READER_PANEL_NONE;s_night_enabled=true;s_reader_session.position.chapter=1;
+ assert(reader_night_active());
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_night_turn_pending);
+ s_night_turn_pending=false;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_NONE&&!s_night_turn_pending);
+ assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&s_night_turn_pending);
+ assert(!s_reader_turn_pending&&!s_water_turn_pending);
+ s_night_turn_pending=false;fail_load=true;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_reader_notice[0]&&!s_night_turn_pending);
+ fail_load=false;s_night_enabled=false;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+ s_night_enabled=comic=true;
+ assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+ comic=false;s_reader_panel=READER_PANEL_TOOLS;
+ assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&!s_night_turn_pending);
+
  // 正文首屏不为冷目录查询触发扫描；TXT 仍使用当前位置的导航标题。
  // First paint never prepares a cold TOC; TXT retains position-based labels.
  reset_jump();s_reader_session.position.chapter=1;s_selected_toc=SIZE_MAX;
@@ -315,7 +338,7 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
  reset_jump();s_reader_session.position.chapter=1;drop_text_on_skip=true;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
- puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries and recovers from load failures");
+ puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries, recovers from load failures and marks bare night jumps");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:

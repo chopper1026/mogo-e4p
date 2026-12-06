@@ -1,7 +1,7 @@
 # Third-party notices / 第三方许可
 
-本仓库的[个人学习许可政策](LICENSE)只涉及明确标注的新增原创内容；以下第三方许可、既有授权和历史版本均不因此改变。新限制不得用于撤销第三方授予的权利。
-The [personal-study license policy](LICENSE) covers only explicitly marked new original material. It does not change the following third-party licenses, existing grants or historical releases, or revoke rights granted by third parties.
+本仓库的[分范围许可政策](LICENSE)对维护者原创及新增原创内容采用 `GPL-3.0-only`（同时保留上游 kiikoread 个人学习许可文件边界）；以下第三方许可、既有授权和历史版本均不因此改变，也不得撤销第三方授予的权利。
+The repository's [scoped license policy](LICENSE) places maintainer and new original material under `GPL-3.0-only` (while preserving upstream kiikoread personal-study file boundaries). It does not change the following third-party licenses, existing grants or historical releases, or revoke rights granted by third parties.
 
 This is an independent reader firmware for MindReset's Read Pico board. It is
 based on the [MindReset demo firmware](https://github.com/MindReset/read_pico_firmware),
@@ -38,8 +38,9 @@ remain in the source. This project is not an official MindReset release.
 | Espressif TinyUSB component | Apache-2.0 | [Component license](components/espressif__esp_tinyusb/LICENSE) |
 
 License terms apply to their respective material. The repository's
-[license-scope statement](LICENSE) and new personal-study license do not
-replace these component licenses or restrict their independently granted rights.
+[license-scope statement](LICENSE), `GPL-3.0-only` original-material terms, and
+retained upstream personal-study notices do not replace these component
+licenses or restrict their independently granted rights.
 
 可选的 TF 阅读字典合并中文维基词典贡献者（Kaikki/Wiktextract 提取，CC BY-SA 4.0）、[码谱汉语拼音辞典](https://github.com/mapull/chinese-dictionary)（上游 MIT 声明）及 Unicode Unihan（Unicode License v3），宿主 OpenCC（Apache-2.0）将释义转简体。补充上游说明部分收集语料原始来源无法确认。完整词库未嵌入固件或本仓库源码；转换包保留完整许可、来源、词头历史署名与修改记录，见[阅读字典](docs/development/guides/READER_DICTIONARY.md)。/ Optional card dictionaries merge Chinese Wiktionary (CC BY-SA 4.0), mapull's Chinese dictionary (upstream MIT notice) and Unihan (Unicode v3), simplified using host OpenCC (Apache-2.0). Supplemental upstream notes uncertain provenance for some collected material. Full datasets remain external; converted distributions retain all notices and provenance.
 

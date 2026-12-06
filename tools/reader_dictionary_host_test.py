@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：构建原创测试包并运行实际解析器，破坏每个格式边界。
 English: Build an original fixture and exercise the actual parser at every format boundary.
 """

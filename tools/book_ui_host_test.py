@@ -288,7 +288,7 @@ static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
 static char s_manage_message[128];
-typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES} book_view_t;
+typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE} book_view_t;
 static book_view_t s_view,s_search_parent;
 static bool s_shelf_selecting;
 static char s_cache_library[40]="builtin";

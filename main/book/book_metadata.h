@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：与当前阅读会话无关的元数据和封面分派。
  * English: Metadata and cover dispatch independent of the current reader session.
  */

@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：扇页书匣的纯绘制与共用命中几何；不分配内存、不访问书源。
  * English: Pure fan-deck drawing and shared hit geometry, without allocation or source IO. */

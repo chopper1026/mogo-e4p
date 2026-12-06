@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：真实 UTF-8 选区的正反向、跨行、上限与字格命中测试。
  * English: Actual UTF-8 selection tests for reverse/cross-line ranges, limits and cell hits. */
 #include "reader_selection.h"
@@ -28,9 +29,19 @@ int main(void) {
     for(unsigned i=0;i<4;++i)assert(!reader_selection_utf8(invalid[i],strlen(invalid[i])));
     char many[34];memset(many,'a',33);many[33]=0;book_layout_glyph_t cells[33];
     for(int i=0;i<33;++i)cells[i]=(book_layout_glyph_t){i,1,i*5,0,5,10};
+    // 33 个连续英文字母起选即扩选整词，允许划线但超出查词 32 标量上限（dict_eligible=false）。
+    // A 33-letter English word selects in full for highlighting with dict_eligible=false.
     assert(reader_selection_begin(&s,many,33,cells,33,1,2,1,1));
-    assert(!reader_selection_move(&s,many,33,cells,33,163,1));assert(!strcmp(s.query,"a"));
-    assert(reader_selection_move(&s,many,33,cells,33,158,1)&&strlen(s.query)==32);
+    assert(!s.dict_eligible && s.query[0]==0);
+    uint32_t r0=0,r1=0;
+    assert(reader_selection_range(&s,cells,33,&r0,&r1) && r0==0 && r1==33);
+    s.extend_word=false;
+    assert(reader_selection_move(&s,many,33,cells,33,158,1) && s.dict_eligible && strlen(s.query)==32);
+    // 命中测试与按范围选中已有划线。/ Hit byte lookup and programmatic range selection.
+    uint32_t hit_off=0;
+    assert(reader_selection_hit_byte(cells,33,12,5,&hit_off) && hit_off==2);
+    assert(!reader_selection_hit_byte(cells,33,999,999,&hit_off));
+    assert(reader_selection_select_range(&s,many,33,cells,33,1,2,2,10) && s.dict_eligible && strlen(s.query)==8);
     const char *phrase="中take off, don’t well‑being中";
     book_layout_glyph_t latin[40]; size_t count=0;
     for(size_t at=0;at<strlen(phrase);) {

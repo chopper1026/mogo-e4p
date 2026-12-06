@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：不执行脚本、不访问路径；所有 filepos 均保持原始编码的字节坐标。
  * English: No scripts or path access; filepos always uses original encoded byte coordinates.
  */

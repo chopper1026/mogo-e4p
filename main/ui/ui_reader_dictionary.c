@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：纯视图；文字来自已完成查询，不读词库或改变阅读状态。
  * English: Pure view using completed query data, without dictionary I/O or reader mutations. */
 #include "ui_locale.h"
@@ -17,27 +18,89 @@ static void invert_logical_rect(uint8_t *fb, EpdRect logical) {
         for (int x = rect.x; x < rect.x + rect.width; ++x)
             fb[(size_t)y * stride + x / 2] ^= x & 1 ? 0xf0 : 0x0f;
 }
-EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *s,
-    const book_layout_glyph_t *g, size_t count) {
+typedef struct {
+    int x0, y0, x1, y1;
+} underline_span_t;
+
+static int abs_int(int v) { return v < 0 ? -v : v; }
+
+static size_t collect_underline_spans(const book_layout_glyph_t *g, size_t count,
+    uint32_t first, uint32_t last, bool vertical, int width, int height,
+    underline_span_t *spans, size_t max_spans, size_t *first_glyph, size_t *last_glyph) {
+    size_t n = 0;
+    *first_glyph = count;
+    *last_glyph = count;
+    for (size_t i = 0; i < count; ++i) {
+        if (g[i].start < first || g[i].start >= last) continue;
+        if (*first_glyph == count) *first_glyph = i;
+        *last_glyph = i;
+        if (!vertical) {
+            int gx0 = g[i].x, gx1 = g[i].x + g[i].width;
+            int base = g[i].y + g[i].height;
+            int tol = g[i].height / 2 + 8;
+            if (n > 0 && abs_int((spans[n - 1].y0 - 2) - base) <= tol && gx0 >= spans[n - 1].x0 - 8) {
+                if (gx0 < spans[n - 1].x0) spans[n - 1].x0 = gx0;
+                if (gx1 > spans[n - 1].x1) spans[n - 1].x1 = gx1;
+                if (base + 2 > spans[n - 1].y0) { spans[n - 1].y0 = base + 2; spans[n - 1].y1 = base + 5; }
+            } else if (n < max_spans) {
+                spans[n++] = (underline_span_t){gx0, base + 2, gx1, base + 5};
+            }
+        } else {
+            int gy0 = g[i].y, gy1 = g[i].y + g[i].height;
+            int col_x = g[i].x >= 6 ? g[i].x - 5 : g[i].x + g[i].width + 2;
+            int tol = g[i].width / 2 + 8;
+            if (n > 0 && abs_int(spans[n - 1].x0 - col_x) <= tol && gy0 >= spans[n - 1].y0 - 8) {
+                if (gy0 < spans[n - 1].y0) spans[n - 1].y0 = gy0;
+                if (gy1 > spans[n - 1].y1) spans[n - 1].y1 = gy1;
+            } else if (n < max_spans) {
+                spans[n++] = (underline_span_t){col_x, gy0, col_x + 3, gy1};
+            }
+        }
+    }
+    for (size_t i = 0; i < n; ++i) {
+        if (spans[i].x0 < 0) spans[i].x0 = 0;
+        if (spans[i].x1 > width) spans[i].x1 = width;
+        if (spans[i].y0 >= height) { spans[i].y0 = height - 3; spans[i].y1 = height; }
+        if (spans[i].y0 < 0) spans[i].y0 = 0;
+        if (spans[i].y1 > height) spans[i].y1 = height;
+    }
+    return n;
+}
+
+EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb, const reader_selection_t *s,
+    const book_layout_glyph_t *g, size_t count, bool vertical) {
     uint32_t first, last;
     if (!fb || !reader_selection_range(s, g, count, &first, &last)) return (EpdRect){0};
     const int width = epd_rotated_display_width(), height = epd_rotated_display_height();
-    EpdRect box = {width, height, 0, 0}; int right = 0, bottom = 0;
+    underline_span_t spans[64];
     size_t first_glyph = count, last_glyph = count;
-    for (size_t i = 0; i < count; ++i) if (g[i].start >= first && g[i].start < last) {
-        if (first_glyph == count) first_glyph = i;
-        last_glyph = i;
-        if (g[i].x < box.x) box.x = g[i].x;
-        if (g[i].y < box.y) box.y = g[i].y;
-        if (g[i].x + g[i].width > right) right = g[i].x + g[i].width;
-        if (g[i].y + g[i].height > bottom) bottom = g[i].y + g[i].height;
+    size_t span_count = collect_underline_spans(g, count, first, last, vertical, width, height,
+                                                spans, 64, &first_glyph, &last_glyph);
+    if (first_glyph == count || !span_count) return (EpdRect){0};
+
+    EpdRect box = {width, height, 0, 0}; int right = 0, bottom = 0;
+    for (size_t i = 0; i < span_count; ++i) {
+        if (spans[i].x0 < box.x) box.x = spans[i].x0;
+        if (spans[i].y0 < box.y) box.y = spans[i].y0;
+        if (spans[i].x1 > right) right = spans[i].x1;
+        if (spans[i].y1 > bottom) bottom = spans[i].y1;
     }
-    if (first_glyph == count) return (EpdRect){0};
     const book_layout_glyph_t *ends[] = {&g[first_glyph], &g[last_glyph]};
-    int handle_x[] = {ends[0]->x, ends[1]->x + ends[1]->width};
-    int handle_y[] = {ends[0]->y + ends[0]->height + 9, ends[1]->y + ends[1]->height + 9};
+    int handle_x[2], handle_y[2];
+    if (!vertical) {
+        handle_x[0] = ends[0]->x;
+        handle_x[1] = ends[1]->x + ends[1]->width;
+        handle_y[0] = ends[0]->y + ends[0]->height + 10;
+        handle_y[1] = ends[1]->y + ends[1]->height + 10;
+    } else {
+        int lx0 = ends[0]->x >= 6 ? ends[0]->x - 4 : ends[0]->x + ends[0]->width + 3;
+        int lx1 = ends[1]->x >= 6 ? ends[1]->x - 4 : ends[1]->x + ends[1]->width + 3;
+        handle_x[0] = lx0; handle_y[0] = ends[0]->y - 6;
+        handle_x[1] = lx1; handle_y[1] = ends[1]->y + ends[1]->height + 6;
+    }
     for (int i = 0; i < 2; ++i) {
         if (handle_x[i] - 7 < box.x) box.x = handle_x[i] - 7;
+        if (handle_y[i] - 7 < box.y) box.y = handle_y[i] - 7;
         if (handle_y[i] + 8 > bottom) bottom = handle_y[i] + 8;
         if (handle_x[i] + 8 > right) right = handle_x[i] + 8;
     }
@@ -47,12 +110,10 @@ EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *s,
     if (bottom > height) bottom = height;
     for (int y = box.y; y < bottom; ++y) {
         unsigned char covered[1216] = {0};
-        for (size_t i = 0; i < count; ++i) if (g[i].start >= first && g[i].start < last &&
-            y >= g[i].y && y < g[i].y + g[i].height) {
-            int from = g[i].x, to = from + g[i].width;
-            if (from < 0) from = 0;
-            if (to > width) to = width;
-            if (to > from) memset(covered + from, 1, (size_t)(to - from));
+        for (size_t i = 0; i < span_count; ++i) {
+            if (y >= spans[i].y0 && y < spans[i].y1 && spans[i].x1 > spans[i].x0) {
+                memset(covered + spans[i].x0, 1, (size_t)(spans[i].x1 - spans[i].x0));
+            }
         }
         for (int i = 0; i < 2; ++i) for (int x = handle_x[i] - 7; x <= handle_x[i] + 7; ++x)
             if (x >= 0 && x < width &&
@@ -67,6 +128,11 @@ EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *s,
     }
     box.width = right - box.x; box.height = bottom - box.y;
     return box;
+}
+
+EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *s,
+    const book_layout_glyph_t *g, size_t count) {
+    return ui_reader_dictionary_selection_ex(fb, s, g, count, false);
 }
 static void text(uint8_t *fb, int x, int y, int px, const char *value) {
     ttf_draw_text_px(fb, x, y + ttf_ascender_px(px), px, ui_tr(value), EPD_DRAW_ALIGN_LEFT, 0, 15);

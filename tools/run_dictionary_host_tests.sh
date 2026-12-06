@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 # 中文：真实字典、选区与渲染观察回归，启用 ASan/UBSan。/ English: Actual dictionary, selection and observed renderer checks with sanitizers.
 set -euo pipefail
 cd "$(dirname "$0")/.."

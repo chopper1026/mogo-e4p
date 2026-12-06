@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  */
 /* 中文：只读离线历法，民俗信息用于文化展示；不联网或写设备状态。
  * English: Read-only offline calendar and cultural folk information; no network or device mutations.

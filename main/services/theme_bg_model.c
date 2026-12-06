@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：多主题背景纯逻辑模块（无硬件/网络依赖，支持宿主机单测）。
  * English: Pure logic module for multi-pack header backgrounds (host-testable, no hardware or network deps).

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：对最终 S31 ELF 检查缓存关闭时的 FreeRTOS 汇编入口依赖。
 English: Check FreeRTOS assembly-entry dependencies in the final S31 ELF for cache-off safety.
 """
@@ -16,6 +17,7 @@ def main():
     required = {
         "pxPortGetCoprocArea", "pxPortUpdateCoprocOwner",
         "vPortTaskPinToCore", "vPortTaskUsedPIEOnCPU0",
+        "__wrap_esp_intr_noniram_disable", "__wrap_esp_intr_noniram_enable",
     }
     found = {}
     for line in table.splitlines():

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实手账页面交互、内置字库与4bpp绘制检查，可导出PNG。/ English: Test real journal interactions, builtin fonts and 4bpp drawing, with optional PNG exports."""
 import argparse
 import json

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：校验定长索引与独立压缩词条，所有偏移和长度先检查再读。
  * English: Validate fixed index rows and independent compressed entries before reading offsets. */
 #include "book_dictionary.h"

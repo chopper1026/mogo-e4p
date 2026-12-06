@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：独立后端对象只读头部；首屏/锁屏的 cached 路径不扫描正文。
  * English: Independent backend objects read headers; cached first-paint/lock paths never scan body text.
  */

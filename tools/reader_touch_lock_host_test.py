@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：验证真实阅读触摸开关、快捷键、双击及实体键恢复路径。
 English: Exercise actual reader touch toggles, bindings, double presses and physical-key recovery.
 """

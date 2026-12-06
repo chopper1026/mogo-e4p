@@ -125,6 +125,7 @@ typedef struct {ui_gesture_type_t type; uint16_t x0, y0, x, y;} ui_gesture_event
 typedef struct {EpdRect area, checkbox, confirm;} ui_reader_notice_confirm_layout_t;
 static char s_reader_notice[128];
 static void bookmark_snapshot_replace(void *marks){assert(!marks); }
+static void highlights_snapshot_clear(void){}
 static int64_t s_reader_notice_until, s_stats_activity_ms;
 static bool s_landscape_notice_open, s_landscape_notice_mute;
 static bool landscape_notice_muted, landscape_notice_save_fail;

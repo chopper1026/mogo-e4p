@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """真实 WiFi 页面、字库与图标像素回归，可导出 PNG。/ Real WiFi page/font/icon raster regression with PNG export.
 """
 import argparse
@@ -68,11 +68,11 @@ static bool cloudzao_history_item(unsigned i, cz_history_item_t *item) {
     return true;
 }
 '''
-    code += source[source.index("typedef enum { CLOUD_PANEL_TRANSFER"):source.index("static bool cloud_notice_input_owned")]
+    code += source[source.index("typedef enum { CLOUD_PANEL_TRANSFER"):source.index("static unsigned s_cloud_batch_page")]
     code += source[source.index("enum { CLOUD_BIND, CLOUD_RECEIVE }"):source.index("static EpdRect cloud_button")]
     code += source[source.index("#define CLOUD_BATCH_PAGE_ROWS"):source.index("static EpdRect cloud_pager(")]
-    for name in ("cloud_notice_button", "draw_cloud_notice", "cloud_error", "cloud_button",
-                 "cloud_bind_title", "cloud_bind_detail", "cloud_bind_needs_rebind", "cloud_bind_action_enabled", "cloud_notice_entry",
+    for name in ("cloud_error", "cloud_button",
+                 "cloud_bind_title", "cloud_bind_detail", "cloud_bind_needs_rebind", "cloud_bind_action_enabled",
                  "draw_cloud_app_download", "draw_cloud_settings", "draw_cloud_header", "cloud_tab", "cloud_tabs",
                  "cloud_pager", "cloud_bytes", "cloud_row_label", "cloud_history_format", "draw_cloud_history_row",
                  "draw_cloud_history_pager", "cloud_history_clear_button", "cloud_history_confirm_button",
@@ -99,7 +99,7 @@ static void cloud_settings_preview(uint8_t *fb){
         const int mx=x/6-4,my=y/6-4;
         const bool ink=mx>=0&&my>=0&&mx<CLOUDZAO_DOWNLOAD_QR_SIDE&&my<CLOUDZAO_DOWNLOAD_QR_SIDE&&
             (cloudzao_download_qr_rows[my]&(UINT32_C(1)<<mx));
-        assert(ui_read_pixel(fb,396+x,736+y)==(ink?0:15));
+        assert(ui_read_pixel(fb,396+x,630+y)==(ink?0:15));
     }
 }
 static void arrows(uint8_t *fb){
@@ -120,14 +120,6 @@ int main(int argc,char **argv){
             snprintf(path,sizeof(path),"%s/cloudzao-settings-binding-%u.raw",argv[1],font_percent);save(path,fb);
             s_cloud_bind_status=(cz_status_t){.error=CZ_REFRESH_INTERRUPTED};cloud_settings_preview(fb);
             snprintf(path,sizeof(path),"%s/cloudzao-settings-refresh-interrupted-%u.raw",argv[1],font_percent);save(path,fb);
-            ui_clear_page(fb);s_cloud_notice=CLOUD_NOTICE_FIRST_READ;s_cloud_notice_save_failed=false;
-            draw_cloud_notice(fb);
-            snprintf(path,sizeof(path),"%s/cloudzao-first-read-%u.raw",argv[1],font_percent);save(path,fb);
-            ui_clear_page(fb);s_cloud_notice_save_failed=true;draw_cloud_notice(fb);
-            snprintf(path,sizeof(path),"%s/cloudzao-save-failed-%u.raw",argv[1],font_percent);save(path,fb);
-            ui_clear_page(fb);s_cloud_notice=CLOUD_NOTICE_REVIEW;s_cloud_notice_save_failed=false;
-            draw_cloud_notice(fb);
-            snprintf(path,sizeof(path),"%s/cloudzao-review-%u.raw",argv[1],font_percent);save(path,fb);
             ui_clear_page(fb);s_cloud_panel=CLOUD_PANEL_HISTORY;
             s_cloud_history=(cz_history_status_t){.count=CLOUDZAO_HISTORY_ROWS};
             draw_cloud_header(fb);cloud_tabs(fb);draw_cloud_history(fb);

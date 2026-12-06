@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：静态 WebP 解码适配，仅供公共图像出口使用。
  * English: Static WebP adapter for the shared image entry point.
  */

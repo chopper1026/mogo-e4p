@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：使用 libwebp 的裁剪缩放解码，避免分配源图大小的输出像素。
  * English: Use libwebp crop/scale decoding without a source-sized output framebuffer.
  * 冻结：仅静态图片；动画或超限输入沿用加载失败回退，不改变页面或设置。

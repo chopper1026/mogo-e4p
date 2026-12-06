@@ -23,7 +23,7 @@ static reader_panel_t s_reader_panel, s_bookmark_parent;
 static int s_reader_slider;
 static bool s_open_error[1], s_shelf_categories, s_shelf_selecting, s_clear_confirm, s_batch_confirm;
 static bool s_toc_jump_open,s_toc_jump_drag,s_text,s_tap_picker,s_bookmark_delete_confirm,s_bookmark_delete_error;
-static bool s_bookmark_edit,s_reader_tools_toggle,s_landscape_notice_open,landscape_confirmed;
+static bool s_bookmark_edit,s_highlight_list_edit,s_reader_tools_toggle,s_landscape_notice_open,landscape_confirmed;
 static struct {bool active;} s_dictionary_selection;
 static void cancel_auto_resume(void){} static void reader_indent_hold_cancel(void){}
 static void invalidate_prep(void){} static void clear_selection(void){} static void bookmark_selection_clear(void){}

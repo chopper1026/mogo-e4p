@@ -1939,11 +1939,30 @@ bool ttf_font_ready(void) {
     return s_slots[TTF_FONT_SLOT_SYSTEM].f_ready;
 }
 
+// 仅查常驻 loca 表判定非空白字形是否存在轮廓，不读卡；避免“有 cmap 映射但空轮廓”的符号消失。
+// Check only the resident loca table for non-blank outlines without card I/O, catching blank mapped glyphs.
+static bool slot_glyph_has_outline(const ttf_slot_t *slot, int gid) {
+    if (slot->f_cff || slot->f_file_loca == NULL) return true;
+    if (gid < 0 || gid >= slot->f_num_glyphs) return false;
+    const size_t stride = slot->f_loca_long ? 4u : 2u;
+    if ((size_t)(gid + 2) * stride > slot->f_file_loca_len) return false;
+    const uint32_t a = slot->f_loca_long
+        ? be32(slot->f_file_loca + (size_t)gid * 4u)
+        : (uint32_t)be16(slot->f_file_loca + (size_t)gid * 2u) * 2u;
+    const uint32_t b = slot->f_loca_long
+        ? be32(slot->f_file_loca + (size_t)(gid + 1) * 4u)
+        : (uint32_t)be16(slot->f_file_loca + (size_t)(gid + 1) * 2u) * 2u;
+    return b > a;
+}
+
 bool ttf_font_has_text(const char *text) {
     const ttf_slot_t* sys = &s_slots[TTF_FONT_SLOT_SYSTEM];
     if (!sys->f_ready || !text) return false;
     while (*text) {
-        if (!stbtt_FindGlyphIndex(&sys->f_font_info, (int)decode_utf8(&text))) return false;
+        uint32_t cp = decode_utf8(&text);
+        int gid = stbtt_FindGlyphIndex(&sys->f_font_info, (int)cp);
+        if (!gid) return false;
+        if (!blank_glyph_cp(cp) && !slot_glyph_has_outline(sys, gid)) return false;
     }
     return true;
 }
@@ -2721,11 +2740,18 @@ int ttf_text_left_bearing_px(int pixel_height, const char* text) {
     return (int)floorf(lsb * stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height));
 }
 
-// 线性抗锯齿的中间灰在这块屏上偏亮。按 TTF_COVER_GAMMA 抬覆盖率，半透明边缘更深。
-static uint8_t s_cover[256];
+// 标准曲线按 TTF_COVER_GAMMA 抬覆盖率，半透明边缘更深。
+// The standard curve uses TTF_COVER_GAMMA to darken partially covered edges.
+static uint8_t s_cover[256], s_weak_cover[256];
 static bool s_antialias = true;
+static const uint8_t *s_active_cover = s_cover;
 void ttf_set_antialias(bool enabled) { s_antialias = enabled; }
 bool ttf_get_antialias(void) { return s_antialias; }
+bool ttf_swap_weak_antialias(bool weak) {
+    bool prior = s_active_cover == s_weak_cover;
+    s_active_cover = weak ? s_weak_cover : s_cover;
+    return prior;
+}
 
 /* ---- 绘制 / Draw ---- */
 static void ttf_cover_lut_init(void) {
@@ -2737,13 +2763,17 @@ static void ttf_cover_lut_init(void) {
         if (v < 0) v = 0;
         if (v > 255) v = 255;
         s_cover[i] = (uint8_t)v;
+        // 弱档保留淡边截止点；覆盖率达到一半即为实墨，以下仍保留灰阶过渡。
+        // Weak keeps the fringe cutoff, reaches solid ink at half coverage and retains grays below it.
+        s_weak_cover[i] = i <= 24 ? 0 : i < 96 ? ((i - 24) * 176 + 36) / 72 :
+                          i < 128 ? 176 + ((i - 96) * 79 + 16) / 32 : 255;
     }
     ready = true;
 }
 
 static uint8_t mix_ink(uint8_t alpha, uint8_t fg, uint8_t bg) {
     if (!s_antialias) return alpha >= 128 ? fg : bg;
-    return (uint8_t)(bg + s_cover[alpha] * ((int)fg - (int)bg) / 255);
+    return (uint8_t)(bg + s_active_cover[alpha] * ((int)fg - (int)bg) / 255);
 }
 
 static void observe_glyph(const ttf_glyph_observer_t *observer, size_t start, size_t end,

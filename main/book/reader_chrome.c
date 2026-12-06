@@ -22,6 +22,7 @@
 #include "epdiy.h"
 #include "settings.h"
 #include "ttf_font.h"
+#include "ui_font.h"
 #include "ui_kit.h"
 #include "ui_nav.h"
 
@@ -32,6 +33,9 @@
 // 电池图标占位与 ui_nav_battery_draw 的 40px 机身加 2px 余量一致，右对齐时仍落 606。
 // The icon box matches ui_nav_battery_draw's 40 px body plus 2 px slack, so right alignment keeps x=606.
 #define CHROME_ICON_W 42
+// 百分比与电池图标的水平间距，与状态栏右侧（width - 89 至 width - 78）保持一致。
+// Horizontal gap between percentage text and battery icon, matching the status bar right edge (11 px).
+#define CHROME_BATTERY_GAP 11
 #define CHROME_HEADER_TEXT_PX 28 ///< 页眉页脚统一字号 / One size for header and footer text
 #define CHROME_SLOT_TEXT_MAX 64
 
@@ -78,6 +82,7 @@ static void slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item
         chrome_copy(buf, cap, d->clock ? d->clock : "");
         break;
     case APP_READER_SLOT_BATTERY:
+    case APP_READER_SLOT_BATTERY_ICON:
         if (d->battery < 0) chrome_copy(buf, cap, "--%");
         else snprintf(buf, cap, "%u%%", (unsigned)d->battery);
         break;
@@ -94,11 +99,15 @@ static void slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item
 // One face for the whole band: the reading face when one is loaded, otherwise the builtin
 // supplement. The builtin lacks common punctuation such as 《》【】, and choosing the face per
 // line made the same row jump between two apparent sizes.
-static bool chrome_face_ready(void) {
-    return ttf_font_ready() && !ttf_font_is_builtin();
+static bool chrome_face_ready(const char *text) {
+    if (!ttf_font_ready() || ttf_font_is_builtin()) return false;
+    // 阅读字体缺字或空轮廓（如部分中文字库缺 '%'）且内建界面字库覆盖时回退内建，避免符号丢失。
+    // Fall back to the built-in UI face when the reading face lacks a glyph or outline covered by builtin.
+    if (text && text[0] && !ttf_font_has_text(text) && ui_font_has_text(text)) return false;
+    return true;
 }
 static int chrome_face_width(int px, const char *text) {
-    if (!chrome_face_ready()) return ui_text_fixed_width_px(px, text);
+    if (!chrome_face_ready(text)) return ui_text_fixed_width_px(px, text);
     int keep = ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int width = ttf_text_width_px(px, text);
     ttf_font_select(keep);
@@ -109,7 +118,7 @@ static int chrome_face_width(int px, const char *text) {
 // reading face, so mixing the two would let slots collide.
 static void chrome_face_draw(uint8_t *fb, int x, int y_top, int px, const char *text,
                              enum EpdFontFlags align) {
-    if (!chrome_face_ready()) {
+    if (!chrome_face_ready(text)) {
         ui_text_fixed(fb, x, y_top, px, text, align, false);
         return;
     }
@@ -122,7 +131,7 @@ static void chrome_face_draw(uint8_t *fb, int x, int y_top, int px, const char *
 // the bitmap fallback follows the same rule.
 static void chrome_face_vc(uint8_t *fb, int x, int center_y, int px, const char *text,
                            enum EpdFontFlags align) {
-    if (!chrome_face_ready()) {
+    if (!chrome_face_ready(text)) {
         ui_text_fixed_vc(fb, x, center_y, px, text, align, false);
         return;
     }
@@ -132,13 +141,15 @@ static void chrome_face_vc(uint8_t *fb, int x, int center_y, int px, const char 
     ttf_draw_text_px(fb, x, center_y + (above - below) / 2, px, text, align, UI_INK_BLACK, UI_INK_WHITE);
     ttf_font_select(keep);
 }
-// 槽位量宽：页眉页脚统一走同一字体面与字号。
-// Slot metrics: header and footer share one face and one size.
+// 槽位量宽：全部文字槽位统一走阅读字体面与 28px 字号。
+// Slot metrics: all text slots share the reading face and fixed size.
 static int slot_measure(app_reader_slot_item_t item, const char *text, int px, int *used_px) {
     *used_px = px;
     if (item == APP_READER_SLOT_ICON_BATTERY) return CHROME_ICON_W;
     if (!text[0]) return 0;
-    return chrome_face_width(px, text);
+    int width = chrome_face_width(px, text);
+    if (item == APP_READER_SLOT_BATTERY_ICON) width += CHROME_BATTERY_GAP + CHROME_ICON_W;
+    return width;
 }
 
 /* ---- 排布与截短 / Layout and trimming ---- */
@@ -263,6 +274,12 @@ static void slot_place(unsigned i, int left_x, int right_x,
         *icon_left = *x - CHROME_ICON_W;
     }
 }
+static int slot_battery_icon_left(unsigned i, int width, int left_x, int right_x) {
+    const int start = i == 0 ? left_x
+        : i == 1 ? (left_x + right_x) / 2 - width / 2
+                 : right_x - width;
+    return start + width - CHROME_ICON_W;
+}
 const char *reader_chrome_item_label(app_reader_slot_item_t item) {
     static const char *const labels[APP_READER_SLOT_COUNT] = {
         [APP_READER_SLOT_BLANK] = "不显示",
@@ -275,6 +292,7 @@ const char *reader_chrome_item_label(app_reader_slot_item_t item) {
         [APP_READER_SLOT_BATTERY] = "电量",
         [APP_READER_SLOT_DATE] = "日期星期",
         [APP_READER_SLOT_ICON_BATTERY] = "电量图标",
+        [APP_READER_SLOT_BATTERY_ICON] = "电量百分比·电量图标",
     };
     return labels[item >= 0 && item < APP_READER_SLOT_COUNT ? item : APP_READER_SLOT_BLANK];
 }
@@ -290,10 +308,16 @@ void reader_chrome_draw_header(uint8_t *fb, const reader_chrome_data_t *d, int c
             ui_nav_battery_draw(fb, icon_left, cy);
             continue;
         }
+        if (slots[i].item == APP_READER_SLOT_BATTERY_ICON) {
+            const int battery_left = slot_battery_icon_left(i, slots[i].width, CHROME_LEFT_X, CHROME_RIGHT_X);
+            chrome_face_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
+                           slots[i].text, EPD_DRAW_ALIGN_RIGHT);
+            ui_nav_battery_draw(fb, battery_left, cy);
+            continue;
+        }
         if (!slots[i].text[0]) continue;
-        // 三格同面同字号：全部走阅读字体，书名不再单独用题头字体。
-        // One face and size for all three slots: the reading face everywhere; the title no
-        // longer keeps a separate heading face.
+        // 全部文字槽位统一走阅读字体（缺字或空轮廓时内部回退内建界面字库）。
+        // All text slots share the reading face (falling back internally when a glyph or outline is missing).
         chrome_face_vc(fb, x, cy, slots[i].px, slots[i].text, align);
     }
 }
@@ -309,6 +333,13 @@ void reader_chrome_draw_footer_row(uint8_t *fb, const reader_chrome_data_t *d,
         slot_place(i, left_x, right_x, &x, &align, &icon_left);
         if (slots[i].item == APP_READER_SLOT_ICON_BATTERY) {
             ui_nav_battery_draw(fb, icon_left, cy);
+            continue;
+        }
+        if (slots[i].item == APP_READER_SLOT_BATTERY_ICON) {
+            const int battery_left = slot_battery_icon_left(i, slots[i].width, left_x, right_x);
+            chrome_face_vc(fb, battery_left - CHROME_BATTERY_GAP, cy, slots[i].px,
+                           slots[i].text, EPD_DRAW_ALIGN_RIGHT);
+            ui_nav_battery_draw(fb, battery_left, cy);
             continue;
         }
         if (!slots[i].text[0]) continue;

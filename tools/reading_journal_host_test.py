@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：真实手账模型、双快照故障及午夜归属回归。/ English: Regress the real journal model, snapshot failures and midnight attribution."""
 from pathlib import Path
 import subprocess

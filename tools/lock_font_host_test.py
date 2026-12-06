@@ -34,8 +34,10 @@ static int app_settings_book_weight_fine(void){return reading_weight;}
 static void ttf_set_stroke_adjust_fine(int level){if(stroke!=level)++cache_clears;stroke=level;}
 static void ttf_set_stroke_adjust_fine_scoped(int level){stroke=level;}
 static void ttf_set_stroke_adjust(int level){ttf_set_stroke_adjust_fine(level*16);}
-static bool reading_aa=false,aa=true;
-static bool app_settings_book_antialias(void){return reading_aa;}
+typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
+static app_book_antialias_t reading_aa=APP_BOOK_AA_OFF;
+static bool aa=true;
+static app_book_antialias_t app_settings_book_antialias(void){return reading_aa;}
 static void ttf_set_antialias(bool enabled){aa=enabled;}
 static char chosen[288]="/fonts/system.ttf",reader[288]="/fonts/reader.ttf",active[288]="builtin",missing[288],io_error[288];
 static char stashed_face[288];
@@ -163,16 +165,16 @@ int main(void){
  app_font_begin_lock(&saved);assert(ttf_font_is_builtin()&&!system_face);app_font_end_lock(&saved);
  // 夜间覆盖不得写回偏好；字体重试、目录往返和锁屏不得打开正文抗锯齿。
  // The temporary override leaves preferences intact and survives font retry, TOC round trips and lock/wake.
- recovery=false;reading_aa=true;app_font_activate_reading();assert(aa);
- app_font_suppress_reading_antialias(true);assert(!aa&&reading_aa);
+ recovery=false;reading_aa=APP_BOOK_AA_WEAK;app_font_activate_reading();assert(aa);
+ app_font_suppress_reading_antialias(true);assert(!aa&&reading_aa==APP_BOOK_AA_WEAK);
  app_font_retry_active();assert(!aa);
  app_font_activate_system();assert(aa);
  app_font_activate_reading();assert(!aa);
  app_font_begin_lock(&saved);assert(aa);
- app_font_end_lock(&saved);assert(!aa&&reading_aa);
- app_font_suppress_reading_antialias(false);assert(aa&&reading_aa);
- reading_aa=false;app_font_activate_reading();assert(!aa);
- app_font_suppress_reading_antialias(true);app_font_suppress_reading_antialias(false);assert(!aa&&!reading_aa);
+ app_font_end_lock(&saved);assert(!aa&&reading_aa==APP_BOOK_AA_WEAK);
+ app_font_suppress_reading_antialias(false);assert(aa&&reading_aa==APP_BOOK_AA_WEAK);
+ reading_aa=APP_BOOK_AA_OFF;app_font_activate_reading();assert(!aa);
+ app_font_suppress_reading_antialias(true);app_font_suppress_reading_antialias(false);assert(!aa&&reading_aa==APP_BOOK_AA_OFF);
  app_font_begin_lock(NULL);app_font_end_lock(NULL);
  puts("PASS: tickets from reader/system use the same system face/scale; wake restores reader context; missing card/font falls back safely without overwriting saved choices");
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：验证实际同页选择器、100–200%字号、失败处理和延迟图片结果。
 English: Actual inline selector, 100–200% fonts, failures and deferred images."""
 import argparse

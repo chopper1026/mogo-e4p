@@ -1,5 +1,5 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：复用书架扫描与隐藏规则，目录只在刷新时短暂持有，静止不扫描或刷屏。
  * English: Reuse shelf scanning and hidden rules, holding catalogs only during refresh and doing no idle scanning or repaint. */

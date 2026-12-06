@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：天气组件 9 景背景清单有界解析与 PNG 头校验实现，无硬件依赖，可直接宿主机单测。
  * English: Hardware-free bounded manifest parser and PNG header validator for the 9 weather backgrounds.

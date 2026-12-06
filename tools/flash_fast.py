@@ -464,12 +464,17 @@ def main():
     parser.add_argument("--build-dir", help="Existing configured product build under build/")
     parser.add_argument("--port", help="Native USB port; never guessed when ambiguous")
     parser.add_argument("--expect-mac", help="Required device identity, otherwise use native USB serial")
+    parser.add_argument("--expect-image-sha256", help="Pin the rebuilt image for an explicit one-shot flash without changing the default build")
     parser.add_argument("--yes", action="store_true", help="Confirm a current user-authorized app-only flash")
     parser.add_argument("--rewrite-app", action="store_true", help="Explicitly rewrite the selected app even if already installed")
     parser.add_argument("--timeout", type=int, default=LIMIT, choices=range(1, LIMIT + 1), metavar=f"1..{LIMIT}")
     args = parser.parse_args()
     require(args.mode != "flash" or args.yes, "Flashing requires current user authorization and --yes.")
     require(not args.rewrite_app or args.mode == "flash", "--rewrite-app is only valid with flash.")
+    pin = args.expect_image_sha256
+    require(pin is None or (args.mode == "flash" and args.build_dir and args.port and args.expect_mac
+                            and re.fullmatch(r"[0-9a-f]{64}", pin)),
+            "Image pin requires an explicit flash build, port, MAC and lowercase SHA-256.")
     budget = Budget(args.timeout)
     work_budget = Budget(max(0, args.timeout - CLEANUP_SECONDS)) if args.mode == "flash" else budget
 
@@ -510,7 +515,11 @@ def main():
             receipt.update(version=bundle["version"], image_sha256=bundle["image_sha256"],
                            image_bytes=len(bundle["image"]), elf_sha256=bundle["elf_sha256"], source_sha256=source)
             require(source == source_digest(work_budget), "Sources changed during validation; device untouched.")
-            save_json(STORE / "config.json", {"root": str(ROOT), "build_dir": str(build), "expect_mac": expected})
+            if pin is not None:
+                receipt["expected_image_sha256"] = pin
+                require(bundle["image_sha256"] == pin, "Rebuilt app did not match the pinned SHA-256; device untouched.")
+            else:
+                save_json(STORE / "config.json", {"root": str(ROOT), "build_dir": str(build), "expect_mac": expected})
             if args.mode == "flash":
                 port, expected = select_port(args.port, expected)
                 work_budget.need(40, "Not enough time for device preflight; device untouched.")

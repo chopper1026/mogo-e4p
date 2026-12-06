@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：快捷栏项目与排列契约，不访问设置或硬件。
  * English: Quick-bar item and ordering contract, independent of storage and hardware.
  */

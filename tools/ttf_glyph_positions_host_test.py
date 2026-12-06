@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：复用真实字体测试环境，检查实际落笔与观察开关的像素一致性。
 English: Reuse the real-font harness to verify actual pen cells and observer raster identity.
 """

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：包含 KF8 后端以核对原始记录、索引与缓存，不向固件暴露测试接口。
  * English: Include the KF8 backend for raw-record, index and cache checks without exposing firmware test APIs.
  */

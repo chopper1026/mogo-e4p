@@ -29,7 +29,7 @@ static bool reader_orientation_sync(void){return false;}
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND};
+enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,UI_HL_MENU_NONE=0};
 static void ui_reader_bg_sheet_close(void){}
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
 enum EpdDrawError {EPD_DRAW_SUCCESS,EPD_DRAW_ERROR,EPD_DRAW_INVALID_CROP,EPD_DRAW_NO_PHASES_AVAILABLE};
@@ -115,6 +115,7 @@ static bool s_dictionary_presented,s_dictionary_feedback_pending;
 static bool s_reader_notice_presented;
 static struct {bool active;} s_dictionary_selection;
 static struct {bool open;int top;} s_dictionary_view;
+static struct {int mode;} s_highlight_menu;
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;s_dictionary_view.open=false;return APP_REDRAW_PAGE;}
 static unsigned s_reader_chrome_fp;static bool s_reader_chrome_fp_valid;
 static unsigned reader_chrome_fingerprint(void){return 0;}

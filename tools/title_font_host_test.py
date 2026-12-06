@@ -26,6 +26,41 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
                 advance = struct.unpack_from('>H', reader, p)[0]
                 struct.pack_into('>H', reader, p, advance + advance // 4)
     (work / 'reader.ttf').write_bytes(reader)
+    # 构造“有 '%' cmap 映射但 loca 轮廓为空”的字体，验证 ttf_font_has_text 零读卡检出空轮廓。
+    # Build a face whose '%' has a cmap gid but a zero-length loca outline so ttf_font_has_text catches it without I/O.
+    blank_pct = bytearray(font)
+    tables = {}
+    for i in range(struct.unpack_from('>H', font, 4)[0]):
+        at = 12 + 16 * i
+        tables[font[at:at + 4]] = struct.unpack_from('>II', font, at + 8)
+    loca_fmt = struct.unpack_from('>H', font, tables[b'head'][0] + 50)[0]
+    cmap_off = tables[b'cmap'][0]
+    pct_gid = 0
+    for i in range(struct.unpack_from('>H', font, cmap_off + 2)[0]):
+        sub_off = cmap_off + struct.unpack_from('>I', font, cmap_off + 8 + i * 8)[0]
+        if struct.unpack_from('>H', font, sub_off)[0] == 4:
+            seg2 = struct.unpack_from('>H', font, sub_off + 6)[0]
+            end_o, start_o = sub_off + 14, sub_off + 16 + seg2
+            delta_o, range_o = start_o + seg2, start_o + 2 * seg2
+            for s in range(seg2 // 2):
+                ec = struct.unpack_from('>H', font, end_o + s * 2)[0]
+                sc = struct.unpack_from('>H', font, start_o + s * 2)[0]
+                if sc <= 0x25 <= ec:
+                    delta = struct.unpack_from('>h', font, delta_o + s * 2)[0]
+                    ro = struct.unpack_from('>H', font, range_o + s * 2)[0]
+                    pct_gid = ((0x25 + delta) & 0xffff) if ro == 0 else struct.unpack_from('>H', font, range_o + s * 2 + ro + (0x25 - sc) * 2)[0]
+                    break
+            if pct_gid:
+                break
+    assert pct_gid > 0
+    loca_off = tables[b'loca'][0]
+    if loca_fmt == 1:
+        next_off = struct.unpack_from('>I', blank_pct, loca_off + (pct_gid + 1) * 4)[0]
+        struct.pack_into('>I', blank_pct, loca_off + pct_gid * 4, next_off)
+    else:
+        next_off = struct.unpack_from('>H', blank_pct, loca_off + (pct_gid + 1) * 2)[0]
+        struct.pack_into('>H', blank_pct, loca_off + pct_gid * 2, next_off)
+    (work / 'blank_pct.ttf').write_bytes(blank_pct)
     (work / 'esp_err.h').write_text('''#pragma once
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -116,12 +151,43 @@ static uint8_t *owned_font_copy(const char *path,size_t *bytes){
  FILE *file=fopen(path,"rb");assert(file);assert(!fseek(file,0,SEEK_END));long size=ftell(file);assert(size>0);rewind(file);
  uint8_t *data=heap_caps_malloc((size_t)size,3);assert(fread(data,1,(size_t)size,file)==(size_t)size&&!fclose(file));*bytes=(size_t)size;return data;
 }
+static void check_weak_antialias(void){
+ const char *sample="圆润文字 Oo";
+ const int px=38, width=ttf_text_width_px(px,sample);
+ uint8_t rasters[4][sizeof(pixels)];
+ for(int vertical=0;vertical<2;++vertical){
+  size_t black[3]={0},gray[3]={0};
+  for(int mode=0;mode<4;++mode){
+   bool prior=ttf_swap_weak_antialias(mode==1||mode==3);assert(!prior);
+   ttf_set_antialias(mode<2);record_coverage=true;memset(pixels,15,sizeof(pixels));
+   if(vertical)ttf_draw_text_px_vertical(pixels,120,8,26,"圆润文字",0,0,15);
+   else ttf_draw_text_px_fitted(pixels,20,74,px,sample,0,width+8,0,15);
+   memcpy(rasters[mode],pixels,sizeof(pixels));
+   assert(ttf_swap_weak_antialias(prior)==(mode==1||mode==3));
+   if(mode<3)for(size_t i=0;i<sizeof(pixels);++i){black[mode]+=pixels[i]==0;gray[mode]+=pixels[i]>0&&pixels[i]<15;}
+  }
+  assert(black[1]>black[0]&&gray[1]>0&&gray[1]<gray[0]&&gray[2]==0);
+  assert(!memcmp(rasters[2],rasters[3],sizeof(pixels)));
+  for(size_t i=0;i<sizeof(pixels);++i){
+   assert(rasters[0][i]!=0||rasters[1][i]==0);
+   // 弱档与关闭同在一半覆盖率落到纯黑，但弱档保留其他灰阶。/ Weak shares Off's black threshold but keeps grays elsewhere.
+   assert((rasters[1][i]==0)==(rasters[2][i]==0));
+  }
+ }
+ assert(ttf_text_width_px(px,sample)==width);ttf_set_antialias(true);
+ puts("PASS: horizontal/vertical Weak AA shares the 50% black threshold with Off, retains grays and preserves advances");
+}
 int main(int argc,char **argv){
  if(argc==3 && !strcmp(argv[1],"--check-pack")) {
   assert(ttf_font_open(argv[2])==ESP_OK && !ttf_font_is_builtin() && !strcmp(ttf_font_path(),argv[2]));
   const char *sample="新晰黑繁體Aa";assert(ttf_font_has_text(sample));record_coverage=true;
   for(int px=18;px<=32;px+=7){painted=0;ttf_draw_text_px(pixels,10,80,px,sample,EPD_DRAW_ALIGN_LEFT,0,15);assert(painted>0);}
   ttf_font_unload();puts("Recommended pack: loaded and painted at 18/25/32px");return 0;
+ }
+ if(argc==3 && !strcmp(argv[1],"--check-blank-percent")) {
+  assert(ttf_font_open(argv[2])==ESP_OK && !ttf_font_is_builtin());
+  assert(ttf_font_has_text("85 ") && !ttf_font_has_text("85%") && !ttf_font_has_text("%"));
+  ttf_font_unload();puts("PASS: ttf_font_has_text rejects blank-outline '%' while preserving spaces");return 0;
  }
  assert(argc==3&&ttf_get_antialias());const char *text="字体设置";unsigned widths[2];
  for(int face=0;face<2;++face){
@@ -143,6 +209,7 @@ int main(int argc,char **argv){
    for(unsigned n=0;n<15;++n)ui_text_title_vc(pixels,200,80,px,title,text,EPD_DRAW_ALIGN_CENTER);
    assert(live==warm&&opens==initial_opens&&active_fd==1&&!strcmp(ttf_font_path(),argv[face+1]));
   }
+  if(!face)check_weak_antialias();
   // 设置字体名称复用实际活动字库；AA开关恢复，字号适配而不换字库。
   // The settings name reuses the real face, restores AA and fits UI sizes without opening another font.
   for(ui_scale=100;ui_scale<=200;ui_scale+=50){
@@ -353,5 +420,6 @@ int main(int argc,char **argv){
     subprocess.run(flags + [str(work / 'test.c'), str(work / 'assets.c'), str(work / 'ttf.o'), str(work / 'source.o'), str(ROOT / 'main/font/ttf_block_cache.c'), str(ROOT / 'main/font/ttf_glyph_cache.c'),
                             str(ROOT / 'main/ui/ui_kit.c'), '-lm', gc, '-o', str(work / 'test')], check=True)
     subprocess.run([str(work / 'test'), str(work / 'system.ttf'), str(work / 'reader.ttf')], check=True)
+    subprocess.run([str(work / 'test'), '--check-blank-percent', str(work / 'blank_pct.ttf')], check=True)
     for pack in filter(None, os.environ.get('MOGO_TEST_FONT_PACKS', '').split(os.pathsep)):
         subprocess.run([str(work / 'test'), '--check-pack', pack], check=True)

@@ -9,6 +9,6 @@ Static EPUB covers and illustrations use libwebp 1.6.0's portable C decoder for 
 - Source: <https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz>
 - SHA-256: `e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564`
 - `libwebp/` contains the unmodified decoder/common C sources and required headers; encoder and platform SIMD sources are omitted. Original [COPYING](libwebp/COPYING), [PATENTS](libwebp/PATENTS) and [AUTHORS](libwebp/AUTHORS) are retained. These upstream sources keep their BSD-style license and patent grant.
-- Local CMake, configuration and allocation adapters are original material under `LicenseRef-Kiikoread-Personal-Study-1.0`, not a relicensing of libwebp.
+- Local CMake, configuration and allocation adapters are original material under `GPL-3.0-only`, not a relicensing of libwebp.
 
 Regression: `python3 tools/webp_host_test.py`; optional private EPUB paths exercise real opening, every chapter and all referenced images without copying books into the repository. Host checks do not replace physical-device acceptance.

@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：UI任务独占的阅读手账服务，内置卷双快照与共享插画状态。
  * English: UI-task-owned reading journal with two internal-volume snapshots and shared scenes.

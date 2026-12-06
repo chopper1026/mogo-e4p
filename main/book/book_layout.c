@@ -39,6 +39,7 @@ static unsigned s_reading_line;
 static int s_reading_line_offset;
 static bool s_reading_line_follow_text;
 static bool s_reading_line_monochrome;
+static bool s_weak_antialias;
 static bool s_images_visible = true;
 static bool s_book_styles = true;
 // 竖排：同一套折行与禁则逻辑，只是推进方向朝下、堆叠方向朝左。
@@ -1494,6 +1495,8 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
     }
 }
 
+void book_layout_set_weak_antialias(bool weak) { s_weak_antialias = weak; }
+
 void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
     if (!fb || page >= s_count || px != s_px || rect.width != s_rect.width ||
         rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
@@ -1504,7 +1507,9 @@ void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
     }
     map->complete = false;
     s_glyph_out = map;
+    const bool prior_weak = ttf_swap_weak_antialias(s_weak_antialias);
     draw_page_impl(fb, page, rect, px);
+    ttf_swap_weak_antialias(prior_weak);
     s_glyph_out = NULL;
     map->complete = !s_idle_draw || (s_idle_draw->complete && !s_idle_draw->failed);
 }

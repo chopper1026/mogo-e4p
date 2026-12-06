@@ -46,7 +46,7 @@
 ## 文档交付、许可与代码注释
 
 - **文档交付边界**：计划、检查点、过程审查、验收结果与调试日志留在 `docs/local/` 或忽略构建目录，不入库；长期有效行为与限制写入对应功能文档；用户可见功能变化仅在 `docs/CHANGELOG.md` 按版本轻量记录，不另建逐任务变更账本；未完交接按 [docs/HANDOFF.md](docs/HANDOFF.md) 维护。
-- **授权声明**：适用边界以 [LICENSE](LICENSE) 与 [CONTRIBUTING.md](CONTRIBUTING.md) 为准。新增原创内容仅在权利人明确同意时标注 `LicenseRef-Kiikoread-Personal-Study-1.0` 并保留真实版权人；不撤销 rc93 及以前授权，不覆盖第三方权利；不得将下方 Apache 文件头示例机械用于新原创文件，也不得批量替换既有文件头。
+- **授权声明**：适用边界以 [LICENSE](LICENSE) 与 [CONTRIBUTING.md](CONTRIBUTING.md) 为准。新增原创内容仅在权利人明确同意时标注 `GPL-3.0-only` 并保留真实版权人；不改写初始提交 `5453707` 继承自上游 kiikoread 的 `LicenseRef-Kiikoread-Personal-Study-1.0` 文件（固件内 `main/book/book_lock_bookmark.{c,h}` 及 `tools/` 下 13 个上游测试/替身文件）；不撤销 rc93 及以前授权，不覆盖第三方权利；不得将下方 Apache 文件头示例机械用于新原创文件，也不得批量替换既有文件头。
 - **源码注释规范**：全仓源码注释保持**中英双语**；纯整理注释时不改逻辑；术语以 [术语表](docs/ARCHITECTURE.md#术语表--glossary) 为准，注释中不重复展开。
   - 头文件公开 API / struct 成员用 `///`；`.c` 内部用 `//`（禁用 `/** */`）；`enum` 尾注 `///< 中文 / English`；大 `.c` 用 `/* ---- 区块名 / Section ---- */` 分区。
   - 单行 `// 中文。/ English.`；多行中文在前、英文紧跟。

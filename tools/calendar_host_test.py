@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：穷举百年离线公农历、干支、宜忌与时区边界，并检查生成表一致。
 English: Exhaustively check a century of lunar/almanac data and timezone bounds plus reproducible tables.
 """

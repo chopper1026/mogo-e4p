@@ -44,8 +44,8 @@ Merge Chinese Wiktionary with mapull's Chinese word/idiom/character definitions.
 [Unihan](https://www.unicode.org/reports/tr38/)仅补充已有读音、笔画与部首编号资料；不把英文 `kDefinition` 翻译或冒充中文释义，也不推断语境读音。补充词库上游声明部分原始语料来源无法确认，数据不作完整性或权威性保证；具体快照、输入摘要和实际释义数量记录在 manifest。
 Unihan supplements readings and structural fields only; English `kDefinition` is not presented as a Chinese gloss, and pronunciation is not inferred from context. The supplemental upstream notes uncertain provenance for some collected material; coverage and authority are not guaranteed. The manifest records snapshots, hashes and actual definition counts.
 
-维基词典适用 CC BY-SA 4.0，码谱数据按上游 MIT 声明保留，Unicode 补充数据适用 Unicode License v3；OpenCC 转换工具及词表保留 Apache-2.0 许可。它们不改用固件的个人学习许可。分发转换包时携带完整许可、贡献者署名、词头页面历史链接、转换说明及输入/输出摘要；字体另受其自身许可约束。固件源码不包含外部完整词库或额外字体。
-Retain Wiktionary's CC BY-SA 4.0, mapull's upstream MIT notice, Unihan's Unicode License v3 and the converter's OpenCC Apache-2.0 notice. These are separate from the firmware's personal-study terms. Distributions carry full licenses, attribution, conversion notes and hashes; extra fonts/full datasets remain external.
+维基词典适用 CC BY-SA 4.0，码谱数据按上游 MIT 声明保留，Unicode 补充数据适用 Unicode License v3；OpenCC 转换工具及词表保留 Apache-2.0 许可。它们各自独立适用原许可，不改用固件源码许可。分发转换包时携带完整许可、贡献者署名、词头页面历史链接、转换说明及输入/输出摘要；字体另受其自身许可约束。固件源码不包含外部完整词库或额外字体。
+Retain Wiktionary's CC BY-SA 4.0, mapull's upstream MIT notice, Unihan's Unicode License v3 and the converter's OpenCC Apache-2.0 notice. These remain independent of the firmware's source licenses. Distributions carry full licenses, attribution, conversion notes and hashes; extra fonts/full datasets remain external.
 
 制包和字典宿主回归先安装 `tools/dictionary-requirements.txt` 中固定版本的 OpenCC；只有 `--font` 字形盘点还需要 `fonttools`。固件运行时无此依赖。对每份输入固定 SHA-256，并从下载页填写实际快照日期、Wiktextract 提交和补充词库提交，未知项不填成既定日期。
 Install the pinned host OpenCC dependency before package conversion or dictionary tests; optional font coverage also needs `fonttools`. The firmware has no OpenCC runtime dependency. Pin every input digest and record actual snapshot/source revisions.

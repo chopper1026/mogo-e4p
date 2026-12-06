@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：多主题背景的数据模型、配置编解码、生效画面解析、目录/清单有界解析与 PNG 校验。
  * English: Data model, preference encoding, active-item resolution, bounded catalog/manifest parsing and PNG validation for multi-pack header themes.

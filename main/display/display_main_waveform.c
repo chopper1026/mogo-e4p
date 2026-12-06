@@ -52,6 +52,9 @@ _Static_assert(MAIN_EXIT_FRAMES <= E0470_GL16_FRAMES, "soft water must fit endpo
 // 水波纹在 DU 段之后额外补 6 相向白推动；书架退出保持原 4 帧。
 // Water adds six extra white pushes after the DU segment; shelf exit keeps its original four frames.
 #define WATER_ERASE_EXTRA_FRAMES 6
+// 快刷阈值 DU 未变纯黑 (0,0) 末尾单向补黑拍数：对齐原厂快刷 DU 末尾 4 拍。
+// Trailing darken pushes for unchanged black (0,0) in fast threshold DU, matching vendor fast DU.
+#define MAIN_BW_BLACK_TOPUP_PUSHES 4
 _Static_assert(WATER_ERASE_EXTRA_FRAMES >= MAIN_ERASE_EXTRA_FRAMES, "water whitening must not be weaker than shelf exit");
 
 static int endpoint_action(const EpdWaveformPhases* bw, int f, int to, int from, int extra) {
@@ -130,6 +133,15 @@ const EpdWaveform* display_main_bw_waveform(void) {
         memcpy(s_bw_data,bw->luts,sizeof(s_bw_data));
         for(int f=0;f<E0470_FULL_DU_FRAMES;++f)for(int v=0;v<16;++v)
             s_bw_data[f][v][v/4]&=(uint8_t)~(3u<<(6-2*(v%4)));
+        // 未变纯黑 (0,0) 借用 15→0 末尾 4 拍单向补黑，避免快刷模式连续刷新后文字与图标发灰。
+        // Reinforce unchanged black (0,0) on the last four 15->0 pushes so fast-mode text and icons stay dark.
+        int topup = 0;
+        for (int f = E0470_FULL_DU_FRAMES - 1; f >= 0 && topup < MAIN_BW_BLACK_TOPUP_PUSHES; --f) {
+            if (e0470_phase_action(bw, f, 0, 15) == 1) {
+                s_bw_data[f][0][0] |= 0x40;
+                ++topup;
+            }
+        }
         s_bw_waveform.temp_intervals=E0470_WAVEFORM.temp_intervals;s_bw_ready=true;
     }
     return &s_bw_waveform;

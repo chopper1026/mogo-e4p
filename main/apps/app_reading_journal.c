@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：本月日历及逐日书目详情；底栏仅首页，插画与首页共享。
  * English: Current-month calendar and daily book details; Home-only footer and shared scenes.

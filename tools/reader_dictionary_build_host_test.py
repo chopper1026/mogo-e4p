@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：以小型数据核对简体释义、未标别名、空条目补全和跳转循环。
 English: Verify simplified definitions, unmarked aliases, supplemental glosses and redirect cycles.
 """

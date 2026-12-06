@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 # 中文：仅编译可移植解码子集，内存由外部适配接管。
 # English: Build only the portable decoder subset with external allocation adapters.
 file(GLOB webp_sources

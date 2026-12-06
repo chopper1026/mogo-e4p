@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: 2026 chopper1026
- * SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+ * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：天气组件云端 9 景背景模型与 PNG 校验宿主机回归测试。
  * English: Host regression tests for weather background manifest parsing and PNG header validation.

@@ -1555,9 +1555,10 @@ void wifi_transfer_service_poll(void) {
         // 停后用 s_started=false 记账，后续 try_stop_if_idle/stop 仍能完整回收。
         // A failed round must also stop the radio; otherwise an ERROR session keeps WiFi powered
         // for nothing. s_started records the stop so the later stop/try_stop path still cleans up.
-        ESP_LOGW("transfer", "sta connection timeout attempts=%u; radio off", s_cancel_attempts);
+        ESP_LOGW("transfer", "sta connection timeout attempts=%u; radio off", (unsigned)s_connection.attempts);
         esp_wifi_disconnect();
         portENTER_CRITICAL(&s_lock);
+        s_connect_calling = false;
         const bool radio_on = s_started;
         s_started = false;
         portEXIT_CRITICAL(&s_lock);
@@ -1570,7 +1571,8 @@ void wifi_transfer_service_poll(void) {
             peak = 0;
         } else {
             connection_lost(&s_connection, now);
-            s_status.last_error = result;        }
+            s_status.last_error = result;
+        }
         s_connect_calling = false;
         portEXIT_CRITICAL(&s_lock);
     }
@@ -2067,6 +2069,204 @@ static esp_err_t logs_download_handler(httpd_req_t *req) {
     esp_err_t err = ESP_OK;
     if (has_bak) err = stream_log_file(req, bak_path);
     if (err == ESP_OK && has_cur) err = stream_log_file(req, cur_path);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    return err;
+}
+
+/* ---- 划线笔记只读预览与导出 / Read-only highlights preview and export ---- */
+
+#define HIGHLIGHTS_DIR "/sdcard/highlights"
+#define HIGHLIGHTS_LIST_MAX 256u
+
+typedef struct {
+    char name[192];
+    uint64_t size;
+    int64_t mtime;
+} highlight_web_item_t;
+
+static bool is_highlight_txt_name(const char *name) {
+    if (!name || !name[0] || name[0] == '.' || strchr(name, '/') || strchr(name, '\\')) return false;
+    if (strstr(name, "..")) return false;
+    size_t len = strlen(name);
+    return len > 4 && strcasecmp(name + len - 4, ".txt") == 0;
+}
+
+static int compare_highlight_item(const void *a, const void *b) {
+    const highlight_web_item_t *x = (const highlight_web_item_t *)a;
+    const highlight_web_item_t *y = (const highlight_web_item_t *)b;
+    if (x->mtime != y->mtime) return x->mtime > y->mtime ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static int compare_highlight_name(const void *a, const void *b) {
+    const highlight_web_item_t *x = (const highlight_web_item_t *)a;
+    const highlight_web_item_t *y = (const highlight_web_item_t *)b;
+    return strcmp(x->name, y->name);
+}
+
+static size_t scan_highlight_files(highlight_web_item_t *items, size_t max_items, bool sort_by_name) {
+    DIR *dir = opendir(HIGHLIGHTS_DIR);
+    if (!dir) return 0;
+    size_t count = 0;
+    struct dirent *ent;
+    while (count < max_items && (ent = readdir(dir)) != NULL) {
+        if (!is_highlight_txt_name(ent->d_name)) continue;
+        if (strlen(ent->d_name) >= sizeof(items[0].name)) continue;
+        char full[256];
+        if (snprintf(full, sizeof(full), "%s/%s", HIGHLIGHTS_DIR, ent->d_name) >= (int)sizeof(full)) continue;
+        struct stat st = {0};
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) continue;
+        strlcpy(items[count].name, ent->d_name, sizeof(items[count].name));
+        items[count].size = (uint64_t)st.st_size;
+        items[count].mtime = (int64_t)st.st_mtime;
+        ++count;
+    }
+    closedir(dir);
+    if (count > 1) qsort(items, count, sizeof(items[0]), sort_by_name ? compare_highlight_name : compare_highlight_item);
+    return count;
+}
+
+static bool parse_highlight_name(httpd_req_t *req, char name[192], char full[256]) {
+    char query[768] = {0}, encoded[576] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) return false;
+    if (httpd_query_key_value(query, "name", encoded, sizeof(encoded)) != ESP_OK) return false;
+    if (!decode_name_limit(encoded, name, 192, false)) return false;
+    if (!is_highlight_txt_name(name)) return false;
+    return snprintf(full, 256, "%s/%s", HIGHLIGHTS_DIR, name) < 256;
+}
+
+static esp_err_t highlights_list_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return ESP_ERR_NO_MEM;
+    if (s_cfg.is_flash) {
+        cJSON_AddBoolToObject(json, "sd_ready", false);
+        cJSON_AddArrayToObject(json, "files");
+        return send_json(req, json);
+    }
+    cJSON_AddBoolToObject(json, "sd_ready", true);
+    cJSON *files = cJSON_AddArrayToObject(json, "files");
+    if (!files) { cJSON_Delete(json); return ESP_ERR_NO_MEM; }
+
+    highlight_web_item_t *items = heap_caps_malloc(HIGHLIGHTS_LIST_MAX * sizeof(*items),
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!items) items = malloc(HIGHLIGHTS_LIST_MAX * sizeof(*items));
+    if (!items) { cJSON_Delete(json); return ESP_ERR_NO_MEM; }
+
+    size_t count = scan_highlight_files(items, HIGHLIGHTS_LIST_MAX, false);
+    for (size_t i = 0; i < count; ++i) {
+        cJSON *row = cJSON_CreateObject();
+        if (!row) { free(items); cJSON_Delete(json); return ESP_ERR_NO_MEM; }
+        char title[192];
+        size_t stem = strlen(items[i].name) - 4;
+        if (stem >= sizeof(title)) stem = sizeof(title) - 1;
+        memcpy(title, items[i].name, stem);
+        title[stem] = 0;
+        if (!cJSON_AddStringToObject(row, "name", items[i].name) ||
+            !cJSON_AddStringToObject(row, "title", title) ||
+            !cJSON_AddNumberToObject(row, "size", (double)items[i].size) ||
+            !cJSON_AddNumberToObject(row, "mtime", (double)items[i].mtime) ||
+            !cJSON_AddItemToArray(files, row)) {
+            cJSON_Delete(row); free(items); cJSON_Delete(json); return ESP_ERR_NO_MEM;
+        }
+    }
+    free(items);
+    return send_json(req, json);
+}
+
+static esp_err_t stream_sd_download(httpd_req_t *req, FILE *fp, const char *name, uint64_t size);
+
+static esp_err_t highlights_serve_one(httpd_req_t *req, bool attachment) {
+    if (!management_request(req)) return respond_error(req, 403);
+    if (s_cfg.is_flash) return wifi_response(req, "503 Service Unavailable", "{\"error\":\"未检测到 TF 卡\"}");
+    char name[192] = {0}, path[256] = {0};
+    if (!parse_highlight_name(req, name, path))
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"划线文件名无效\"}");
+
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请稍后再试\"}");
+    if (!s_buffer) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "503 Service Unavailable", "{\"error\":\"读取缓冲不可用\"}");
+    }
+
+    struct stat st = {0};
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "404 Not Found", "{\"error\":\"划线文件不存在\"}");
+    }
+
+    esp_err_t err = ESP_OK;
+    if (attachment) {
+        FILE *fp = fopen(path, "rb");
+        if (!fp) {
+            portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+            return wifi_response(req, "500 Internal Server Error", "{\"error\":\"无法读取划线文件\"}");
+        }
+        err = stream_sd_download(req, fp, name, (uint64_t)st.st_size);
+        fclose(fp);
+    } else {
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        err = stream_log_file(req, path);
+        if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    return err;
+}
+
+static esp_err_t highlights_content_handler(httpd_req_t *req) {
+    return highlights_serve_one(req, false);
+}
+
+static esp_err_t highlights_download_handler(httpd_req_t *req) {
+    return highlights_serve_one(req, true);
+}
+
+static esp_err_t highlights_download_all_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    if (s_cfg.is_flash) return wifi_response(req, "503 Service Unavailable", "{\"error\":\"未检测到 TF 卡\"}");
+
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再导出划线\"}");
+    if (!s_buffer) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "503 Service Unavailable", "{\"error\":\"下载缓冲不可用\"}");
+    }
+
+    highlight_web_item_t *items = heap_caps_malloc(HIGHLIGHTS_LIST_MAX * sizeof(*items),
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!items) items = malloc(HIGHLIGHTS_LIST_MAX * sizeof(*items));
+    if (!items) {
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "503 Service Unavailable", "{\"error\":\"内存不足\"}");
+    }
+    size_t count = scan_highlight_files(items, HIGHLIGHTS_LIST_MAX, true);
+    if (!count) {
+        free(items);
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        return wifi_response(req, "404 Not Found", "{\"error\":\"暂无可导出的划线文件\"}");
+    }
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"mogo-highlights.txt\"");
+
+    static const char sep[] = "\n\n========================================\n\n";
+    esp_err_t err = ESP_OK;
+    for (size_t i = 0; err == ESP_OK && i < count; ++i) {
+        if (i > 0) err = httpd_resp_send_chunk(req, sep, (ssize_t)(sizeof(sep) - 1));
+        if (err != ESP_OK) break;
+        char full[256];
+        if (snprintf(full, sizeof(full), "%s/%s", HIGHLIGHTS_DIR, items[i].name) >= (int)sizeof(full)) continue;
+        err = stream_log_file(req, full);
+    }
+    free(items);
     if (err == ESP_OK) err = httpd_resp_send_chunk(req, NULL, 0);
     portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
     return err;
@@ -2997,7 +3197,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 24; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 28; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -3030,6 +3230,10 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/signature", .method = HTTP_POST, .handler = signature_handler },
         { .uri = "/logs", .method = HTTP_GET, .handler = logs_status_handler },
         { .uri = "/logs/download", .method = HTTP_GET, .handler = logs_download_handler },
+        { .uri = "/highlights", .method = HTTP_GET, .handler = highlights_list_handler },
+        { .uri = "/highlights/content", .method = HTTP_GET, .handler = highlights_content_handler },
+        { .uri = "/highlights/download", .method = HTTP_GET, .handler = highlights_download_handler },
+        { .uri = "/highlights/download-all", .method = HTTP_GET, .handler = highlights_download_all_handler },
         { .uri = "/clock", .method = HTTP_POST, .handler = clock_handler },
         { .uri = "/titles", .method = HTTP_GET, .handler = titles_handler },
         { .uri = "/titles", .method = HTTP_POST, .handler = titles_handler },
@@ -3045,7 +3249,8 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         routes[i] = (httpd_uri_t){.uri = s_routes[i].uri, .method = s_routes[i].method,
                                   .handler = route_trampoline, .user_ctx = &route_targets[i]};
     }
-    _Static_assert(sizeof(routes) / sizeof(*routes) <= 24, "increase http.max_uri_handlers");    for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
+    _Static_assert(sizeof(routes) / sizeof(*routes) <= 28, "increase http.max_uri_handlers");
+    for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }
     }

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：工作任务不接触字体、画面或阅读位置，主任务接收有界结果。
  * English: The worker never touches fonts, frames or reader position; the UI receives bounded results. */
 #include "reader_dictionary.h"

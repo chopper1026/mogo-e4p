@@ -30,6 +30,9 @@ Open Quick Settings to enable WiFi, confirm the connection, and set the device c
 `POST /pairings` 必须发送 `integrationId`、Wi-Fi STA MAC (`deviceMac`)、实际运行版本 (`currentVersion`) 和板型 (`boardType`)。mogo 的板型与原厂上报的 `board.type` 一致，为 `metalio-e-ink4-plus`。首次绑定由智控台签发六位码（24 小时）；已有机主时由 CloudZao 签发换固件码（10 分钟），正常换固件无需先解绑。设备以回包的 `expiresIn` 和 `pollInterval` 为准，不在本地写死这两个时长。
 `POST /pairings` requires `integrationId`, the Wi-Fi STA MAC (`deviceMac`), the running version (`currentVersion`), and `boardType`. mogo uses `metalio-e-ink4-plus`, the factory firmware's `board.type`. The control console issues the first-binding code (24 hours); CloudZao issues the firmware-switch code for an existing owner (10 minutes), normally without unlinking. The device follows the returned `expiresIn` and `pollInterval` rather than assuming either lifetime.
 
+向 CloudZao 官方反馈问题时，可到「设置 → 电源管理 → 日志调试」底部查看本机 Wi-Fi MAC 地址。该地址与绑定请求的 `deviceMac` 一致；无需连接 Wi-Fi、插入 TF 卡或开启日志。
+For CloudZao support, find the device Wi-Fi MAC at the bottom of Settings → Power → Log debug. It matches the pairing request’s `deviceMac` and is available without a Wi-Fi connection, TF card or enabled logging.
+
 若领码返回 `409 activation_unavailable`，表示绑定记录异常，或智控台没有签发首次绑定码；不代表设备已经授权。先核对 App 或小程序中的设备绑定记录；已有机主本身不构成解绑理由。
 A `409 activation_unavailable` means the binding record is inconsistent or the control console did not issue a first-binding code. It does not grant authorization. Check the device record in the app or mini-program first; having an existing owner is not itself a reason to unlink.
 
@@ -60,14 +63,6 @@ An empty `items` array is a successful result and requires no TF card. Connectio
 
 设置页底部的「下载 CloudZao App」二维码与云造网页登录页指向同一个[官方下载页](https://yun.cloudzao.com/download)。二维码离线可显示；请用联网的手机扫码。它不包含设备绑定码，也不绑定某个安装包版本。
 The **Download CloudZao App** QR code in Settings opens the same [official download page](https://yun.cloudzao.com/download) as the CloudZao web login. The device can show it offline; scan it with an internet-connected phone. It contains no pairing code and does not point to a specific app version.
-
-### 注意事项 / Usage notice
-
-首次打开 CloudZao 时，需点「我已了解」才能进入。确认仅保存在本机，与云造绑定和 TF 卡接收记录相互独立；保存失败会提示重试。之后可在 CloudZao 的「设置 → 注意事项」随时查看。
-On first entry, tap “我已了解” (I understand) to proceed. Acknowledgement is saved on the device, independently of pairing and TF card history; if saving fails, the notice offers a retry. Reopen the notice anytime from CloudZao Settings.
-
-截至 **2026 年 11 月 21 日**实测：CloudZao App 仅能上传并推送 TXT、EPUB 原文件；AZW3、MOBI 会被强制转换为 `.ebook`，mogo 不支持接收此格式，请使用 TXT 或 EPUB。CloudZao App 暂时无法推送壁纸，请通过 CloudZao 网页端上传并推送。
-Observed on **November 21, 2026**: The CloudZao App can push TXT and EPUB as original files, but converts AZW3 and MOBI to `.ebook`, which mogo cannot receive. Use TXT or EPUB. The CloudZao App cannot currently push wallpapers. Use the CloudZao website to upload and push them.
 
 ### 入口标识 / Entry badge
 

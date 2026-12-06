@@ -105,6 +105,9 @@ static int mock_rename(const char* from, const char* to) {
 esp_err_t book_progress_forget(const char* path) {
     ++forgets; strcpy(forgotten, path); return forget_error;
 }
+esp_err_t book_highlight_store_remove(const char* path) {
+    (void)path; return ESP_OK;
+}
 #define open probe_open
 #define mkdir mock_mkdir
 #define stat(path, out) mock_stat(path, out)

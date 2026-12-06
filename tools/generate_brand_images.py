@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 chopper1026
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：压缩用户 logo 并生成共用锁屏及默认头像。/ English: Pack the user logo, shared lock art and default avatars."""
 
 import argparse

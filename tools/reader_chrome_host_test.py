@@ -102,14 +102,28 @@ static void invalidate_prep(void){++invalidates;}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static int chrome_face_width(int px,const char *text){int width=0;for(const unsigned char *p=(const unsigned char*)text;*p;++p)if((*p&0xc0)!=0x80)width+=*p<128?px/2:px;return width;}
+static int epd_rotated_display_width(void){return READER_WIDTH;}
+static struct {int text_calls,icon_calls,text_x,text_y,icon_x,icon_cy;enum EpdFontFlags align;char text[64];} chrome_spy;
+static void chrome_spy_reset(void){memset(&chrome_spy,0,sizeof(chrome_spy));}
+static void chrome_face_vc(uint8_t *fb,int x,int center_y,int px,const char *text,enum EpdFontFlags align){
+ (void)fb;(void)px;++chrome_spy.text_calls;chrome_spy.text_x=x;chrome_spy.text_y=center_y;chrome_spy.align=align;snprintf(chrome_spy.text,sizeof(chrome_spy.text),"%s",text);
+}
+static void chrome_face_draw(uint8_t *fb,int x,int y_top,int px,const char *text,enum EpdFontFlags align){
+ (void)fb;(void)px;++chrome_spy.text_calls;chrome_spy.text_x=x;chrome_spy.text_y=y_top;chrome_spy.align=align;snprintf(chrome_spy.text,sizeof(chrome_spy.text),"%s",text);
+}
+static void ui_nav_battery_draw(uint8_t *fb,int x,int cy){
+ (void)fb;++chrome_spy.icon_calls;chrome_spy.icon_x=x;chrome_spy.icon_cy=cy;
+}
 '''
 unit += '\n'.join(re.findall(r'^#define CHROME_.*', source, re.M)) + '\n'
 unit += re.search(r'typedef struct \{\s*app_reader_slot_item_t item;.*?\} chrome_slot_t;', source, re.S)[0] + '\n'
-for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'slot_measure', 'slot_trim', 'layout_slots'):
+for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'slot_measure', 'slot_trim', 'layout_slots',
+             'slot_place', 'slot_battery_icon_left', 'reader_chrome_draw_header',
+             'reader_chrome_draw_footer_row', 'reader_chrome_header_fingerprint'):
     unit += function(name, chrome) + '\n'
 unit += '\n'.join(re.findall(r'^#define CHROME_.*', page, re.M)) + '\n'
 unit += re.search(r'static const app_reader_slot_item_t s_chrome_item_order\[\] = \{.*?\};', page, re.S)[0] + '\n'
-unit += '#define READER_CHROME_ITEM_ROWS 10\n'
+unit += '#define READER_CHROME_ITEM_ROWS ((int)(sizeof(s_chrome_item_order) / sizeof(s_chrome_item_order[0])))\n'
 unit += '\n'.join(re.findall(r'^#define UI_LOCK_(?:WIDTH|HEIGHT) .*', (ROOT / 'main/ui/ui_kit.h').read_text(), re.M)) + '\n'
 unit += '\n'.join(re.findall(r'^#define UI_BAR_(?:TOP|H|MARGIN) .*', (ROOT / 'main/ui/ui_kit.h').read_text(), re.M)) + '\n'
 unit += '\n'.join(re.findall(r'^#define READER_(?:FOOTER|EDGE)_PROGRESS_SPACE .*', page, re.M)) + '\n'
@@ -153,6 +167,59 @@ int main(void){
   items[1][0]=a;items[1][1]=b;items[1][2]=c;check_layout(&data);
   data.page=123455;data.page_count=123456;data.percent=100;check_layout(&data);
   data.clock="";data.date="";check_layout(&data);data.clock="12:34";data.date="11-01 周日";
+ }
+ // 电量百分比·电量图标：三格排布、右侧与状态栏对齐、未知电量与指纹更新。
+ // Battery percentage + icon: three-slot geometry, status-bar right alignment, unknown percent and fingerprint updates.
+ assert(!strcmp(reader_chrome_item_label(APP_READER_SLOT_BATTERY_ICON),"电量百分比·电量图标"));
+ {
+  const int pct_w=chrome_face_width(28,"85%");
+  const int combo_w=pct_w+CHROME_BATTERY_GAP+CHROME_ICON_W;
+  reader_chrome_data_t bd={.battery=85,.charging=false};
+  for(unsigned slot=0;slot<3;++slot){
+   items[0][0]=items[0][1]=items[0][2]=APP_READER_SLOT_BLANK;
+   items[0][slot]=APP_READER_SLOT_BATTERY_ICON;
+   chrome_spy_reset();
+   reader_chrome_draw_header(NULL,&bd,40);
+   assert(chrome_spy.text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
+   assert(chrome_spy.align==EPD_DRAW_ALIGN_RIGHT&&chrome_spy.text_y==40&&chrome_spy.icon_cy==40);
+   assert(chrome_spy.icon_x-chrome_spy.text_x==CHROME_BATTERY_GAP);
+   if(slot==0)assert(chrome_spy.text_x-pct_w==36);
+   else if(slot==1)assert(chrome_spy.icon_x+CHROME_ICON_W-(chrome_spy.text_x-pct_w)==combo_w);
+   else assert(chrome_spy.icon_x==READER_WIDTH-78&&chrome_spy.text_x==READER_WIDTH-89);
+   items[1][0]=items[1][1]=items[1][2]=APP_READER_SLOT_BLANK;
+   items[1][slot]=APP_READER_SLOT_BATTERY_ICON;
+   chrome_spy_reset();
+   reader_chrome_draw_footer_row(NULL,&bd,1140,28,36,648);
+   assert(chrome_spy.text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"85%"));
+   assert(chrome_spy.text_y==1154&&chrome_spy.icon_cy==1154&&chrome_spy.icon_x-chrome_spy.text_x==CHROME_BATTERY_GAP);
+   if(slot==2)assert(chrome_spy.icon_x==READER_WIDTH-78&&chrome_spy.text_x==READER_WIDTH-89);
+  }
+  // 全部自定义文字槽位在页眉与页脚均通过阅读字体入口绘制，不绕过 chrome_face_* 直接落到内建字体。
+  // Every custom text slot paints through chrome_face_* in header and footer without bypassing to ui_text_fixed*.
+  for(unsigned item=0;item<APP_READER_SLOT_COUNT;++item){
+   items[0][0]=items[0][1]=items[0][2]=APP_READER_SLOT_BLANK;
+   items[1][0]=items[1][1]=items[1][2]=APP_READER_SLOT_BLANK;
+   items[0][2]=(app_reader_slot_item_t)item;
+   items[1][2]=(app_reader_slot_item_t)item;
+   const bool has_text=item!=APP_READER_SLOT_BLANK&&item!=APP_READER_SLOT_ICON_BATTERY;
+   const bool has_icon=item==APP_READER_SLOT_ICON_BATTERY||item==APP_READER_SLOT_BATTERY_ICON;
+   chrome_spy_reset();
+   reader_chrome_draw_header(NULL,&data,40);
+   assert(chrome_spy.text_calls==(has_text?1:0)&&chrome_spy.icon_calls==(has_icon?1:0));
+   chrome_spy_reset();
+   reader_chrome_draw_footer_row(NULL,&data,1140,28,36,648);
+   assert(chrome_spy.text_calls==(has_text?1:0)&&chrome_spy.icon_calls==(has_icon?1:0));
+  }
+  items[0][0]=items[0][1]=APP_READER_SLOT_BLANK;
+  items[0][2]=APP_READER_SLOT_BATTERY_ICON;
+  const uint32_t fp_85=reader_chrome_header_fingerprint(&bd);
+  bd.charging=true;
+  assert(reader_chrome_header_fingerprint(&bd)!=fp_85);
+  bd.battery=-1;bd.charging=false;
+  chrome_spy_reset();
+  reader_chrome_draw_header(NULL,&bd,40);
+  assert(chrome_spy.text_calls==1&&chrome_spy.icon_calls==1&&!strcmp(chrome_spy.text,"--%"));
+  assert(reader_chrome_header_fingerprint(&bd)!=fp_85);
  }
  app_ctx_t ctx={0};
  assert(CHROME_ROW_VISIBLE==10&&CHROME_ROW_COUNT==10&&CHROME_ROW_MAX_SCROLL==0&&CHROME_ROW_HEIGHT<80);
@@ -341,12 +408,17 @@ int main(void){
  unsigned old_renders=renders;
  assert(chrome_list_scroll(&ctx,&ev,CHROME_ROW_TOP,CHROME_ROW_VIEW_HEIGHT,CHROME_ROW_PITCH,CHROME_ROW_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_NONE&&renders==old_renders);
  ev.y0=CHROME_PICK_TOP+120;ev.y=CHROME_PICK_TOP;
- assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_AREA);
- assert(scroll==CHROME_PICK_MAX_SCROLL&&s_area.y==CHROME_PICK_TOP&&s_area.height==CHROME_PICK_VIEW_HEIGHT);
+ for(int expected=CHROME_PICK_PITCH;expected<=CHROME_PICK_MAX_SCROLL;expected+=CHROME_PICK_PITCH){
+  assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_AREA);
+  assert(scroll==expected&&s_area.y==CHROME_PICK_TOP&&s_area.height==CHROME_PICK_VIEW_HEIGHT);
+ }
+ assert(scroll==CHROME_PICK_MAX_SCROLL);
  old_renders=renders;
  assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_NONE&&renders==old_renders);
  ev.type=UI_GESTURE_SWIPE_D;
- assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_AREA&&scroll==0);
+ for(int expected=CHROME_PICK_MAX_SCROLL-CHROME_PICK_PITCH;expected>=0;expected-=CHROME_PICK_PITCH){
+  assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_AREA&&scroll==expected);
+ }
  assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_NONE);
  ev.type=UI_GESTURE_MOVE;ev.y=ev.y0-107;
  assert(chrome_list_scroll(&ctx,&ev,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,&scroll,&drag)==APP_REDRAW_NONE&&!drag);

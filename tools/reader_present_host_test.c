@@ -181,6 +181,16 @@ int main(void) {
     assert(reader_present_output(&hl, &local).error == EPD_DRAW_SUCCESS);
     expect(0, FULL_AREA, &E0470_FULL_WAVEFORM, MODE_GC16, local.screen_area);
     assert(count == 1);
+    // 跳章重绘整页，但不请求全刷，横竖屏均走一次夜间差分。
+    // Chapter jumps repaint a page without requesting a full refresh; both orientations use one night differential.
+    for (int landscape = 0; landscape < 2; ++landscape) {
+        local = reset();
+        local.refresh = READER_PRESENT_PAGE;
+        local.night_turn = true;
+        if (landscape) local.screen_area = (EpdRect){0, 0, 1216, 684};
+        assert(reader_present_output(&hl, &local).error == EPD_DRAW_SUCCESS && count == 1);
+        expect(0, NIGHT_DIFF, &night, MODE_GL16, none);
+    }
     local = reset();
     local.night_manual_clean = true;
     local.refresh = READER_PRESENT_FULL;

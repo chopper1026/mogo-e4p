@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：无 DRM KF8（AZW3）书源；双格式文件固定使用 KF8 分支，不改原书。
  * English: DRM-free KF8 (AZW3) source; hybrids always select the KF8 rendition, never modifying originals.
  * 冻结：v1 进度以组装章节 HTML 字节坐标为基础；改变分支选择、切分或规范化坐标前必须迁移进度与书签。

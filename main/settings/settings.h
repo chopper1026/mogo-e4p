@@ -246,9 +246,14 @@ int8_t app_settings_book_weight(void);
 int8_t app_settings_book_weight_fine(void);
 bool app_settings_set_book_weight_fine(int8_t steps);
 bool app_settings_set_book_weight(int8_t level);
-/// 阅读抗锯齿默认开启；关闭只改变字形边缘，不改变排版或图片。/ Reading AA defaults on; disabling affects glyph edges, not layout or images.
-bool app_settings_book_antialias(void);
-bool app_settings_set_book_antialias(bool enabled);
+/// 阅读抗锯齿档位，与既有 NVS 开关编码兼容。/ Reading AA modes retain legacy NVS switch values.
+typedef enum {
+    APP_BOOK_AA_OFF = 0, ///< 关闭 / Off
+    APP_BOOK_AA_STANDARD = 1, ///< 标准（默认） / Standard (default)
+    APP_BOOK_AA_WEAK = 2, ///< 弱 / Weak
+} app_book_antialias_t;
+app_book_antialias_t app_settings_book_antialias(void);
+bool app_settings_set_book_antialias(app_book_antialias_t mode);
 uint8_t app_settings_book_px(void);
 /// 无效字号恢复 48。/ Invalid sizes fall back to 48.
 void app_settings_set_book_px(uint8_t px);
@@ -419,6 +424,7 @@ typedef enum {
     APP_READER_SLOT_BATTERY,       ///< 电量百分比 / Battery percentage
     APP_READER_SLOT_DATE,          ///< 日期与星期 / Date and weekday
     APP_READER_SLOT_ICON_BATTERY,  ///< 电量图标 / Battery icon
+    APP_READER_SLOT_BATTERY_ICON,  ///< 电量百分比·电量图标 / Battery percentage and icon
     APP_READER_SLOT_COUNT
 } app_reader_slot_item_t;
 /// 槽位内容，bar 0=页眉 1=页脚，slot 0/1/2=左/中/右；越界回落「不显示」。

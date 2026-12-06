@@ -138,6 +138,7 @@ bool ttf_font_open_io_error(void);
 /// Structured diagnostics from the most recent target font open attempt (preserved across fallback restores).
 const ttf_font_open_diag_t* ttf_font_last_open_diag(void);
 const char* ttf_font_open_stage_name(ttf_font_open_stage_t stage);
+
 /// 浅睡切 P05 前关闭所有卡上字库的 fd；内置/内嵌（内存）字体不持有 fd，跳过。
 /// / Close every card-backed font fd before P05 is cut in light sleep; built-in/embedded (memory) faces hold no fd.
 void ttf_font_suspend_io(void);
@@ -158,8 +159,8 @@ const char* ttf_font_display_name(void);
 /// 已知随附字体的中文名称；未知名称原样返回。/ Chinese names for bundled fonts; unknown names pass through.
 const char* ttf_font_localized_name(const char* stem);
 bool ttf_font_ready(void);
-/// 只检查当前字体的字符映射，不读卡、不生成字形或切换字体。
-/// Check only the active cmap, without card reads, rasterization or font changes.
+/// 只检查当前字体的字符映射与常驻轮廓表存在性，不读卡、不生成字形或切换字体。
+/// Check only the active cmap and resident outline table, without card reads, rasterization or font changes.
 bool ttf_font_has_text(const char *text);
 int ttf_ascender(int size);
 int ttf_ascender_px(int pixel_height);
@@ -277,6 +278,9 @@ int ttf_get_stroke_adjust_fine(void);
 /// 绘制时使用灰阶覆盖或二值边缘，复用同一份字形缓存，不改变字宽。/ Select gray coverage or binary edges while drawing, reusing glyphs without changing advances.
 void ttf_set_antialias(bool enabled);
 bool ttf_get_antialias(void);
+/// 临时选择弱档覆盖率曲线，返回旧值。关闭抗锯齿优先；仅在串行绘制时使用并恢复。
+/// Temporarily select the weak coverage curve and return the previous flag. Off takes precedence; restore after serialized drawing.
+bool ttf_swap_weak_antialias(bool weak);
 int ttf_get_weight(void);
 
 void ttf_font_cache_clear(void);

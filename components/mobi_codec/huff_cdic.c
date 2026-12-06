@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：按公开 MOBI/KF8 HUFF/CDIC 规范独立实现的有界只读解压器；使用调用方单块缓冲，无内部堆分配。
  * English: Clean-room bounded read-only MOBI/KF8 HUFF/CDIC decompressor using one caller-owned buffer with no internal heap allocations.
  */

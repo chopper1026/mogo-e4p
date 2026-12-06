@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：无 DRM MOBI6 书源；双格式文件固定使用 MOBI6 分支。
  * English: DRM-free MOBI6 source; hybrids always use the MOBI6 rendition.
  * 冻结：v1 分段与规范化坐标用于持久化进度；改变前必须迁移进度与书签。

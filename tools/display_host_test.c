@@ -157,7 +157,7 @@ EpdRect epd_difference_image_cropped(const uint8_t *to, const uint8_t *from, Epd
     }
     return area;
 }
-static bool check_static_black, check_reader_black, check_reader_background, check_joined, full_size_fb;
+static bool check_static_black, check_reader_black, check_reader_background, check_reader_bg_black_topup, check_joined, full_size_fb;
 static unsigned static_black_scans, forgotten_waveforms;
 static uint8_t test_gl16_lut[8][16][4];
 static const EpdWaveformPhases test_gl16_phases = {8, (const uint8_t*)test_gl16_lut, NULL};
@@ -275,15 +275,16 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t *data, EpdRect crop,
         } else if (check_reader_background) {
             assert(data[0] == 0 && data[1] == 0xee && data[2] == 0xee && data[3] == 0xee);
             assert(data[80] == 0xee && data[81] == 0x65);
-            assert(data[82] == 0xee && data[83] == 0x77 && data[84] == 0xff && data[86] == 0xee);
+            assert(data[82] == (check_reader_bg_black_topup ? 0 : 0xee) && data[83] == 0x77 && data[84] == 0xff && data[86] == 0xee);
             assert(data[1214] == 0 && data[1215] == 0xee);
         } else if (check_reader_black) {
             assert(data[0] == 0 && data[1] == 0xff && data[2] == 0xff && data[3] == 0xff);
             assert(data[80] == 0xff && (data[81] == 0x5f || data[81] == 0x65));
+            if (check_reader_bg_black_topup) assert(data[82] == 0 && data[83] == 0xff);
             assert(data[1214] == 0 && data[1215] == 0xff);
         } else {
             assert(data[0] == 0 && data[1] == 0xff && data[2] == 0xff);
-            assert(data[row + 2] == 0 && data[row + 3] == 0x56 && data[row + 4] == 0xff);
+            assert(data[row + 2] == 0 && data[row + 3] == 0x56 && data[row + 4] == 0);
             assert(data[row + 8] == 0xa9 && data[row + 9] == 0);
         }
         ++static_black_scans;
@@ -533,19 +534,41 @@ static void test_static_black(void) {
         test_gl16_lut[f][14][3] &= 0xf3;
         test_gl16_lut[f][13][3] &= 0xcf;
     }
+    // 无背景阅读且源表 (0,0) 与末尾 4 拍补黑逐相一致时，正文内未变纯黑同帧编成 00 补黑，其余等灰仍保持 FF。
+    // On plain reader turns whose waveform (0,0) matches the 4 trailing pushes, encode body (0,0) as 00 while holding other equals.
+    check_reader_background = false;
+    for (int f = 3; f <= 6; ++f) test_gl16_lut[f][0][0] |= 0x40;
+    front[40] = 0x6f;
+    front[41] = back[41] = 0x70;
+    check_reader_black = check_reader_bg_black_topup = true;
+    assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, false) == EPD_DRAW_SUCCESS);
+    check_reader_black = check_reader_bg_black_topup = false;
+    for (int f = 3; f <= 6; ++f) test_gl16_lut[f][0][0] &= 0x3f;
+    back[40] = 0x5f;
+    check_reader_background = true;
     // 有背景仍按原表驱动正文 FF、77 等色；正文黑不借用专门给栏位补黑的 00。
     // Keep equal body pairs such as FF and 77 on the original background table; black body pixels must not use chrome 00.
     front[40] = 0x6f;
     front[41] = back[41] = 0x70;
     front[43] = back[43] = 0xfd;
     assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, true) == EPD_DRAW_SUCCESS);
-    assert(static_black_scans == 4 && back[0] == 0x00 && back[1] == 0x06 && back[40] == 0x6f);
+    assert(static_black_scans == 5 && back[0] == 0x00 && back[1] == 0x06 && back[40] == 0x6f);
     check_reader_background = false;
+    // 有背景且源表 (0,0) 与末尾 4 拍补黑逐相一致时，单次扫描不回退，正文 (0,0) 一并编成 00 补黑。
+    // When the background waveform's (0,0) matches the 4 trailing black pushes phase-for-phase,
+    // keep the single scan without fallback and encode body (0,0) as 00 too.
+    for (int f = 3; f <= 6; ++f) test_gl16_lut[f][0][0] |= 0x40;
+    check_reader_background = check_reader_bg_black_topup = true;
+    back[40] = 0x5f; front[40] = 0x6f;
+    assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, true) == EPD_DRAW_SUCCESS);
+    assert(static_black_scans == 6 && back[40] == 0x6f);
+    check_reader_background = check_reader_bg_black_topup = false;
+    for (int f = 3; f <= 6; ++f) test_gl16_lut[f][0][0] &= 0x3f;
     test_gl16_lut[0][0][0] |= 0x40;
     const int prior_full = full_draws;
     front[40] = 0x5f;
     assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, true) == EPD_DRAW_SUCCESS);
-    assert(static_black_scans == 4 && full_draws == prior_full + 1);
+    assert(static_black_scans == 6 && full_draws == prior_full + 1);
     // 一次普通 GL16 提交正文和请求的栏位；无关目标和失败帧均不回写。
     // One GL16 scan commits body and requested bars; ignore unrelated targets and preserve the failed baseline.
     check_joined = use_join_wave = true;

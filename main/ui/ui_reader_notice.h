@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：阅读提示卡与确认提示卡的纯绘制和清除区域，换行依次分隔标题和两行说明。
  * English: Pure reader-notice and confirmation-notice painting and bounds; newlines separate a title and two detail lines.
  */

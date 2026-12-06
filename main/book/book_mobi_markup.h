@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+/* SPDX-FileCopyrightText: 2026 chopper1026
+ * SPDX-License-Identifier: GPL-3.0-only
  * 中文：传统 MOBI 的有界标记与字节坐标适配。
  * English: Bounded legacy MOBI markup and byte-coordinate adaptation.
  */

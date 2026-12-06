@@ -67,6 +67,7 @@ static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,enum Epd
 }
 '''
     code += host.function('ui_text_value_box', KIT) + '\n'
+    code += host.enum_block(ROOT / 'main/settings/settings.h', 'APP_BOOK_AA_OFF', 'app_book_antialias_t')
     code += r'''
 static void copy_text(char *out,size_t cap,const char *text){snprintf(out,cap,"%s",text);}
 static int s_px=36,s_reader_slider=-1;
@@ -74,7 +75,11 @@ static ui_reader_settings_group_t s_reader_settings_group;
 static int app_settings_book_weight_fine(void){return 0;}
 static int app_settings_book_title_style(void){return 3;}
 static bool app_settings_book_fonts(void){return true;}
-static bool app_settings_book_antialias(void){return true;}
+static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_STANDARD;}
+static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
+static struct {unsigned count;} s_highlights;
+static bool s_highlights_loaded;
+static bool book_is_epub_comic(void){return false;}
 static unsigned guide_style;
 static bool guide_follow;
 static unsigned guide_invalidations;
@@ -156,11 +161,16 @@ static bool app_settings_reader_volume_reverse(void){return false;}
     code += text[text.index('#define KEY_SETTINGS_TOP'):text.index('\n}',text.index('static void draw_key_picker'))+2] + '\n'
     # 只模拟预览未覆盖的子面板；展示的面板使用实际绘制。/ Stub only leaf sheets outside this preview; rendered sheets use production paint.
     for name in ('draw_weight_settings', 'draw_layout_settings', 'draw_font_picker',
-                 'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_stats_recent', 'draw_turn_settings',
+                 'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_highlights', 'draw_reader_stats_recent', 'draw_turn_settings',
                  'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
                  'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
+    code += r'''
+typedef struct {int placeholder;} app_lock_font_t;
+static void app_font_begin_lock(app_lock_font_t *saved){(void)saved;}
+static void app_font_end_lock(const app_lock_font_t *saved){(void)saved;}
+'''
     code += host.function('draw_reader_panel', BOOK) + '\n'
     actions = host.function('reader_panel_action', BOOK)
     first = actions.index('    if (s_reader_panel == READER_PANEL_RULE_SETTINGS) {')
@@ -232,6 +242,27 @@ static void guide_text_ink(uint8_t *fb){
   }
  }
  free(reference);book_layout_free();
+}
+static void body_antialias(uint8_t *fb,const char *output){
+ const char text[]="圆润的笔画，清晰的边缘。\n保留一点平滑过渡。";
+ const EpdRect body={48,36,588,132};const size_t bytes=684*1216/2;
+ uint8_t *slice=malloc(bytes);assert(slice);
+ book_layout_set_first_line_indent(0);book_layout_set_reading_line(0);
+ assert(book_layout_build(text,strlen(text),body,40));
+ const size_t pages=book_layout_page_count();const uint32_t generation=book_layout_generation();
+ for(int mode=0;mode<3;++mode){
+  ttf_set_antialias(mode!=2);book_layout_set_weak_antialias(mode==1);
+  memset(fb,255,bytes);book_layout_draw_page(fb,0,body,40);
+  assert(!ttf_swap_weak_antialias(false));
+  memset(slice,255,bytes);book_layout_draw_cursor_t cursor={0};int result;
+  unsigned steps=0;
+  do {result=book_layout_draw_slice(slice,0,body,40,&cursor);++steps;} while(result==0);
+  assert(result==1&&steps>1&&!memcmp(slice,fb,bytes)&&!ttf_swap_weak_antialias(false));
+  assert(book_layout_generation()==generation&&book_layout_page_count()==pages);
+  char path[1024];snprintf(path,sizeof(path),"%s/antialias-%d.raw",output,mode);save(path,fb);
+ }
+ puts("PASS: every AA mode renders byte-identically in full and sliced 4bpp frames, without changing pagination or leaking into UI");
+ free(slice);book_layout_free();ttf_set_antialias(true);book_layout_set_weak_antialias(false);
 }
 static void night_guide_ink(uint8_t *fb){
  const char text[]="甲乙丙丁\n夜间阅读";EpdRect body={48,176,588,500};
@@ -318,6 +349,7 @@ int main(int argc,char **argv){
  assert(guide_action(back.x+1,back.y+1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);
  body_guides(fb,argv[1]);
  guide_text_ink(fb);
+ body_antialias(fb,argv[1]);
  night_guide_ink(fb);
  printf("PASS: actual reader renders, %u fitted UI text bounds/glyph checks; guide styles/follow/offset/back touch dispatch\n",text_checks);
  free(fb);return 0;
@@ -388,6 +420,13 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
             draw.text((x,22),label,font=font,fill='#222222')
             canvas.paste(Image.open(output/f'{name}.png').resize((342,608)),(x,68))
         canvas.save(output/'body-guides-overview.png')
+        canvas=Image.new('RGB',(684,3*104),'#ffffff');draw=ImageDraw.Draw(canvas)
+        for index,label in enumerate(('标准','弱','关闭')):
+            y=index*104
+            draw.text((48,y+6),label,font=font,fill='#444444')
+            canvas.paste(Image.open(output/f'antialias-{index}.png').crop((0,28,684,88)),(0,y+30))
+            if index<2: draw.line((48,y+99,636,y+99),fill='#dddddd')
+        canvas.save(output/'antialias-overview.png')
     print(f'Reader previews: {output}')
 
 

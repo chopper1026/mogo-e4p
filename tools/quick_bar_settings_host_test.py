@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: LicenseRef-Kiikoread-Personal-Study-1.0
+# SPDX-FileCopyrightText: 2026 chopper1026
+# SPDX-License-Identifier: GPL-3.0-only
 """中文：执行真实快捷栏管理手势，覆盖容量、排列与保存失败。/ English: Exercise real quick-bar management gestures, capacity, ordering and failed saves."""
 from pathlib import Path
 import re
