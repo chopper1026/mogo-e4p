@@ -120,7 +120,8 @@ void wifi_transfer_block_local_files(uint32_t session_id);
 /// 清空网页通讯计数：会话停止或重建时调用，避免调用方把旧计数当成新通讯。
 /// Clear the web request counter; call it when a session stops or is rebuilt so a caller never
 /// mistakes a stale count for fresh traffic.
-void wifi_transfer_reset_request_count(void);/// 锁屏浅睡前停用射频；唤醒后按原会话配置恢复。上传中返回 false。
+void wifi_transfer_reset_request_count(void);
+/// 锁屏浅睡前停用射频；唤醒后按原会话配置恢复。上传中返回 false。
 bool wifi_transfer_pause_for_sleep(void);
 /// 调度繁忙时保留原配置，交由承载控制门退避重试。/ Keep the saved configuration on peak contention for a gated retry.
 esp_err_t wifi_transfer_resume_after_sleep(void);
@@ -131,7 +132,8 @@ void wifi_transfer_get_status(wifi_transfer_status_t *out);
 void *wifi_transfer_netif(void);
 /// 控制任务每500ms驱动有界连接重试：1秒间隔、最多3次、总截止约10秒，超时等待断开确认，失败即停射频。
 /// Owner task polls every 500 ms for bounded retries: one-second spacing, at most three attempts,
-/// a ten-second deadline, waits for disconnect confirmation on timeout, and the radio stops once the round fails.void wifi_transfer_service_poll(void);
+/// a ten-second deadline, waits for disconnect confirmation on timeout, and the radio stops once the round fails.
+void wifi_transfer_service_poll(void);
 /// 多次无断开确认时尝试停驱动；调用者必须持有承载控制门且无 Wi-Fi 租约。
 /// Try stopping the driver after missing disconnect acknowledgments; caller needs the bearer gate and no Wi-Fi leases.
 void wifi_transfer_recover_stuck_sta(void);

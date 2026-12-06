@@ -31,7 +31,8 @@ void book_suspend_io(void);
 /// / Reopen each book source's file handle by path after the remount; a failed open stays closed so the next read fails gracefully.
 void book_resume_io(void);
 /// 当前书是 EPUB 时切换书内自带字体；TXT/MOBI/AZW3 无事发生。改动在下一章解析时生效。
-/// Toggle embedded faces when the open book is an EPUB; a no-op for TXT/MOBI/AZW3. The change takes/// effect when the next chapter is parsed.
+/// Toggle embedded faces when the open book is an EPUB; a no-op for TXT/MOBI/AZW3. The change takes
+/// effect when the next chapter is parsed.
 void book_set_embedded_fonts(bool on);
 /// 当前打开的 EPUB 是否声明为漫画。/ Whether the current EPUB identifies itself as a comic.
 bool book_is_epub_comic(void);
