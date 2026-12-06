@@ -14,7 +14,8 @@
 #include <time.h>
 
 #include "cellular_service.h"
-#include "ble_page_turner.h"#include "esp_log.h"
+#include "ble_page_turner.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_timer.h"
