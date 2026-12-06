@@ -14,7 +14,6 @@ static touch_frame_t s_test_queue[TEST_QUEUE_LEN];
 static unsigned s_test_rd, s_test_wr;
 
 bool touch_sampler_start(cst836u_handle_t tp) { (void)tp; return false; }
-void touch_sampler_set_wake_cb(touch_sampler_wake_cb_t cb) { (void)cb; }
 bool touch_sampler_active(void) { return s_test_active; }
 unsigned touch_sampler_pending(void) { return s_test_wr - s_test_rd; }
 bool touch_sampler_pop(touch_frame_t* out) {

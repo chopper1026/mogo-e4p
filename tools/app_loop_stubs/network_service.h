@@ -30,7 +30,6 @@ typedef struct {
 
 static inline void network_service_init(void) {}
 static inline void network_service_poll(void) {}
-static inline bool network_service_busy(void) { return false; }
 bool network_service_pause_for_sleep(void);
 void network_service_resume_after_sleep(void);
 

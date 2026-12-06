@@ -15,7 +15,6 @@ unit = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
-#include "cpu_power.h"
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 #define FRAME_BYTES (684u*1216u/2u)
@@ -208,5 +207,5 @@ int main(void){
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:
     c, exe = Path(folder)/'test.c', Path(folder)/'test'
     c.write_text(unit)
-    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(ROOT/'main/power'),str(c),'-o',str(exe)],check=True)
+    subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)

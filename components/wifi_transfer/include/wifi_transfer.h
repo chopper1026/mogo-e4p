@@ -126,13 +126,6 @@ void wifi_transfer_get_status(wifi_transfer_status_t *out);
 void *wifi_transfer_netif(void);
 /// 控制任务轮询有界连接重试；超时等待断开确认。/ Owner task polls bounded retries and waits for disconnect confirmation on timeout.
 void wifi_transfer_service_poll(void);
-/// 纯联网 STA 空闲期切换 modem-sleep 降耗；活跃业务、传书、热点与同步期间强制保持 WIFI_PS_NONE。
-/// Toggle modem-sleep on idle network-only STA; active transfers, AP, sync and leased traffic stay on WIFI_PS_NONE.
-void wifi_transfer_set_idle_power_save(bool enable);
-/// 业务租约持有期间阻塞并禁止进入 MIN_MODEM，返回前保证已切回 WIFI_PS_NONE；与 release 配对。
-/// Block and prevent MIN_MODEM while a business lease is held, ensuring WIFI_PS_NONE before return; pair with release.
-void wifi_transfer_ps_inhibit_acquire(void);
-void wifi_transfer_ps_inhibit_release(void);
 /// 多次无断开确认时尝试停驱动；调用者必须持有承载控制门且无 Wi-Fi 租约。
 /// Try stopping the driver after missing disconnect acknowledgments; caller needs the bearer gate and no Wi-Fi leases.
 void wifi_transfer_recover_stuck_sta(void);

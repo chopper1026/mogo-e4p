@@ -620,7 +620,6 @@ static bool s_ble_network_reserved;
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/semphr.h"
 #include "freertos/event_groups.h"
 
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -643,10 +642,6 @@ void wifi_transfer_memory_usage(size_t *internal_bytes, size_t *psram_bytes) {
     portEXIT_CRITICAL(&s_lock);
 }
 static bool s_stopping, s_upload_active, s_files_disabled;
-static bool s_ps_modem_active, s_ps_idle_requested, s_ps_in_flight;
-static uint32_t s_ps_inhibit_refs;
-static StaticSemaphore_t s_ps_mu_storage;
-static SemaphoreHandle_t s_ps_mu;
 static memory_peak_token_t s_association_peak;
 static bool s_connect_calling;
 static unsigned s_cancel_attempts;
@@ -1154,7 +1149,6 @@ static esp_err_t sync_time_run(uint32_t *utc_seconds, bool online_only, bool aut
     }
     portEXIT_CRITICAL(&s_lock);
     if (!available) return ESP_ERR_INVALID_STATE;
-    wifi_transfer_set_idle_power_save(false);
     esp_err_t err = online_only ? sync_time_online_impl(utc_seconds) : sync_time_impl(utc_seconds);
     portENTER_CRITICAL(&s_lock);
     if (err == ESP_OK && publish_result) s_time_pending_utc = *utc_seconds;
@@ -3001,20 +2995,11 @@ void wifi_transfer_stop(void) {
     }
     portENTER_CRITICAL(&s_lock); s_memory_internal = 0; portEXIT_CRITICAL(&s_lock);
     if (s_started) {
-        if (s_ps_mu) xSemaphoreTake(s_ps_mu, portMAX_DELAY);
-        portENTER_CRITICAL(&s_lock);
-        s_started = false;
-        s_ps_modem_active = false;
-        s_ps_idle_requested = false;
-        portEXIT_CRITICAL(&s_lock);
-        if (s_ps_mu) xSemaphoreGive(s_ps_mu);
         result = esp_wifi_stop();
         if (result != ESP_OK && result != ESP_ERR_WIFI_NOT_STARTED && result != ESP_ERR_WIFI_NOT_INIT) goto stop_failed;
     }
     portENTER_CRITICAL(&s_lock);
     s_started = false;
-    s_ps_modem_active = false;
-    s_ps_idle_requested = false;
     association = s_association_peak;
     s_association_peak = 0;
     portEXIT_CRITICAL(&s_lock);
@@ -3256,12 +3241,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     if (power_err != ESP_OK) ESP_LOGW("transfer", "disable wifi power save: %s", esp_err_to_name(power_err));
     err = esp_wifi_set_max_tx_power(48); // 0.25 dBm units, vendor kMetalioWifiMaxTxPower / 0.25 dBm 单位，同厂商 kMetalioWifiMaxTxPower
     if (err != ESP_OK) ESP_LOGW("transfer", "cap tx power 12 dBm: %s", esp_err_to_name(err));
-    if (s_ps_mu == NULL) s_ps_mu = xSemaphoreCreateMutexStatic(&s_ps_mu_storage);
-    portENTER_CRITICAL(&s_lock);
-    s_started = true;
-    s_ps_modem_active = false;
-    s_ps_idle_requested = false;
-    portEXIT_CRITICAL(&s_lock);
+    portENTER_CRITICAL(&s_lock); s_started = true; portEXIT_CRITICAL(&s_lock);
     if (cfg->mode == WIFI_TRANSFER_MODE_AP) {
         portENTER_CRITICAL(&s_lock);
         s_status.network_ready = true; strcpy(s_status.url, WIFI_TRANSFER_URL);
@@ -3301,80 +3281,6 @@ esp_err_t wifi_transfer_start(const wifi_transfer_cfg_t *cfg) {
 esp_err_t wifi_transfer_restore_admitted(memory_peak_token_t admitted) {
     const wifi_transfer_cfg_t saved = s_cfg;
     return wifi_transfer_start_admitted(&saved, admitted);
-}
-
-static bool ps_want_modem_locked(void) {
-    return s_ps_idle_requested && s_ps_inhibit_refs == 0 && s_started && !s_stopping &&
-        !s_config_busy && !s_time_active && !s_upload_active &&
-        s_status.mode == WIFI_TRANSFER_MODE_STA &&
-        s_status.state == WIFI_TRANSFER_READY &&
-        s_status.network_ready && s_status.network_only && !s_status.sync_only;
-}
-
-static void ps_sync(void) {
-    SemaphoreHandle_t mu = s_ps_mu;
-    if (mu == NULL) return;
-    // 用互斥锁串行化 esp_wifi_set_ps()，保证退出 MIN_MODEM 在返回业务线程前已同步生效。
-    // Serialize esp_wifi_set_ps() under a mutex so exiting MIN_MODEM completes synchronously before returning.
-    xSemaphoreTake(mu, portMAX_DELAY);
-    for (;;) {
-        portENTER_CRITICAL(&s_lock);
-        if (!s_started || s_stopping) {
-            s_ps_in_flight = false;
-            portEXIT_CRITICAL(&s_lock);
-            break;
-        }
-        const bool want_modem = ps_want_modem_locked();
-        if (want_modem == s_ps_modem_active) {
-            s_ps_in_flight = false;
-            portEXIT_CRITICAL(&s_lock);
-            break;
-        }
-        s_ps_in_flight = true;
-        portEXIT_CRITICAL(&s_lock);
-        const esp_err_t err = esp_wifi_set_ps(want_modem ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
-        portENTER_CRITICAL(&s_lock);
-        if (err == ESP_OK) {
-            s_ps_modem_active = want_modem;
-        } else {
-            s_ps_in_flight = false;
-            portEXIT_CRITICAL(&s_lock);
-            ESP_LOGW("transfer", "wifi ps(%s) rejected: %s",
-                     want_modem ? "min_modem" : "none", esp_err_to_name(err));
-            break;
-        }
-        portEXIT_CRITICAL(&s_lock);
-    }
-    xSemaphoreGive(mu);
-}
-
-void wifi_transfer_set_idle_power_save(bool enable) {
-    // 仅在纯联网 STA 已就绪且无业务抑制/传输/配置/对时时切入 MIN_MODEM，保持连接不断线。
-    // Enter MIN_MODEM only when network-only STA is ready with no inhibit/transfer/config/time sync.
-    portENTER_CRITICAL(&s_lock);
-    s_ps_idle_requested = enable;
-    const bool need_sync = s_started && !s_stopping && s_ps_mu != NULL &&
-        (s_ps_in_flight || ps_want_modem_locked() != s_ps_modem_active);
-    portEXIT_CRITICAL(&s_lock);
-    if (need_sync) ps_sync();
-}
-
-void wifi_transfer_ps_inhibit_acquire(void) {
-    portENTER_CRITICAL(&s_lock);
-    if (s_ps_inhibit_refs < UINT32_MAX) ++s_ps_inhibit_refs;
-    const bool need_sync = s_started && !s_stopping && s_ps_mu != NULL &&
-        (s_ps_in_flight || s_ps_modem_active);
-    portEXIT_CRITICAL(&s_lock);
-    if (need_sync) ps_sync();
-}
-
-void wifi_transfer_ps_inhibit_release(void) {
-    portENTER_CRITICAL(&s_lock);
-    if (s_ps_inhibit_refs > 0) --s_ps_inhibit_refs;
-    const bool need_sync = s_started && !s_stopping && s_ps_mu != NULL &&
-        (s_ps_in_flight || ps_want_modem_locked() != s_ps_modem_active);
-    portEXIT_CRITICAL(&s_lock);
-    if (need_sync) ps_sync();
 }
 
 #endif

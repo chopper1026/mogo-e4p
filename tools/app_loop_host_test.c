@@ -1805,8 +1805,6 @@ bool book_cover_jobs_quiesce(unsigned timeout){(void)timeout;return true;}
 void book_lock_collage_invalidate(void) {}
 
 bool ble_pt_connected(void) { return false; }
-bool ble_pt_scanning(void) { return false; }
-bool ble_pt_connecting(void) { return false; }
 const char *ble_pt_enable_block_reason(void) { return NULL; }
 
 // 调度回归链接真实生命周期服务；失败组合由独立生命周期测试控制。

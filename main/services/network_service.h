@@ -42,8 +42,6 @@ void network_service_poll(void);
 bool network_service_pause_for_sleep(void);
 void network_service_resume_after_sleep(void);
 void network_service_get_status(network_status_t *out);
-/// 是否存在在途 Wi-Fi 或蜂窝业务租约。/ Whether any Wi-Fi or cellular business lease is currently held.
-bool network_service_busy(void);
 
 /// Toggle one radio and select it as the business route when enabling it.
 esp_err_t network_service_set_enabled(network_bearer_t bearer, bool enabled);

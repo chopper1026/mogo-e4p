@@ -48,7 +48,6 @@
 #include "display_memory.h"
 #include "board_hardware.h"
 #include "cache_wake_restore.h"
-#include "cpu_power.h"
 #include "ota_online.h"
 #include "system_log.h"
 
@@ -1093,10 +1092,9 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
                              s_bulk_io, s_power_fault, s_main_fault, NULL);
 }
 
-// 固定锁顺序：显示/OTA锁→供电锁→I2C；CPU 频控锁在最外层并确保 320 MHz 覆盖整个上电与扫描。
-// Lock order is display/OTA -> power -> I2C; CPU hold wraps the whole power-on and scan at 320 MHz.
+// 固定锁顺序：显示/OTA锁→供电锁→I2C；组内保留独立空闲期限，最外层结束即关电。
+// Lock order is display/OTA -> power -> I2C; groups retain independent idle deadlines and shut down at their outermost end.
 bool display_present_begin(void) {
-    app_cpu_power_work_acquire(APP_CPU_WORK_DISPLAY);
     bool held = pico_online_display_begin();
     epd_power_session_begin();
     return held;
@@ -1104,13 +1102,11 @@ bool display_present_begin(void) {
 void display_present_end(bool held) {
     epd_power_session_end();
     pico_online_display_end(held);
-    app_cpu_power_work_release(APP_CPU_WORK_DISPLAY, 0);
 }
 
 void display_list_present_end_idle(bool held) {
     epd_power_session_end_idle();
     pico_online_display_end(held);
-    app_cpu_power_work_release(APP_CPU_WORK_DISPLAY, 0);
 }
 
 // 内部推屏包装：独立于外部 display_present_begin() 嵌套计数，确保仅在最外层推屏入口做一次

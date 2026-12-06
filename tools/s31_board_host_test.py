@@ -14,7 +14,7 @@ BOARD = ROOT / "components/board_support/board_metalio_e4p.c"
 source = BOARD.read_text()
 # 保留实际引脚和寄存器定义，合并多行宏后提取。/ Keep real pins/registers and join continued macros before extraction.
 defines = "\n".join(line for line in source.replace("\\\n", "").splitlines()
-                    if re.match(r"#define (?:IOE_|IO_|P0_|P1_|TPS_REG_|BOARD_TCA_ADDR\b|BOARD_IOE_INT\b|BOARD_TPS_WAKEUP_DELAY_US\b|BOARD_RAIL_SETTLE_MS\b|EPD_PIN_XOE\b|EPD_PIN_MODE\b|EPD_PIN_XSTL\b)", line))
+                    if re.match(r"#define (?:IOE_|IO_|P0_|P1_|TPS_REG_|BOARD_TCA_ADDR\b|BOARD_IOE_INT\b|BOARD_RAIL_SETTLE_MS\b|EPD_PIN_XOE\b|EPD_PIN_MODE\b)", line))
 unit = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -32,18 +32,9 @@ typedef struct { int i2c_addr, scl_speed_hz, int_gpio; } fca9555_config_t;
 #define ESP_ERR_INVALID_STATE -2
 #define ESP_ERR_INVALID_ARG -3
 #define TAG "test"
-#define GPIO_NUM_4 4
 #define GPIO_NUM_18 18
 #define GPIO_NUM_19 19
 #define GPIO_NUM_2 2
-#define SIG_GPIO_OUT_IDX 256
-#define LCD_H_ENABLE_PAD_OUT_IDX 77
-static int pin_signals[64];
-static void esp_rom_gpio_connect_out_signal(int pin, int sig, bool out_inv, bool oen_inv) {
-    (void)out_inv; (void)oen_inv;
-    assert(pin >= 0 && pin < 64);
-    pin_signals[pin] = sig;
-}
 #define pdMS_TO_TICKS(n) (n)
 static const char *esp_err_to_name(int value){(void)value;return "test";}
 static void test_log(const char *tag,const char *fmt,...) {(void)tag;(void)fmt;}
@@ -89,12 +80,9 @@ static int i2c_master_bus_reset(void *bus) {
     assert(bus == s_i2c_bus && !s_ioe_ok); ++bus_resets; return ESP_OK;
 }
 static int pins[64];
-static unsigned shutdown_us, wakeup_us;
+static unsigned shutdown_us;
 static bool checking_shutdown;
-static void esp_rom_delay_us(unsigned us) {
-    if (checking_shutdown) { assert(!pins[18] && !pins[19]); assert(s_pwrup && s_vcom_ctrl); shutdown_us += us; }
-    else { wakeup_us += us; }
-}
+static void esp_rom_delay_us(unsigned us) { if (checking_shutdown) { assert(!pins[18] && !pins[19]); assert(s_pwrup && s_vcom_ctrl); shutdown_us += us; } }
 static epd_ctrl_state_t ctrl_state;
 static epd_ctrl_state_t *epd_ctrl_state(void) { return &ctrl_state; }
 static int fca9555_set_output(void *h, int port, uint8_t value) {
@@ -168,8 +156,8 @@ static void reset(void) {
     s_p0_extra = IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN);
     s_p1_out = P1_RAIL_MASK;
     memset(output, 0, sizeof(output)); memset(config, 0, sizeof(config));
-    memset(inversion, 0, sizeof(inversion)); memset(pins, 0, sizeof(pins)); memset(pin_signals, 0, sizeof(pin_signals));
-    writes = reads = clears = waits = probes = tps_writes = wakeup_us = 0;
+    memset(inversion, 0, sizeof(inversion)); memset(pins, 0, sizeof(pins));
+    writes = reads = clears = waits = probes = tps_writes = 0;
     fail_config = fail_tps_read = fail_tps_write = -1;
     failed_output = failed_probe = false; pgood = chip_pgood = true;
     restarts = restart_notes = xoe_on = order_count = transient_probes = 0; s_diag_power_on_us = s_diag_power_off_us = 0; s_vcom_mv = 1200;
@@ -208,8 +196,7 @@ int main(void) {
     board_poweron(&ctrl_state);
     assert(s_rails_on && s_tps_ok && s_pwrup && s_vcom_ctrl && s_wakeup);
     assert((output[0] & P0_TPS_MASK) == P0_TPS_MASK && pins[EPD_PIN_XOE]);
-    assert(probes == 1 && waits == 0 && wakeup_us == BOARD_TPS_WAKEUP_DELAY_US && !restarts && xoe_on == 1);
-    assert(pin_signals[EPD_PIN_XSTL] == LCD_H_ENABLE_PAD_OUT_IDX);
+    assert(probes == 1 && waits == 100 && !restarts && xoe_on == 1);
     // 44 拍逐边验证顺序、状态与写次数；错误/未标记/无回调的退路不能依赖全局模式。
     // Verify both ordered edges of 44 ticks, shadow state and write counts, then the independent legacy and missing-hook paths.
     unsigned base = writes; uint8_t latch = output[0]; trace_pins = true;
@@ -246,7 +233,6 @@ int main(void) {
     checking_shutdown = false; assert(shutdown_us >= 12);
     assert(!s_rails_on && !s_tps_ok && !(output[0] & P0_TPS_MASK));
     assert((output[0] & P0_OUTPUT_MASK) == s_p0_extra && !pins[EPD_PIN_XOE] && !pins[EPD_PIN_MODE]);
-    assert(!pins[EPD_PIN_XSTL] && pin_signals[EPD_PIN_XSTL] == SIG_GPIO_OUT_IDX);
     // 关断失败不能谎报关闭；后续马达写入也只能提交最新的关断位。
     // Failed shutdown cannot claim power-off; later motor writes must use the latest cleared power bits.
     reset(); board_poweron(&ctrl_state); failed_output = true;
@@ -276,12 +262,12 @@ int main(void) {
         assert(s_rails_on == (fault==10) && !s_tps_ok && !pins[EPD_PIN_XOE] && !xoe_on && restarts==1 && restart_notes==1);
         assert(!ctrl_state.ep_output_enable && !ctrl_state.ep_mode && !s_pwrup && !s_wakeup && !s_vcom_ctrl);
         if (fault==0 || fault==3 || (fault>=5 && fault<=9)) assert(probes==4);
-        if (fault==1) assert(reads==800+4 && waits==1108);
-        if (fault==2 || fault==4) assert(waits==1108);
+        if (fault==1) assert(reads==800+4 && waits==1508);
+        if (fault==2 || fault==4) assert(waits==1508);
         s_tps=(void*)2;
     }
     reset();transient_probes=2;board_poweron(&ctrl_state);
-    assert(s_rails_on && s_tps_ok && probes==3 && !restarts && xoe_on==1 && waits==204);
+    assert(s_rails_on && s_tps_ok && probes==3 && !restarts && xoe_on==1 && waits==404);
     for (int host_off = 0; host_off < 2; ++host_off) {
         reset(); board_poweron(&ctrl_state); assert(board_motor(true) == ESP_OK);
         s_p1_out |= IOE_BIT(IO_PWR_PULSE);

@@ -19,10 +19,6 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_320=y
-# S31 运行态 CPU 动态降频（320 <-> 53 MHz）；关闭自动浅睡以保留显式锁屏浅睡时序。
-# Runtime CPU frequency scaling (320 <-> 53 MHz) on S31; keep auto light sleep off for explicit lock sleep.
-CONFIG_PM_ENABLE=y
-CONFIG_FREERTOS_USE_TICKLESS_IDLE=n
 # 全局按体积优化以保住 5 MiB OTA 槽余量；核心绘制、排版、字体与图像解码在 CMake 中保留 -O2。
 # Optimize globally for size to keep 5 MiB OTA headroom; hot render, layout, font and decode paths keep -O2 in CMake.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y

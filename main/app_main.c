@@ -54,7 +54,6 @@
 #include "haptics.h"
 #include "settings.h"
 #include "sleep.h"
-#include "cpu_power.h"
 #include "ttf_font.h"
 #include "usb_storage.h"
 #include "app_font_context.h"
@@ -173,7 +172,6 @@ void app_main(void) {
 
     board_handle_t hw;
     if (board_init(&hw) != ESP_OK) return;
-    app_cpu_power_init();
     cellular_service_init();
     network_service_init();
     theme_bg_service_init();
