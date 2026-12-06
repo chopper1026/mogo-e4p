@@ -41,7 +41,6 @@ def gen_network_route() -> Path:
              "network_service_catchup_waiting", "network_service_catchup_wants",
              "network_service_catchup_finish", "network_service_request_wifi_close",
              "resolve_ready_bearer", "saved_wifi", "start_wifi_for_lease",
-             "start_cellular_for_lease", "select_bearer_netif", "acquire_bearer",
              "network_service_poll", "network_service_get_status", "network_service_acquire",
              "network_service_wait_ready", "network_service_release", "network_service_set_enabled")
     src = ns["SOURCE"]

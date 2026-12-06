@@ -53,14 +53,9 @@ bool pmu_battery_charging(const pmu_snapshot_t *);
     (stubs / "ble_page_turner.h").write_text("#pragma once\n#include <stdbool.h>\nbool ble_pt_connected(void);\n")
     with (stubs / "wifi_transfer.h").open("a") as output:
         output.write("\n#define WIFI_TRANSFER_STOPPED 0\n#define WIFI_TRANSFER_READY 2\n")
-    (stubs / "esp_log.h").write_text("#define ESP_LOGW(...) ((void)0)
-#define ESP_LOGI(...) ((void)0)
-")
+    (stubs / "esp_log.h").write_text("#define ESP_LOGW(...) ((void)0)\n#define ESP_LOGI(...) ((void)0)\n")
     with (stubs / "common.h").open("a") as output:
-        output.write("
-#define tskIDLE_PRIORITY 0u
-#define ESP_ERR_NOT_FOUND 2
-")
+        output.write("\n#define tskIDLE_PRIORITY 0u\n#define ESP_ERR_NOT_FOUND 2\n")
     (stubs / "network_service.h").write_text("""#pragma once
 #include <stdbool.h>
 #include <stdint.h>

@@ -273,6 +273,7 @@ int main(void){uint32_t utc=0;
 # 部分 runner 没有 /private/tmp（如 Windows），改用系统临时目录。
 # Some runners have no /private/tmp (Windows); use the system temp directory instead.
 with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-') as folder:
+ (Path(folder)/'esp_err.h').write_text('#pragma once\n')
  for name,unit in [('restore',restore),('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
   c=Path(folder)/(name+'.c');binary=Path(folder)/name;c.write_text(unit)
   # clang 系对 fixture 里的 long/unsigned 比较报 -Wsign-compare，gcc（CI 的 cc）不报；

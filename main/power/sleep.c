@@ -132,17 +132,17 @@ static bool s_lock_feedback_visible;
 #define POWER_KEY_GESTURE_POLL_US 10000LL
 #define APP_LOCK_STUCK_IRQ_US (3LL * 1000 * 1000)
 #define APP_LOCK_SLEEP_ERROR_LIMIT 5
-// 兜底定时从 2 秒逐次翻倍到 30 秒（2→4→8→16→30）：按键（IOE_INT，低电平唤醒）与拿起
-// （ACC INT1）都是硬件唤醒，这条定时只补"漏掉中断"的一路，所以退避不改变正常按键响应；
-// 封顶取 30 秒（用户 2026-12-03 确认），代价是漏中断时最长盲 30 秒，换来锁一整夜的唤醒
-// 次数从约 2900 次降到约 960 次。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
-// 节拍本身就是浅睡之外的一笔固定开销。
-// Back off the fallback timer from 2 s by doubling to 30 s (2→4→8→16→30): keys (IOE_INT, level
-// wake) and pickup (ACC INT1) wake through hardware, so this timer only covers a missed interrupt
-// and the back-off never changes normal key latency. The 30 s cap (user decision, 2026-12-03) trades
-// a 30 s blind window for roughly a third of the wakes across a night. Every wake reads the PMU key
-// and battery and may read the accelerometer, a fixed cost outside sleep.
-#define APP_LOCK_IDLE_POLL_US (30LL * 1000 * 1000)
+// 兜底定时固定 30 秒：按键（IOE_INT，低电平唤醒）与拿起（ACC INT1）都是硬件唤醒，这条定时
+// 只补"漏掉中断"的一路，所以取长档不改变正常按键响应；代价是漏中断时最长盲 30 秒，换来锁
+// 一整夜的唤醒次数从约 2900 次降到约 960 次。每次唤醒都要读 PMU 按键与电量、可能读加速度计，
+// 节拍本身就是浅睡之外的一笔固定开销。此前 2->4->8->16->30 的逐次翻倍已去掉：起跳 2 秒没有
+// 响应收益，只有耗电代价。
+// A fixed 30 s fallback: keys (IOE_INT, level wake) and pickup (ACC INT1) wake through hardware,
+// so this timer only covers a missed interrupt and the long tier never changes key latency. The
+// 30 s cap (user decision, 2026-12-03) trades a 30 s blind window for roughly a third of the wakes
+// across a night. Every wake reads the PMU key and battery and may read the accelerometer, a fixed
+// cost outside sleep. The earlier 2->4->8->16->30 ramp is dropped: a 2 s first poll buys no latency,
+// only drain.
 // 时钟锁屏只按分钟换字：把定时直接对齐到分钟边界，一次醒一次刷。
 // The clock lock face only changes by the minute, so align the timer to the boundary.
 #define APP_LOCK_CLOCK_ALIGN_MAX_US (70LL * 1000 * 1000)
@@ -595,9 +595,6 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     int64_t last_sleep_error_log_ms = 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
     (void)system_log_flush(250);
-    // 首次仍按 2 秒兜底，纯定时唤醒逐次翻倍到 APP_LOCK_IDLE_POLL_US（2→4→8→16→30）。
-    // The first fallback stays at 2 s; each timer-only wake doubles it up to APP_LOCK_IDLE_POLL_US.
-    int64_t poll_us = APP_LOCK_KEY_POLL_US;
     int64_t ble_retry_us = esp_timer_get_time();
     for (;;) {
         int64_t now_us = esp_timer_get_time();
@@ -685,7 +682,12 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             }
         }
         const bool power_fast_poll = power_double && (power_held || power_pair_pending || !ble_stopped);
-        int64_t sleep_us = poll_us;
+        // 空闲锁屏直接取 30 秒兜底，按住/手势/上游条件再把节拍压短；不再从 2 秒逐次翻倍。
+        // A locked idle face takes the 30 s fallback directly; presses, gestures and the upstream
+        // conditions below shorten it. The 2->4->8->16->30 ramp is gone: keys and pickup wake through
+        // hardware, so a longer first poll only saves power and never adds latency.
+        int64_t sleep_us = hl && !clock_lock && ble_stopped && (arm_up || !up_armed)
+            ? APP_LOCK_IDLE_POLL_US : APP_LOCK_KEY_POLL_US;
         if (up_enabled && (!up_gpio_ok || up_key.down || up_key.wait_release || up_key.pending || !ble_stopped))
             sleep_us = UP_KEY_POLL_MS * 1000;
         if (power_fast_poll) sleep_us = POWER_KEY_GESTURE_POLL_US;
@@ -757,17 +759,6 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
                  (unsigned long)esp_sleep_get_wakeup_causes(), (long long)dt_ms);
 #endif
         const bool power_woke = lock_power_key_tick(power_double, key_latched, &power_first_us, &power_held);
-        if (sleep_error == ESP_OK) {
-            // 纯定时唤醒才延长节拍；GPIO 或其它原因说明还有活动，立刻回到 2 秒兜底。
-            // Back off only on a timer-only wake; a GPIO or other cause means real activity, so
-            // the fallback returns to 2 s at once.
-            const bool timer_only = (causes & ~(1UL << ESP_SLEEP_WAKEUP_TIMER)) == 0;
-            if (!timer_only) poll_us = APP_LOCK_KEY_POLL_US;
-            else if (poll_us < APP_LOCK_IDLE_POLL_US) {
-                poll_us *= 2;
-                if (poll_us > APP_LOCK_IDLE_POLL_US) poll_us = APP_LOCK_IDLE_POLL_US;
-            }
-        }
         const bool key_polled = device_power_take_key_wakeup();
         if (up_woke || power_woke || key_polled) {
             wake = APP_WAKE_KEY;

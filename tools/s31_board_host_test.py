@@ -289,13 +289,13 @@ int main(void) {
     }
     // 切轨开关只在开启时断开 P05 与触摸 P12；唤醒入口把两轨都恢复。
     // The rail-cut switch drops P05 and touch P12 only when enabled; the wake entry restores both.
-    reset(); board_poweron(&state); board_set_light_sleep_rail_cut(true);
+    reset(); board_poweron(&ctrl_state); board_set_light_sleep_rail_cut(true);
     assert(board_ioe_sleep(false) == ESP_OK);
     assert(!(output[0] & IOE_BIT(IO_CAM_SCR)) && !(output[1] & IOE_BIT(IO_TP_RST)));
     assert(board_ioe_wake() == ESP_OK);
     assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
     board_set_light_sleep_rail_cut(false);
-    reset(); board_poweron(&state);
+    reset(); board_poweron(&ctrl_state);
     assert(board_ioe_sleep(false) == ESP_OK);
     assert((output[0] & IOE_BIT(IO_CAM_SCR)) && (output[1] & IOE_BIT(IO_TP_RST)));
     // 缺失扩展器与方向写入失败不假报唤醒成功。

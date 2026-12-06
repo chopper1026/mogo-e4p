@@ -1010,8 +1010,7 @@ def main(cases=CASES, extra=""):
                      "catchup_any", "network_catchup_poll_ready",
                      "network_service_catchup_note", "network_service_catchup_waiting",
                      "network_service_catchup_wants", "network_service_catchup_finish",
-                     "network_service_request_wifi_close",
-                     "start_cellular_for_lease"):
+                     "network_service_request_wifi_close"):
             unit += function(name, SOURCE) + "\n"
         source, binary = work / "test.c", work / "test"
         source.write_text(unit + extra + cases)

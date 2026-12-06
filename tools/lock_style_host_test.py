@@ -104,7 +104,9 @@ static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *h){(void)h;return pi
 static void epd_poweron(void){panel_off=false;}
 static void epd_poweroff(void){panel_off=true;}
 static void book_ticket_set_live(const void *live){assert(!live);++live_clears;}
-static void app_lifecycle_commit_lock(void){assert(panel_off&&(presents==1||off_presents==1));++lock_commits;}
+// 锁屏图与当前帧完全相同（same_page）时不出图，提交仍然是有效的一次锁屏落盘。
+// When the lock image equals the current frame (same_page) nothing is drawn, yet committing the lock is still valid.
+static void app_lifecycle_commit_lock(void){assert(panel_off&&(presents==1||off_presents==1||same_page));++lock_commits;}
 static void app_lifecycle_cancel_lock(void){assert(!presents&&!off_presents);++lock_cancels;}
 // 计数每一次epd_clear：解锁也不再盲刷，任何多出来的清白都会让断言失败。
 // Count every epd_clear: unlock no longer blind-clears, so any extra wipe fails the assertions.
