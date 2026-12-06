@@ -123,6 +123,17 @@ static const char *menu_action_label(ui_hl_action_t action, bool has_note) {
     }
 }
 
+enum {
+    HL_MENU_TEXT_PX = 42,
+    HL_MENU_BOX_H = 84,
+    HL_MENU_RADIUS = 16,
+    HL_MENU_PAD_X = 12,
+    HL_MENU_BTN_PAD_X = 36,
+    HL_MENU_TEXT_MARGIN_X = 16,
+    HL_MENU_TEXT_MARGIN_Y = 18,
+    HL_MENU_SCREEN_MARGIN_X = 12,
+};
+
 bool ui_reader_highlight_menu_layout(ui_reader_highlight_menu_t *menu, ui_hl_menu_mode_t mode,
                                      bool can_highlight, bool can_dictionary, bool has_note,
                                      EpdRect sel_bounds, int screen_w, int screen_h, int top_safe_y) {
@@ -152,21 +163,41 @@ bool ui_reader_highlight_menu_layout(ui_reader_highlight_menu_t *menu, ui_hl_men
         return false;
     }
 
-    const int pad_x = 12;
-    const int box_h = 68;
-    int max_w = screen_w - 32;
+    const int pad_x = HL_MENU_PAD_X;
+    const int box_h = HL_MENU_BOX_H;
+    int max_w = screen_w - HL_MENU_SCREEN_MARGIN_X * 2;
     if (max_w < 160) max_w = 160;
-    int per_w = menu->count <= 2 ? 132 : menu->count == 3 ? 138 : 134;
-    int total_w = pad_x * 2 + per_w * menu->count;
-    if (total_w > max_w) {
+    const int avail_w = max_w - pad_x * 2;
+    const int min_btn_w = menu->count <= 2 ? 152 : menu->count == 3 ? 124 : 116;
+
+    // 按实际标签宽度分配按钮槽宽，避免长词被窄等分槽压小字号。
+    // Allocate button widths from measured label widths so longer labels do not shrink the font.
+    int widths[4] = {0};
+    int sum_w = 0;
+    for (int i = 0; i < menu->count; ++i) {
+        const char *label = menu_action_label(menu->actions[i], menu->has_note);
+        int want = ui_text_fixed_width_px(HL_MENU_TEXT_PX, label) + HL_MENU_BTN_PAD_X;
+        if (want < min_btn_w) want = min_btn_w;
+        widths[i] = want;
+        sum_w += want;
+    }
+
+    int total_w = pad_x * 2 + sum_w;
+    if (sum_w > avail_w) {
         total_w = max_w;
-        per_w = (total_w - pad_x * 2) / menu->count;
+        int assigned = 0;
+        for (int i = 0; i < menu->count; ++i) {
+            int bw = (i == menu->count - 1) ? (avail_w - assigned) : (widths[i] * avail_w) / sum_w;
+            if (bw < 1) bw = 1;
+            widths[i] = bw;
+            assigned += bw;
+        }
     }
 
     int center_x = sel_bounds.x + sel_bounds.width / 2;
     int bx = center_x - total_w / 2;
-    if (bx < 16) bx = 16;
-    if (bx + total_w > screen_w - 16) bx = screen_w - 16 - total_w;
+    if (bx < HL_MENU_SCREEN_MARGIN_X) bx = HL_MENU_SCREEN_MARGIN_X;
+    if (bx + total_w > screen_w - HL_MENU_SCREEN_MARGIN_X) bx = screen_w - HL_MENU_SCREEN_MARGIN_X - total_w;
 
     int by = sel_bounds.y - box_h - 14;
     bool below = false;
@@ -180,15 +211,14 @@ bool ui_reader_highlight_menu_layout(ui_reader_highlight_menu_t *menu, ui_hl_men
     menu->placed_below = below;
     menu->box = (EpdRect){bx, by, total_w, box_h};
     int ax = center_x;
-    if (ax < bx + 20) ax = bx + 20;
-    if (ax > bx + total_w - 20) ax = bx + total_w - 20;
+    if (ax < bx + 24) ax = bx + 24;
+    if (ax > bx + total_w - 24) ax = bx + total_w - 24;
     menu->anchor_x = ax;
 
     int cur_x = bx + pad_x;
     for (int i = 0; i < menu->count; ++i) {
-        int bw = (i == menu->count - 1) ? (bx + total_w - pad_x - cur_x) : per_w;
-        menu->buttons[i] = (EpdRect){cur_x, by, bw, box_h};
-        cur_x += bw;
+        menu->buttons[i] = (EpdRect){cur_x, by, widths[i], box_h};
+        cur_x += widths[i];
     }
     return true;
 }
@@ -198,10 +228,10 @@ void ui_reader_highlight_menu_draw(uint8_t *fb, const ui_reader_highlight_menu_t
 
     const EpdRect b = menu->box;
     // 轻微阴影边提升纯白纸面与夜间黑底的悬浮辨识度。/ Crisp shadow + white pill for day & night contrast.
-    ui_fill_round_rect(fb, (EpdRect){b.x + 2, b.y + 3, b.width, b.height}, 14, 0x80);
-    ui_fill_round_rect(fb, b, 14, UI_GRAY_WHITE);
-    ui_draw_round_rect(fb, b, 14, UI_GRAY_BLACK);
-    ui_draw_round_rect(fb, (EpdRect){b.x + 1, b.y + 1, b.width - 2, b.height - 2}, 13, UI_GRAY_BLACK);
+    ui_fill_round_rect(fb, (EpdRect){b.x + 2, b.y + 3, b.width, b.height}, HL_MENU_RADIUS, 0x80);
+    ui_fill_round_rect(fb, b, HL_MENU_RADIUS, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, b, HL_MENU_RADIUS, UI_GRAY_BLACK);
+    ui_draw_round_rect(fb, (EpdRect){b.x + 1, b.y + 1, b.width - 2, b.height - 2}, HL_MENU_RADIUS - 1, UI_GRAY_BLACK);
 
     // 指向选区的小三角。/ Small pointer caret toward the selection.
     const int tip_h = 8;
@@ -217,15 +247,16 @@ void ui_reader_highlight_menu_draw(uint8_t *fb, const ui_reader_highlight_menu_t
     }
 
     // 统一按钮字号并绘制分隔线与标签。/ Fit uniform button font size and draw dividers + labels.
-    int px = 24;
+    int px = HL_MENU_TEXT_PX;
     for (int i = 0; i < menu->count; ++i) {
         const char *label = menu_action_label(menu->actions[i], menu->has_note);
-        px = ui_text_fit_px(px, menu->buttons[i].width - 14, 34, label);
+        px = ui_text_fit_px(px, menu->buttons[i].width - HL_MENU_TEXT_MARGIN_X,
+                            b.height - HL_MENU_TEXT_MARGIN_Y, label);
     }
     for (int i = 0; i < menu->count; ++i) {
         const EpdRect r = menu->buttons[i];
         if (i > 0) {
-            ui_fill_rect_fast((EpdRect){r.x, b.y + 16, 1, b.height - 32}, 0xB0, fb);
+            ui_fill_rect_fast((EpdRect){r.x, b.y + 18, 1, b.height - 36}, 0xB0, fb);
         }
         const char *label = menu_action_label(menu->actions[i], menu->has_note);
         ui_text_fixed_vc(fb, r.x + r.width / 2, r.y + r.height / 2, px, label, EPD_DRAW_ALIGN_CENTER, false);

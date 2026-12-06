@@ -161,6 +161,7 @@ int epd_rotated_display_width(void) { return 684; }
 int epd_rotated_display_height(void) { return 1216; }
 bool ui_rect_hit(EpdRect r, int x, int y) { return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height; }
 static unsigned rect_draws, pixel_draws, text_draws;
+static int last_vc_px, last_fit_h;
 void ui_fill_rect_fast(EpdRect r, uint8_t gray, uint8_t *fb) { (void)gray; (void)fb; assert(r.x>=0&&r.y>=0&&r.width>0&&r.height>0); ++rect_draws; }
 void ui_fill_round_rect(uint8_t *fb, EpdRect r, int rad, uint8_t gray) { (void)fb;(void)r;(void)rad;(void)gray; ++rect_draws; }
 void ui_draw_round_rect(uint8_t *fb, EpdRect r, int rad, uint8_t gray) { (void)fb;(void)r;(void)rad;(void)gray; }
@@ -169,14 +170,24 @@ void ui_clear_page(uint8_t *fb) { (void)fb; }
 void ui_nav_status(uint8_t *fb) { (void)fb; }
 void ui_draw_separator(uint8_t *fb, int y, int x, int w, uint8_t g) { (void)fb;(void)y;(void)x;(void)w;(void)g; }
 void ui_keyboard_draw(uint8_t *fb, int top) { (void)fb; assert(top == UI_HL_EDITOR_KEYBOARD_TOP); }
-int ui_text_fit_px(int px, int w, int h, const char *s) { (void)w;(void)h;(void)s; return px; }
-int ui_text_fixed_width_px(int px, const char *s) { return (int)strlen(s) * (px / 2); }
+static int utf8_chars(const char *s) {
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; p && *p; ++p)
+        if ((*p & 0xC0) != 0x80) ++n;
+    return n;
+}
+int ui_text_fixed_width_px(int px, const char *s) { return utf8_chars(s) * ((px * 7 + 5) / 10); }
+int ui_text_fit_px(int px, int w, int h, const char *s) {
+    last_fit_h = h;
+    while (px > 8 && (ui_text_fixed_width_px(px, s) > w || px > h)) --px;
+    return px;
+}
 void ui_text_fixed(uint8_t *fb, int x, int y, int px, const char *s, enum EpdFontFlags a, bool inv) { (void)fb;(void)x;(void)y;(void)px;(void)s;(void)a;(void)inv; ++text_draws; }
-void ui_text_fixed_vc(uint8_t *fb, int x, int y, int px, const char *s, enum EpdFontFlags a, bool inv) { (void)fb;(void)x;(void)y;(void)px;(void)s;(void)a;(void)inv; ++text_draws; }
+void ui_text_fixed_vc(uint8_t *fb, int x, int y, int px, const char *s, enum EpdFontFlags a, bool inv) { (void)fb;(void)x;(void)y;(void)s;(void)a;(void)inv; last_vc_px = px; ++text_draws; }
 
 int main(void) {
     uint8_t fb[16] = {0};
-    // 1) 悬浮框正常居于选区上方，近顶边时自动翻转到下方。
+    // 1) 悬浮框正常居于选区上方，近顶边时自动翻转到下方，并保持放大后的清晰字号。
     ui_reader_highlight_menu_t menu;
     assert(ui_reader_highlight_menu_layout(&menu, UI_HL_MENU_SELECT, true, true, false,
                                            (EpdRect){120, 400, 200, 40}, 684, 1216, 48));
@@ -184,7 +195,18 @@ int main(void) {
     assert(ui_reader_highlight_menu_hit(&menu, menu.buttons[0].x + 10, menu.buttons[0].y + 10) == UI_HL_ACTION_HIGHLIGHT);
     assert(ui_reader_highlight_menu_hit(&menu, menu.buttons[1].x + 10, menu.buttons[1].y + 10) == UI_HL_ACTION_DICTIONARY);
     assert(ui_reader_highlight_menu_hit(&menu, 10, 10) == UI_HL_ACTION_NONE);
+    last_vc_px = 0; last_fit_h = 0;
     ui_reader_highlight_menu_draw(fb, &menu);
+    assert(last_vc_px == 42 && last_fit_h >= 60);
+
+    // 4 按钮已有划线场景按标签宽度分配槽宽，竖屏不越界且维持满字号。
+    assert(ui_reader_highlight_menu_layout(&menu, UI_HL_MENU_EXISTING, true, true, true,
+                                           (EpdRect){120, 400, 200, 40}, 684, 1216, 48));
+    assert(menu.count == 4 && menu.box.x >= 12 && menu.box.x + menu.box.width <= 672);
+    assert(menu.buttons[0].width > menu.buttons[2].width && menu.buttons[1].width > menu.buttons[3].width);
+    last_vc_px = 0;
+    ui_reader_highlight_menu_draw(fb, &menu);
+    assert(last_vc_px == 42);
 
     // 近顶边自动翻转到下方，且超 32 字时仅保留「划线」。
     assert(ui_reader_highlight_menu_layout(&menu, UI_HL_MENU_SELECT, true, false, false,
