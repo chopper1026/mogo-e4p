@@ -63,8 +63,10 @@ build/book-tests/transfer
 gcc "${flags[@]}" -Imanaged_components/espressif__cjson/cJSON tools/transfer_wifi_host_test.c managed_components/espressif__cjson/cJSON/cJSON.c -lm -o build/book-tests/transfer-wifi
 build/book-tests/transfer-wifi
 python3 tools/test_transfer_wifi_forget.py
+PYTHONPATH="tools${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'from home_cover_cache_host_test import sd_path_test_source; print(sd_path_test_source())' \
+    > build/book-tests/transfer-sd-paths.c
 gcc "${flags[@]}" -Itools/transfer_ui_stubs -Itools/memory_peak_stubs -Imain/app -Imain/services -Icomponents/wifi_transfer/include -Icomponents/book_search/include -Imain/ui \
-    tools/transfer_ui_host_test.c main/ui/ui_text_edit.c main/ui/ui_text_input.c main/ui/ui_keyboard.c main/ui/ui_ime.c components/book_search/book_search.c -o build/book-tests/transfer-ui
+    tools/transfer_ui_host_test.c build/book-tests/transfer-sd-paths.c main/ui/ui_text_edit.c main/ui/ui_text_input.c main/ui/ui_keyboard.c main/ui/ui_ime.c components/book_search/book_search.c -o build/book-tests/transfer-ui
 python3 tools/test_usb_storage.py
 build/book-tests/transfer-ui
 bash tools/run_app_loop_host_tests.sh

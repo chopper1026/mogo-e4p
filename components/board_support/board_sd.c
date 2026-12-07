@@ -54,6 +54,44 @@
 #define SD_BUS_WIDTH 1
 #endif
 
+// 按 FatFs 的 UTF-8 长文件名规则折叠大小写；非法字节只与同一字节匹配。
+// Fold UTF-8 long names as FatFs does; invalid bytes only match themselves.
+static uint32_t sd_path_fold_next(const char **cursor) {
+    const unsigned char *p = (const unsigned char *)*cursor;
+    uint32_t first = *p++;
+    *cursor = (const char *)p;
+    if (first < 0x80) return first >= 'a' && first <= 'z' ? first - ('a' - 'A') : first;
+
+    unsigned extra;
+    uint32_t cp, minimum;
+    if (first >= 0xc2 && first <= 0xdf) { extra = 1; cp = first & 0x1f; minimum = 0x80; }
+    else if (first >= 0xe0 && first <= 0xef) { extra = 2; cp = first & 0x0f; minimum = 0x800; }
+    else if (first >= 0xf0 && first <= 0xf4) { extra = 3; cp = first & 0x07; minimum = 0x10000; }
+    else return 0x110000 + first;
+    for (unsigned i = 0; i < extra; ++i) {
+        if ((p[i] & 0xc0) != 0x80) return 0x110000 + first;
+        cp = (cp << 6) | (p[i] & 0x3f);
+    }
+    if (cp < minimum || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return 0x110000 + first;
+    *cursor = (const char *)(p + extra);
+    // FatFs 对 UTF-16 单元应用映射；代理对保持原样。
+    // FatFs folds UTF-16 code units; surrogate pairs are unchanged.
+    return cp < 0x10000 ? ff_wtoupper(cp) : cp;
+}
+
+const char *board_sd_path_suffix(const char *path, const char *base) {
+    if (!path || !base || !*base) return NULL;
+    while (*base) {
+        if (!*path || sd_path_fold_next(&path) != sd_path_fold_next(&base)) return NULL;
+    }
+    return !*path || *path == '/' ? path : NULL;
+}
+
+bool board_sd_path_equal(const char *path, const char *other) {
+    const char *suffix = board_sd_path_suffix(path, other);
+    return suffix && !*suffix;
+}
+
 static const char* TAG = "sd_card";
 static sdmmc_card_t* card;
 static int probe_state;
@@ -380,6 +418,15 @@ static void ensure_media_dirs(void) {
     }
     if (mkdir("/sdcard/pictures", 0777) != 0 && errno != EEXIST) {
         ESP_LOGW(TAG, "mkdir pictures: %d", errno);
+    }
+    if (mkdir("/sdcard/pictures/wallpapers", 0777) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "mkdir pictures/wallpapers: %d", errno);
+    }
+    if (mkdir("/sdcard/pictures/covers", 0777) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "mkdir pictures/covers: %d", errno);
+    }
+    if (mkdir("/sdcard/pictures/backgrounds", 0777) != 0 && errno != EEXIST) {
+        ESP_LOGW(TAG, "mkdir pictures/backgrounds: %d", errno);
     }
 }
 

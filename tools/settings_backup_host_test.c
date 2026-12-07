@@ -2502,6 +2502,16 @@ int main(void) {
     assert(app_settings_set_book_background_path("/sdcard/pictures/bg.png"));
     assert(!app_settings_set_book_background_path("/sdcard/pictures/../bad.png"));
     assert(!app_settings_set_book_background_path("builtin:unknown"));
+    commit_fails = true;
+    assert(!app_settings_relocate_book_background("/sdcard/PICTURES/backgrounds/new.png"));
+    assert(!strcmp(app_settings_book_background_path(), "/sdcard/pictures/bg.png"));
+    assert(!app_settings_relocate_book_background("/sdcard/outside.png"));
+    assert(!strcmp(app_settings_book_background_path(), "/sdcard/pictures/bg.png"));
+    commit_fails = false;
+    assert(app_settings_relocate_book_background("/sdcard/PICTURES/backgrounds/new.png"));
+    assert(!strcmp(app_settings_book_background_path(), "/sdcard/pictures/backgrounds/new.png"));
+    assert(app_settings_relocate_book_background("/sdcard/outside.png"));
+    assert(!app_settings_book_background_path()[0]);
     assert(app_settings_book_background_is_builtin(APP_BOOK_BACKGROUND_BUILTIN_GRID));
     assert(app_settings_book_background_is_builtin(APP_BOOK_BACKGROUND_BUILTIN_DOTS));
     assert(!app_settings_book_background_is_builtin("/sdcard/pictures/bg.png"));

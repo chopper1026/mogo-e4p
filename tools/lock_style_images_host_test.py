@@ -134,7 +134,17 @@ int main(void){
  task_fail=1;lock_images_open();int count;bool finished;assert(!lock_images_catalogue(&count,&finished)&&finished);ask(a);assert(!lock_images_pixels(a,false,false,&state)&&state==LOCK_IMAGE_FAILED);lock_images_close();assert(!live);task_fail=0;
  // 超过目录与内存容量时有界淘汰，保留最近使用项。 / Populate beyond RAM and catalogue capacity; eviction is bounded and recently used slots survive.
  for(int i=0;i<80;++i){char file[80];snprintf(file,sizeof(file),"card/pictures/extra%02d.jpg",i);create(file,i+1);}
- lock_images_open();run();lock_image_item_t *items=lock_images_catalogue(&count,&finished);assert(finished&&items&&count==83);free(items);
+ mkdir("card/pictures/wallpapers",0700);create("card/pictures/wallpapers/wall01.jpg",15);
+ mkdir("card/pictures/covers",0700);create("card/pictures/covers/cover01.png",16);
+ mkdir("card/pictures/backgrounds",0700);create("card/pictures/backgrounds/bg01.jpg",17);
+ lock_images_open();run();lock_image_item_t *items=lock_images_catalogue(&count,&finished);assert(finished&&items&&count==86);
+ bool saw_wall=false,saw_cover=false,saw_bg=false;
+ for(int i=0;i<count;++i){
+  if(!strcmp(items[i].path,"/sdcard/pictures/wallpapers/wall01.jpg"))saw_wall=true;
+  if(!strcmp(items[i].path,"/sdcard/pictures/covers/cover01.png"))saw_cover=true;
+  if(!strcmp(items[i].path,"/sdcard/pictures/backgrounds/bg01.jpg"))saw_bg=true;
+ }
+ assert(saw_wall&&saw_cover&&saw_bg);free(items);
  for(int i=0;i<30;++i){char path[80];snprintf(path,sizeof(path),"/sdcard/pictures/extra%02d.jpg",i);ask(path);run();ready(path);assert(live<=RAM_SLOTS*LOCK_THUMB_BYTES);}
  before=decodes;io=reads;ask("/sdcard/pictures/extra29.jpg");run();assert(decodes==before&&reads==io);
  ask("/sdcard/pictures/extra00.jpg");run();ready("/sdcard/pictures/extra00.jpg");assert(reads>io);

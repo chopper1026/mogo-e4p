@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from home_cover_cache_host_test import function
+from home_cover_cache_host_test import function, sd_path_test_source
 from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,9 +155,11 @@ def main():
                  "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         station_scan_regression(work, env, compiler, flags)
         cjson = ROOT / "managed_components/espressif__cjson/cJSON"
+        sd_paths = work / "sd_paths.c"
+        sd_paths.write_text(sd_path_test_source())
         cases = {
             "storage": (["tools/transfer_wifi_host_test.c", str(cjson / "cJSON.c")], [str(cjson)]),
-            "ui": (["tools/transfer_ui_host_test.c", "main/ui/ui_text_edit.c", "main/ui/ui_text_input.c",
+            "ui": (["tools/transfer_ui_host_test.c", str(sd_paths), "main/ui/ui_text_edit.c", "main/ui/ui_text_input.c",
                     "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "components/book_search/book_search.c"],
                    ["tools/transfer_ui_stubs", "components/wifi_transfer/include",
                     "components/book_search/include", "main", "main/ui", "main/services", "main/app"]),

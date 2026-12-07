@@ -135,7 +135,7 @@ typedef struct {
     bool enabled, sd_ready;
     uint32_t current_bytes, backup_bytes, written_lines, dropped_lines, io_errors;
 } wifi_transfer_syslog_info_t;
-typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);void(*directory_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
+typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);bool(*path_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *);
     bool (*syslog_flush_cb)(uint32_t);
 } wifi_transfer_cfg_t;

@@ -137,18 +137,56 @@ static void transfer_file_deleted(const char *path) {
         (void)book_highlight_store_remove(path);
         (void)book_title_clear(path);
     }
-    if (!strcmp(app_settings_system_font_path(), path)) app_settings_set_system_font_path("");
-    if (!strcmp(app_settings_font_path(), path)) app_settings_set_font_path("");
-    if (!strcmp(app_settings_wallpaper_path(), path)) app_settings_set_wallpaper_path("");
+    if (board_sd_path_equal(app_settings_system_font_path(), path)) app_settings_set_system_font_path("");
+    if (board_sd_path_equal(app_settings_font_path(), path)) app_settings_set_font_path("");
+    if (board_sd_path_equal(app_settings_book_background_path(), path)) (void)app_settings_set_book_background_path("");
+    if (board_sd_path_equal(app_settings_avatar_path(), path)) app_settings_set_avatar_path("");
+    if (board_sd_path_equal(app_settings_bookmark_path(), path)) {
+        app_settings_set_bookmark_path("");
+        if (app_settings_lock_style() == 3) app_settings_set_lock_style(0);
+    }
+    if (board_sd_path_equal(app_settings_wallpaper_path(), path)) {
+        app_settings_set_wallpaper_path("");
+        if (app_settings_lock_style() == 1) app_settings_set_lock_style(0);
+    }
 }
 
 static bool transfer_file_moved(const char *old_path, const char *new_path, uint32_t size) {
-    bool saved = !transfer_book_file(old_path) || (book_progress_move_path(old_path, new_path) == ESP_OK &&
-        book_title_clear(old_path) == ESP_OK);
-    if (transfer_book_file(old_path)) (void)book_highlight_store_relocate(old_path, new_path, size, NULL);
-    if (!strcmp(app_settings_system_font_path(), old_path)) app_settings_set_system_font_path(new_path);
-    if (!strcmp(app_settings_font_path(), old_path)) app_settings_set_font_path(new_path);
-    if (!strcmp(app_settings_wallpaper_path(), old_path)) app_settings_set_wallpaper_path(new_path);
+    if (!transfer_book_file(old_path)) return true;
+    const bool saved = book_progress_move_path(old_path, new_path) == ESP_OK && book_title_clear(old_path) == ESP_OK;
+    (void)book_highlight_store_relocate(old_path, new_path, size, NULL);
+    return saved;
+}
+
+static bool transfer_path_moved(const char *old_path, const char *new_path) {
+    // 只替换改名的根；保留设置原有的子路径字节，不跟随枚举拼写。
+    // Replace only the renamed root; keep the saved child bytes rather than the enumeration spelling.
+    const struct {
+        const char *(*get)(void);
+        void (*set)(const char *);
+    } settings[] = {
+        {app_settings_system_font_path, app_settings_set_system_font_path},
+        {app_settings_font_path, app_settings_set_font_path},
+        {app_settings_wallpaper_path, app_settings_set_wallpaper_path},
+        {app_settings_bookmark_path, app_settings_set_bookmark_path},
+        {app_settings_avatar_path, app_settings_set_avatar_path},
+        {app_settings_book_background_path, NULL},
+    };
+    bool saved = true;
+    char updated[288];
+    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); ++i) {
+        const char *suffix = board_sd_path_suffix(settings[i].get(), old_path);
+        if (!suffix) continue;
+        const int len = snprintf(updated, sizeof(updated), "%s%s", new_path, suffix);
+        if (len < 0 || (size_t)len >= sizeof(updated)) {
+            saved = false;
+        } else if (settings[i].set) {
+            settings[i].set(updated);
+            if (strcmp(settings[i].get(), updated)) saved = false;
+        } else if (!app_settings_relocate_book_background(updated)) {
+            saved = false;
+        }
+    }
     return saved;
 }
 
@@ -2284,7 +2322,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                 .root_dir = s_root.path, .is_flash = s_root.is_flash,
                 .locale = ui_locale_tag(), .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_capacity_roots[s_root.is_flash],
                 .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
-                .file_moved_cb = transfer_file_moved,
+                .file_moved_cb = transfer_file_moved, .path_moved_cb = transfer_path_moved,
                 .wallpaper_set_cb = transfer_set_wallpaper,
                 .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                 .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,

@@ -55,6 +55,12 @@ bool board_sd_is_mounted(void);
 /// 更新空间快照，不重挂载、不写卡；勿在 render 中调用。
 /// Refresh allocation statistics without remounting or writing; never call from render.
 esp_err_t board_sd_refresh_space(void);
+/// 使用 FatFs 长文件名大小写规则比较同一路径；不访问卡、不解析短名或点路径。
+/// Compare paths with FatFs long-name case folding; no I/O, short aliases, or dot-path resolution.
+bool board_sd_path_equal(const char *path, const char *other);
+/// 返回 path 中同路径后的空串或下级的 / 后缀；不匹配返回 NULL，字符宽度可不同。
+/// Return a borrowed empty or slash-led suffix in path, or NULL on mismatch, even with differing UTF-8 widths.
+const char *board_sd_path_suffix(const char *path, const char *base);
 /// 读取已挂载 TF 的隐藏/系统属性；不挂载也不写入。/ Read FAT hidden/system attributes without mounting or writing.
 esp_err_t board_sd_path_hidden(const char *path, bool *hidden);
 typedef struct board_sd_dir board_sd_dir_t;

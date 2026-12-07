@@ -18,3 +18,8 @@ FRESULT f_closedir(FF_DIR *root);
 FRESULT f_readdir(FF_DIR *root,FILINFO *info);
 int ff_mutex_take(int drive);
 void ff_mutex_give(int drive);
+// 生命周期夹具只需要 ASCII；路径大小写专项另测 FatFs 的多字节映射。
+// The lifecycle fixture needs ASCII only; dedicated path tests cover multibyte FatFs mappings.
+static inline uint32_t ff_wtoupper(uint32_t cp) {
+    return cp >= 'a' && cp <= 'z' ? cp - ('a' - 'A') : cp;
+}

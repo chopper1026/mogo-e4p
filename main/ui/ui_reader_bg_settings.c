@@ -24,6 +24,7 @@
 #include "ui_reader_background.h"
 #include "ui_image_dither.h"
 #include "image_decode.h"
+#include "board_sd.h"
 #include "settings.h"
 #include "esp_heap_caps.h"
 #include <dirent.h>
@@ -107,6 +108,7 @@ static int s_count;
 static int s_page;
 static bool s_offline;
 static bool s_scroll_pending;
+static bool s_show_all;
 
 static uint8_t *s_thumbs[RBG_GALLERY_SLOTS];
 static uint8_t s_thumb_state[RBG_GALLERY_SLOTS]; // 0 待解码 / 1 就绪 / 2 失败
@@ -138,6 +140,7 @@ static EpdRect rbg_builtin_card_rect(int slot) {
                      RBG_BUILTIN_CARD_W, RBG_BUILTIN_CARD_H};
 }
 
+static EpdRect rbg_scope_rect(void) { return (EpdRect){276, RBG_CUSTOM_SEC_Y + 4, 164, 46}; }
 static EpdRect rbg_pager_prev_rect(void) { return (EpdRect){452, RBG_CUSTOM_SEC_Y + 2, 56, 50}; }
 static EpdRect rbg_pager_next_rect(void) { return (EpdRect){592, RBG_CUSTOM_SEC_Y + 2, 56, 50}; }
 
@@ -164,6 +167,7 @@ static EpdRect rbg_sheet_builtin_rect(int slot) {
                      RBG_BUILTIN_CARD_W, RBG_SHEET_BUILTIN_H};
 }
 
+static EpdRect rbg_sheet_scope_rect(void) { return (EpdRect){276, RBG_SHEET_CUSTOM_Y + 1, 164, 46}; }
 static EpdRect rbg_sheet_prev_rect(void) { return (EpdRect){452, RBG_SHEET_CUSTOM_Y, 56, 48}; }
 static EpdRect rbg_sheet_next_rect(void) { return (EpdRect){592, RBG_SHEET_CUSTOM_Y, 56, 48}; }
 
@@ -285,7 +289,9 @@ static bool rbg_items_reserve(size_t need) {
 }
 
 static int rbg_item_compare(const void *a, const void *b) {
-    return strcasecmp(((const rbg_item_t *)a)->name, ((const rbg_item_t *)b)->name);
+    const rbg_item_t *x = (const rbg_item_t *)a, *y = (const rbg_item_t *)b;
+    int cmp = strcasecmp(x->name, y->name);
+    return cmp ? cmp : strcmp(x->path, y->path);
 }
 
 static bool rbg_is_png(const char *path) {
@@ -293,15 +299,9 @@ static bool rbg_is_png(const char *path) {
     return ext && !strcasecmp(ext, ".png");
 }
 
-static bool rbg_scan_dir(const char *root) {
-    s_count = 0;
-    s_offline = false;
+static bool rbg_scan_append(const char *root) {
     DIR *dir = opendir(root);
-    if (!dir) {
-        if (errno == ENOENT) return true;
-        s_offline = true;
-        return false;
-    }
+    if (!dir) return errno == ENOENT;
     bool complete = true;
     struct dirent *entry;
     for (;;) {
@@ -324,8 +324,45 @@ static bool rbg_scan_dir(const char *root) {
         ++s_count;
     }
     if (closedir(dir) != 0) complete = false;
+    return complete;
+}
+
+static bool rbg_scan_active(void) {
+    s_count = 0;
+    s_offline = !board_sd_is_mounted();
+    if (s_offline) return false;
+    bool complete = true;
+    if (!s_show_all) {
+        complete = rbg_scan_append("/sdcard/pictures/backgrounds");
+    } else {
+        static const char *const roots[] = {
+            "/sdcard/pictures/backgrounds",
+            "/sdcard/pictures/wallpapers",
+            "/sdcard/pictures/covers",
+            "/sdcard/pictures",
+        };
+        for (unsigned i = 0; i < sizeof(roots) / sizeof(roots[0]); ++i) {
+            if (!rbg_scan_append(roots[i])) complete = false;
+        }
+    }
+    s_offline = !board_sd_is_mounted();
+    if (s_offline) {
+        s_count = 0;
+        return false;
+    }
     if (s_count > 1) qsort(s_items, (size_t)s_count, sizeof(*s_items), rbg_item_compare);
     return complete;
+}
+
+static void rbg_locate_active_page(void) {
+    s_page = 0;
+    const char *active = app_settings_book_background_path();
+    for (int i = 0; i < s_count; ++i) {
+        if (board_sd_path_equal(s_items[i].path, active)) {
+            s_page = i / RBG_GALLERY_SLOTS;
+            break;
+        }
+    }
 }
 
 static int rbg_gallery_pages(void) {
@@ -544,7 +581,7 @@ static void rbg_render_preview(uint8_t *fb) {
     const char *hint = s_notice[0] ? s_notice : "左右或上下滑动切换";
     rbg_text_fit(fb, (EpdRect){48, 924, 588, 32}, 18, 22, hint, EPD_DRAW_ALIGN_CENTER, false);
 
-    const bool active = !strcmp(app_settings_book_background_path(), path);
+    const bool active = board_sd_path_equal(app_settings_book_background_path(), path);
     EpdRect btn = rbg_preview_apply_btn();
     if (active) {
         ui_fill_round_rect_raw(fb, btn, 20, 0xe8);
@@ -630,7 +667,14 @@ static void rbg_render_main(uint8_t *fb) {
     char custom_hdr[64];
     if (!s_offline && s_count > 0) snprintf(custom_hdr, sizeof(custom_hdr), ui_tr("自定义图片 · %d 张"), s_count);
     else snprintf(custom_hdr, sizeof(custom_hdr), "%s", ui_tr("自定义图片"));
-    rbg_text_fit(fb, (EpdRect){36, RBG_CUSTOM_SEC_Y + 8, 404, 38}, 22, 26, custom_hdr, EPD_DRAW_ALIGN_LEFT, false);
+    rbg_text_fit(fb, (EpdRect){36, RBG_CUSTOM_SEC_Y + 8, 232, 38}, 22, 26, custom_hdr, EPD_DRAW_ALIGN_LEFT, false);
+
+    if (!s_offline) {
+        EpdRect scope = rbg_scope_rect();
+        rbg_stroke_rect(fb, scope, 10, s_show_all ? 2 : 1, s_show_all ? UI_GRAY_BLACK : 0x70);
+        rbg_text_fit(fb, (EpdRect){scope.x + 8, scope.y + 4, scope.width - 16, scope.height - 8},
+                     19, 22, s_show_all ? "全部图片" : "背景目录", EPD_DRAW_ALIGN_CENTER, false);
+    }
 
     if (!s_offline && s_count > 0) {
         int pages = rbg_gallery_pages();
@@ -653,7 +697,8 @@ static void rbg_render_main(uint8_t *fb) {
     } else {
         const char *hint = s_offline ? "请插入 TF 卡以使用自定义图片" :
                            s_count > 0 ? "点选即用 · 长按全屏预览" :
-                           "可将 JPG / PNG 放入 TF 卡 pictures 文件夹";
+                           s_show_all ? "可将 JPG / PNG 放入 TF 卡 pictures 文件夹" :
+                                        "将图片放入 pictures/backgrounds，或切全部图片";
         rbg_text_fit(fb, (EpdRect){36, RBG_NOTICE_Y, 612, 28}, 18, 22, hint, EPD_DRAW_ALIGN_LEFT, false);
     }
 
@@ -664,7 +709,9 @@ static void rbg_render_main(uint8_t *fb) {
         rbg_text_fit(fb, (EpdRect){60, empty.y + 66, 564, 40}, 24, 28,
                      s_offline ? "TF 卡未插入" : "暂无自定义图片", EPD_DRAW_ALIGN_CENTER, false);
         rbg_text_fit(fb, (EpdRect){60, empty.y + 122, 564, 38}, 18, 22,
-                     s_offline ? "内置纯白、方格与点阵背景仍可正常使用" : "请将 JPG / PNG 放入 TF 卡 pictures 文件夹",
+                     s_offline ? "内置纯白、方格与点阵背景仍可正常使用" :
+                     s_show_all ? "请将 JPG / PNG 放入 TF 卡 pictures 文件夹" :
+                                  "请放入 pictures/backgrounds，或点击上方切全部图片",
                      EPD_DRAW_ALIGN_CENTER, false);
     } else {
         for (int slot = 0; slot < RBG_GALLERY_SLOTS; ++slot) {
@@ -672,7 +719,7 @@ static void rbg_render_main(uint8_t *fb) {
             if (index >= s_count) break;
             EpdRect card = rbg_gallery_card_rect(slot);
             EpdRect thumb = rbg_gallery_thumb_rect(slot);
-            bool active = !strcmp(s_items[index].path, active_path);
+            bool active = board_sd_path_equal(s_items[index].path, active_path);
             rbg_draw_thumb(fb, thumb, slot);
             rbg_stroke_rect(fb, (EpdRect){card.x + 12, card.y + 8, RBG_THUMB_W + 8, RBG_THUMB_H + 8},
                             6, active ? 3 : 1, active ? UI_GRAY_BLACK : 0x90);
@@ -708,7 +755,7 @@ static int rbg_active_preview_index(void) {
     int b = rbg_builtin_index_of(active);
     if (b >= 0) return b;
     for (int i = 0; i < s_count; ++i) {
-        if (!strcmp(s_items[i].path, active)) return RBG_BUILTIN_COUNT + i;
+        if (board_sd_path_equal(s_items[i].path, active)) return RBG_BUILTIN_COUNT + i;
     }
     return 0;
 }
@@ -737,18 +784,13 @@ void ui_reader_bg_settings_open(void) {
     s_preview_pending = false;
     s_apply_index = -1;
     s_scroll_pending = false;
+    s_show_all = false;
     s_notice[0] = 0;
     s_page = 0;
-    if (!rbg_scan_dir("/sdcard/pictures") && !s_offline) {
+    if (!rbg_scan_active() && !s_offline) {
         snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("图片列表未完整读取"));
     }
-    const char *active = app_settings_book_background_path();
-    for (int i = 0; i < s_count; ++i) {
-        if (!strcmp(s_items[i].path, active)) {
-            s_page = i / RBG_GALLERY_SLOTS;
-            break;
-        }
-    }
+    rbg_locate_active_page();
     rbg_sync_hero_request();
 }
 
@@ -762,6 +804,7 @@ void ui_reader_bg_settings_close(void) {
     s_page = 0;
     s_offline = false;
     s_scroll_pending = false;
+    s_show_all = false;
     s_hero_ready = false;
     s_hero_pending = false;
     s_hero_path[0] = 0;
@@ -851,7 +894,7 @@ app_redraw_t ui_reader_bg_settings_gesture(const ui_gesture_event_t *ev) {
         }
         if (ui_rect_hit(rbg_preview_apply_btn(), ev->x0, ev->y0)) {
             const char *path = rbg_preview_path_at(s_preview_index);
-            if (!strcmp(app_settings_book_background_path(), path)) return APP_REDRAW_NONE;
+            if (board_sd_path_equal(app_settings_book_background_path(), path)) return APP_REDRAW_NONE;
             if (s_preview_index < RBG_BUILTIN_COUNT) {
                 rbg_select_builtin(s_preview_index);
                 return APP_REDRAW_PAGE;
@@ -904,6 +947,18 @@ app_redraw_t ui_reader_bg_settings_gesture(const ui_gesture_event_t *ev) {
         return APP_REDRAW_PAGE;
     }
 
+    if (tap && !s_offline && ui_rect_hit(rbg_scope_rect(), ev->x0, ev->y0)) {
+        s_show_all = !s_show_all;
+        rbg_thumbs_release();
+        s_apply_index = -1;
+        s_notice[0] = 0;
+        if (!rbg_scan_active() && !s_offline) {
+            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("图片列表未完整读取"));
+        }
+        rbg_locate_active_page();
+        return APP_REDRAW_PAGE;
+    }
+
     if (tap && !s_offline && s_count > 0) {
         if (ui_rect_hit(rbg_pager_prev_rect(), ev->x0, ev->y0) && s_page > 0) {
             --s_page;
@@ -928,7 +983,7 @@ app_redraw_t ui_reader_bg_settings_gesture(const ui_gesture_event_t *ev) {
                 rbg_open_preview(RBG_BUILTIN_COUNT + index);
                 return APP_REDRAW_PAGE;
             }
-            if (!strcmp(app_settings_book_background_path(), s_items[index].path)) {
+            if (board_sd_path_equal(app_settings_book_background_path(), s_items[index].path)) {
                 snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("当前已使用此背景"));
                 return APP_REDRAW_PAGE;
             }
@@ -988,16 +1043,10 @@ void ui_reader_bg_settings_media_ready(void) {
     rbg_thumbs_release();
     s_offline = false;
     s_page = 0;
-    if (!rbg_scan_dir("/sdcard/pictures") && !s_offline) {
+    if (!rbg_scan_active() && !s_offline) {
         snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("图片列表未完整读取"));
     }
-    const char *active = app_settings_book_background_path();
-    for (int i = 0; i < s_count; ++i) {
-        if (!strcmp(s_items[i].path, active)) {
-            s_page = i / RBG_GALLERY_SLOTS;
-            break;
-        }
-    }
+    rbg_locate_active_page();
     rbg_sync_hero_request();
 }
 
@@ -1029,18 +1078,13 @@ void ui_reader_bg_sheet_open(void) {
     s_preview_pending = false;
     s_apply_index = -1;
     s_scroll_pending = false;
+    s_show_all = false;
     s_notice[0] = 0;
     s_page = 0;
-    if (!rbg_scan_dir("/sdcard/pictures") && !s_offline) {
+    if (!rbg_scan_active() && !s_offline) {
         snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("图片列表未完整读取"));
     }
-    const char *active = app_settings_book_background_path();
-    for (int i = 0; i < s_count; ++i) {
-        if (!strcmp(s_items[i].path, active)) {
-            s_page = i / RBG_GALLERY_SLOTS;
-            break;
-        }
-    }
+    rbg_locate_active_page();
 }
 
 void ui_reader_bg_sheet_close(void) {
@@ -1054,6 +1098,7 @@ void ui_reader_bg_sheet_close(void) {
     s_page = 0;
     s_offline = false;
     s_scroll_pending = false;
+    s_show_all = false;
     s_apply_index = -1;
     s_preview_open = false;
     s_preview_ready = false;
@@ -1089,8 +1134,15 @@ void ui_reader_bg_sheet_render(uint8_t *fb) {
     char custom_hdr[64];
     if (!s_offline && s_count > 0) snprintf(custom_hdr, sizeof(custom_hdr), ui_tr("自定义图片 · %d 张"), s_count);
     else snprintf(custom_hdr, sizeof(custom_hdr), "%s", ui_tr("自定义图片"));
-    rbg_text_fit(fb, (EpdRect){36, RBG_SHEET_CUSTOM_Y + 6, 404, 36}, 21, 25, custom_hdr,
+    rbg_text_fit(fb, (EpdRect){36, RBG_SHEET_CUSTOM_Y + 6, 232, 36}, 21, 25, custom_hdr,
                  EPD_DRAW_ALIGN_LEFT, false);
+
+    if (!s_offline) {
+        EpdRect scope = rbg_sheet_scope_rect();
+        rbg_stroke_rect(fb, scope, 10, s_show_all ? 2 : 1, s_show_all ? UI_GRAY_BLACK : 0x70);
+        rbg_text_fit(fb, (EpdRect){scope.x + 8, scope.y + 4, scope.width - 16, scope.height - 8},
+                     18, 21, s_show_all ? "全部图片" : "背景目录", EPD_DRAW_ALIGN_CENTER, false);
+    }
 
     if (!s_offline && s_count > 0) {
         int pages = rbg_gallery_pages();
@@ -1115,7 +1167,8 @@ void ui_reader_bg_sheet_render(uint8_t *fb) {
     } else {
         const char *hint = s_offline ? "请插入 TF 卡以使用自定义图片" :
                            s_count > 0 ? "点选即用 · 轻点上方正文收起" :
-                           "可将 JPG / PNG 放入 TF 卡 pictures 文件夹";
+                           s_show_all ? "可将 JPG / PNG 放入 TF 卡 pictures 文件夹" :
+                                        "将图片放入 pictures/backgrounds，或切全部图片";
         rbg_text_fit(fb, (EpdRect){36, RBG_SHEET_NOTICE_Y, 612, 26}, 17, 20, hint,
                      EPD_DRAW_ALIGN_LEFT, false);
     }
@@ -1127,7 +1180,9 @@ void ui_reader_bg_sheet_render(uint8_t *fb) {
         rbg_text_fit(fb, (EpdRect){60, empty.y + 62, 564, 40}, 23, 27,
                      s_offline ? "TF 卡未插入" : "暂无自定义图片", EPD_DRAW_ALIGN_CENTER, false);
         rbg_text_fit(fb, (EpdRect){60, empty.y + 118, 564, 38}, 17, 21,
-                     s_offline ? "内置纯白、方格与点阵背景仍可正常使用" : "请将 JPG / PNG 放入 TF 卡 pictures 文件夹",
+                     s_offline ? "内置纯白、方格与点阵背景仍可正常使用" :
+                     s_show_all ? "请将 JPG / PNG 放入 TF 卡 pictures 文件夹" :
+                                  "请放入 pictures/backgrounds，或点击上方切全部图片",
                      EPD_DRAW_ALIGN_CENTER, false);
     } else {
         for (int slot = 0; slot < RBG_GALLERY_SLOTS; ++slot) {
@@ -1135,7 +1190,7 @@ void ui_reader_bg_sheet_render(uint8_t *fb) {
             if (index >= s_count) break;
             EpdRect card = rbg_sheet_gallery_rect(slot);
             EpdRect thumb = rbg_sheet_thumb_rect(slot);
-            bool active = !strcmp(s_items[index].path, active_path);
+            bool active = board_sd_path_equal(s_items[index].path, active_path);
             rbg_draw_thumb(fb, thumb, slot);
             rbg_stroke_rect(fb, (EpdRect){thumb.x - 4, thumb.y - 4, thumb.width + 8, thumb.height + 8},
                             6, active ? 3 : 1, active ? UI_GRAY_BLACK : 0x90);
@@ -1202,6 +1257,18 @@ app_redraw_t ui_reader_bg_sheet_gesture(const ui_gesture_event_t *ev, bool *back
         return APP_REDRAW_PAGE;
     }
 
+    if (!s_offline && ui_rect_hit(rbg_sheet_scope_rect(), ev->x0, ev->y0)) {
+        s_show_all = !s_show_all;
+        rbg_thumbs_release();
+        s_apply_index = -1;
+        s_notice[0] = 0;
+        if (!rbg_scan_active() && !s_offline) {
+            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("图片列表未完整读取"));
+        }
+        rbg_locate_active_page();
+        return APP_REDRAW_PAGE;
+    }
+
     if (!s_offline && s_count > 0) {
         if (ui_rect_hit(rbg_sheet_prev_rect(), ev->x0, ev->y0) && s_page > 0) {
             --s_page;
@@ -1217,7 +1284,7 @@ app_redraw_t ui_reader_bg_sheet_gesture(const ui_gesture_event_t *ev, bool *back
             if (!ui_rect_hit(rbg_sheet_gallery_rect(slot), ev->x0, ev->y0)) continue;
             int index = s_page * RBG_GALLERY_SLOTS + slot;
             if (index < 0 || index >= s_count) return APP_REDRAW_NONE;
-            if (!strcmp(app_settings_book_background_path(), s_items[index].path)) {
+            if (board_sd_path_equal(app_settings_book_background_path(), s_items[index].path)) {
                 snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("当前已使用此背景"));
                 return APP_REDRAW_PAGE;
             }

@@ -68,14 +68,32 @@ typedef struct {char path[288];char name[128];long long size;bool is_dir;} file_
 typedef struct {bool mounted,space_valid,present,needs_format;uint64_t filesystem_bytes,free_bytes,capacity_bytes;} board_sd_info_t;
 typedef enum {FILE_VIEW_LIST,FILE_VIEW_ACTIONS,FILE_VIEW_RENAME,FILE_VIEW_MOVE} file_view_t;
 static file_item_t s_files[24],s_selected;
+enum {
+    FILE_FOLDER_BOOKS = 0,
+    FILE_FOLDER_FONTS = 1,
+    FILE_FOLDER_WALLPAPERS = 2,
+    FILE_FOLDER_COVERS = 3,
+    FILE_FOLDER_BACKGROUNDS = 4,
+    FILE_FOLDER_PICTURES = 5,
+    FILE_FOLDER_SHORTCUT_COUNT = 6,
+    FILE_FOLDER_ALL = 6,
+};
 static int s_count,s_folder,s_page,s_pager_pressed=-1;
+static int s_counts[FILE_FOLDER_SHORTCUT_COUNT];
 static bool s_scan_pending,s_sd_format_confirm,s_pager_paint_pending,s_delete_confirm;
 static char s_message[96],s_sd_notice[64],s_dir[288]="/sdcard";
 static board_sd_info_t s_sd;
 static file_view_t s_view;
-static const char *const names[]={"书籍","图片","字体","TF 卡目录"};
+static const char *const names[]={"书籍","字体","常规壁纸","透明书封","阅读背景","图片总目录","全部文件"};
+static const char *const shortcut_dirs[]={"books","fonts","wallpapers","covers","backgrounds","pictures"};
+static const char *const shortcut_units[]={"%d 本 · %s","%d 个 · %s","%d 张 · %s","%d 张 · %s","%d 张 · %s","%d 张 · %s"};
+static const ui_icon_t shortcut_icons[]={UI_ICON_BOOK_OPEN,UI_ICON_TYPE,UI_ICON_TICKET,UI_ICON_BOOKMARK,UI_ICON_CONTRAST,UI_ICON_FOLDER};
 static const char *app_settings_books_dir(void){return "/sdcard/books";}
 static const char *app_settings_fonts_dir(void){return "/sdcard/fonts";}
+static void files_free(void){}
+static void ensure_standard_dirs(void){}
+static int home_count_refreshes;
+static void refresh_home_counts(void){++home_count_refreshes;}
 static void render_rename(uint8_t *fb){(void)fb;assert(false);}
 static void ui_draw_button(uint8_t *fb,EpdRect r,const char *s,bool on){
     (void)on;ui_draw_control_frame(fb,r,8,0);ui_text_box(fb,r,24,s,EPD_DRAW_ALIGN_CENTER,false);
@@ -87,9 +105,10 @@ static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const void *protect
 '''
     code += "static bool cloudzao_available(void){return CLOUDZAO_FIXTURE_CONFIGURED;}\n"
     code += host.function("draw_cloudzao_logo", FILES) + "\n"
-    for name in ("copy_utf8", "folder_root", "visible_rows", "root_rows", "file_row_rect", "file_row_index",
+    for name in ("copy_utf8", "folder_entry_root", "folder_root", "visible_rows", "file_row_rect", "file_row_index",
                  "file_pager_pages", "draw_file_pager", "file_pager_paint", "file_pager_event",
-                 "home_transfer_count", "home_transfer_rect", "home_sync_rect", "storage_card_rect", "sd_needs_format", "file_icon", "file_detail",
+                 "home_transfer_count", "home_transfer_rect", "home_sync_rect", "home_shortcut_rect", "home_all_files_rect",
+                 "storage_card_rect", "sd_needs_format", "file_icon", "file_detail",
                  "file_rule", "file_card_border", "fit_name", "file_list_name", "draw_file_row",
                  "render_actions", "storage_space_valid", "storage_amount", "storage_usage", "render"):
         code += host.function(name, FILES) + "\n"
@@ -122,7 +141,7 @@ static const char *esp_err_to_name(esp_err_t err){(void)err;return "ERROR";}
 #define ESP_ERR_NOT_FINISHED 7
 #endif
 '''
-    for name in ("rescan_current", "leave_folder", "on_gesture", "files_back_level", "files_back"):
+    for name in ("rescan_current", "enter_folder", "leave_folder", "on_gesture", "files_back_level", "files_back"):
         code += host.function(name, FILES) + "\n"
     code += (ROOT / "tools/file_ui_host_test.c").read_text()
     return code

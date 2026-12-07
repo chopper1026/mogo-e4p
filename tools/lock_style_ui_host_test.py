@@ -9,6 +9,7 @@ import re,json
 import file_ui_host_test as native
 import reader_title_style_preview as host
 from ticket_background_ui_host_test import branch
+from home_cover_cache_host_test import sd_path_test_source
 ROOT=Path(__file__).resolve().parents[1]
 
 def unit(assets=None):
@@ -56,7 +57,7 @@ static time_t host_time(time_t *p){if(p)*p=fake_time;return fake_time;}
 #define time host_time
 static bool failed_save,available=true,images_ready=true,images_fail;
 static bool complete_during_state;
-static char wallpaper[288]="/sdcard/pictures/00.jpg",bookmark[288]="/sdcard/pictures/03.png";
+static char wallpaper[288]="/sdcard/pictures/wallpapers/00.jpg",bookmark[288]="/sdcard/pictures/covers/10.png";
 static uint8_t fixture[342*608/2],small_fixture[2][3][160*284/2];
 static bool fixture_read(const char *name,uint8_t *out,unsigned ow,unsigned oh){
  if(!HOST_ASSETS[0])return false;
@@ -108,9 +109,13 @@ static void lock_images_open(void){available=true;++revision;}
 static unsigned lock_images_revision(void){return revision;}
 static void lock_images_request(const lock_image_request_t *r,int n){assert(n<=8);for(int i=0;i<n;++i)assert(r[i].path);++requests;}
 static lock_image_item_t *lock_images_catalogue(int *count,bool *finished){
- *finished=available;*count=7;if(!available)return NULL;available=false;++scans;
- lock_image_item_t *p=calloc(7,sizeof(*p));assert(p);
- for(int i=0;i<7;++i){snprintf(p[i].path,sizeof(p[i].path),"/sdcard/pictures/%02d.%s",i,i>=3?"png":"jpg");snprintf(p[i].name,sizeof(p[i].name),"海岸风景与阅读书封%d.%s",i,i>=3?"png":"jpg");p[i].key=i+(catalogue_changed?100:0);}return p;
+ *finished=available;*count=13;if(!available)return NULL;available=false;++scans;
+ lock_image_item_t *p=calloc(13,sizeof(*p));assert(p);
+ for(int i=0;i<7;++i){snprintf(p[i].path,sizeof(p[i].path),"/sdcard/pictures/wallpapers/%02d.%s",i,i>=3?"png":"jpg");snprintf(p[i].name,sizeof(p[i].name),"海岸风景与阅读书封%d.%s",i,i>=3?"png":"jpg");p[i].key=i+(catalogue_changed?100:0);}
+ for(int i=0;i<4;++i){snprintf(p[7+i].path,sizeof(p[7+i].path),"/sdcard/pictures/covers/%02d.png",10+i);snprintf(p[7+i].name,sizeof(p[7+i].name),"透明书封素材%d.png",i);p[7+i].key=20+i+(catalogue_changed?100:0);}
+ snprintf(p[11].path,sizeof(p[11].path),"/sdcard/pictures/90.jpg");snprintf(p[11].name,sizeof(p[11].name),"旧壁纸90.jpg");p[11].key=90+(catalogue_changed?100:0);
+ snprintf(p[12].path,sizeof(p[12].path),"/sdcard/pictures/91.png");snprintf(p[12].name,sizeof(p[12].name),"旧书封91.png");p[12].key=91+(catalogue_changed?100:0);
+ return p;
 }
 static const uint8_t *lock_images_pixels(const char *p,bool b,bool large,lock_image_state_t *state){
  const char *last=strrchr(p,'/');int index=last?atoi(last+1):0;
@@ -146,7 +151,7 @@ static void ui_lock_clock_draw(uint8_t *fb,const ui_lock_clock_face_t *f){(void)
         if(!strcmp(text,"你的书架，自动拼贴")||!strcmp(text,"系统默认")||!strcmp(text,"显示关机状态"))++unrelated_labels;
     }
     char fit[288];''')
-    code+=src
+    code+=sd_path_test_source()+src
     code+=host.function("draw_shutdown_hint", ROOT/"main/ui/ui_power_dialog.c")+"\n"
     code+=r'''
 enum {SETTINGS_MAIN,SETTINGS_LOCK_STYLE};
@@ -197,7 +202,7 @@ int main(int argc,char **argv){
  fixture_read("wall-0",fixture,342,608);
  for(font_percent=100;font_percent<=200;font_percent+=10){
   ui_lock_style_open(fb);assert(pump()==1);
-  assert(s_count==7&&s_catalogue_ready);
+  assert(s_count==13&&s_catalogue_ready);
   for(int tab=0;tab<STANDBY_STYLE_COUNT;++tab){
    EpdRect r=card_rect(tab);assert(tap(r.x,r.y)&&s_tab==tab);
    if(tab==0||tab==3)assert(tap(36,758));
@@ -271,7 +276,13 @@ int main(int argc,char **argv){
   assert(tap(246,758)&&s_pending==-1&&strstr(wallpaper,"04.png"));before=writes;ui_lock_style_tick(3500);assert(writes==before);
   images_fail=true;assert(tap(36,758)&&strstr(s_notice,"无法加载")&&writes==before);images_fail=false;
   images_ready=false;assert(tap(36,758)&&s_pending==3);images_ready=true;ui_lock_style_tick(4000);assert(selected_style==1&&strstr(wallpaper,"03.png"));
-  assert(tap(card_rect(3).x,card_rect(3).y)&&s_tab==3);assert(image_count()==7);unsigned prepared=bookmark_prepares;
+  assert(tap(card_rect(3).x,card_rect(3).y)&&s_tab==3);assert(image_count()==4);
+  // 书封默认只显示 covers 目录，点切换按钮显示全部图片，再点切回书封目录。
+  // Transparent cover defaults to covers/, toggles to all 13 images and back to covers/.
+  assert(tap(348,714)&&image_count()==13);
+  ui_lock_style_render(fb);
+  assert(tap(348,714)&&image_count()==4);
+  unsigned prepared=bookmark_prepares;
   assert(tap(36,758)&&selected_style==3&&bookmark_prepares==prepared+1);
   assert(tap(528,110)&&bookmark_mode==1);
   assert(bookmark_prepares==prepared+2&&!bookmark_prepare_crop);
@@ -279,11 +290,12 @@ int main(int argc,char **argv){
   assert(tap(398,110)&&bookmark_mode==0&&bookmark_prepares==prepared+3&&bookmark_prepare_crop);
   for(int i=0;i<8;++i)ui_lock_style_tick(5000+i*200);
   ++revision;assert(!ui_lock_style_tick(7000)); // 不可见预读完成不得刷新。 / Completed invisible prefetch must not refresh.
-  assert(tap(36,258));images_ready=false;complete_during_state=true;
+  assert(tap(36,258));assert(image_count()==7);assert(tap(348,714)&&image_count()==13);assert(tap(348,714)&&image_count()==7);
+  images_ready=false;complete_during_state=true;
   request_images();assert(ui_lock_style_tick(7300)); // 状态快照与最后完成竞争时仍能观察到结果。 / Final worker completion racing the snapshot stays observable.
   ui_lock_style_media_lost();assert(!s_items&&!s_count&&s_preview==-1&&s_pending==-1);ui_lock_style_render(fb);
-  ui_lock_style_media_ready();ui_lock_style_tick(6000);assert(s_count==7);ui_lock_style_close();
-  strcpy(wallpaper,"/sdcard/pictures/00.jpg");selected_style=1;
+  ui_lock_style_media_ready();ui_lock_style_tick(6000);assert(s_count==13);ui_lock_style_close();
+  strcpy(wallpaper,"/sdcard/pictures/wallpapers/00.jpg");selected_style=1;
  }
  // 真实设置分发覆盖长按、返回、底部导航、按键和锁前清理。 / Actual settings dispatch keeps holds, Back, bottom navigation, keys and lock cleanup connected.
  app_ctx_t ctx={.fb=fb};s_page=SETTINGS_LOCK_STYLE;ui_lock_style_open(fb);ui_lock_style_tick(8000);
@@ -302,16 +314,16 @@ int main(int argc,char **argv){
  s_page=SETTINGS_LOCK_STYLE;ui_lock_style_open(fb);ui_lock_style_tick(9000);images_ready=false;assert(tap(36,758)&&s_pending>=0);
  route_before_lock();assert(!s_open&&s_pending==-1&&s_page==SETTINGS_MAIN&&!ui_lock_style_tick(9500));images_ready=true;
  // 可见冷图分批完成时，也只做一次最终刷新。 / A cold visible batch settles exactly once, even when files finish in separate ticks.
- ui_lock_style_media_lost();selected_style=1;strcpy(wallpaper,"/sdcard/pictures/00.jpg");strcpy(bookmark,"/sdcard/pictures/03.png");
+ ui_lock_style_media_lost();selected_style=1;strcpy(wallpaper,"/sdcard/pictures/wallpapers/00.jpg");strcpy(bookmark,"/sdcard/pictures/covers/10.png");
  ready_mask=0;ui_lock_style_open(fb);assert(pump()==0&&face_prepares);
  for(int i=0;i<3;++i){ready_mask|=1u<<i;++revision;assert(!ui_lock_style_tick(10000+i*200));}
- s_page=SETTINGS_LOCK_STYLE;complete_on_state_call=state_calls+2;complete_ready_mask=1u<<3;++revision;
+ s_page=SETTINGS_LOCK_STYLE;complete_on_state_call=state_calls+2;complete_ready_mask=1u<<10;++revision;
  assert(route_tick(&ctx)==APP_REDRAW_NONE); // 最后一张在本轮状态采样中完成。 / Last image completes during the current status snapshot.
  assert(route_tick(&ctx)==APP_REDRAW_FULL);assert(!pump());
  ready_mask=~0u;++revision;assert(!pump()); // 不可见的下一页完成不驱动显示。 / Invisible next-page completion does not drive the display.
  unsigned before_faces=face_prepares,before_scans=scans;uint8_t *retained=s_faces[2];
- ui_lock_style_close();assert(s_faces[2]==retained&&s_items&&s_count==7);
- ui_lock_style_open(fb);assert(s_faces[2]==retained&&s_count==7);ui_lock_style_render(fb);
+ ui_lock_style_close();assert(s_faces[2]==retained&&s_items&&s_count==13);
+ ui_lock_style_open(fb);assert(s_faces[2]==retained&&s_count==13);ui_lock_style_render(fb);
  assert(!pump()&&face_prepares==before_faces&&scans==before_scans+1); // 重进仅核对元数据。 / Reentry only validates metadata.
  ui_lock_style_close();fake_time+=60;ui_lock_style_open(fb);assert(pump()==1&&face_prepares==before_faces+1); // 跨分钟仅更新时钟预览。 / Minute changes refresh only the clock.
  before_faces=face_prepares;ui_lock_style_close();++progress_revision;ui_lock_style_open(fb);assert(pump()==1&&face_prepares==before_faces+2);

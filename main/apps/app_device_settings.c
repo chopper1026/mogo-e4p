@@ -667,6 +667,9 @@ static bool wallpaper_scan_dir(const char *root) {
 static void wallpaper_scan(void) {
     s_wallpaper_count = s_wallpaper_page = 0;
     wallpaper_scan_dir("/sdcard/pictures");
+    wallpaper_scan_dir("/sdcard/pictures/wallpapers");
+    wallpaper_scan_dir("/sdcard/pictures/covers");
+    wallpaper_scan_dir("/sdcard/pictures/backgrounds");
     wallpaper_scan_dir("/sdcard/images");
     wallpaper_scan_dir("/sdcard");
 }

@@ -2387,15 +2387,12 @@ static esp_err_t media_upload_handler(httpd_req_t *req, const char *root, unsign
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
         httpd_query_key_value(query, "name", encoded, sizeof(encoded)) != ESP_OK ||
         !decode_name_limit(encoded, name, sizeof(name), kind)) return respond_error(req, 400);
-    if (mkdir(root, 0775) && errno != EEXIST) return respond_error(req, 507);
-    int resolved = resolve_mutation_path(root, name, path, sizeof(path));
-    if (resolved) return respond_error(req, resolved);
-    snprintf(part, sizeof(part), "%s.part", path);
-    bool overwrite = httpd_query_key_value(query, "overwrite", replace, sizeof(replace)) == ESP_OK && !strcmp(replace, "1");
     char wallpaper[8] = {0};
     bool set_wallpaper = kind == 1 && httpd_query_key_value(query, "wallpaper", wallpaper, sizeof(wallpaper)) == ESP_OK && !strcmp(wallpaper, "1");
     if (set_wallpaper && !s_cfg.wallpaper_set_cb)
         return wifi_response(req, "503 Service Unavailable", "{\"error\":\"锁屏壁纸设置不可用\"}");
+    const char *dest_root = set_wallpaper ? "/sdcard/pictures/wallpapers" : root;
+    bool overwrite = httpd_query_key_value(query, "overwrite", replace, sizeof(replace)) == ESP_OK && !strcmp(replace, "1");
     portENTER_CRITICAL(&s_lock);
     if (!admission_begin(s_stopping || s_files_disabled, &s_upload_active)) {
         portEXIT_CRITICAL(&s_lock);
@@ -2405,14 +2402,23 @@ static esp_err_t media_upload_handler(httpd_req_t *req, const char *root, unsign
     memcpy(s_status.cur_name, name, strlen(name) + 1);
     s_status.cur_bytes = 0; s_status.cur_total = req->content_len;
     portEXIT_CRITICAL(&s_lock);
-    file_result_t result = upload_managed(path, part, NULL, req->content_len,
-        set_wallpaper && limit > 2u * 1024u * 1024u ? 2u * 1024u * 1024u : limit,
-        s_cfg.free_bytes_cb(s_cfg.free_bytes_ctx), overwrite, s_buffer, 16384, receive_http, req, upload_progress, NULL);
+    int prepare_error = 0;
+    if ((mkdir(root, 0775) && errno != EEXIST) ||
+        (set_wallpaper && mkdir(dest_root, 0775) && errno != EEXIST)) prepare_error = 507;
+    else prepare_error = resolve_mutation_path(dest_root, name, path, sizeof(path));
+    file_result_t result = {0};
+    if (!prepare_error) {
+        snprintf(part, sizeof(part), "%s.part", path);
+        result = upload_managed(path, part, NULL, req->content_len,
+            set_wallpaper && limit > 2u * 1024u * 1024u ? 2u * 1024u * 1024u : limit,
+            s_cfg.free_bytes_cb(s_cfg.free_bytes_ctx), overwrite, s_buffer, 16384, receive_http, req, upload_progress, NULL);
+    }
     bool wallpaper_failed = set_wallpaper && result.status == 200 && result.changed && !s_cfg.wallpaper_set_cb(path);
     portENTER_CRITICAL(&s_lock);
     s_upload_active = false;
     if (result.changed) { s_status.done_count++; s_status.changed_count++; }
     portEXIT_CRITICAL(&s_lock);
+    if (prepare_error) return respond_error(req, prepare_error);
     if (wallpaper_failed)
         return wifi_response(req, "500 Internal Server Error", "{\"error\":\"图片已上传，但设置锁屏壁纸失败\"}");
     return file_response(req, result, false, path);
@@ -2659,7 +2665,6 @@ static bool notify_sd_move_tree(const char *old_path, const char *new_path, unsi
                             st.st_size >= 0 && (uint64_t)st.st_size <= UINT32_MAX ? (uint32_t)st.st_size : 0);
     }
     if (!S_ISDIR(st.st_mode)) return true;
-    if (s_cfg.directory_moved_cb) s_cfg.directory_moved_cb(old_path, new_path);
     DIR *dir = opendir(new_path);
     if (!dir) return false;
     char *names = heap_caps_malloc(1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2778,7 +2783,8 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
             }
             if (status == 200) {
                 may_have_changed = true;
-                if (!notify_sd_move_tree(source, target, 0)) status = 500;
+                const bool settings_saved = !s_cfg.path_moved_cb || s_cfg.path_moved_cb(source, target);
+                if (!notify_sd_move_tree(source, target, 0) || !settings_saved) status = 500;
                 sync_upload_root_after_edit("rename", source, target);
             }
         } else {
@@ -2803,7 +2809,7 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
     set_error(ESP_OK);
     cJSON_Delete(json);
     if (status == 200) return files_error(req, "200 OK", "{\"ok\":true}");
-    if (status == 500) return files_error(req, "500 Internal Server Error", "{\"error\":\"存储空间不足或写入失败\"}");
+    if (status == 500) return files_error(req, "500 Internal Server Error", "{\"error\":\"文件已改名或移动，但关联数据未保存\"}");
     if (status == 404) return files_error(req, "404 Not Found", "{\"error\":\"文件或目录不存在\"}");
     if (status == 409) return files_error(req, "409 Conflict", "{\"error\":\"目标文件已存在\"}");
     if (status == 507) return files_error(req, "507 Insufficient Storage", "{\"error\":\"TF 卡空间不足或读写失败\"}");

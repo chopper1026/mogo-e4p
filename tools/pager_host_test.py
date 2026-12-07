@@ -17,6 +17,7 @@ unit=r'''
 #include <stdlib.h>
 #include <string.h>
 #include "assets/ui_icons.h"
+#include "ui/ui_locale.h"
 #define FILE_ROWS 9
 typedef struct {int x,y,width,height;} EpdRect;
 enum {EPD_DRAW_ALIGN_CENTER,UI_GRAY_WHITE=255,UI_GRAY_BLACK=0,UI_GRAY_LIGHT=0xc0};
@@ -43,7 +44,7 @@ unit+=function('ui_control_gray',root/'main/ui/ui_kit.h')+'\n'
 unit+=re.search(r'enum \{ UI_PAGER_NONE=[^}]+\};',header)[0]+'\n'
 for name in ('ui_rect_hit','icon_row_decode', 'icon_nibble','ui_draw_icon','ui_pager_area','ui_pager_rect','ui_pager_hit','ui_pager_target','ui_pager_draw'):
     unit+=function(name,kit)+'\n'
-for name in ('visible_rows','root_rows','file_pager_pages','draw_file_pager','file_pager_paint','file_pager_event'):
+for name in ('visible_rows','file_row_rect','file_row_index','file_pager_pages','draw_file_pager','file_pager_paint','file_pager_event'):
     unit+=function(name,files)+'\n'
 unit+=r'''
 static unsigned ink_in(EpdRect r){unsigned n=0;for(int y=r.y;y<r.y+r.height;++y)for(int x=r.x;x<r.x+r.width;++x)n+=pixels[y*684+x]<128;return n;}
@@ -81,16 +82,31 @@ int main(void){
  assert(pixels[1006*684+116]==240&&pixels[1055*684+203]==240);
  memset(pixels,240,sizeof(pixels));ui_pager_draw(pixels,"0本书 · 01/01",0,1,true,-1);for(int a=0;a<4;++a)assert(!ink_in(ui_pager_rect(a)));check_outside();
  app_ctx_t ctx={pixels,NULL};s_view=FILE_VIEW_LIST;s_folder=-1;s_count=96;s_page=5;
- assert(root_rows()==5&&file_pager_pages()==20);tap(&ctx,UI_PAGER_FIRST,0);tap(&ctx,UI_PAGER_PREVIOUS,0);tap(&ctx,UI_PAGER_NEXT,1);tap(&ctx,UI_PAGER_LAST,19);tap(&ctx,UI_PAGER_NEXT,19);tap(&ctx,UI_PAGER_PREVIOUS,18);
- assert(strstr(drawn_label,"共 20 页"));s_folder=3;assert(visible_rows()==9);s_folder=0;s_page=2;assert(file_pager_pages()==11);tap(&ctx,UI_PAGER_LAST,10);
- s_folder=3;s_view=FILE_VIEW_MOVE;s_page=1;assert(file_pager_pages()==14);tap(&ctx,UI_PAGER_LAST,13);tap(&ctx,UI_PAGER_FIRST,0);
- app_redraw_t redraw;ui_gesture_event_t e=event(UI_GESTURE_PRESS,UI_PAGER_NEXT);file_pager_event(&ctx,&e,&redraw);
+ app_redraw_t redraw=-1;
+ for(int a=0;a<4;++a){
+  ui_gesture_event_t home=event(UI_GESTURE_PRESS,a);
+  assert(!file_pager_event(&ctx,&home,&redraw));home.type=UI_GESTURE_TAP;
+  assert(!file_pager_event(&ctx,&home,&redraw));
+ }
+ assert(s_page==5&&s_pager_pressed<0&&!s_pager_paint_pending&&redraw==-1);
+ assert(file_row_index(36,215)==-1);
+ s_folder=0;assert(visible_rows()==9&&file_pager_pages()==11);
+ tap(&ctx,UI_PAGER_FIRST,0);tap(&ctx,UI_PAGER_PREVIOUS,0);tap(&ctx,UI_PAGER_NEXT,1);
+ tap(&ctx,UI_PAGER_LAST,10);tap(&ctx,UI_PAGER_NEXT,10);tap(&ctx,UI_PAGER_PREVIOUS,9);
+ assert(strstr(drawn_label,"共 11 页"));
+ assert(file_row_index(36,215)==81&&file_row_index(36,988)==89);
+ assert(file_row_index(36,214)==-1&&file_row_index(36,989)==-1);
+ s_page=10;assert(file_row_index(36,215+5*86)==95&&file_row_index(36,215+6*86)==-1);
+ s_folder=3;s_view=FILE_VIEW_MOVE;s_page=1;assert(file_pager_pages()==14);tap(&ctx,UI_PAGER_LAST,13);
+ assert(file_row_index(36,214)==91&&file_row_index(36,214+5*88)==-1);
+ tap(&ctx,UI_PAGER_FIRST,0);assert(file_row_index(36,829)==6&&file_row_index(36,830)==-1);
+ ui_gesture_event_t e=event(UI_GESTURE_PRESS,UI_PAGER_NEXT);file_pager_event(&ctx,&e,&redraw);
  e.type=UI_GESTURE_CANCEL;assert(file_pager_event(&ctx,&e,&redraw)&&redraw==APP_REDRAW_AREA&&!s_page&&s_pager_pressed<0);
  e=event(UI_GESTURE_PRESS,UI_PAGER_NEXT);file_pager_event(&ctx,&e,&redraw);e.type=UI_GESTURE_MOVE;e.x=340;
  assert(file_pager_event(&ctx,&e,&redraw)&&redraw==APP_REDRAW_AREA&&s_pager_pressed<0);e.type=UI_GESTURE_TAP;assert(file_pager_event(&ctx,&e,&redraw)&&redraw==APP_REDRAW_NONE&&!s_page);
  s_scan_pending=true;e=event(UI_GESTURE_TAP,UI_PAGER_LAST);assert(file_pager_event(&ctx,&e,&redraw)&&redraw==APP_REDRAW_NONE&&!s_page);s_scan_pending=false;
  s_view=FILE_VIEW_ACTIONS;assert(!file_pager_event(&ctx,&e,&redraw));s_view=FILE_VIEW_RENAME;assert(!file_pager_event(&ctx,&e,&redraw));
- printf("PASS: shared four-button geometry/targets, real outlined icon ink %u -> %u, navigation/list boundaries; root/subfolder/move paging, empty/single pages, press/release/cancel and scan/modal guards\n",plain,outlined);
+ printf("PASS: shared four-button geometry/targets, real outlined icon ink %u -> %u, navigation/list boundaries; no home paging; subfolder/move paging, empty/single pages, press/release/cancel and scan/modal guards\n",plain,outlined);
 }
 '''
 with tempfile.TemporaryDirectory() as folder:
@@ -101,4 +117,3 @@ with tempfile.TemporaryDirectory() as folder:
 file_source=files.read_text()
 assert '设为书籍目录' not in file_source and '设为字体目录' not in file_source
 assert 'app_settings_set_books_dir' not in file_source and 'app_settings_set_fonts_dir' not in file_source
-assert file_source.count('file_row_index(ev->x0, ev->y0)') == 4

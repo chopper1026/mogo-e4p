@@ -260,6 +260,8 @@ void app_settings_set_book_px(uint8_t px);
 bool app_settings_book_background_is_builtin(const char *path);
 const char *app_settings_book_background_path(void);
 bool app_settings_set_book_background_path(const char *path);
+/// 移动后的背景路径；移出图片目录时清除，写入失败保留原值。/ Relocate a background; clear outside Pictures, retain the old setting on write failure.
+bool app_settings_relocate_book_background(const char *path);
 /// 阅读时每 5/10/15/30 页全刷；0 关闭周期全刷，手动全刷仍可用。
 /// Full-screen cleanup every 5/10/15/30 turns; 0 disables periodic cleanup only.
 uint8_t app_settings_reader_full_pages(void);

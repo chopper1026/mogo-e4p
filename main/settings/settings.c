@@ -1591,6 +1591,18 @@ bool app_settings_set_book_background_path(const char *path) {
     return true;
 }
 
+bool app_settings_relocate_book_background(const char *path) {
+    static const char root[] = "/sdcard/pictures/";
+    char normalized[sizeof(s_book_background)];
+    if (!path || strnlen(path, sizeof(normalized)) >= sizeof(normalized)) return false;
+    if (strncasecmp(path, root, sizeof(root) - 1)) return app_settings_set_book_background_path("");
+    // 规范化固定前缀，兼容旧固件和备份的路径检查；合法路径保存失败不清空原设置。
+    // Normalize the fixed prefix for older firmware and backups; never clear on a valid path's save failure.
+    strlcpy(normalized, path, sizeof(normalized));
+    memcpy(normalized, root, sizeof(root) - 1);
+    return app_settings_set_book_background_path(normalized);
+}
+
 uint8_t app_settings_reader_full_pages(void) { return s_reader_full_pages; }
 void app_settings_set_reader_full_pages(uint8_t pages) {
     if ((pages != 0 && pages != 5 && pages != 10 && pages != 15 && pages != 30) ||

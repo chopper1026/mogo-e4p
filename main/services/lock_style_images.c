@@ -164,8 +164,15 @@ static lock_image_item_t *scan_images(unsigned generation,int *count) {
     size_t capacity=LOCK_SCAN_INITIAL_CAPACITY;
     lock_image_item_t *items=heap_caps_calloc(capacity,sizeof(*items),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!items)return NULL;
-    const char *roots[]={"/sdcard/pictures","/sdcard/images","/sdcard"};
-    for(unsigned r=0;r<3&&!cancelled(&generation);++r){
+    const char *roots[]={
+        "/sdcard/pictures/wallpapers",
+        "/sdcard/pictures/covers",
+        "/sdcard/pictures/backgrounds",
+        "/sdcard/pictures",
+        "/sdcard/images",
+        "/sdcard",
+    };
+    for(unsigned r=0;r<sizeof(roots)/sizeof(roots[0])&&!cancelled(&generation);++r){
         DIR *dir=opendir(roots[r]);if(!dir)continue;
         struct dirent *e;
         bool complete=true;

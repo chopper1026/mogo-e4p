@@ -930,7 +930,38 @@ static void transfer_entry_regression(app_ctx_t *ctx) {
     ctx->now_ms = 0;
 }
 
+static void file_media_settings_regression(void) {
+    const char *cover = "/sdcard/pictures/covers/Été.png", *renamed = "/sdcard/pictures/COVERS/Ä.png";
+    app_settings_set_bookmark_path(cover);
+    app_settings_set_avatar_path(cover);
+    assert(app_settings_set_book_background_path(cover));
+    app_settings_set_wallpaper_path("/sdcard/pictures/wallpapers/other.jpg");
+    app_settings_set_lock_style(3);
+    test_media_setting_fail = true;
+    assert(!transfer_path_moved("/sdcard/pictures/COVERS/été.png", renamed));
+    assert(!strcmp(app_settings_book_background_path(), cover) && !strcmp(app_settings_avatar_path(), cover));
+    test_media_setting_fail = false;
+    assert(transfer_path_moved("/sdcard/pictures/COVERS/été.png", renamed));
+    assert(!strcmp(app_settings_bookmark_path(), renamed) && !strcmp(app_settings_avatar_path(), renamed));
+    assert(!strcmp(app_settings_book_background_path(), renamed));
+    transfer_file_deleted("/sdcard/pictures/covers/ä.PNG");
+    assert(!*app_settings_bookmark_path() && !*app_settings_avatar_path() && !*app_settings_book_background_path());
+    assert(app_settings_lock_style() == 0);
+    assert(!strcmp(app_settings_wallpaper_path(), "/sdcard/pictures/wallpapers/other.jpg"));
+    assert(app_settings_set_book_background_path("/sdcard/pictures/Été/sub/Ⱥ.png"));
+    app_settings_set_bookmark_path("/sdcard/pictures/Été2/sub/Ⱥ.png");
+    assert(transfer_path_moved("/sdcard/pictures/été", "/sdcard/pictures/new"));
+    assert(transfer_file_moved("/sdcard/pictures/été/sub/ⱥ.png", "/sdcard/pictures/new/sub/ⱥ.png", 20));
+    assert(!strcmp(app_settings_book_background_path(), "/sdcard/pictures/new/sub/Ⱥ.png"));
+    assert(!strcmp(app_settings_bookmark_path(), "/sdcard/pictures/Été2/sub/Ⱥ.png"));
+    assert(app_settings_set_book_background_path(""));
+    app_settings_set_bookmark_path("");
+    app_settings_set_wallpaper_path("");
+    app_settings_set_lock_style(1);
+}
+
 int main(void) {
+    file_media_settings_regression();
     assert(transfer_signature_valid("",0)&&transfer_signature_valid("中文🙂",10));
     assert(!transfer_signature_valid("a\0b",3)&&!transfer_signature_valid("\xed\xa0\x80",3));
     assert(!transfer_signature_valid("\xc0\xaf",2)&&!transfer_signature_valid("\xf4\x90\x80\x80",4));

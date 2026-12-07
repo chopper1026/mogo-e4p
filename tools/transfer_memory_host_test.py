@@ -32,7 +32,7 @@ def main():
 #include <unistd.h>
 #include "cJSON.h"
 typedef int esp_err_t;
-typedef struct { int unused; } httpd_req_t;
+typedef struct { const char *folder; } httpd_req_t;
 enum { ESP_OK, ESP_ERR_NO_MEM, ESP_ERR_NOT_FOUND };
 enum { MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2 };
 static struct { bool is_flash; } s_cfg;
@@ -56,22 +56,25 @@ static void *heap_caps_calloc(size_t count, size_t size, int caps) {
 }
 static void heap_caps_free(void *memory) { deallocate(memory); }
 static bool management_request(httpd_req_t *req) { (void)req; return true; }
-static size_t httpd_req_get_url_query_len(httpd_req_t *req) { (void)req; return 0; }
+static size_t httpd_req_get_url_query_len(httpd_req_t *req) { return req->folder ? strlen(req->folder) : 0; }
 static esp_err_t httpd_req_get_url_query_str(httpd_req_t *req, char *out, size_t size) {
-    (void)req; (void)out; (void)size; return ESP_ERR_NOT_FOUND;
+    assert(req->folder && strlen(req->folder) < size);
+    snprintf(out, size, "%s", req->folder); return ESP_OK;
 }
 static esp_err_t httpd_query_key_value(const char *query, const char *key, char *out, size_t size) {
-    (void)query; (void)key; (void)out; (void)size; return ESP_ERR_NOT_FOUND;
+    if (!query[0] || strcmp(key, "path")) return ESP_ERR_NOT_FOUND;
+    assert(strlen(query) < size); snprintf(out, size, "%s", query); return ESP_OK;
 }
 static bool sd_decode_relative(const char *input, char *out, bool empty) {
-    (void)input; (void)out; (void)empty; return false;
+    assert(empty && !strcmp(input, "books")); strcpy(out, input); return true;
 }
 static bool sd_absolute(const char *relative, char *path, size_t size) {
-    assert(!relative[0]);
-    return snprintf(path, size, "%s", root) < (int)size;
+    return snprintf(path, size, "%s%s%s", root, relative[0] ? "/" : "", relative) < (int)size;
 }
 static esp_err_t files_error(httpd_req_t *req, const char *status, const char *message) {
-    (void)req; (void)message; assert(!strcmp(status, "500 Internal Server Error"));
+    (void)message;
+    if (req->folder) { assert(!strcmp(status, "404 Not Found")); return ESP_ERR_NOT_FOUND; }
+    assert(!strcmp(status, "500 Internal Server Error"));
     return ESP_ERR_NO_MEM;
 }
 static esp_err_t httpd_resp_set_type(httpd_req_t *req, const char *type) {
@@ -108,6 +111,11 @@ int main(int argc, char **argv) {
     }
     fail_at = allocations = responses = 0;
     assert(files_list_handler(&req) == ESP_OK && responses == 1 && !live);
+    httpd_req_t missing = {.folder = "books"};
+    assert(files_list_handler(&missing) == ESP_ERR_NOT_FOUND && responses == 1 && !live);
+    char books[512]; struct stat st;
+    snprintf(books, sizeof(books), "%s/books", root);
+    assert(stat(books, &st) != 0);
     cJSON_InitHooks(NULL);
     assert(!unlink(path));
     snprintf(path, sizeof(path), "%s/folder", root); assert(!rmdir(path));

@@ -302,7 +302,13 @@ async function edit(t,action,name){
   assert.equal(t.get('wallpaperSend').disabled,false);t.get('cropZoom').value='1.5';t.get('cropZoom').oninput();
   const before=t.run('[cropX,cropY]');t.get('cropPreview').onpointerdown({pointerId:1,clientX:100,clientY:100});
   t.get('cropPreview').onpointermove({pointerId:1,clientX:120,clientY:90});t.get('cropPreview').onpointerup();assert.notDeepEqual(t.run('[cropX,cropY]'),before);
-  await t.get('wallpaperSend').onclick();assert.match(t.state.sent.at(-1).url,/^\/image-upload\?name=pico-wallpaper-.+&wallpaper=1$/);assert.match(t.get('wallpaperResult').textContent,/已设为壁纸锁屏/);
+  await t.get('wallpaperSend').onclick();assert.match(t.state.sent.at(-1).url,/^\/image-upload\?name=pico-wallpaper-.+&wallpaper=1$/);assert.match(t.get('wallpaperResult').textContent,/已设为壁纸锁屏/);assert.equal(t.run('records[0].destination'),'pictures/wallpapers');
+  // 快捷目录覆盖书籍、字体、常规壁纸、透明书封、阅读背景、图片、全部文件。
+  // Quick folder tabs include books, fonts, dedicated wallpaper/cover/background folders, pictures and all files.
+  assert.deepEqual(
+    Array.from(t.run("[...document.querySelectorAll('[data-folder]')].map(el=>el.dataset.folder)")),
+    ['books','fonts','pictures/wallpapers','pictures/covers','pictures/backgrounds','pictures','']
+  );
   t.run("location.hash='#signature';route()");assert.equal(t.get('files-view').hidden,true);assert.equal(t.get('signature-view').hidden,false);
   t.get('signatureText').value='<b>纯文本</b>';t.get('signatureText').oninput();assert.equal(t.get('signaturePreview').textContent,'<b>纯文本</b>');
   // 系统日志视图：拉取状态、渲染轮转文件大小并触发一键下载，无卡或无日志时禁用下载。

@@ -9,6 +9,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 - EPUB 最多同时保留 4 套书内字体，阅读字体不计入这个上限。/ EPUB can retain up to four embedded faces at once, excluding the reading font.
 - TF 卡字体临时读错时，缺字仍保留原字宽，避免后续文字挤位；不采用缺字的预绘页，字体恢复后按原阅读位置重排并刷新。/ Preserve advances when a TF font temporarily fails, discard incomplete prefetched pages, and reflow at the same reading position once the font recovers.
 
+- 文件管理新增分类快捷目录和「全部文件」入口；壁纸、透明书封、阅读背景默认浏览各自的图片目录，旧散图仍可通过「全部图片」选择。/ File management adds category shortcuts and All Files. Wallpaper, transparent covers, and reading backgrounds open their own folders by default; All Pictures still offers older loose images.
+
 ## v1.3.0 · 2026-12-06
 
 - 开启阅读背景时，增强正文文字黑度，减少发灰。/ Make body text darker and reduce its gray appearance when a reading background is enabled.

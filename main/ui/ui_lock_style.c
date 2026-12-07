@@ -24,6 +24,7 @@
 #include "book_lock_cover.h"
 #include "ttf_font.h"
 #include "device_power.h"
+#include "board_sd.h"
 #include "esp_heap_caps.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +52,7 @@ static EpdRect s_dirty;
 static lock_image_state_t s_image_states[6];
 static bool s_states_valid;
 static bool s_off_tab, s_off_commit, s_off_loading;
+static bool s_show_all_wall, s_show_all_cover, s_show_all_off;
 static unsigned s_off_browse;
 static int s_off_page;
 static uint8_t *s_off_thumb;
@@ -70,21 +72,45 @@ static EpdRect option_rect(int i){return (EpdRect){36+i*316,762,296,278};}
 static EpdRect image_rect(int i){return (EpdRect){36+i*210,758,192,330};}
 static EpdRect wallpaper_mode_rect(int i){return (EpdRect){398+i*130,86,122,50};}
 static EpdRect bookmark_mode_rect(int i){return (EpdRect){398+i*130,86,122,50};}
+static EpdRect scope_rect(void){return (EpdRect){256,688,184,52};}
 static bool images_tab(void){return s_off_tab?s_off_browse==APP_OFF_CUSTOM:s_tab==0||s_tab==3;}
 static bool bookmark_image_path(const char *path){
     const char *ext=path?strrchr(path,'.'):NULL;
     return ext&&(!strcasecmp(ext,".png")||!strcasecmp(ext,".jpg")||!strcasecmp(ext,".jpeg"));
 }
+static bool active_show_all(void){
+    if(s_off_tab)return s_show_all_off;
+    return s_tab==3?s_show_all_cover:s_show_all_wall;
+}
+static bool path_in_dedicated(const char *path,bool bookmark){
+    const char *root=bookmark?"/sdcard/pictures/covers":"/sdcard/pictures/wallpapers";
+    const char *suffix=board_sd_path_suffix(path,root);
+    return suffix&&*suffix=='/';
+}
 static const char *selected_path(void){return s_off_tab?app_settings_shutdown_wallpaper()->path:s_tab==3?app_settings_bookmark_path():app_settings_wallpaper_path();}
 static const char *grid_path(bool bookmark){
     const char *selected=bookmark?app_settings_bookmark_path():app_settings_wallpaper_path();
     if(selected[0])return selected;
+    for(int i=0;i<s_count;++i)if(path_in_dedicated(s_items[i].path,bookmark)&&(!bookmark||bookmark_image_path(s_items[i].path)))return s_items[i].path;
     for(int i=0;i<s_count;++i)if(!bookmark||bookmark_image_path(s_items[i].path))return s_items[i].path;
     return "";
 }
-static bool matches(int i){return s_off_tab||s_tab!=3||bookmark_image_path(s_items[i].path);}
+static bool matches_for(int i,bool bookmark,bool show_all){
+    if(bookmark&&!bookmark_image_path(s_items[i].path))return false;
+    return show_all||path_in_dedicated(s_items[i].path,bookmark);
+}
+static bool matches(int i){return matches_for(i,!s_off_tab&&s_tab==3,active_show_all());}
 static int image_count(void){int n=0;for(int i=0;i<s_count;++i)if(matches(i))++n;return n;}
 static int image_index(int at){for(int i=0;i<s_count;++i)if(matches(i)&&at--==0)return i;return -1;}
+static int locate_page(const char *path,bool bookmark,bool show_all){
+    if(!path||!path[0])return 0;
+    for(int i=0,n=0;i<s_count;++i){
+        if(!matches_for(i,bookmark,show_all))continue;
+        if(board_sd_path_equal(s_items[i].path,path))return n/3;
+        ++n;
+    }
+    return 0;
+}
 static int page(void){return s_off_tab?s_off_page:s_pages[s_tab==3];}
 static void visible_states(lock_image_state_t states[6]);
 static bool visible_ready(void);
@@ -143,12 +169,12 @@ void ui_lock_style_open(const uint8_t *background){
     s_open=true;s_offline=false;s_scan_pending=true;s_notice[0]=0;s_states_valid=false;s_batch_changed=false;
     validate_faces();
     s_pages[0]=s_pages[1]=s_off_page=0;s_tab=1;s_off_tab=false;
+    s_show_all_wall=s_show_all_cover=s_show_all_off=false;
     s_off_browse=app_settings_shutdown_wallpaper()->style;
     for(int i=0;i<STANDBY_STYLE_COUNT;++i)if(values[i]==app_settings_lock_style())s_tab=i;
-    for(int i=0,bookmark=0;i<s_count;++i){
-        if(!strcmp(s_items[i].path,app_settings_wallpaper_path()))s_pages[0]=i/3;
-        if(bookmark_image_path(s_items[i].path)){if(!strcmp(s_items[i].path,app_settings_bookmark_path()))s_pages[1]=bookmark/3;++bookmark;}
-    }
+    s_pages[0]=locate_page(app_settings_wallpaper_path(),false,s_show_all_wall);
+    s_pages[1]=locate_page(app_settings_bookmark_path(),true,s_show_all_cover);
+    s_off_page=locate_page(app_settings_shutdown_wallpaper()->path,false,s_show_all_off);
     if(!s_face_done[0]||!s_face_done[1])s_background=heap_caps_malloc(684u*1216u/2,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(s_background){if(background)memcpy(s_background,background,684u*1216u/2);else memset(s_background,255,684u*1216u/2);}
     lock_images_open();request_images();
@@ -309,7 +335,15 @@ void ui_lock_style_render(uint8_t *fb){
     }
     }
     if(images_tab()){
-        label(fb,(EpdRect){36,687,390,48},30,!s_off_tab&&s_tab==3?"书封图片":"壁纸图片",false);
+        bool bookmark=!s_off_tab&&s_tab==3;
+        bool show_all=active_show_all();
+        label(fb,(EpdRect){36,687,210,48},30,bookmark?"书封图片":"壁纸图片",false);
+        if(!s_offline){
+            EpdRect sr=scope_rect();
+            outline(fb,sr,9,show_all?3:1,show_all?0:0x60);
+            label(fb,(EpdRect){sr.x+6,sr.y+2,sr.width-12,sr.height-4},21,
+                  show_all?"全部图片":bookmark?"书封目录":"壁纸目录",true);
+        }
         int count=image_count(),pages=(count+2)/3;if(!pages)pages=1;
         EpdRect prev={452,683,64,64},next={584,683,64,64};
         outline(fb,prev,10,1,0xb0);outline(fb,next,10,1,0xb0);
@@ -318,12 +352,15 @@ void ui_lock_style_render(uint8_t *fb){
         char position[24];snprintf(position,sizeof(position),"%d/%d",page()+1,pages);
         label(fb,(EpdRect){518,686,64,58},23,position,true);
         if(!count){
+            const char *empty_hint=show_all
+                ?(bookmark?"将 PNG / JPG 书封放入 pictures 文件夹":"将 JPG / PNG 放入 pictures 文件夹")
+                :(bookmark?"将书封放入 pictures/covers，或切全部图片":"将壁纸放入 pictures/wallpapers，或切全部图片");
             label(fb,(EpdRect){36,826,612,52},30,!s_catalogue_ready?"正在查找图片":s_offline?"请插入 TF 卡":"暂无可选图片",true);
-            label(fb,(EpdRect){36,890,612,46},24,!s_off_tab&&s_tab==3?"将 PNG / JPG 书封放入 pictures 文件夹":"将 JPG / PNG 放入 pictures 文件夹",true);
+            label(fb,(EpdRect){36,890,612,46},24,empty_hint,true);
         }
         for(int i=0;i<3;++i){
             int at=image_index(page()*3+i);if(at<0)break;EpdRect r=image_rect(i);
-            bool active=(s_off_tab?app_settings_shutdown_wallpaper()->style==APP_OFF_CUSTOM:app_settings_lock_style()==values[s_tab])&&!strcmp(selected_path(),s_items[at].path);
+            bool active=(s_off_tab?app_settings_shutdown_wallpaper()->style==APP_OFF_CUSTOM:app_settings_lock_style()==values[s_tab])&&board_sd_path_equal(selected_path(),s_items[at].path);
             paint_image(fb,s_items[at].path,!s_off_tab&&s_tab==3,false,(EpdRect){r.x+16,764,160,284});
             outline(fb,(EpdRect){r.x+12,760,168,292},4,active?3:1,active?0:0xb0);
             label(fb,(EpdRect){r.x+2,1055,188,36},24,s_items[at].name,true);
@@ -490,12 +527,9 @@ bool ui_lock_style_tick(int64_t now_ms){
             }
             s_catalogue_ready=true;s_scan_pending=false;
             if(changed){
-            s_pages[0]=s_pages[1]=0;
-            for(int i=0,bookmark=0;i<s_count;++i){
-                if(!strcmp(s_items[i].path,app_settings_wallpaper_path()))s_pages[0]=i/3;
-                if(bookmark_image_path(s_items[i].path)){if(!strcmp(s_items[i].path,app_settings_bookmark_path()))s_pages[1]=bookmark/3;++bookmark;}
-                if(!strcmp(s_items[i].path,app_settings_shutdown_wallpaper()->path))s_off_page=i/3;
-            }
+                s_pages[0]=locate_page(app_settings_wallpaper_path(),false,s_show_all_wall);
+                s_pages[1]=locate_page(app_settings_bookmark_path(),true,s_show_all_cover);
+                s_off_page=locate_page(app_settings_shutdown_wallpaper()->path,false,s_show_all_off);
             }
             // 旧像素可能刚因源身份变化退休；和上次状态比较后才替换快照。
             // Retired source pixels must be compared with the previous visible snapshot.
@@ -618,6 +652,20 @@ bool ui_lock_style_gesture(const ui_gesture_event_t *ev){
         request_images();return true;
     }
     if(images_tab()){
+        if(tap&&!s_offline&&ui_rect_hit(scope_rect(),ev->x0,ev->y0)){
+            if(s_off_tab){
+                s_show_all_off=!s_show_all_off;
+                s_off_page=locate_page(app_settings_shutdown_wallpaper()->path,false,s_show_all_off);
+                off_cancel();
+            }else if(s_tab==3){
+                s_show_all_cover=!s_show_all_cover;
+                s_pages[1]=locate_page(app_settings_bookmark_path(),true,s_show_all_cover);
+            }else{
+                s_show_all_wall=!s_show_all_wall;
+                s_pages[0]=locate_page(app_settings_wallpaper_path(),false,s_show_all_wall);
+            }
+            s_pending=-1;s_notice[0]=0;request_images();return true;
+        }
         int delta=0;
         if((tap&&ui_rect_hit((EpdRect){584,683,64,64},ev->x0,ev->y0))||((ev->type==UI_GESTURE_SWIPE_L||ev->type==UI_GESTURE_SWIPE_U)&&ev->y0>=683))delta=1;
         if((tap&&ui_rect_hit((EpdRect){452,683,64,64},ev->x0,ev->y0))||((ev->type==UI_GESTURE_SWIPE_R||ev->type==UI_GESTURE_SWIPE_D)&&ev->y0>=683))delta=-1;

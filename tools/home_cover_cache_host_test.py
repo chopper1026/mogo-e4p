@@ -18,6 +18,23 @@ def function(name, path):
         at += 1
     return text[start.start():at]
 
+def sd_path_test_source():
+    # 保留设备端比较逻辑，只替换 SDK 大写表所需的测试条目。
+    # Use the device comparison code with only the required SDK table entries stubbed.
+    board = ROOT / 'components/board_support/board_sd.c'
+    return """
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+static uint32_t ff_wtoupper(uint32_t cp) {
+    if ((cp >= 0x61 && cp <= 0x7a) || (cp >= 0xe0 && cp <= 0xf6)) return cp - 0x20;
+    if (cp == 0x2c65) return 0x023a;
+    return cp;
+}
+""" + '\n'.join(function(name, board) for name in (
+        'sd_path_fold_next', 'board_sd_path_suffix', 'board_sd_path_equal')) + '\n'
+
+
 if __name__ == '__main__':
     home = ROOT / 'main/apps/app_dashboard.c'
     source = home.read_text()

@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from home_cover_cache_host_test import sd_path_test_source
+
 ROOT = Path(__file__).resolve().parents[1]
 RBG_C = ROOT / "main/ui/ui_reader_bg_settings.c"
 BG_C = ROOT / "main/ui/ui_reader_background.c"
@@ -24,7 +26,10 @@ def strip_includes(text):
 
 def run_logic_tests():
     rbg_src = strip_includes(RBG_C.read_text(encoding="utf-8"))
-    # Redirect /sdcard/pictures to test temp folder "pictures".
+    # Redirect /sdcard/pictures/... to test temp folders "pictures/...".
+    rbg_src = rbg_src.replace('"/sdcard/pictures/backgrounds"', '"pictures/backgrounds"')
+    rbg_src = rbg_src.replace('"/sdcard/pictures/wallpapers"', '"pictures/wallpapers"')
+    rbg_src = rbg_src.replace('"/sdcard/pictures/covers"', '"pictures/covers"')
     rbg_src = rbg_src.replace('"/sdcard/pictures"', '"pictures"')
     unit = r'''
 #include <assert.h>
@@ -70,6 +75,14 @@ typedef enum { UI_READER_BG_PATTERN_NONE = 0, UI_READER_BG_PATTERN_GRID = 1, UI_
 
 static int decoded, prepared, released;
 static bool fail_alloc, fail_prepare, fail_save;
+static bool sd_mounted = true;
+static const char *unreadable_dir;
+static bool board_sd_is_mounted(void) { return sd_mounted; }
+static DIR *test_opendir(const char *path) {
+    if (unreadable_dir && !strcmp(path, unreadable_dir)) { errno = EIO; return NULL; }
+    return opendir(path);
+}
+#define opendir test_opendir
 static char active_bg[288];
 
 #ifndef ui_tr
@@ -125,7 +138,7 @@ static uint8_t ui_reader_background_pattern_pixel(ui_reader_bg_pattern_t pat, in
 static bool ui_reader_background_prepare(const char *p) { (void)p; ++prepared; return !fail_prepare; }
 static void ui_reader_background_release(void) { ++released; }
 static void ui_reader_background_paint_preview(uint8_t *fb, EpdRect r, bool b) { (void)fb; (void)r; (void)b; }
-''' + rbg_src + r'''
+''' + sd_path_test_source() + rbg_src + r'''
 static ui_gesture_event_t tap_at(EpdRect r) {
     return (ui_gesture_event_t){UI_GESTURE_TAP, r.x + r.width / 2, r.y + r.height / 2, r.x + r.width / 2, r.y + r.height / 2, 0};
 }
@@ -134,10 +147,14 @@ static ui_gesture_event_t hold_at(EpdRect r) {
 }
 
 int main(void) {
-    // 1. 73 张图片动态扫描、排序与 3 张一页的空闲批次解码。
+    // 1. 默认打开 pictures/backgrounds（73 张图片），动态扫描、排序与 3 张一页的空闲批次解码。
     ui_reader_bg_settings_open();
-    assert(s_count == 73 && s_capacity >= 73 && !s_offline && !rbg_thumb_at(0));
+    assert(!s_show_all && s_count == 73 && s_capacity >= 73 && !s_offline && !rbg_thumb_at(0));
     assert(!strcmp(s_items[0].name, "00.jpg") && !strcmp(s_items[72].name, "72.jpg"));
+    // 一键切换到「全部图片」包含旧 pictures 散图（共 75 张），再切回背景目录恢复 73 张。
+    ui_gesture_event_t scope_ev = tap_at(rbg_scope_rect());
+    assert(ui_reader_bg_settings_gesture(&scope_ev) == APP_REDRAW_PAGE && s_show_all && s_count == 76);
+    assert(ui_reader_bg_settings_gesture(&scope_ev) == APP_REDRAW_PAGE && !s_show_all && s_count == 73);
     assert(ui_reader_bg_settings_tick(true) == APP_REDRAW_NONE && decoded == 0);
     for (int i = 0; i < 3; ++i) {
         app_redraw_t r = ui_reader_bg_settings_tick(false);
@@ -178,7 +195,7 @@ int main(void) {
     ev = tap_at(rbg_gallery_card_rect(1));
     assert(ui_reader_bg_settings_gesture(&ev) == APP_REDRAW_PAGE && s_apply_index == 1);
     assert(ui_reader_bg_settings_tick(false) == APP_REDRAW_PAGE);
-    assert(!strcmp(active_bg, "pictures/01.jpg"));
+    assert(!strcmp(active_bg, "pictures/backgrounds/01.jpg"));
     assert(!strcmp(ui_reader_bg_settings_summary(summary, sizeof(summary)), "01.jpg"));
 
     // 5. 长按进入全屏预览、左右滑切换、一键设为背景与返回列表。
@@ -215,14 +232,40 @@ int main(void) {
     // 8. OOM 安全退出。
     ui_reader_bg_settings_close();
     fail_alloc = true;
-    assert(!rbg_scan_dir("pictures") && s_count == 0);
+    ui_reader_bg_settings_open();
+    assert(!s_offline && s_count == 0 && !strcmp(s_notice, "图片列表未完整读取"));
     ui_reader_bg_settings_close();
     fail_alloc = false;
 
-    // 9. 阅读内半屏背景抽屉：内置即时切换、自定义图验证与回滚、分页、横滑归属、关闭不释放正文缓存、几何边界。
+    // 单目录错误不隐藏范围切换；失卡才停用卡内图片。
+    // A directory failure leaves the scope switch reachable; only unmount disables card images.
+    unreadable_dir = "pictures/backgrounds";
+    ui_reader_bg_settings_open();
+    assert(!s_offline && s_count == 0 && !strcmp(s_notice, "图片列表未完整读取"));
+    ev = tap_at(rbg_scope_rect());
+    assert(ui_reader_bg_settings_gesture(&ev) == APP_REDRAW_PAGE && s_show_all);
+    assert(!s_offline && s_count == 3 && !strcmp(s_notice, "图片列表未完整读取"));
+    ui_reader_bg_settings_close();
+    unreadable_dir = NULL;
+    sd_mounted = false;
+    ui_reader_bg_settings_open();
+    assert(s_offline && !s_count);
+    ui_reader_bg_settings_close();
+    sd_mounted = true;
+
+    // 9. 阅读内半屏背景抽屉：内置即时切换、目录一键切换、自定义图验证与回滚、分页、横滑归属、关闭不释放正文缓存、几何边界。
     ui_reader_bg_sheet_open();
-    assert(s_count == 73 && !s_offline && s_page == 0);
+    assert(!s_show_all && s_count == 73 && !s_offline && s_page == 0);
     bool bg_changed = false;
+    unreadable_dir = "pictures/wallpapers";
+    ev = tap_at(rbg_sheet_scope_rect());
+    assert(ui_reader_bg_sheet_gesture(&ev, &bg_changed) == APP_REDRAW_PAGE && !bg_changed && s_show_all);
+    assert(!s_offline && s_count == 75 && !strcmp(s_notice, "图片列表未完整读取"));
+    unreadable_dir = NULL;
+    assert(ui_reader_bg_sheet_gesture(&ev, &bg_changed) == APP_REDRAW_PAGE && !s_show_all);
+    ev = tap_at(rbg_sheet_scope_rect());
+    assert(ui_reader_bg_sheet_gesture(&ev, &bg_changed) == APP_REDRAW_PAGE && !bg_changed && s_show_all && s_count == 76);
+    assert(ui_reader_bg_sheet_gesture(&ev, &bg_changed) == APP_REDRAW_PAGE && !bg_changed && !s_show_all && s_count == 73);
     int decoded_before = decoded;
     for (int i = 0; i < 3; ++i) {
         app_redraw_t r = ui_reader_bg_sheet_tick(false, &bg_changed);
@@ -250,7 +293,7 @@ int main(void) {
     ev = tap_at(rbg_sheet_gallery_rect(1));
     assert(ui_reader_bg_sheet_gesture(&ev, &bg_changed) == APP_REDRAW_PAGE && !bg_changed && s_apply_index == 1);
     assert(ui_reader_bg_sheet_tick(false, &bg_changed) == APP_REDRAW_PAGE && bg_changed);
-    assert(!strcmp(active_bg, "pictures/01.jpg"));
+    assert(!strcmp(active_bg, "pictures/backgrounds/01.jpg"));
     int released_before = released;
     ui_reader_bg_sheet_close();
     assert(released == released_before && s_count == 0 && !rbg_thumb_at(0));
@@ -267,10 +310,16 @@ int main(void) {
         folder = Path(tmp)
         pictures = folder / "pictures"
         pictures.mkdir()
+        bgs = pictures / "backgrounds"
+        bgs.mkdir()
         for i in range(73):
-            (pictures / f"{i:02d}.jpg").write_bytes(b"picture")
-        (pictures / "._hidden.jpg").touch()
-        (pictures / "empty.jpg").touch()
+            (bgs / f"{i:02d}.jpg").write_bytes(b"picture")
+        (bgs / "._hidden.jpg").touch()
+        (bgs / "empty.jpg").touch()
+        (pictures / "wallpapers").mkdir()
+        (pictures / "wallpapers" / "wall.jpeg").write_bytes(b"picture")
+        (pictures / "legacy_a.jpg").write_bytes(b"picture")
+        (pictures / "legacy_b.jpg").write_bytes(b"picture")
         src, binary = folder / "test.c", folder / "test"
         src.write_text(unit, encoding="utf-8")
         subprocess.run(
@@ -302,6 +351,7 @@ typedef enum { UI_READER_BG_PATTERN_NONE = 0, UI_READER_BG_PATTERN_GRID = 1, UI_
 const char *ui_reader_bg_settings_summary(char *buf, size_t cap);
 bool ui_reader_bg_settings_back(void);
 static char active_bg[288];
+static bool board_sd_is_mounted(void) { return true; }
 static bool app_settings_book_background_is_builtin(const char *p) {
     return p && (!strcmp(p, APP_BOOK_BACKGROUND_BUILTIN_GRID) || !strcmp(p, APP_BOOK_BACKGROUND_BUILTIN_DOTS));
 }
@@ -337,8 +387,13 @@ static void ui_reader_background_paint_preview(uint8_t *fb, EpdRect area, bool b
     code += function("ui_image_dither_gray", ROOT / "main/ui/ui_image_dither.c") + "\n"
     code += function("ui_reader_background_pattern", BG_C) + "\n"
     code += function("ui_reader_background_pattern_pixel", BG_C) + "\n"
-    code += rbg_src.replace('"/sdcard/pictures"', 'g_pictures_dir')
-    code = "static char g_pictures_dir[512];\n" + code
+    code += sd_path_test_source()
+    code += (rbg_src
+             .replace('"/sdcard/pictures/backgrounds"', 'g_backgrounds_dir')
+             .replace('"/sdcard/pictures/wallpapers"', 'g_wallpapers_dir')
+             .replace('"/sdcard/pictures/covers"', 'g_covers_dir')
+             .replace('"/sdcard/pictures"', 'g_pictures_dir'))
+    code = ("static char g_pictures_dir[512], g_backgrounds_dir[544], g_wallpapers_dir[544], g_covers_dir[544];\n" + code)
     code += r'''
 static void dump_view(uint8_t *fb, const char *dir, const char *name) {
     char path[1024];
@@ -389,11 +444,15 @@ static void dump_sheet_view(uint8_t *fb, const char *dir, const char *name, ui_r
 int main(int argc, char **argv) {
     assert(argc == 2 && ttf_font_open_builtin() == ESP_OK);
     snprintf(g_pictures_dir, sizeof(g_pictures_dir), "%s/pictures", argv[1]);
+    snprintf(g_backgrounds_dir, sizeof(g_backgrounds_dir), "%s/pictures/backgrounds", argv[1]);
+    snprintf(g_wallpapers_dir, sizeof(g_wallpapers_dir), "%s/pictures/wallpapers", argv[1]);
+    snprintf(g_covers_dir, sizeof(g_covers_dir), "%s/pictures/covers", argv[1]);
     mkdir(g_pictures_dir, 0775);
+    mkdir(g_backgrounds_dir, 0775);
     const char *files[4] = {"paper.png", "linen.jpg", "kraft.jpg", "ink-wash.png"};
     for (int i = 0; i < 4; ++i) {
         char fp[600];
-        snprintf(fp, sizeof(fp), "%s/%s", g_pictures_dir, files[i]);
+        snprintf(fp, sizeof(fp), "%s/%s", g_backgrounds_dir, files[i]);
         FILE *f = fopen(fp, "wb"); assert(f); fputs("img", f); fclose(f);
     }
     uint8_t *fb = malloc(684 * 1216 / 2);
