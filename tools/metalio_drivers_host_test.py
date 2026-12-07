@@ -463,12 +463,19 @@ static void assert_profile(unsigned expected){
 static void charge_profiles(void){
     reset_power();
     assert(charge_current_load()==DEVICE_POWER_CHARGE_1A);
-    nvs_present=true;nvs_current=500;
+    nvs_present=true;nvs_current=750;
     assert(charge_current_load()==DEVICE_POWER_CHARGE_1A);
     s_charge_current=charge_current_load();
     assert(cx_charger_setup(s_charge_current)==ESP_OK);
     assert_profile(960);
-    assert(device_power_set_charge_current(500)==ESP_ERR_INVALID_ARG);
+    assert(device_power_set_charge_current(750)==ESP_ERR_INVALID_ARG);
+    assert(device_power_set_charge_current(DEVICE_POWER_CHARGE_0_5A)==ESP_OK);
+    assert(device_power_charge_current()==500 && charge_current_load()==500);
+    assert_profile(480);
+    reset_power();
+    s_charge_current=charge_current_load();
+    assert(cx_charger_setup(s_charge_current)==ESP_OK && device_power_charge_current()==500);
+    assert_profile(480);
     assert(device_power_set_charge_current(DEVICE_POWER_CHARGE_1_5A)==ESP_OK);
     assert(device_power_charge_current()==1500 && charge_current_load()==1500);
     assert_profile(1440);
@@ -499,20 +506,33 @@ int main(void){
     charge_profiles();
     reset_power();assert(cx_charger_setup(DEVICE_POWER_CHARGE_1A)==ESP_OK);
     uint8_t *r=devices[0x6b].regs;
-    assert(((((r[2]>>6)&3)|((r[3]&15)<<2))*80)==960);
-    assert(((((r[6]>>4)&15)|((r[7]&15)<<4))*20)==960);
+    assert_profile(960);
     charge(0,4400,10,true,1);assert((r[0x14]&4) && s_charger_next_us==10000000);
     charge(10000000,4200,10,true,1);assert(!(r[0x14]&4) && s_charger_next_us==12000000);
     charge(12000000,4200,0,true,1);assert(!(r[0x16]&0x20) && s_charger_resume_us==12200000);
     charge(12199999,4200,0,true,1);assert(!(r[0x16]&0x20));
     fail_reg=0x16;fail_writes=1;charge(12200000,4200,0,true,1);assert(s_charger_resume_us);
     charge(12400000,4200,0,true,1);assert((r[0x16]&0x20) && !s_charger_resume_us);
-    reset_power();r=devices[0x6b].regs;charge(0,3100,-10,true,0);assert(r[0x18]==1 && s_charger_uv_shutdown && uv_log_events==1);
-    charge(2000000,3100,-10,true,0);assert(!s_charger_resume_us);
-    charge(4000000,3100,0,true,1);assert(s_charger_resume_us==4200000);
-    charge(4200000,3100,0,true,1);assert(!s_charger_resume_us && (r[0x16]&0x20));
-    reset_power();charge(0,3000,0,true,1);assert(!s_charger_uv_shutdown);
+    assert(s_charger_next_us==14900000);
+    charge(14899999,4200,0,true,0);assert(!s_charger_resume_us && (r[0x16]&0x20));
+    charge(14900000,4200,0,true,0);assert(s_charger_resume_us==15100000 && !(r[0x16]&0x20));
+    charge(15100000,4200,0,true,0);assert(!s_charger_resume_us && (r[0x16]&0x20));
+    reset_power();charge(0,4000,-10,true,0);assert(s_charger_resume_us==200000);
+    reset_power();charge(0,4000,5,true,0);assert(!s_charger_resume_us);
+    reset_power();charge(0,4400,0,true,0);assert(!s_charger_resume_us);
+    reset_power();cx_charger_poll(0,true,4000,false,0,true,0);assert(!s_charger_resume_us);
+    reset_power();charge(0,3100,5,true,0);assert(r[0x18]==1 && s_charger_uv_shutdown && uv_log_events==1);
+    // 欠压命令发出后若主机仍运行，允许无 VBUS 编码的插电恢复。 / If still running after BATFET cutoff, allow recovery without a VBUS code.
+    charge(2000000,3101,0,true,0);assert(s_charger_resume_us==2200000 && uv_log_events==1);
+    charge(2200000,3101,0,true,0);assert(!s_charger_resume_us && (r[0x16]&0x20));
+    for (unsigned stat=1;stat<=3;++stat){
+        reset_power();charge(0,3100,0,true,stat<<3);
+        assert(!s_charger_uv_shutdown && !s_charger_resume_us && !r[0x18]);
+    }
+    reset_power();charge(0,3000,6,true,0);assert(!s_charger_uv_shutdown && !s_charger_resume_us);
+    reset_power();charge(0,3000,0,true,1);assert(!s_charger_uv_shutdown && s_charger_resume_us);
     reset_power();charge(0,3000,0,false,0);assert(!s_charger_uv_shutdown && !s_charger_resume_us);
+    reset_power();cx_charger_poll(0,true,3100,false,0,true,0);assert(!s_charger_uv_shutdown && !s_charger_resume_us);
     reset_power();cx_charger_poll(0,false,0,true,0,true,0);assert(!tx_count && !s_charger_uv_shutdown);
     reset_power();fail_reg=0x86;fail_writes=1;assert(cx_charger_setup(DEVICE_POWER_CHARGE_1A)==ESP_FAIL && !(devices[0x6b].regs[0x16]&0x20));
     const uint8_t failed_regs[]={0x02,0x03,0x04,0x05,0x06,0x07,0x14,0x15,0x16,0x18,0x1a,0x23,0x24,0x70,0x86,0x3a,0x46};
@@ -547,7 +567,7 @@ int main(void){
     s_rtc->regs[2]=0x6a;assert(rtc_read(&tm,&valid)==ESP_OK && !valid);
     s_rtc->regs[2]=0;s_rtc->regs[5]=0x31;s_rtc->regs[7]=0x02;s_rtc->regs[8]=0x26;assert(rtc_read(&tm,&valid)==ESP_OK && !valid);
     fail_reg=0;fail_writes=1;assert(rtc_init()==ESP_FAIL);
-    puts("PASS: CX defaults/quantization, termination, nonblocking recharge/recovery, UV/input/error gates; RTC STOP, flags, UTC/leap/BCD/VL/date validity");
+    puts("PASS: CX defaults/quantization, termination, no-VBUS recharge/recovery, UV/current/phase/error gates; RTC STOP, flags, UTC/leap/BCD/VL/date validity");
 }
 '''
 

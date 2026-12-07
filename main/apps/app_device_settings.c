@@ -1254,6 +1254,7 @@ static const struct {
     const char *name;
     const char *rating;
 } s_charge_choices[] = {
+    {DEVICE_POWER_CHARGE_0_5A, "慢速充电", "0.5 A"},
     {DEVICE_POWER_CHARGE_1A, "日常充电", "1 A · 默认"},
     {DEVICE_POWER_CHARGE_1_5A, "快速充电", "1.5 A"},
 };
@@ -1403,11 +1404,12 @@ static void charge_current_render(uint8_t *fb) {
         }
     }
 
-    settings_divider(fb, 737, 36, 612);
+    const int footer_y = charge_choice_rect(sizeof(s_charge_choices) / sizeof(s_charge_choices[0]) - 1).y + 185;
+    settings_divider(fb, footer_y, 36, 612);
     const char *notice = !current ? "重启设备后再试" :
         s_notice[0] ? s_notice : "点按卡片切换，重启后保留";
-    ui_text_box(fb, (EpdRect){36, 759, 612, 53}, 27, notice, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){36, 829, 612, 49}, 23, "实际速度受充电器、线材和电量影响。",
+    ui_text_box(fb, (EpdRect){36, footer_y + 22, 612, 53}, 27, notice, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){36, footer_y + 92, 612, 49}, 23, "实际速度受充电器、线材和电量影响。",
                 EPD_DRAW_ALIGN_LEFT, false);
     ui_nav_draw(fb, 3);
 }

@@ -971,6 +971,7 @@
 {"恢复默认","恢復預設","Reset to defaults"},
 {"恢复默认布局","恢復預設佈局","Restore default layout"},
 {"惊蛰","驚蟄","Jingzhe"},
+{"慢速充电","慢速充電","Slow charging"},
 {"成功 %u 本，失败 %u 本%s","成功 %u 本，失敗 %u 本%s","%u succeeded; %u failed%s"},
 {"我已了解","我已瞭解","I understand."},
 {"截屏","截圖","Screenshot"},

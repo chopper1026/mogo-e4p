@@ -172,6 +172,7 @@ esp_err_t device_power_refresh(void);
 /// / Poll battery, charging state and pending power keys for page ticks.
 esp_err_t device_power_poll(void);
 typedef enum {
+    DEVICE_POWER_CHARGE_0_5A = 500,
     DEVICE_POWER_CHARGE_1A = 1000,
     DEVICE_POWER_CHARGE_1_5A = 1500,
 } device_power_charge_current_t;

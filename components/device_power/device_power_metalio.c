@@ -310,7 +310,8 @@ static void batt_log_undervoltage(int64_t now, uint16_t mv, bool have_i, int16_t
 static device_power_charge_current_t s_charge_current;
 
 static bool charge_current_valid(unsigned current) {
-    return current == DEVICE_POWER_CHARGE_1A || current == DEVICE_POWER_CHARGE_1_5A;
+    return current == DEVICE_POWER_CHARGE_0_5A || current == DEVICE_POWER_CHARGE_1A ||
+           current == DEVICE_POWER_CHARGE_1_5A;
 }
 
 static device_power_charge_current_t charge_current_load(void) {
@@ -376,7 +377,9 @@ static void cx_charger_poll(int64_t now, bool have_v, uint16_t mv,
         if (err == ESP_OK) err = cx_update_bits(CX_REG_CHG_CTRL1, 0x01, 5, 1);
         if (err != ESP_OK) return;
         s_charger_resume_us = 0;
-        s_charger_next_us = now + 500000;
+        // 原厂恢复后稳定 500 ms，再等一轮 2 s；空闲时不连续重启充电。
+        // Match the vendor's 500 ms settling time plus a 2 s pass; do not cycle continuously at idle.
+        s_charger_next_us = now + 2500000;
         return;
     }
     if (now < s_charger_next_us) return;
@@ -386,7 +389,11 @@ static void cx_charger_poll(int64_t now, bool have_v, uint16_t mv,
     if (!have_v) return;
     const bool below = mv < CX_CHG_VREG_MV;
     const uint8_t vbus = status & 0x07;
-    if (!s_charger_uv_shutdown && mv <= 3100 && have_status && vbus == 0) {
+    const uint8_t chg_stat = (status >> 3) & 0x03;
+    // 关闭 DPDM 后 VBUS_STAT 可能误报无输入；按原厂用充电状态和电流排除正在充电。
+    // With DPDM off, VBUS_STAT can miss valid input; rule out active charging with status and current, as the vendor does.
+    if (!s_charger_uv_shutdown && mv <= 3100 && have_status && vbus == 0 &&
+        chg_stat == 0 && have_i && ma <= 5) {
         ESP_LOGW(TAG, "[DIAG/POWER] BATT_UV_SHUTDOWN mv=%u ma=%d chg=0x%02x",
                  (unsigned)mv, have_i ? (int)ma : 0, (unsigned)status);
         batt_log_undervoltage(now, mv, have_i, ma, status);
@@ -397,15 +404,13 @@ static void cx_charger_poll(int64_t now, bool have_v, uint16_t mv,
         return;
     }
     if (mv > 3200) s_charger_uv_shutdown = false;
-    if (s_charger_uv_shutdown && (!have_status || vbus == 0)) return;
     esp_err_t err = cx_set_vreg_mv(CX_CHG_VREG_MV);
     if (err == ESP_OK) err = cx_update_bits(CX_REG_CHG_CTRL0, 0x01, 2, !below);
     if (err != ESP_OK) return;
     s_charger_next_us = now + (below ? 2000000 : 10000000);
-    // 补充充电只接受有效且确有输入的状态，负向电流按原厂折为零。
-    // Recharge requires valid input-present status; negative current is clamped to zero as in the vendor.
-    const int32_t charge_ma = ma > 0 ? ma : 0;
-    if (below && have_i && have_status && vbus != 0 && ((status >> 3) & 3) == 0 && charge_ma < 5) {
+    // 按原厂允许空闲时重启充电，不以可能误报的 VBUS_STAT 阻塞；负向电流也满足低于 +5 mA。
+    // As in the vendor driver, allow an idle recharge kick despite unreliable VBUS_STAT; negative current is below +5 mA.
+    if (below && have_i && have_status && chg_stat == 0 && ma < 5) {
         err = cx_update_bits(CX_REG_CHG_CTRL1, 0x01, 5, 0);
         if (err == ESP_OK) err = cx_update_bits(CX_REG_CHG_CTRL1, 0x01, 4, 0);
         // 禁止充电的写入即使返回失败也可能已生效，必须安排恢复。

@@ -117,12 +117,12 @@ int main(void){
     batt_calibration_render(&fb);assert(strstr(painted,"校准保存失败")&&!strstr(painted,"旧的成功提示"));
     assert(batt_calibration_touch(48,800)==APP_REDRAW_NONE);
     charge_layout=true;fail=false;painted[0]=s_notice[0]=0;
-    const EpdRect daily=charge_choice_rect(0), fast=charge_choice_rect(1);
+    const EpdRect slow=charge_choice_rect(0), daily=charge_choice_rect(1), fast=charge_choice_rect(2);
     charge_current_render(&fb);
     assert(!charge_changes&&selected_y>daily.y&&selected_y<daily.y+daily.height);
     assert(strstr(painted,"当前档位\n日常充电\n")&&strstr(painted,"1 A · 默认")&&strstr(painted,"1.5 A"));
     assert(strstr(painted,"日常充电\n1 A · 默认\n")&&strstr(painted,"快速充电\n1.5 A\n"));
-    assert(strstr(painted,"重启后保留"));
+    assert(strstr(painted,"慢速充电\n0.5 A\n")&&strstr(painted,"重启后保留"));
     assert(charge_current_touch(daily.x,daily.y)==APP_REDRAW_NONE&&!charge_changes);
     assert(charge_current_touch(daily.x,daily.y+daily.height)==APP_REDRAW_NONE&&!charge_changes);
     assert(charge_current_touch(fast.x-1,fast.y)==APP_REDRAW_NONE&&!charge_changes);
@@ -137,9 +137,12 @@ int main(void){
     fail=false;
     assert(charge_current_touch(daily.x,daily.y)==APP_REDRAW_PAGE&&charge_current==DEVICE_POWER_CHARGE_1A&&charge_changes==3);
     assert(!s_notice[0]);
+    assert(charge_current_touch(slow.x,slow.y)==APP_REDRAW_PAGE&&charge_current==DEVICE_POWER_CHARGE_0_5A&&charge_changes==4);
+    painted[0]=0;charge_current_render(&fb);
+    assert(selected_y>slow.y&&selected_y<slow.y+slow.height&&strstr(painted,"当前档位\n慢速充电\n"));
     charge_current=0;selected_y=0;painted[0]=0;
     charge_current_render(&fb);assert(!selected_y&&strstr(painted,"暂不可用")&&strstr(painted,"重启设备后再试"));
-    assert(charge_current_touch(daily.x,daily.y)==APP_REDRAW_NONE&&charge_changes==3);
+    assert(charge_current_touch(daily.x,daily.y)==APP_REDRAW_NONE&&charge_changes==4);
     puts("PASS: charge profile rendering, hit boundaries, application, failure and unavailable state");
     puts("PASS: pure calibration painting, coverage/states, retained model on disable, reset confirmation/cancel and persistence error feedback");
 }
