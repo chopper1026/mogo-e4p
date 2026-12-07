@@ -36,6 +36,7 @@ SUITES = {
     "excerpt": [sys.executable, "tools/book_excerpt_host_test.py"],
     "dictionary": ["bash", "tools/run_dictionary_host_tests.sh"],
     "highlight": [sys.executable, "tools/reader_highlight_host_test.py"],
+    "reader_presets": [sys.executable, "tools/reader_presets_host_test.py"],
     "flash_fast": [sys.executable, "tools/flash_fast_host_test.py"],
     "weather": [sys.executable, "tools/weather_host_test.py"],
     "theme_bg": [sys.executable, "tools/theme_bg_host_test.py"],

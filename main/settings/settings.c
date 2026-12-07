@@ -25,6 +25,7 @@
  */
 
 #include "settings.h"
+#include "reader_presets.h"
 #include "home_components.h"
 #include "weather_service.h"
 #include "../display/display_refresh_config.h"
@@ -1582,10 +1583,13 @@ bool app_settings_book_background_is_builtin(const char *path) {
                     !strcmp(path, APP_BOOK_BACKGROUND_BUILTIN_DOTS));
 }
 const char *app_settings_book_background_path(void) { return s_book_background; }
+bool app_settings_book_background_path_valid(const char *path) {
+    return path && strnlen(path, sizeof(s_book_background)) < sizeof(s_book_background) &&
+           (!path[0] || app_settings_book_background_is_builtin(path) ||
+            (!strncmp(path, "/sdcard/pictures/", 17) && !strstr(path, "/../")));
+}
 bool app_settings_set_book_background_path(const char *path) {
-    if (!path || strnlen(path, sizeof(s_book_background)) >= sizeof(s_book_background)) return false;
-    if (path[0] && !app_settings_book_background_is_builtin(path) &&
-        (strncmp(path, "/sdcard/pictures/", 17) || strstr(path, "/../"))) return false;
+    if (!app_settings_book_background_path_valid(path)) return false;
     if (!nvs_put_str(NVS_KEY_BOOK_BACKGROUND, path)) return false;
     strlcpy(s_book_background, path, sizeof(s_book_background));
     return true;
@@ -2108,6 +2112,165 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent) {
     s_book_para = percent;
     nvs_put_u8(NVS_KEY_BOOK_PARA, percent);
 }
+
+/* ---- 排版预设试排与提交 / Reader preset preview and commit ---- */
+
+#define PRESET_DIRECT_FIELDS(X) \
+    X(NVS_KEY_BOOK_PX, s_book_px, book_px, 48) \
+    X(NVS_KEY_BOOK_AA, s_book_antialias, antialias, APP_BOOK_AA_STANDARD) \
+    X(NVS_KEY_BOOK_FONTS, s_book_fonts, book_fonts, 1) \
+    X(NVS_KEY_BOOK_MARGIN_L, s_book_margin_l, margin_left, 24) \
+    X(NVS_KEY_BOOK_MARGIN_R, s_book_margin_r, margin_right, 24) \
+    X(NVS_KEY_BOOK_MARGIN_T, s_book_margin_t, margin_top, 0) \
+    X(NVS_KEY_BOOK_MARGIN_B, s_book_margin_b, margin_bottom, 0) \
+    X(NVS_KEY_BOOK_LINE, s_book_line, line_spacing, 130) \
+    X(NVS_KEY_BOOK_PARA, s_book_para, paragraph_spacing, 50) \
+    X(NVS_KEY_BOOK_INDENT, s_book_indent, indent, 2) \
+    X(NVS_KEY_BOOK_VERTICAL, s_book_vertical, vertical_text, 0) \
+    X(NVS_KEY_BOOK_STYLES, s_book_styles, book_styles, 1) \
+    X(NVS_KEY_BOOK_TITLE_STYLE, s_book_title_style, title_style, APP_BOOK_TITLE_STYLE_DEFAULT) \
+    X(NVS_KEY_BOOK_TITLE_SIZE, s_book_title_size, title_size, APP_BOOK_TITLE_SIZE_DEFAULT) \
+    X(NVS_KEY_BOOK_RULE, s_book_reading_line, reading_line, 0) \
+    X(NVS_KEY_BOOK_RULE_TEXT, s_book_reading_line_follow_text, reading_line_follow, 0) \
+    X(NVS_KEY_HIDE_IMAGES, s_reader_hide_images, hide_images, 0) \
+    X(NVS_KEY_STATUS, s_reader_statusbar, statusbar, preset->statusbar) \
+    X(NVS_KEY_CHROME_HEADER_H, s_reader_chrome_heights[0], chrome_height[0], APP_READER_HEADER_HEIGHT_DEFAULT) \
+    X(NVS_KEY_CHROME_FOOTER_H, s_reader_chrome_heights[1], chrome_height[1], APP_READER_FOOTER_HEIGHT_DEFAULT) \
+    X(NVS_KEY_READER_PROGRESS, s_reader_progress_bar, progress_bar, 1)
+
+static uint8_t preset_weight_legacy(int8_t value) { return value / APP_BOOK_WEIGHT_SUBSTEPS + 2; }
+static uint8_t preset_indent_encoded(int8_t value) { return value >= -20 ? value + 20 : 100 - value; }
+static uint8_t preset_line_offset_encoded(int8_t value) { return value / 2 + 4; }
+
+void reader_preset_preview_settings(const reader_preset_t *preset) {
+#define PRESET_RAM(key, state, field, absent) state = preset->field;
+    PRESET_DIRECT_FIELDS(PRESET_RAM)
+#undef PRESET_RAM
+    strlcpy(s_font, preset->font_path, sizeof(s_font));
+    strlcpy(s_book_background, preset->background_path, sizeof(s_book_background));
+    s_book_weight_fine = preset->weight_fine;
+    s_book_weight = preset_weight_legacy(preset->weight_fine);
+    s_book_tracking = preset->tracking;
+    s_book_indent_adjust = preset_indent_encoded(preset->indent_adjust);
+    s_book_rule_offset = preset_line_offset_encoded(preset->reading_line_offset);
+    s_reader_chrome_visible[0] = preset->chrome_visible[0] != 0;
+    s_reader_chrome_visible[1] = preset->chrome_visible[1] != 0;
+    memcpy(s_reader_chrome, preset->chrome_items, sizeof(s_reader_chrome));
+}
+
+static esp_err_t preset_erase_key(nvs_handle_t h, const char *key) {
+    esp_err_t err = nvs_erase_key(h, key);
+    return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+}
+
+// 可见性缺键时仍要尊重升级前的全屏和两栏开关。/ Absent visibility retains the legacy fullscreen and two bar flags.
+static esp_err_t preset_boot_chrome_visibility(nvs_handle_t h, uint8_t *out) {
+    uint8_t full = 1, header = 1, footer = 1;
+    esp_err_t err = nvs_get_u8(h, NVS_KEY_OPEN_FULL, &full);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    if (full) {
+        *out = 0;
+        return ESP_OK;
+    }
+    err = nvs_get_u8(h, NVS_KEY_CHROME_HEADER_VISIBLE, &header);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    err = nvs_get_u8(h, NVS_KEY_CHROME_FOOTER_VISIBLE, &footer);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) return err;
+    *out = (header != 0) | ((footer != 0) << 1);
+    return ESP_OK;
+}
+
+reader_preset_commit_result_t reader_preset_commit_settings(const reader_preset_t *preset, bool night) {
+    const uint8_t legacy_weight = preset_weight_legacy(preset->weight_fine);
+    // 非默认左右边距分别保存，不能省略为一个旧键：单侧写入后另一侧会回到默认 24。
+    // Store non-default sides separately; a later single-side edit would otherwise reset the other side to 24.
+    struct { const char *key; uint8_t after, boot_default, stored; bool exists; } values[] = {
+#define PRESET_NVS(k, state, field, absent) { .key = (k), .after = preset->field, .boot_default = (absent) },
+        PRESET_DIRECT_FIELDS(PRESET_NVS)
+#undef PRESET_NVS
+        { .key = NVS_KEY_BOOK_MARGIN, .after = preset->margin_left > 48 ? 48 : preset->margin_left, .boot_default = 24 },
+        { .key = NVS_KEY_IMMERSIVE, .after = !preset->statusbar, .boot_default = 0 },
+        { .key = NVS_KEY_BOOK_WEIGHT, .after = legacy_weight, .boot_default = 2 },
+        { .key = NVS_KEY_BOOK_WEIGHT_FINE, .after = preset->weight_fine + APP_BOOK_WEIGHT_FINE_MAX,
+          .boot_default = (legacy_weight - 2) * APP_BOOK_WEIGHT_SUBSTEPS + APP_BOOK_WEIGHT_FINE_MAX },
+        { .key = NVS_KEY_BOOK_TRACK, .after = 192 + preset->tracking, .boot_default = 192 - APP_BOOK_TRACK_MIN },
+        { .key = NVS_KEY_BOOK_INDENT_ADJUST, .after = preset_indent_encoded(preset->indent_adjust), .boot_default = 20 },
+        { .key = NVS_KEY_BOOK_RULE_OFFSET, .after = preset_line_offset_encoded(preset->reading_line_offset), .boot_default = 4 },
+        { .key = NVS_KEY_CHROME_VISIBLE, .after = preset->chrome_visible[0] | (preset->chrome_visible[1] << 1) },
+        { .key = s_reader_chrome_names[0], .after = preset->chrome_items[0][0], .boot_default = s_reader_chrome_defaults[0] },
+        { .key = s_reader_chrome_names[1], .after = preset->chrome_items[0][1], .boot_default = s_reader_chrome_defaults[1] },
+        { .key = s_reader_chrome_names[2], .after = preset->chrome_items[0][2], .boot_default = s_reader_chrome_defaults[2] },
+        { .key = s_reader_chrome_names[3], .after = preset->chrome_items[1][0], .boot_default = s_reader_chrome_defaults[3] },
+        { .key = s_reader_chrome_names[4], .after = preset->chrome_items[1][1], .boot_default = s_reader_chrome_defaults[4] },
+        { .key = s_reader_chrome_names[5], .after = preset->chrome_items[1][2], .boot_default = s_reader_chrome_defaults[5] },
+    };
+    char old_font[sizeof(s_font)], old_background[sizeof(s_book_background)];
+    struct { const char *key, *after; char *stored; size_t capacity; bool exists; } strings[] = {
+        {NVS_KEY_FONT, preset->font_path, old_font, sizeof(old_font), false},
+        {NVS_KEY_BOOK_BACKGROUND, preset->background_path, old_background, sizeof(old_background), false},
+    };
+
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return READER_PRESET_COMMIT_FAILED;
+    reader_preset_commit_result_t result = READER_PRESET_COMMIT_FAILED;
+    // 不用 RAM 判断是否需要写；缺键仅在完成兼容键更新后仍与开机生效值等价时省略。
+    // Compare with NVS, not RAM. Only omit missing keys whose boot value still matches after updating compatibility keys.
+    size_t nv = 0, ns = 0;
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
+        if (night && (!strcmp(values[i].key, NVS_KEY_BOOK_AA) ||
+                      !strcmp(values[i].key, NVS_KEY_HIDE_IMAGES))) continue;
+        esp_err_t err = nvs_get_u8(h, values[i].key, &values[i].stored);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) goto done;
+        values[i].exists = err == ESP_OK;
+        if (!values[i].exists && !strcmp(values[i].key, NVS_KEY_CHROME_VISIBLE) &&
+            preset_boot_chrome_visibility(h, &values[i].boot_default) != ESP_OK) goto done;
+        const uint8_t persisted = values[i].exists ? values[i].stored : values[i].boot_default;
+        if (persisted != values[i].after) values[nv++] = values[i];
+    }
+    for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); ++i) {
+        if (night && !strcmp(strings[i].key, NVS_KEY_BOOK_BACKGROUND)) continue;
+        size_t len = strings[i].capacity;
+        esp_err_t err = nvs_get_str(h, strings[i].key, strings[i].stored, &len);
+        if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) goto done;
+        strings[i].exists = err == ESP_OK;
+        if (strcmp(strings[i].exists ? strings[i].stored : "", strings[i].after)) strings[ns++] = strings[i];
+    }
+    if (!nv && !ns) {
+        result = READER_PRESET_COMMIT_OK;
+        goto done;
+    }
+    size_t vi = 0, si = 0;
+    esp_err_t err = ESP_OK;
+    for (; vi < nv && err == ESP_OK; ++vi) err = nvs_set_u8(h, values[vi].key, values[vi].after);
+    for (; si < ns && err == ESP_OK; ++si) err = write_text(h, NULL, strings[si].key, strings[si].after);
+    if (err == ESP_OK) err = nvs_commit(h);
+    if (err == ESP_OK) {
+        result = READER_PRESET_COMMIT_OK;
+    } else {
+        // NVS 多键更新不是原子操作；失败时逐键补偿，并单独报告补偿失败。
+        // NVS multi-key updates are not atomic; compensate per key and report failed compensation separately.
+        while (si) {
+            --si;
+            if ((strings[si].exists ? nvs_set_str(h, strings[si].key, strings[si].stored)
+                                    : preset_erase_key(h, strings[si].key)) != ESP_OK)
+                result = READER_PRESET_COMMIT_UNCERTAIN;
+        }
+        while (vi) {
+            --vi;
+            if ((values[vi].exists ? nvs_set_u8(h, values[vi].key, values[vi].stored)
+                                   : preset_erase_key(h, values[vi].key)) != ESP_OK)
+                result = READER_PRESET_COMMIT_UNCERTAIN;
+        }
+        if (nvs_commit(h) != ESP_OK) result = READER_PRESET_COMMIT_UNCERTAIN;
+    }
+done:
+    settings_write_close(h);
+    return result;
+}
+#undef PRESET_DIRECT_FIELDS
+
+/* ---- 书架偏好 / Shelf preferences ---- */
+
 uint8_t app_settings_shelf_style(void) { return s_shelf_style; }
 void app_settings_set_shelf_style(uint8_t style) {
     if (style < 1 || style > APP_SHELF_STYLE_NOTEPAD) return;

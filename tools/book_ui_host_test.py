@@ -288,7 +288,7 @@ static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
 static char s_manage_message[128];
-typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE} book_view_t;
+typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME} book_view_t;
 static book_view_t s_view,s_search_parent;
 static bool s_shelf_selecting;
 static char s_cache_library[40]="builtin";
@@ -310,8 +310,9 @@ static bool app_font_activate_reading(void){assert(test_draw_locked);test_system
 static bool s_toc_jump_open,s_toc_jump_drag;
 static int s_toc_jump_percent;
 static void toc_jump_update_preview(void){}
-typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND} reader_panel_t;
+typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS} reader_panel_t;
 static void ui_reader_bg_sheet_close(void){}
+static void reader_presets_reset_state(bool clear_cache){(void)clear_cache;}
 static reader_panel_t s_reader_panel;
 static int s_reader_slider=-1;
 static bool s_reader_tools_toggle;

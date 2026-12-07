@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读工具栏的「字体与排版 → 预设」支持保存、切换、重命名和删除五组排版；预设随 TF 卡保存，夜间切换不改写锁定项。/ Reader toolbar → Typography → Presets saves, switches, renames and deletes five layouts on the TF card. Applying a preset in Night mode leaves locked options unchanged.
 - 充电档位新增慢速充电（0.5 A）；对齐原厂补充充电的触发条件，避免仅因输入状态误报就漏掉补充充电或在正在充电时触发欠压断电。/ Add a 0.5 A profile and match the vendor recharge trigger, so a misleading input status alone cannot block a recharge kick or trigger undervoltage cutoff while charging.
 - 阅读手账重构为「阅读统计」：首页可选热力图、柱状图或趋势图，支持多月日历和单书详情；统计历史随 TF 卡保存，升级时迁移旧手账。/ Reading Journal becomes Reading Stats, with Home heatmap, bar and trend views, multi-month calendars and per-book details. History stays on TF with migration from the old journal.
 - 修复 EPUB 中章前诗句等嵌套段落丢失书内字体的问题；未用到的样式不再抢占字体槽。/ Fix embedded fonts disappearing from nested EPUB text such as chapter epigraphs; unused rules no longer claim font slots.

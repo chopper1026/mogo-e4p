@@ -29,6 +29,11 @@ static void cancel_auto_resume(void){} static void reader_indent_hold_cancel(voi
 static void invalidate_prep(void){} static void clear_selection(void){} static void bookmark_selection_clear(void){}
 static unsigned bg_sheet_closed;
 static void ui_reader_bg_sheet_close(void){++bg_sheet_closed;}
+typedef enum { UI_PRESET_MODAL_NONE, UI_PRESET_MODAL_ACTIONS, UI_PRESET_MODAL_CONFIRM_REPLACE, UI_PRESET_MODAL_CONFIRM_DELETE } ui_preset_modal_t;
+static ui_preset_modal_t s_preset_modal;
+static int s_preset_modal_slot = -1;
+static unsigned presets_reset_calls;
+static void reader_presets_reset_state(bool clear_cache){(void)clear_cache;s_preset_modal=UI_PRESET_MODAL_NONE;s_preset_modal_slot=-1;++presets_reset_calls;}
 static bool book_shelf_categories_menu_is_open(bool *v){return *v;}
 static void book_shelf_categories_menu_close(bool *v){*v=false;}
 static void set_reader_view(book_view_t v){s_view=v;}
@@ -62,6 +67,10 @@ int main(void) {
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_STATS);
     s_reader_panel=READER_PANEL_BACKGROUND;bg_sheet_closed=0;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_MORE && bg_sheet_closed==1);
+    s_reader_panel=READER_PANEL_TYPOGRAPHY_PRESETS;s_preset_modal=UI_PRESET_MODAL_CONFIRM_DELETE;s_preset_modal_slot=2;presets_reset_calls=0;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_preset_modal==UI_PRESET_MODAL_ACTIONS && s_reader_panel==READER_PANEL_TYPOGRAPHY_PRESETS);
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_preset_modal==UI_PRESET_MODAL_NONE && s_preset_modal_slot==-1 && s_reader_panel==READER_PANEL_TYPOGRAPHY_PRESETS);
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_FONT_SETTINGS && presets_reset_calls==1);
     s_view=TOC;s_toc_jump_open=s_toc_jump_drag=s_text=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_toc_jump_open && !s_toc_jump_drag && s_view==TOC);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_view==READING && s_reader_panel==READER_PANEL_TOOLS);

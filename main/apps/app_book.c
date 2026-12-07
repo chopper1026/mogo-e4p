@@ -299,12 +299,14 @@
 #include "weather_service.h"
 #include "book_search.h"
 #include "settings.h"
+#include "reader_presets.h"
 #include "book/book_reader_input.h"
 #include "ttf_font.h"
 #include "ui_kit.h"
 #include "ui_shelf_notepad.h"
 #include "ui_reader_heading.h"
 #include "ui_reader_settings.h"
+#include "ui_reader_presets.h"
 #include "ui_reader_tap_grid.h"
 #include "ui_reader_notice.h"
 #include "ui_text_input.h"
@@ -342,11 +344,12 @@ enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 #define BOOK_FONT_PAGE 9
 #define BOOKMARK_ROWS 6
 
-typedef enum { SHELF, READING, TOC, MANAGE, BULK, IMPORT, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE } book_view_t;
+typedef enum { SHELF, READING, TOC, MANAGE, BULK, IMPORT, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE, PRESET_RENAME } book_view_t;
 typedef enum {
     READER_PANEL_NONE,
     READER_PANEL_TOOLS,
     READER_PANEL_FONT_SETTINGS,
+    READER_PANEL_TYPOGRAPHY_PRESETS,
     READER_PANEL_LAYOUT_SETTINGS,
     READER_PANEL_WEIGHT_SETTINGS,
     READER_PANEL_RULE_SETTINGS,
@@ -577,6 +580,22 @@ static char s_hl_note_quote[256];
 static char s_hl_note_draft[BOOK_HIGHLIGHT_NOTE_MAX + 1];
 static char s_hl_note_notice[64];
 static ui_text_edit_t s_hl_note_input;
+// 阅读排版样式（5 槽位预设）状态：数据缓存在 PSRAM，仅存 TF 卡，零 NVS 占用。
+// Reader typography presets (5 slots) state: cached in PSRAM, TF-only storage with zero NVS footprint.
+static EXT_RAM_BSS_ATTR reader_preset_store_t s_presets_store;
+static bool s_presets_loaded;
+static bool s_presets_card_mounted;
+static ui_preset_modal_t s_preset_modal;
+static int s_preset_modal_slot = -1;
+static int s_preset_pressed_more = -1;
+static bool s_preset_feedback_pending;
+static bool s_preset_sheet_partial_pending;
+static char s_preset_notice[96];
+static int s_preset_apply_pending = -1;
+static int s_preset_rename_slot = -1;
+static char s_preset_rename_draft[READER_PRESET_NAME_MAX];
+static char s_preset_rename_notice[64];
+static ui_text_edit_t s_preset_rename_input;
 static void dictionary_cancel(void);
 static app_redraw_t dictionary_dismiss(void);
 static EpdRect dictionary_union(EpdRect a, EpdRect b);
@@ -708,6 +727,7 @@ static int s_tap_selected = -1;
 static bool s_tap_picker;
 static char s_tap_error[64];
 static app_back_result_t book_edge_back(app_ctx_t *ctx);
+static app_redraw_t reader_presets_action(app_ctx_t *ctx, uint16_t x, uint16_t y);
 static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t action);
 static const app_reader_key_action_t s_tap_order[UI_READER_TAP_ACTION_COUNT] = {
     APP_READER_KEY_PREV, APP_READER_KEY_NEXT, APP_READER_KEY_TOOLS,
@@ -2727,6 +2747,8 @@ static void draw_font_settings(uint8_t* fb) {
     bool prior_aa=ttf_get_antialias();ttf_set_antialias(true);
     draw_sheet(fb, reader_font_top(), "字体与排版");
     draw_sheet_back(fb, reader_font_top());
+    ui_reader_presets_draw_entry(fb, reader_font_top(), s_presets_loaded && s_presets_card_mounted &&
+                                 reader_preset_used_count(&s_presets_store) > 0);
     draw_reader_size_slider(fb, s_px);
     draw_font_pair(fb, s_font_card, "阅读字体", ttf_font_display_name(), UI_ICON_CHEVRON_RIGHT);
     char weight_value[20];reader_weight_value(weight_value,sizeof(weight_value),app_settings_book_weight_fine());
@@ -2776,6 +2798,78 @@ static void draw_reader_background_sheet(uint8_t *fb) {
     draw_sheet(fb, UI_READER_BG_SHEET_TOP, "阅读背景");
     draw_sheet_back(fb, UI_READER_BG_SHEET_TOP);
     ui_reader_bg_sheet_render(fb);
+}
+
+/* ---- 阅读排版样式抽屉绘制与状态辅助 / Reader typography presets drawer ---- */
+
+static void reader_presets_reset_state(bool clear_cache) {
+    s_preset_modal = UI_PRESET_MODAL_NONE;
+    s_preset_modal_slot = -1;
+    s_preset_pressed_more = -1;
+    s_preset_feedback_pending = false;
+    s_preset_sheet_partial_pending = false;
+    s_preset_apply_pending = -1;
+    s_preset_notice[0] = 0;
+    if (clear_cache) {
+        s_presets_loaded = false;
+        s_presets_card_mounted = false;
+        reader_preset_store_init(&s_presets_store);
+    }
+}
+
+static void reader_presets_refresh_from_card(void) {
+    board_sd_info_t sd = {0};
+    board_sd_get_info(&sd);
+    const bool mounted = sd.present && sd.mounted && !usb_storage_active();
+    s_presets_card_mounted = mounted;
+    if (!mounted) {
+        s_presets_loaded = false;
+        reader_preset_store_init(&s_presets_store);
+        return;
+    }
+    if (!s_presets_loaded)
+        s_presets_loaded = reader_preset_store_load(&s_presets_store) == ESP_OK;
+}
+
+static ui_reader_presets_view_t reader_presets_build_view(void) {
+    ui_reader_presets_view_t view = {
+        .store = (s_presets_loaded && s_presets_card_mounted) ? &s_presets_store : NULL,
+        .card_mounted = s_presets_card_mounted,
+        .active_slot = (s_presets_loaded && s_presets_card_mounted)
+            ? reader_preset_find_matching_current(&s_presets_store) : -1,
+        .pressed_more_slot = s_preset_pressed_more,
+        .modal = s_preset_modal,
+        .modal_slot = s_preset_modal_slot,
+        .notice = s_preset_notice,
+    };
+    return view;
+}
+
+static void draw_reader_presets_sheet(uint8_t *fb) {
+    bool prior_aa = ttf_get_antialias();
+    ttf_set_antialias(true);
+    draw_sheet(fb, UI_READER_PRESETS_SHEET_TOP, "排版预设");
+    draw_sheet_back(fb, UI_READER_PRESETS_SHEET_TOP);
+    const ui_reader_presets_view_t view = reader_presets_build_view();
+    ui_reader_presets_draw(fb, &view);
+    ttf_set_antialias(prior_aa);
+}
+
+static app_redraw_t reader_presets_paint_more_feedback(app_ctx_t *ctx, int slot, bool pressed) {
+    if (!ctx || !ctx->fb || slot < 0 || slot >= READER_PRESET_SLOTS) return APP_REDRAW_NONE;
+    const bool active = s_presets_loaded && s_presets_card_mounted &&
+                        reader_preset_find_matching_current(&s_presets_store) == slot;
+    lock_draw();
+    ui_reader_presets_draw_more_button(ctx->fb, slot, active, pressed);
+    unlock_draw();
+    s_area = ui_reader_presets_more_rect(slot);
+    s_preset_feedback_pending = true;
+    return APP_REDRAW_AREA;
+}
+
+static app_redraw_t reader_presets_sheet_redraw(void) {
+    s_preset_sheet_partial_pending = true;
+    return APP_REDRAW_AREA;
 }
 
 static EpdRect reader_weight_rect(int index) { return (EpdRect){index?542:56,909,86,86}; }
@@ -4081,13 +4175,15 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_RULE_SETTINGS) draw_rule_settings(fb);
     else if (s_reader_panel == READER_PANEL_FONT_PICKER) draw_font_picker(fb);
     else if (s_reader_panel == READER_PANEL_STATS) draw_reader_stats(fb);
-    else if (s_reader_panel == READER_PANEL_BOOKMARKS || s_reader_panel == READER_PANEL_HIGHLIGHTS) {
-        // 书签列表与划线笔记借用系统字体绘制，避免内置字库缺字/缺轮廓；离开后零重载还原阅读字体。
-        // Borrow the system face for bookmarks and highlights to avoid missing built-in glyphs/outlines, then restore reader face.
+    else if (s_reader_panel == READER_PANEL_BOOKMARKS || s_reader_panel == READER_PANEL_HIGHLIGHTS ||
+             s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
+        // 书签列表、划线笔记与排版样式借用系统字体绘制，避免内置字库缺字/缺轮廓；离开后零重载还原阅读字体。
+        // Borrow the system face for bookmarks, highlights and typography presets, then restore reader face.
         app_lock_font_t saved_font;
         app_font_begin_lock(&saved_font);
         if (s_reader_panel == READER_PANEL_BOOKMARKS) draw_reader_bookmarks(fb);
-        else draw_reader_highlights(fb);
+        else if (s_reader_panel == READER_PANEL_HIGHLIGHTS) draw_reader_highlights(fb);
+        else draw_reader_presets_sheet(fb);
         app_font_end_lock(&saved_font);
     }
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
@@ -4620,6 +4716,13 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if (s_view == CATEGORIES) { category_draw(fb); unlock_draw(); return; }
     if (s_view == EDIT) { draw_editor(fb); unlock_draw(); return; }
     if (s_view == HIGHLIGHT_NOTE) { ui_reader_highlight_editor_draw(fb, s_hl_note_quote, &s_hl_note_input, s_hl_note_notice); unlock_draw(); return; }
+    if (s_view == PRESET_RENAME) {
+        const reader_preset_t *p = (s_preset_rename_slot >= 0 && s_preset_rename_slot < READER_PRESET_SLOTS)
+            ? &s_presets_store.slots[s_preset_rename_slot] : NULL;
+        ui_reader_presets_rename_draw(fb, p, s_preset_rename_slot, &s_preset_rename_input, s_preset_rename_notice);
+        unlock_draw();
+        return;
+    }
     if (s_view == SEARCH) { draw_search(fb); unlock_draw(); return; }
     if (s_view == IMPORT) { draw_import(fb); unlock_draw(); return; }
     if (s_view == BULK) { draw_bulk(fb, ctx->leaf); unlock_draw(); return; }
@@ -4865,6 +4968,37 @@ static bool reader_font_picker_present(app_ctx_t *ctx, app_redraw_t redraw) {
     return true;
 }
 
+static bool reader_presets_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const bool feedback = s_preset_feedback_pending;
+    const bool partial = s_preset_sheet_partial_pending;
+    s_preset_feedback_pending = false;
+    s_preset_sheet_partial_pending = false;
+    if ((!feedback && !partial) || redraw != APP_REDRAW_AREA || s_view != READING ||
+        s_reader_panel != READER_PANEL_TYPOGRAPHY_PRESETS || ctx->request_app) {
+        return false;
+    }
+    if (feedback) {
+        guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK, s_area, DISPLAY_REFRESH_DEFAULT));
+        return true;
+    }
+    // 弹层切换、保存与删除只重绘并局刷底部预设抽屉，不重绘整页正文。
+    // Modal toggles, saves and deletes repaint and locally refresh only the bottom presets sheet.
+    lock_draw();
+    app_lock_font_t saved_font;
+    app_font_begin_lock(&saved_font);
+    ui_text_set_system_scale(true);
+    draw_reader_presets_sheet(ctx->fb);
+    ui_text_set_system_scale(false);
+    app_font_end_lock(&saved_font);
+    unlock_draw();
+    const EpdRect area = {0, UI_READER_PRESETS_SHEET_TOP, UI_LOCK_WIDTH,
+                          UI_LOCK_HEIGHT - UI_READER_PRESETS_SHEET_TOP};
+    // 沿用阅读无黑闪 GL16 差分波形局刷底部抽屉，避免 DISPLAY_REFRESH_DETAIL 触发默认波形黑闪。
+    // Use the non-flashing reader GL16 differential intent for the bottom sheet instead of DISPLAY_REFRESH_DETAIL.
+    guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_READER_BODY, area, DISPLAY_REFRESH_DEFAULT));
+    return true;
+}
+
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     if (redraw != APP_REDRAW_NONE && redraw != APP_REDRAW_DONE && reader_orientation_sync())
         redraw = APP_REDRAW_FULL;
@@ -4882,6 +5016,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     if(reader_indent_present(ctx,redraw))return true;
     if (reader_font_picker_present(ctx, redraw)) return true;
+    if (reader_presets_present(ctx, redraw)) return true;
     if(s_shelf_key_paint_pending && redraw==APP_REDRAW_AREA && s_view==SHELF && !ctx->request_app){
         s_shelf_key_paint_pending=false;
         guard_draw_result(ctx->hl,display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK, s_area, DISPLAY_REFRESH_DEFAULT));
@@ -4889,7 +5024,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     // 输入不准备封面或正文；候选停顿只整理词栏，不累计整页清屏次数。
     // Input skips cover/body preparation; idle candidate settling affects only its strip and not whole-page cleanup counting.
-    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES || s_view == HIGHLIGHT_NOTE)) {
+    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME)) {
         if (s_input_settle) {
             guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_SETTLE, s_area, DISPLAY_REFRESH_DEFAULT));
             s_input_settle = false;
@@ -5371,8 +5506,9 @@ static void chapter_restore_lead(void *ctx) {
     book_layout_set_chapter_lead_width(undo->width);
 }
 
-static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
-                            bool last_page, const char *anchor, size_t source_offset) {
+static bool load_chapter_at_impl(app_ctx_t *ctx, size_t chapter, size_t offset,
+                                bool last_page, const char *anchor, size_t source_offset,
+                                bool keep_session_on_layout_loss) {
     dictionary_cancel();
     bool clear_toc = chapter != s_reader_session.position.chapter || (!anchor && source_offset == SIZE_MAX);
     reader_chapter_t candidate = {0};
@@ -5403,7 +5539,9 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
                                                                 body_rect(), s_px, &rollback);
     if (result != READER_CHAPTER_APPLIED) {
         unlock_draw();
-        if (result == READER_CHAPTER_LOST_LAYOUT) {
+        // 预设试排的调用方会用旧设置恢复；普通跳转仍在失去页表时关书。
+        // Preset trials restore under the old settings; ordinary navigation still closes on layout loss.
+        if (result == READER_CHAPTER_LOST_LAYOUT && !keep_session_on_layout_loss) {
             free_book();
             s_view = SHELF;
             ctx->leaf = 0;
@@ -5441,6 +5579,11 @@ static bool load_chapter_at(app_ctx_t* ctx, size_t chapter, size_t offset,
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     return true;
 }
+static bool load_chapter_at(app_ctx_t *ctx, size_t chapter, size_t offset,
+                            bool last_page, const char *anchor, size_t source_offset) {
+    return load_chapter_at_impl(ctx, chapter, offset, last_page, anchor, source_offset, false);
+}
+
 static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool last_page) {
     return load_chapter_at(ctx, chapter, offset, last_page, NULL, SIZE_MAX);
 }
@@ -6570,6 +6713,7 @@ static bool reader_turn_chrome(app_ctx_t *ctx) {
     (void)ctx;
     bool changed = s_reader_panel != READER_PANEL_NONE || s_reader_slider >= 0;
     if (s_reader_panel == READER_PANEL_BACKGROUND) ui_reader_bg_sheet_close();
+    if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) reader_presets_reset_state(false);
     s_reader_panel = READER_PANEL_NONE;
     s_reader_slider = -1;
     if (changed) { invalidate_prep(); s_reader_text_frame = false; }
@@ -7757,6 +7901,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             } else if (i == 2) {
                 s_line_spacing = app_settings_book_line_spacing();
                 s_reader_slider = -1;
+                reader_presets_refresh_from_card();
                 s_reader_panel = READER_PANEL_FONT_SETTINGS;
             } else if (i == 3) {
                 s_reader_settings_group = UI_READER_SETTINGS_INPUT;
@@ -8066,6 +8211,14 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_reader_panel = READER_PANEL_TOOLS;
             invalidate_prep(); return APP_REDRAW_PAGE;
         }
+        if (ui_rect_hit(ui_reader_presets_entry_rect(top), x, y)) {
+            s_reader_slider = -1;
+            reader_presets_reset_state(false);
+            reader_presets_refresh_from_card();
+            s_reader_panel = READER_PANEL_TYPOGRAPHY_PRESETS;
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        }
         if (ui_rect_hit(size, x, y)) {
             int px = BOOK_PX_MIN + slider_index(size, x, BOOK_PX_MAX - BOOK_PX_MIN + 1);
             return apply_reader_layout(ctx, px, s_margin, app_settings_book_line_spacing(),
@@ -8256,6 +8409,9 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         }
         return APP_REDRAW_NONE;
     }
+    if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
+        return reader_presets_action(ctx, x, y);
+    }
     return APP_REDRAW_NONE;
 }
 static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
@@ -8399,6 +8555,375 @@ static app_redraw_t highlight_note_action(app_ctx_t *ctx, int x, int y) {
     ui_keyboard_result_t result = ui_keyboard_tap(x, y, UI_HL_EDITOR_KEYBOARD_TOP, ctx->now_ms);
     if (result == UI_KEYBOARD_DONE) return highlight_note_save(ctx);
     return result == UI_KEYBOARD_CHANGED ? highlight_note_paint(ctx, false) : APP_REDRAW_NONE;
+}
+
+/* ---- 阅读排版样式交互、重命名与单次重排应用 / Reader typography presets logic ---- */
+
+static app_redraw_t preset_rename_paint(app_ctx_t *ctx, bool force_field) {
+    ui_keyboard_update_t update = ui_keyboard_update(
+        ctx->fb, UI_READER_PRESETS_RENAME_KB_TOP,
+        ui_reader_presets_rename_field_rect(), 31, false, NULL, force_field);
+    s_area = update.area;
+    s_mode = update.layout ? MODE_GL16 : MODE_DU;
+    s_input_settle = update.settle;
+    return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
+}
+
+static bool preset_rename_begin(int slot) {
+    if (!s_presets_loaded || !s_presets_card_mounted ||
+        slot < 0 || slot >= READER_PRESET_SLOTS || !s_presets_store.slots[slot].used) {
+        return false;
+    }
+    s_preset_rename_slot = slot;
+    copy_text(s_preset_rename_draft, sizeof(s_preset_rename_draft), s_presets_store.slots[slot].name);
+    s_preset_rename_notice[0] = 0;
+    s_preset_modal = UI_PRESET_MODAL_NONE;
+    s_preset_modal_slot = -1;
+    set_reader_view(PRESET_RENAME);
+    if (s_view != PRESET_RENAME) return false;
+    ui_text_edit_init(&s_preset_rename_input, s_preset_rename_draft, sizeof(s_preset_rename_draft));
+    ui_keyboard_begin(&s_preset_rename_input, false);
+    return true;
+}
+
+static app_redraw_t preset_rename_save(app_ctx_t *ctx) {
+    if (ui_keyboard_pending()) {
+        copy_text(s_preset_rename_notice, sizeof(s_preset_rename_notice), ui_tr("请先选择候选字"));
+        return APP_REDRAW_PAGE;
+    }
+    if (!s_presets_loaded || !s_presets_card_mounted ||
+        s_preset_rename_slot < 0 || s_preset_rename_slot >= READER_PRESET_SLOTS ||
+        !s_presets_store.slots[s_preset_rename_slot].used) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        s_reader_panel = s_text ? READER_PANEL_TYPOGRAPHY_PRESETS : READER_PANEL_NONE;
+        return APP_REDRAW_PAGE;
+    }
+    char prev_name[READER_PRESET_NAME_MAX];
+    copy_text(prev_name, sizeof(prev_name), s_presets_store.slots[s_preset_rename_slot].name);
+    reader_preset_set_name(&s_presets_store, (unsigned)s_preset_rename_slot, s_preset_rename_draft);
+    if (reader_preset_store_save(&s_presets_store) != ESP_OK) {
+        copy_text(s_presets_store.slots[s_preset_rename_slot].name,
+                  sizeof(s_presets_store.slots[s_preset_rename_slot].name), prev_name);
+        copy_text(s_preset_rename_notice, sizeof(s_preset_rename_notice), ui_tr("保存失败，请检查 TF 卡"));
+        return APP_REDRAW_PAGE;
+    }
+    char shown[READER_PRESET_NAME_MAX];
+    ui_reader_presets_display_name(&s_presets_store.slots[s_preset_rename_slot],
+                                   s_preset_rename_slot, shown, sizeof(shown));
+    snprintf(s_preset_notice, sizeof(s_preset_notice), ui_tr("已重命名为「%s」"), shown);
+    ui_keyboard_end();
+    set_reader_view(s_text ? READING : SHELF);
+    s_reader_panel = s_text ? READER_PANEL_TYPOGRAPHY_PRESETS : READER_PANEL_NONE;
+    if (ctx) invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t preset_rename_action(app_ctx_t *ctx, int x, int y) {
+    if (ui_rect_hit(ui_reader_presets_rename_back_rect(), x, y) || (y < 146 && x < 160)) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        s_reader_panel = s_text ? READER_PANEL_TYPOGRAPHY_PRESETS : READER_PANEL_NONE;
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_rect_hit(ui_reader_presets_rename_save_rect(), x, y) || (y < 146 && x >= 524)) {
+        return preset_rename_save(ctx);
+    }
+    if (s_preset_rename_draft[0] && ui_rect_hit(ui_reader_presets_rename_clear_rect(), x, y)) {
+        s_preset_rename_draft[0] = 0;
+        s_preset_rename_notice[0] = 0;
+        ui_text_edit_init(&s_preset_rename_input, s_preset_rename_draft, sizeof(s_preset_rename_draft));
+        ui_keyboard_begin(&s_preset_rename_input, false);
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_text_input_tap(&s_preset_rename_input, ui_reader_presets_rename_field_rect(),
+                          31, false, NULL, x, y)) {
+        return preset_rename_paint(ctx, true);
+    }
+    ui_keyboard_result_t result = ui_keyboard_tap(x, y, UI_READER_PRESETS_RENAME_KB_TOP, ctx->now_ms);
+    if (result == UI_KEYBOARD_DONE) return preset_rename_save(ctx);
+    return result == UI_KEYBOARD_CHANGED ? preset_rename_paint(ctx, false) : APP_REDRAW_NONE;
+}
+
+static bool preset_regular_file_exists(const char *path) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// 空设置与内置字体的运行时标识等价；避免在同一字体上重复重载。
+// Empty settings and the runtime built-in token are equivalent; don't reload the same face.
+static bool reader_preset_open_font(const char *path) {
+    const char *target = ttf_font_path_is_builtin(path) ? TTF_FONT_BUILTIN : path;
+    return (ttf_font_ready() && strcmp(ttf_font_path(), target) == 0) || ttf_font_open(target) == ESP_OK;
+}
+
+static void reader_preset_preview_layout(const reader_preset_t *preset) {
+    const bool was_hidden = reader_images_hidden();
+    reader_preset_preview_settings(preset);
+    s_book_fonts_applied = app_settings_book_fonts();
+    book_set_embedded_fonts(s_book_fonts_applied);
+    s_px = app_settings_book_px();
+    s_margin[MARGIN_LEFT] = app_settings_book_margin_left();
+    s_margin[MARGIN_RIGHT] = app_settings_book_margin_right();
+    s_margin[MARGIN_TOP] = app_settings_book_margin_top();
+    s_margin[MARGIN_BOTTOM] = app_settings_book_margin_bottom();
+    s_line_spacing = app_settings_book_line_spacing();
+    s_chrome_visible[0] = app_settings_reader_chrome_visible(0);
+    s_chrome_visible[1] = app_settings_reader_chrome_visible(1);
+    s_chrome_height[0] = app_settings_reader_chrome_height(0);
+    s_chrome_height[1] = app_settings_reader_chrome_height(1);
+    s_reader_progress_bar = app_settings_reader_progress_bar();
+
+    if (was_hidden && !reader_images_hidden()) reader_probe_inline_dimensions();
+    const bool night = reader_night_active();
+    ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
+    app_font_suppress_reading_antialias(night);
+    book_layout_set_weak_antialias(!night && app_settings_book_antialias() == APP_BOOK_AA_WEAK);
+    book_layout_set_spacing(s_line_spacing, app_settings_book_paragraph_spacing());
+    book_layout_set_right_slack(s_margin[MARGIN_RIGHT]);
+    book_layout_set_typography(app_settings_book_tracking() + APP_BOOK_TRACK_MIN);
+    book_layout_set_first_line_indent(app_settings_book_indent());
+    book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
+    book_layout_set_vertical(app_settings_book_vertical());
+    book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_reading_line(app_settings_book_reading_line());
+    book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
+    book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
+    book_layout_set_reading_line_monochrome(night);
+    book_layout_set_images_visible(!reader_images_hidden());
+    book_layout_set_image_bleed_width(reader_background_path()[0] ? 0 : READER_WIDTH);
+}
+
+static bool reader_preset_rebuild(app_ctx_t *ctx, size_t anchor, bool reload_chapter) {
+    if (reload_chapter) {
+        // 重载同一章是排版操作，不是一次目录跳转。/ Re-typesetting the same chapter isn't a TOC jump.
+        const size_t toc = s_selected_toc;
+        char title[sizeof(s_reader_session.book.chapter_title)];
+        copy_text(title, sizeof(title), s_reader_session.book.chapter_title);
+        if (!load_chapter_at_impl(ctx, s_reader_session.position.chapter, anchor, false, NULL, SIZE_MAX, true))
+            return false;
+        s_selected_toc = toc;
+        copy_text(s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title), title);
+    } else {
+        lock_draw();
+        invalidate_prep();
+        refresh_chapter_lead();
+        const bool ok = reader_reflow_build();
+        unlock_draw();
+        if (!ok) return false;
+    }
+    s_jump_page = s_reader_session.position.page = book_layout_page_for_offset(anchor);
+    s_jump_offset = anchor;
+    copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
+    s_font_layout_key = ttf_font_layout_key();
+    return true;
+}
+
+static void reader_preset_finish_layout(void) {
+    prepare_inline_image();
+    reader_excerpt_reposition();
+    s_reader_chrome_fp_valid = false;
+    s_reader_footer_pending = s_reader_image_refresh_pending = false;
+    s_reader_footer_strong = s_water_turn_pending = s_reader_turn_pending = false;
+    s_reader_text_frame = s_reader_stable_frame = false;
+    invalidate_prep();
+}
+
+static app_redraw_t reader_preset_restore(app_ctx_t *ctx, const reader_preset_t *previous,
+                                         const char *previous_font, size_t anchor,
+                                         bool reload_chapter, const char *notice) {
+    if (s_text) {
+        const bool font_ok = reader_preset_open_font(previous_font);
+        reader_preset_preview_layout(previous);
+        if (!reader_night_active()) {
+            const char *path = reader_background_path();
+            if (path[0]) (void)ui_reader_background_prepare(path);
+            else ui_reader_background_release();
+        }
+        if (font_ok && reader_preset_rebuild(ctx, anchor, reload_chapter)) {
+            release_page_images();
+            reader_preset_finish_layout();
+            copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr(notice));
+            return APP_REDRAW_PAGE;
+        }
+    }
+    reader_preset_preview_settings(previous);
+    if (s_text) free_book();
+    s_view = SHELF;
+    s_reader_panel = READER_PANEL_NONE;
+    ctx->leaf = 0;
+    copy_text(s_message, sizeof(s_message), ui_tr(notice));
+    return APP_REDRAW_PAGE;
+}
+
+// 先试排正文，再写入日间偏好；选择槽位不改写预设文件。
+// Trial the layout before saving daytime preferences; selecting a slot never rewrites the preset file.
+static app_redraw_t apply_reader_preset_now(app_ctx_t *ctx, int slot) {
+    if (s_view != READING || s_reader_panel != READER_PANEL_TYPOGRAPHY_PRESETS ||
+        !s_text || !s_presets_loaded || !s_presets_card_mounted ||
+        slot < 0 || slot >= READER_PRESET_SLOTS || !s_presets_store.slots[slot].used) {
+        return APP_REDRAW_NONE;
+    }
+    reader_preset_t previous;
+    reader_preset_capture_current(&previous, NULL);
+    char previous_font[TTF_FONT_PATH_MAX];
+    copy_text(previous_font, sizeof(previous_font), ttf_font_path());
+    const size_t anchor = reader_page_offset(s_reader_session.position.page);
+    // 保留尚未落盘的旧书位；如果两种排版都失败，关书后仍可续读。
+    // Checkpoint the current position before either layout can fail and force a close.
+    save_progress();
+    reader_preset_t target = s_presets_store.slots[slot];
+    reader_preset_sanitize(&target);
+
+    const bool night = reader_night_active();
+    const bool night_locked = night && (target.antialias != previous.antialias ||
+        target.hide_images != previous.hide_images || strcmp(target.background_path, previous.background_path));
+    if (night) {
+        target.antialias = previous.antialias;
+        target.hide_images = previous.hide_images;
+        copy_text(target.background_path, sizeof(target.background_path), previous.background_path);
+    }
+    const bool font_available = (ttf_font_path_is_builtin(target.font_path) ||
+        preset_regular_file_exists(target.font_path)) && reader_preset_open_font(target.font_path);
+    if (!font_available) {
+        if (ttf_font_path_is_builtin(target.font_path) || !reader_preset_open_font("")) {
+            return reader_preset_restore(ctx, &previous, previous_font, anchor, false, "排版失败，请重试");
+        }
+        target.font_path[0] = 0;
+    }
+    bool bg_available = true;
+    if (!night) {
+        if (target.background_path[0])
+            bg_available = app_settings_book_background_path_valid(target.background_path) &&
+                           ui_reader_background_prepare(target.background_path);
+        if (!bg_available) target.background_path[0] = 0;
+        if (!target.background_path[0]) ui_reader_background_release();
+    }
+    const bool reload_chapter = book_kind() == BOOK_KIND_EPUB &&
+        (target.book_fonts != 0) != s_book_fonts_applied;
+    release_page_images();
+    reader_preset_preview_layout(&target);
+    if (!reader_preset_rebuild(ctx, anchor, reload_chapter)) {
+        // 章节候选仅在试排成功后替换原文，失败时可直接用旧设置重排现有正文。
+        // The trial only adopts a successfully laid out chapter; on failure, reflow the retained text.
+        return reader_preset_restore(ctx, &previous, previous_font, anchor, false, "排版失败，请重试");
+    }
+    const reader_preset_commit_result_t commit = reader_preset_commit_settings(&target, night);
+    if (commit != READER_PRESET_COMMIT_OK) {
+        return reader_preset_restore(ctx, &previous, previous_font, anchor, reload_chapter,
+            commit == READER_PRESET_COMMIT_UNCERTAIN ? "设置保存失败，重启后的排版可能不同" : "保存失败，请重试");
+    }
+
+    reader_preset_finish_layout();
+    save_progress();
+    char shown[READER_PRESET_NAME_MAX];
+    ui_reader_presets_display_name(&target, slot, shown, sizeof(shown));
+    if (!font_available && !bg_available) {
+        copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("字体和背景未找到，已回退默认"));
+    } else if (!font_available) {
+        copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("外部字体未找到，已回退内置字体"));
+    } else if (!bg_available) {
+        copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("背景图片未找到，已回退纯白背景"));
+    } else if (night_locked) {
+        copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("已切换，夜间锁定项未更改"));
+    } else {
+        snprintf(s_preset_notice, sizeof(s_preset_notice), ui_tr("已切换至「%s」"), shown);
+    }
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_presets_action(app_ctx_t *ctx, uint16_t x, uint16_t y) {
+    (void)ctx;
+    const ui_reader_presets_view_t view = reader_presets_build_view();
+    const ui_preset_hit_t hit = ui_reader_presets_hit_test(&view, x, y);
+    switch (hit.kind) {
+        case UI_PRESET_HIT_NONE:
+            return APP_REDRAW_NONE;
+        case UI_PRESET_HIT_OUTSIDE:
+            reader_presets_reset_state(false);
+            s_reader_panel = READER_PANEL_NONE;
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        case UI_PRESET_HIT_BACK:
+            reader_presets_reset_state(false);
+            s_reader_panel = READER_PANEL_FONT_SETTINGS;
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        case UI_PRESET_HIT_RETRY:
+            reader_presets_refresh_from_card();
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_CARD: {
+            if (!s_presets_loaded || !s_presets_card_mounted ||
+                hit.slot < 0 || hit.slot >= READER_PRESET_SLOTS) {
+                return APP_REDRAW_NONE;
+            }
+            if (!s_presets_store.slots[hit.slot].used) {
+                // 空槽位一键保存当前真实日间排版。/ One-tap save into empty slot.
+                reader_preset_t prev = s_presets_store.slots[hit.slot];
+                reader_preset_capture_current(&s_presets_store.slots[hit.slot], NULL);
+                if (reader_preset_store_save(&s_presets_store) != ESP_OK) {
+                    s_presets_store.slots[hit.slot] = prev;
+                    copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("保存失败，请检查 TF 卡"));
+                } else {
+                    char shown[READER_PRESET_NAME_MAX];
+                    ui_reader_presets_display_name(&s_presets_store.slots[hit.slot], hit.slot, shown, sizeof(shown));
+                    snprintf(s_preset_notice, sizeof(s_preset_notice), ui_tr("已保存当前排版到「%s」"), shown);
+                }
+                return reader_presets_sheet_redraw();
+            }
+            // 已保存槽位交由 on_tick 浅栈执行单次切换与重排。/ Defer full apply/reflow to shallow on_tick stack.
+            s_preset_apply_pending = hit.slot;
+            return APP_REDRAW_NONE;
+        }
+        case UI_PRESET_HIT_CARD_MORE:
+            s_preset_modal = UI_PRESET_MODAL_ACTIONS;
+            s_preset_modal_slot = hit.slot;
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_MODAL_REPLACE:
+            s_preset_modal = UI_PRESET_MODAL_CONFIRM_REPLACE;
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_MODAL_DELETE:
+            s_preset_modal = UI_PRESET_MODAL_CONFIRM_DELETE;
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_MODAL_RENAME:
+            if (preset_rename_begin(s_preset_modal_slot)) return APP_REDRAW_PAGE;
+            s_preset_modal = UI_PRESET_MODAL_NONE;
+            s_preset_modal_slot = -1;
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_MODAL_CANCEL:
+            s_preset_modal = UI_PRESET_MODAL_NONE;
+            s_preset_modal_slot = -1;
+            return reader_presets_sheet_redraw();
+        case UI_PRESET_HIT_MODAL_CONFIRM: {
+            const int slot = s_preset_modal_slot;
+            const ui_preset_modal_t mode = s_preset_modal;
+            s_preset_modal = UI_PRESET_MODAL_NONE;
+            s_preset_modal_slot = -1;
+            if (!s_presets_loaded || !s_presets_card_mounted ||
+                slot < 0 || slot >= READER_PRESET_SLOTS || !s_presets_store.slots[slot].used) {
+                return reader_presets_sheet_redraw();
+            }
+            reader_preset_t prev = s_presets_store.slots[slot];
+            char shown[READER_PRESET_NAME_MAX];
+            ui_reader_presets_display_name(&prev, slot, shown, sizeof(shown));
+            if (mode == UI_PRESET_MODAL_CONFIRM_REPLACE) {
+                reader_preset_capture_current(&s_presets_store.slots[slot], prev.name);
+            } else if (mode == UI_PRESET_MODAL_CONFIRM_DELETE) {
+                reader_preset_clear_slot(&s_presets_store, (unsigned)slot);
+            }
+            if (reader_preset_store_save(&s_presets_store) != ESP_OK) {
+                s_presets_store.slots[slot] = prev;
+                copy_text(s_preset_notice, sizeof(s_preset_notice), ui_tr("保存失败，请检查 TF 卡"));
+            } else if (mode == UI_PRESET_MODAL_CONFIRM_REPLACE) {
+                snprintf(s_preset_notice, sizeof(s_preset_notice), ui_tr("已用当前排版替换「%s」"), shown);
+            } else {
+                snprintf(s_preset_notice, sizeof(s_preset_notice), ui_tr("已删除「%s」"), shown);
+            }
+            return reader_presets_sheet_redraw();
+        }
+    }
+    return APP_REDRAW_NONE;
 }
 static app_redraw_t editor_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
     if (y < 134) {
@@ -8945,6 +9470,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     save_progress();
     s_reader_return_home = false;
     ui_reader_bg_sheet_close();
+    reader_presets_reset_state(true);
     ui_reader_background_release();
     free_book();
     reader_prefetch_release();
@@ -8966,6 +9492,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
     ui_keyboard_end();
+    reader_presets_reset_state(true);
     lock_draw();
     save_progress();
     free_book();
@@ -8989,6 +9516,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     copy_text(s_message, sizeof(s_message), "TF 卡已移除");
 }
 static void book_on_media_ready(app_ctx_t* ctx) {
+    reader_presets_reset_state(true);
     if(s_view==CATEGORIES || (s_view==SEARCH&&s_search_parent==CATEGORIES)){
         ui_keyboard_end();category_reset();s_view=SHELF;s_shelf_selecting=false;clear_selection();ctx->leaf=0;
     }
@@ -9596,6 +10124,48 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         // 单屏不滚动，滑动不能打开动作选择器。/ Fixed sheet: swipes must not open a picker.
         if (ev->type != UI_GESTURE_TAP) { s_pressed_control = -1; return APP_REDRAW_NONE; }
     }
+    if (s_view == READING && s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
+        if (ev->type == UI_GESTURE_PRESS) {
+            s_pressed_control = -1;
+            if (s_preset_modal == UI_PRESET_MODAL_NONE) {
+                const ui_reader_presets_view_t view = reader_presets_build_view();
+                const ui_preset_hit_t hit = ui_reader_presets_hit_test(&view, ev->x0, ev->y0);
+                if (hit.kind == UI_PRESET_HIT_CARD_MORE) {
+                    s_preset_pressed_more = hit.slot;
+                    return reader_presets_paint_more_feedback(ctx, hit.slot, true);
+                }
+            }
+            return APP_REDRAW_NONE;
+        }
+        if (ev->type == UI_GESTURE_LONG_PRESS) {
+            const int prev_more = s_preset_pressed_more;
+            s_preset_pressed_more = -1;
+            const ui_reader_presets_view_t view = reader_presets_build_view();
+            const int slot = ui_reader_presets_long_press_slot(&view, ev->x0, ev->y0);
+            if (slot >= 0) {
+                s_preset_modal = UI_PRESET_MODAL_ACTIONS;
+                s_preset_modal_slot = slot;
+                return reader_presets_sheet_redraw();
+            }
+            return prev_more >= 0 ? reader_presets_paint_more_feedback(ctx, prev_more, false) : APP_REDRAW_NONE;
+        }
+        if (ev->type == UI_GESTURE_TAP) {
+            const int prev_more = s_preset_pressed_more;
+            s_preset_pressed_more = -1;
+            app_redraw_t res = reader_presets_action(ctx, ev->x0, ev->y0);
+            if (res == APP_REDRAW_NONE && prev_more >= 0) {
+                return reader_presets_paint_more_feedback(ctx, prev_more, false);
+            }
+            return res;
+        }
+        s_pressed_control = -1;
+        if (ev->type != UI_GESTURE_MOVE && s_preset_pressed_more >= 0) {
+            const int prev_more = s_preset_pressed_more;
+            s_preset_pressed_more = -1;
+            return reader_presets_paint_more_feedback(ctx, prev_more, false);
+        }
+        return APP_REDRAW_NONE;
+    }
     if (s_view == READING && (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||
                               s_reader_panel == READER_PANEL_CHROME_PICKER)) {
         // TAP 留给命中测试，这里只处理列表滚动。/ Keep taps for hit testing; handle list scrolling here.
@@ -9621,13 +10191,23 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (reader_tools_swipe(ctx, ev)) return APP_REDRAW_PAGE;
     bool input_feedback = false;
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE) {
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME) {
         if (ev->type == UI_GESTURE_PRESS) {
             if (ui_keyboard_press(ev->x0, ev->y0, 560, ctx->now_ms))
-                return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+                return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
+                     : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                     : editor_paint(ctx, false);
             return APP_REDRAW_NONE;
         }
         input_feedback = ev->type != UI_GESTURE_LONG_PRESS && ui_keyboard_release();
+    }
+    if (s_view == PRESET_RENAME) {
+        if (ev->type == UI_GESTURE_TAP) return preset_rename_action(ctx, ev->x0, ev->y0);
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            if (!ui_keyboard_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1) && !input_feedback) return APP_REDRAW_NONE;
+            return preset_rename_paint(ctx, false);
+        }
+        return input_feedback ? preset_rename_paint(ctx, false) : APP_REDRAW_NONE;
     }
     if (s_view == HIGHLIGHT_NOTE) {
         if (ev->type == UI_GESTURE_TAP) return highlight_note_action(ctx, ev->x0, ev->y0);
@@ -9837,6 +10417,12 @@ static app_redraw_t shelf_back_level(app_ctx_t *ctx) {
     if (s_view == CATEGORIES) return category_back(ctx);
     if (s_view == EDIT) { ui_keyboard_end(); free(s_editor_cover); s_editor_cover = NULL; s_view = MANAGE; return APP_REDRAW_PAGE; }
     if (s_view == HIGHLIGHT_NOTE) { ui_keyboard_end(); set_reader_view(s_text ? READING : SHELF); return APP_REDRAW_PAGE; }
+    if (s_view == PRESET_RENAME) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        s_reader_panel = s_text ? READER_PANEL_TYPOGRAPHY_PRESETS : READER_PANEL_NONE;
+        return APP_REDRAW_PAGE;
+    }
     if (s_view == SEARCH) { search_finish(ctx, false); return APP_REDRAW_PAGE; }
     if (s_batch_confirm) { s_batch_confirm = false; return APP_REDRAW_PAGE; }
     if (s_view == MANAGE || s_view == BULK || s_view == IMPORT) {
@@ -10284,15 +10870,24 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
             (void)load_chapter(ctx, s_reader_session.position.chapter, book_layout_page_start_offset(s_reader_session.position.page), false);
         return APP_REDRAW_PAGE;
     }
+    if (s_preset_apply_pending >= 0) {
+        const int slot = s_preset_apply_pending;
+        s_preset_apply_pending = -1;
+        return apply_reader_preset_now(ctx, slot);
+    }
     TD_TIME("ticket", track_ticket_stats(ctx));
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE) {
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME) {
         if (ctx->consumed) return APP_REDRAW_NONE;
         bool held = !ctx->released && ctx->touch && ctx->touch->touched && ctx->touch->count == 1;
         if (ui_keyboard_hold_tick(held, ctx->touch ? ctx->touch->x : 0,
             ctx->touch ? ctx->touch->y : 0, ctx->now_ms) == UI_KEYBOARD_CHANGED)
-            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
+                 : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                 : editor_paint(ctx, false);
         if (ui_keyboard_idle_tick(ctx->touch && ctx->touch->touched, ctx->now_ms) == UI_KEYBOARD_CHANGED)
-            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false) : editor_paint(ctx, false);
+            return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
+                 : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                 : editor_paint(ctx, false);
         return APP_REDRAW_NONE;
     }
     if (ctx->consumed) return APP_REDRAW_NONE;
@@ -10384,6 +10979,14 @@ static void before_lock(app_ctx_t* ctx) {
         ui_reader_bg_sheet_close();
         s_reader_panel = READER_PANEL_NONE;
     }
+    if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
+        reader_presets_reset_state(false);
+    }
+    if (s_view == PRESET_RENAME) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        s_reader_panel = READER_PANEL_NONE;
+    }
     s_reader_slider = -1;
     if(s_view==CATEGORIES || (s_view==SEARCH&&s_search_parent==CATEGORIES) || s_shelf_selecting){
         ui_keyboard_end();book_category_ui_suspend(&s_category_ui);category_reset();s_view=SHELF;s_shelf_selecting=false;clear_selection();sort_shelf(ctx);shelf_category_restore(ctx);
@@ -10455,7 +11058,7 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
         for (int i = 0; i < rows && ctx->leaf * rows + i < s_visible_count; ++i)
             if (ui_rect_hit(row_rect(i), x, y)) return APP_HORIZONTAL_LOCAL;
     }
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
         return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
     if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND)
         return ui_reader_bg_sheet_zone(x, y);
@@ -10502,6 +11105,18 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             break;
         case READER_PANEL_WEIGHT_SETTINGS: case READER_PANEL_LAYOUT_SETTINGS: case READER_PANEL_RULE_SETTINGS:
         case READER_PANEL_TITLE_STYLE: case READER_PANEL_FONT_PICKER: s_reader_panel = READER_PANEL_FONT_SETTINGS; break;
+        case READER_PANEL_TYPOGRAPHY_PRESETS:
+            if (s_preset_modal == UI_PRESET_MODAL_CONFIRM_REPLACE ||
+                s_preset_modal == UI_PRESET_MODAL_CONFIRM_DELETE) {
+                s_preset_modal = UI_PRESET_MODAL_ACTIONS;
+            } else if (s_preset_modal == UI_PRESET_MODAL_ACTIONS) {
+                s_preset_modal = UI_PRESET_MODAL_NONE;
+                s_preset_modal_slot = -1;
+            } else {
+                reader_presets_reset_state(false);
+                s_reader_panel = READER_PANEL_FONT_SETTINGS;
+            }
+            break;
         case READER_PANEL_STATS_RECENT: s_reader_panel = READER_PANEL_STATS; break;
         case READER_PANEL_BOOKMARKS:
             if (s_bookmark_delete_confirm) s_bookmark_delete_confirm = s_bookmark_delete_error = false;

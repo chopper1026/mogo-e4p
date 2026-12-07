@@ -159,6 +159,10 @@ static bool s_chrome_visible[2]={true,true},s_reader_progress_bar=true;
 typedef int app_reader_slot_item_t;
 static app_reader_slot_item_t app_settings_reader_chrome_item(unsigned bar,unsigned slot){(void)bar;(void)slot;return 0;}
 static const char *reader_chrome_item_label(app_reader_slot_item_t item){(void)item;return "页码与全书进度";}
+static bool s_presets_loaded,s_presets_card_mounted;
+static int s_presets_store;
+static unsigned reader_preset_used_count(const void *store){(void)store;return 0;}
+static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}
 '''
 for name in ('chrome_row_rect','chrome_row_visible','draw_chrome_row'):
     unit+=function(name,book)+'\n'

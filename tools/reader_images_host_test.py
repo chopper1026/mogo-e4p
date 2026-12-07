@@ -269,7 +269,7 @@ static void free_book(void){
 }
 '''
 unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
-for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set', 'reader_night_toggle'):
+for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at_impl', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set', 'reader_night_toggle'):
     unit += '\n' + function(name)
 unit += r'''
 static void setup_images(int count){
@@ -364,6 +364,10 @@ int main(void){
  assert(s_page==1&&s_jump_offset==4&&s_selected_toc==42);
  assert(load_chapter_at(&ctx,4,0,true,NULL,SIZE_MAX));
  assert(s_page==1&&s_jump_offset==SIZE_MAX&&s_selected_toc==SIZE_MAX);
+ // 试排失去页表也保留现有章节，供调用方恢复旧设置。/ A trial keeps the active chapter for the caller to restore.
+ old_text=s_text;old_images=s_images;
+ reflow_failures=2;assert(!load_chapter_at_impl(&ctx,4,0,false,NULL,SIZE_MAX,true));
+ assert(s_text==old_text&&s_images==old_images&&s_chapter==4&&s_page==1&&s_view!=SHELF&&!locked);
  reflow_failures=2;assert(!load_chapter_at(&ctx,5,0,false,NULL,SIZE_MAX));assert(!s_text&&s_view==SHELF&&!locked);
  assert(!dims_fn&&!s_reader_dims_ctx.images);
  free_book();release_page_images();

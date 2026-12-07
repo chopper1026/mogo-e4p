@@ -258,6 +258,8 @@ void app_settings_set_book_px(uint8_t px);
 #define APP_BOOK_BACKGROUND_BUILTIN_DOTS "builtin:dots"
 /// Reading backgrounds are built-in presets or images from /sdcard/pictures; empty means white.
 bool app_settings_book_background_is_builtin(const char *path);
+/// 校验白底、内置标识或图片目录路径，不访问文件。/ Validate white, built-in or Pictures paths without I/O.
+bool app_settings_book_background_path_valid(const char *path);
 const char *app_settings_book_background_path(void);
 bool app_settings_set_book_background_path(const char *path);
 /// 移动后的背景路径；移出图片目录时清除，写入失败保留原值。/ Relocate a background; clear outside Pictures, retain the old setting on write failure.

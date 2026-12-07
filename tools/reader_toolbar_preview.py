@@ -126,6 +126,10 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
     code += host.string_table(BOOK, 's_title_style_names')
     code += host.function('reader_title_style_name', BOOK) + '\n'
     code += 'static reader_panel_t s_reader_panel;\n'
+    code += 'static bool s_presets_loaded, s_presets_card_mounted;\n'
+    code += 'static int s_presets_store;\n'
+    code += 'static unsigned reader_preset_used_count(const void *store){(void)store;return 0;}\n'
+    code += 'static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}\n'
     for name in ('s_rule_follow', 's_rule_offset_up', 's_rule_offset_reset', 's_rule_offset_down'):
         code += re.search(r'^static const EpdRect ' + name + r' = .*;', BOOK.read_text(), re.M)[0] + '\n'
     for name in ('s_font_card', 's_weight_card', 's_title_style_card', 's_layout_card', 's_bookfont_card', 's_rule_card', 's_antialias_card'):
@@ -163,7 +167,7 @@ static bool app_settings_reader_volume_reverse(void){return false;}
     for name in ('draw_weight_settings', 'draw_layout_settings', 'draw_font_picker',
                  'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_highlights', 'draw_reader_stats_recent', 'draw_turn_settings',
                  'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
-                 'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet'):
+                 'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet', 'draw_reader_presets_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
     code += r'''
