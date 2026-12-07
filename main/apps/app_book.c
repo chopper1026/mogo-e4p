@@ -277,6 +277,12 @@
 #include "book_shelf_model.h"
 #include "display.h"
 #include "display_refresh.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -549,7 +555,9 @@ static reader_session_t s_reader_session;
 static char* s_text;
 static reader_selection_t s_dictionary_selection;
 static ui_reader_dictionary_t s_dictionary_view;
-static book_dictionary_result_t s_dictionary_result;
+// 只把界面持有的查词结果放在 PSRAM，不改变后台查询的交还顺序。
+// Place only the UI-owned dictionary result in PSRAM; keep worker handoff unchanged.
+static EXT_RAM_BSS_ATTR book_dictionary_result_t s_dictionary_result;
 static size_t s_dictionary_history[128], s_dictionary_history_count;
 static size_t s_dictionary_character;
 static size_t s_dictionary_chapter;

@@ -14,6 +14,12 @@
 #include "board_sd.h"
 #include "settings.h"
 #include "boot_state.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -25,9 +31,11 @@
 #include <string.h>
 #include <sys/stat.h>
 
-static book_mini_library_t s_model;
+// 发布后的书目与封面缓存键由 UI 使用，和扫描结果一样放在 PSRAM。
+// The UI-owned published model and cover keys live in PSRAM, like the scan result.
+static EXT_RAM_BSS_ATTR book_mini_library_t s_model;
+static EXT_RAM_BSS_ATTR book_mini_item_t s_cover_keys[BOOK_MINI_LIBRARY_MAX];
 static home_library_cover_t s_covers[BOOK_MINI_LIBRARY_MAX];
-static book_mini_item_t s_cover_keys[BOOK_MINI_LIBRARY_MAX];
 static int64_t s_cover_modified[BOOK_MINI_LIBRARY_MAX];
 static bool s_cover_failed[BOOK_MINI_LIBRARY_MAX];
 typedef enum { LIBRARY_NONE, LIBRARY_CHECK, LIBRARY_PROGRESS, LIBRARY_FULL } library_work_t;

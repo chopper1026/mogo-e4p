@@ -50,6 +50,9 @@ if __name__ == '__main__':
 #include <time.h>
 #include "ui_image_dither.h"
 #include "book_cover_jobs.h"
+// 此夹具只切取设备端声明，宿主不设置 PSRAM 区段。
+// This fixture extracts device declarations; the host does not place a PSRAM section.
+#define EXT_RAM_BSS_ATTR
 #define BOOK_STORE_PATH_MAX 288
 #define BOOK_COVER_W 176
 #define BOOK_COVER_H 240

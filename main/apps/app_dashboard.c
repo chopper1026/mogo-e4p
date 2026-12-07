@@ -43,6 +43,12 @@
 #include "app_registry.h"
 #include "app_components_mode.h"
 #include "weather_service.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "esp_timer.h"
 #include "ui_weather.h"
 #include "reading_journal.h"
@@ -88,7 +94,9 @@ typedef struct {
     bool has_progress;
 } home_book_t;
 
-static home_book_t s_current, s_recent[6];
+// 首页书目、封面索引与头像是普通 UI 数据，不占用片内堆的预算。
+// Home book entries, cover metadata and avatar are ordinary UI data; keep them out of internal RAM.
+static EXT_RAM_BSS_ATTR home_book_t s_current, s_recent[6];
 typedef struct {
     char path[BOOK_STORE_PATH_MAX];
     char title[128];
@@ -99,7 +107,7 @@ typedef struct {
     bool fast;
     uint16_t width,height;
 } home_cover_cache_t;
-static home_cover_cache_t s_cover_cache[7];
+static EXT_RAM_BSS_ATTR home_cover_cache_t s_cover_cache[7];
 #define HOME_COVER_RESERVE (512u * 1024u)
 static int s_cover_next;
 #define HOME_BACKGROUND_QUIET_MS 1500
@@ -125,7 +133,7 @@ static bool s_streak_pending;
 static reading_streak_view_t s_streak;
 static int64_t s_clock_minute=-2;
 static char s_excerpt[BOOK_EXCERPT_CAP];
-static uint8_t s_avatar[60*60];
+static EXT_RAM_BSS_ATTR uint8_t s_avatar[60*60];
 static bool s_avatar_ready,s_avatar_pending;
 static char s_avatar_path[288];
 static EpdRect s_pressed;

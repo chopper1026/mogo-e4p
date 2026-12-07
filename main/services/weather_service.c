@@ -7,6 +7,12 @@
 #include "../ui/ui_locale.h"
 #include "weather_service.h"
 #include "weather_restore.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -77,8 +83,10 @@ typedef struct {
     unsigned total;
     weather_search_batch_t *batches;
 } weather_result_t;
-static app_weather_view_t s_view;
-static weather_result_t s_result;
+// 天气视图与任务结果是普通数据，完成通知和任务栈保持原位。
+// Weather view and worker result are ordinary data; completion signaling and the task stack stay put.
+static EXT_RAM_BSS_ATTR app_weather_view_t s_view;
+static EXT_RAM_BSS_ATTR weather_result_t s_result;
 static app_weather_request_t s_request;
 static network_use_t s_network_use;
 static char s_query[193];
