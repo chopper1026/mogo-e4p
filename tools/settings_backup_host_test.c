@@ -2042,7 +2042,8 @@ static void test_portable_backup(void) {
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_NONE));
     int commits = commit_count;
     unsigned records = history_restores;
-    const long v57_end = journal_offset - 2;
+    const long v58_end = journal_offset - 2;
+    const long v57_end = v58_end - 2;
     const long v56_end = v57_end - 2;
     const long v55_end = v56_end - (long)sizeof(settings_backup_quick_t);
     FILE *bad = fopen(BACKUP_FILE, "r+b");
@@ -2148,8 +2149,8 @@ static void test_portable_backup(void) {
     // Remove one tail block at a time to verify legacy journal offsets and device-local preference retention.
     FILE *file;
     for (char version_magic='w'; version_magic>='u'; --version_magic) {
-        const long source_end = version_magic>='v' ? journal_offset : v57_end;
-        const long target_end = source_end - (version_magic=='w' ? 0 : 2);
+        const long source_end = version_magic=='w' ? journal_offset : (version_magic=='v' ? v58_end : v57_end);
+        const long target_end = source_end - 2;
         file = fopen(BACKUP_FILE, "r+b");
         settings_backup_v1_t legacy_header;
         uint8_t legacy_ext[7];
@@ -2237,7 +2238,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETx",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSETy",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2270,10 +2271,12 @@ static void test_cover_wallpaper_backup(void) {
     assert(app_settings_set_theme_bg_raw((1u << 5) | 15u));
     assert(!app_settings_set_theme_bg_raw((3u << 5) | 0u));
     assert(!app_settings_set_theme_bg_raw((0u << 5) | 24u));
+    assert(app_home_set_stats_style(2));
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSETx",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSETy",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(app_home_set_stats_style(0));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
     assert(app_settings_set_shutdown_wallpaper(&off));

@@ -5128,7 +5128,7 @@ static void flush_ticket_stats(void) {
         s_stats_pending_turns = 0;
     }
 }
-static void track_ticket_stats_impl(app_ctx_t* ctx, bool allow_flush) {
+static void track_ticket_stats_at(app_ctx_t* ctx, bool allow_flush, unsigned chapter, int pct) {
     if (s_view != READING || !s_text) { s_stats_last_ms = ctx->now_ms; return; }
     if (s_stats_last_ms > 0 && ctx->now_ms >= s_stats_last_ms &&
         ctx->now_ms - s_stats_last_ms <= 5000 &&
@@ -5137,10 +5137,14 @@ static void track_ticket_stats_impl(app_ctx_t* ctx, bool allow_flush) {
         s_stats_pending_ms += elapsed;
         s_session_read_ms += elapsed;
         app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
-            s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,elapsed,0);
+            s_reader_session.book.file_size,chapter,elapsed,0,pct);
     } else if (allow_flush) (void)app_reading_journal_poll();
     s_stats_last_ms = ctx->now_ms;
     if (allow_flush && s_stats_pending_ms >= 30000) flush_ticket_stats();
+}
+static void track_ticket_stats_impl(app_ctx_t* ctx, bool allow_flush) {
+    track_ticket_stats_at(ctx, allow_flush, (unsigned)s_reader_session.position.chapter,
+                          s_view == READING && s_text ? (int)percent(s_reader_session.position.page) : -1);
 }
 static void track_ticket_stats(app_ctx_t* ctx) {
     track_ticket_stats_impl(ctx, true);
@@ -5766,7 +5770,8 @@ static bool open_book_impl(app_ctx_t *ctx, const char *path, uint32_t size) {
         reader_image_slots(s_reader_session.position.page) > 0 && s_page_images;
     s_stats_last_ms = s_stats_activity_ms = ctx->now_ms;
     app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
-        s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,0,0);
+        s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,0,0,
+        (int)percent(s_reader_session.position.page));
     s_reader_panel = READER_PANEL_NONE;
     s_clear_confirm = s_batch_confirm = false;
     s_session_read_ms = s_session_turns = 0;
@@ -6315,9 +6320,8 @@ static const char *category_error(esp_err_t err) {
 }
 static esp_err_t category_check_extra(const char *from,const char *to,uint32_t size) {
     if(delete_retry_find(to) || delete_retry_find(from))return ESP_ERR_INVALID_STATE;
-    const reading_journal_model_t *model=app_reading_journal_model();
     uint64_t dest=reading_journal_book_id(to,size);
-    for(const reading_journal_record_t *r=model->records;r;r=r->next)if(r->book==dest)return ESP_ERR_INVALID_STATE;
+    if(app_reading_journal_has_book(dest))return ESP_ERR_INVALID_STATE;
     return book_bookmark_store_check_move(from,to,size);
 }
 static void category_plan(book_folder_plan_t *plan,book_category_command_t cmd,const char *source,const char *dest) {
@@ -6594,6 +6598,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_reader_footer_strong = false;
     if (!s_text || s_clear_confirm || s_landscape_notice_open) return APP_REDRAW_NONE;
     const size_t prior_chapter = s_reader_session.position.chapter;
+    const int prior_pct = (int)percent(s_reader_session.position.page);
     // 页面图片表可能随跨章加载替换，旧页资格以实际成功显示的画面为准。
     // Chapter loads may replace the image table; the old-page eligibility comes from the displayed frame.
     bool from_text_frame = s_reader_text_frame;
@@ -6612,6 +6617,9 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         ctx->leaf = s_text ? s_reader_session.position.chapter / BOOK_TOC_ROWS : 0;
         return APP_REDRAW_PAGE;
     }
+    // 结算翻页前的时长与位置；跨午夜时，旧日不能记入翻页后的章节和进度。
+    // Settle elapsed time with the pre-turn position, so a midnight turn cannot change yesterday's chapter or progress.
+    track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct);
     skip_hidden_image_pages(ctx, dir);
     if (!s_text) { s_view = SHELF; return APP_REDRAW_PAGE; }
     // 先选择旧布局的目标页，随后重排保留目标位置，不跨过未读段落。
@@ -6624,7 +6632,8 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     ++s_stats_pending_turns;
     ++s_session_turns;
     app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
-        s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,0,1);
+        s_reader_session.book.file_size,(unsigned)s_reader_session.position.chapter,0,1,
+        (int)percent(s_reader_session.position.page));
     uint8_t full_pages = app_settings_reader_full_pages();
     if (full_pages) ++s_turns;
     else s_turns = 0;

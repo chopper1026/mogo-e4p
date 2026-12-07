@@ -8,6 +8,7 @@
 static bool s_loaded;
 static bool s_library_recent;
 static bool s_streak_hidden;
+static uint8_t s_stats_style;
 
 // 隐藏题头的独立编码段：5×5个槽位组合，再加一组最近模式；显示时沿用原来的字节。/ Hidden headers use two banks of 5×5 slot pairs; visible headers retain their original bytes.
 enum { HIDDEN_BASE = 0x40, WIDGET_TYPES = 5, MODE_BANK = WIDGET_TYPES * WIDGET_TYPES };
@@ -64,12 +65,15 @@ void app_home_components_init(bool legacy_weather_enabled) {
     s_loaded = true;
     s_library_recent = false;
     s_streak_hidden = false;
+    s_stats_style = 0;
     s_slots[APP_HOME_SLOT_TOP] = APP_HOME_WIDGET_READING;
     s_slots[APP_HOME_SLOT_BOTTOM] = legacy_weather_enabled ? APP_HOME_WIDGET_WEATHER : APP_HOME_WIDGET_EMPTY;
     nvs_handle_t handle;
     if (nvs_open("read_pico", NVS_READONLY, &handle) != ESP_OK) return;
     uint8_t value = 0;
     if (nvs_get_u8(handle, "home_regions", &value) == ESP_OK) app_home_components_apply(value);
+    uint8_t style = 0;
+    if (nvs_get_u8(handle, "stats_style", &style) == ESP_OK && style < 3u) s_stats_style = style;
     nvs_close(handle);
 }
 
@@ -124,4 +128,31 @@ bool app_home_library_set_recent(bool recent) {
 bool app_home_has_widget(app_home_widget_t widget) {
     for (unsigned i = 0; i < APP_HOME_SLOT_COUNT; ++i) if (s_slots[i] == widget) return true;
     return false;
+}
+
+uint8_t app_home_stats_style(void) {
+    app_home_components_init(false);
+    return s_stats_style < 3u ? s_stats_style : 0;
+}
+
+void app_home_stats_style_apply(uint8_t style) {
+    if (style < 3u) s_stats_style = style;
+}
+
+bool app_home_set_stats_style(uint8_t style) {
+    if (style >= 3u) return false;
+    app_home_components_init(false);
+    if (s_stats_style == style) return true;
+    if (!epd_flash_begin()) return false;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("read_pico", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(handle, "stats_style", style);
+        if (err == ESP_OK) err = nvs_commit(handle);
+        nvs_close(handle);
+    }
+    epd_flash_end();
+    if (err != ESP_OK) return false;
+    s_stats_style = style;
+    return true;
 }

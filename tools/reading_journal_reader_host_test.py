@@ -10,6 +10,9 @@ from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT / "main/apps/app_book.c"
+turn = function("turn_page", BOOK)
+assert turn.index("const int prior_pct") < turn.index("reader_turn_move(")
+assert turn.index("track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct)") < turn.index("app_reading_journal_record(")
 unit = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -43,8 +46,8 @@ static uint32_t mock_revision=1;
 static pending_progress_t *pending_find(const char *path){(void)path;return &mock_pending;}
 static uint32_t book_progress_revision(void){return mock_revision;}
 static int book_ticket_record(uint32_t seconds,uint32_t turns){if(!ticket_ok)return 1;ticket_seconds+=seconds;ticket_turns+=turns;return 0;}
-static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns){
-    assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==3&&!turns);journal_ms+=ms;++records;
+static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
+    assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==3&&!turns&&pct==45);journal_ms+=ms;++records;
 }
 static bool app_reading_journal_poll(void){++polls;return false;}
 static bool app_reading_journal_flush(void){++flushes;return true;}
@@ -76,7 +79,7 @@ static void unlock_draw(void){}
 static void save_progress(void){++saves;mock_pending.dirty=false;mock_pending.progress_saved=true;mock_pending.persisted_revision=mock_revision;}
 static int book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;++mock_revision;return ESP_OK;}
 '''
-unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
+unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats_at", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
 unit += r'''
 int main(void){
     app_ctx_t ctx={.now_ms=2000};s_stats_last_ms=s_stats_activity_ms=1000;
@@ -123,6 +126,11 @@ int main(void){
     assert(!s_shelf_selecting&&s_view==SHELF&&category_suspends==3&&selections_cleared==3&&shelf_restores==3);
     strcpy(s_reader_session.book.path,"/sdcard/highlights/Book.txt");s_text="note";
     lock_persist(&ctx);assert(latest==1);
+    strcpy(s_reader_session.book.path,"/book.epub");s_reader_session.position.chapter=4;s_reader_session.position.page=0;
+    s_view=READING;s_text="text";s_reader_panel=READER_PANEL_NONE;
+    s_stats_last_ms=s_stats_activity_ms=ctx.now_ms;ctx.now_ms+=400;
+    uint32_t before_turn=journal_ms;track_ticket_stats_at(&ctx,false,3,45);
+    assert(journal_ms==before_turn+400 && s_stats_last_ms==ctx.now_ms);
     puts("PASS: actual reader timing excludes panels/shelf/unloaded/sleep/backward/gapped/idle intervals; before_lock is write-free with live snapshot and lock_persist commits cleanly");
 }
 '''

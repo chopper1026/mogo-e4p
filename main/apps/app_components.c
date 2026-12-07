@@ -387,9 +387,10 @@ static int home_group_row_h(void) { return comp_scaled(92); }
 static EpdRect theme_bg_row(void) { return (EpdRect){36, home_group_top(), 612, home_group_row_h()}; }
 static EpdRect weather_settings_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h(), 612, home_group_row_h()}; }
 static EpdRect streak_toggle_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 2, 612, home_group_row_h()}; }
+static EpdRect stats_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 3, 612, home_group_row_h()}; }
 
 static int home_content_bottom(void) {
-    EpdRect last = streak_toggle_row();
+    EpdRect last = stats_style_row();
     return last.y + last.height + (s_notice[0] ? comp_px(20) + 32 : 28);
 }
 
@@ -539,7 +540,7 @@ static const char *widget_name(app_home_widget_t widget) {
         case APP_HOME_WIDGET_READING: return "最近阅读";
         case APP_HOME_WIDGET_MINI_LIBRARY: return "迷你书库";
         case APP_HOME_WIDGET_WEATHER: return "天气";
-        case APP_HOME_WIDGET_JOURNAL: return "阅读手账";
+        case APP_HOME_WIDGET_JOURNAL: return "阅读统计";
         default: return "留白";
     }
 }
@@ -549,7 +550,7 @@ static const char *widget_desc(app_home_widget_t widget) {
         case APP_HOME_WIDGET_READING: return "封面、进度与摘录";
         case APP_HOME_WIDGET_MINI_LIBRARY: return "快捷直达近期书籍";
         case APP_HOME_WIDGET_WEATHER: return "今日与明日天气预报";
-        case APP_HOME_WIDGET_JOURNAL: return "今日时长与书籍统计";
+        case APP_HOME_WIDGET_JOURNAL: return "多样式图表与单书统计";
         default: return "该区域保持纯白，不显示组件";
     }
 }
@@ -559,7 +560,7 @@ static ui_icon_t widget_icon(app_home_widget_t widget) {
         case APP_HOME_WIDGET_READING: return UI_ICON_BOOK_OPEN;
         case APP_HOME_WIDGET_MINI_LIBRARY: return UI_ICON_LIBRARY_BIG;
         case APP_HOME_WIDGET_WEATHER: return UI_ICON_SUN;
-        case APP_HOME_WIDGET_JOURNAL: return UI_ICON_BOOKMARK;
+        case APP_HOME_WIDGET_JOURNAL: return UI_ICON_CHART_COLUMN;
         default: return UI_ICON_EYE_CLOSED;
     }
 }
@@ -883,7 +884,7 @@ static void render_home_components(uint8_t *fb, const app_weather_view_t *v) {
     }
 
     int row_h = home_group_row_h();
-    EpdRect group = {36, home_group_top() - dy, 612, row_h * 3};
+    EpdRect group = {36, home_group_top() - dy, 612, row_h * 4};
     if (rect_visible(group)) {
         draw_stroke_rect(fb, group, 22, 2, 0x70);
         int row_lbl_px = comp_px_cap(26, 34);
@@ -929,10 +930,32 @@ static void render_home_components(uint8_t *fb, const app_weather_view_t *v) {
             text(fb, 106, cy, row_lbl_px, "显示连续阅读", EPD_DRAW_ALIGN_LEFT);
             draw_toggle_pill(fb, (EpdRect){554, cy - 21, 78, 42}, app_home_streak_visible());
         }
+        if (r2.y + r2.height > COMP_VIEW_TOP && r2.y + r2.height < COMP_VIEW_BOTTOM) {
+            ui_fill_rect_fast((EpdRect){96, r2.y + r2.height, 530, 1}, 0xd0, fb);
+        }
+
+        EpdRect r3 = shift_rect(stats_style_row(), dy);
+        if (rect_visible(r3)) {
+            int cy = r3.y + r3.height / 2;
+            ui_draw_icon(fb, 70, cy, 28, UI_ICON_BOOK_OPEN, UI_GRAY_BLACK);
+            text(fb, 106, cy, row_lbl_px, "阅读统计样式", EPD_DRAW_ALIGN_LEFT);
+            EpdRect seg_box = {372, cy - 23, 258, 46};
+            ui_fill_round_rect_raw(fb, seg_box, 23, 0xEE);
+            ui_draw_round_rect_raw(fb, seg_box, 23, 0x99);
+            static const char *const k_styles[3] = {"热力", "柱状", "趋势"};
+            uint8_t cur_style = app_home_stats_style();
+            int seg_px = comp_px_cap(19, 24);
+            for (unsigned s = 0; s < 3u; ++s) {
+                EpdRect pill = {seg_box.x + 3 + (int)s * 84, seg_box.y + 3, 84, 40};
+                if (cur_style == s) ui_fill_round_rect_raw(fb, pill, 20, UI_GRAY_BLACK);
+                ui_text_fixed_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_styles[s],
+                                 EPD_DRAW_ALIGN_CENTER, cur_style == s);
+            }
+        }
     }
 
     if (s_notice[0]) {
-        int ny = streak_toggle_row().y + streak_toggle_row().height + 20 - dy;
+        int ny = stats_style_row().y + stats_style_row().height + 20 - dy;
         if (ny + 20 > COMP_VIEW_TOP && ny - 20 < COMP_VIEW_BOTTOM) {
             fitted(fb, 36, ny, comp_px_cap(19, 25), s_notice, 612);
         }
@@ -1948,6 +1971,17 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         if (ui_rect_hit(streak_toggle_row(), x, cy)) {
             if (!app_home_set_streak_visible(!app_home_streak_visible()))
+                snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
+            else s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        if (ui_rect_hit(stats_style_row(), x, cy)) {
+            uint8_t target = (uint8_t)((app_home_stats_style() + 1u) % 3u);
+            if (x >= 372 && x < 630) {
+                int idx = (x - 372) / 86;
+                if (idx >= 0 && idx < 3) target = (uint8_t)idx;
+            }
+            if (!app_home_set_stats_style(target))
                 snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
             else s_notice[0] = 0;
             return APP_REDRAW_PAGE;

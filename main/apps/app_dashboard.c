@@ -508,7 +508,7 @@ static void render_widget(uint8_t *fb,unsigned slot) {
     switch(app_home_component_at(slot)) {
     case APP_HOME_WIDGET_READING: render_reading(fb,slot);break;
     case APP_HOME_WIDGET_WEATHER: ui_weather_draw(fb,region,s_weather_tomorrow[slot],app_weather_view(),app_weather_now());break;
-    case APP_HOME_WIDGET_JOURNAL: ui_reading_journal_widget(fb,region,app_reading_journal_model(),app_reading_journal_today(),app_reading_journal_notice());break;
+    case APP_HOME_WIDGET_JOURNAL: ui_reading_journal_widget(fb,region,app_reading_journal_model(),app_reading_journal_today(),(reading_stats_style_t)app_home_stats_style(),app_reading_journal_notice());break;
     case APP_HOME_WIDGET_MINI_LIBRARY: {home_library_view_t v=home_library_view();ui_mini_library_draw(fb,region,&v,mini_frame());break;}
     default: ui_draw_icon(fb,632,region.y+38,27,UI_ICON_SLIDERS_HORIZONTAL,0);break;
     }
@@ -871,8 +871,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev) {
             return APP_REDRAW_NONE;
         }
         if(app_home_component_at(slot)==APP_HOME_WIDGET_JOURNAL) {
-            if(hit(ui_reading_journal_art(region),x,y)) {
-                (void)app_reading_journal_next_scene();return redraw_widgets(APP_HOME_WIDGET_JOURNAL);
+            int picked_style=ui_reading_journal_widget_style_hit(region,x,y);
+            if(picked_style>=0) {
+                (void)app_home_set_stats_style((uint8_t)picked_style);
+                return redraw_widgets(APP_HOME_WIDGET_JOURNAL);
             }
             app_reading_journal_open(ctx);return APP_REDRAW_NONE;
         }

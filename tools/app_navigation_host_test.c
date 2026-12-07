@@ -55,6 +55,7 @@ int app_index_of(const app_desc_t *app) {
     for (unsigned i = 0; i < sizeof(pages)/sizeof(*pages); ++i) if (app == pages[i]) return i;
     return -1;
 }
+const app_desc_t *app_home_page(void) { return &home; }
 void display_main_transition_cancel(void) { event('C'); }
 void display_main_transition_arm(const void *app, bool shelf, bool changed) {
     assert(app == current && changed); event(shelf ? 'S' : 'A');
@@ -112,21 +113,27 @@ static void transitions(void) {
     assert(history.return_leaf == 7 && !menu_open && ctx.request_menu);
     apply(&app_transfer, true, false);
     assert(!strcmp(sequence, "CXFEAPD") && current == &home && ctx.leaf == 7 && !history.return_app);
+    // 已在首页且无更早来源时返回保持原地，绝不弹出旧版功能菜单。
+    // Returning on Home with no earlier origin stays on Home and never opens the legacy menu.
     apply(NULL, true, false);
-    assert(!strcmp(sequence, "CM") && current == &home && menu_open && menu_leaf == 10);
+    assert(!strcmp(sequence, "C") && current == &home && !menu_open);
     int before = enters;
     apply(&home, false, true);
     assert(!*sequence && enters == before && !menu_open && !history.return_app);
-    menu_open = true; menu_leaf = 3; ctx.leaf = 9;
-    apply(&app_transfer, false, true);
-    assert(!strcmp(sequence, "CXTFEPD") && history.return_to_menu && history.return_menu_leaf == 3);
+    // 非首页且来源已消费时返回，兜底回到首页，绝不弹出旧版功能菜单。
+    // Returning from a non-Home page with no recorded origin falls back to Home, never the legacy menu.
+    apply(&app_transfer, false, false);
+    assert(!strcmp(sequence, "CXTFEPD") && current == &app_transfer && history.return_app == &home);
+    history.return_app = NULL;
     apply(NULL, true, false);
-    assert(!strcmp(sequence, "CXFEM") && menu_open && menu_leaf == 3 && ctx.leaf == 9);
+    assert(!strcmp(sequence, "CXFEPD") && current == &home && !menu_open && !history.return_app);
     apply(&app_book, false, false);
     apply(&image, false, false);
     assert(!strcmp(sequence, "CXFESPD"));
+    // 遗留 request_menu 请求也被静默忽略，不再打开旧版功能菜单。
+    // Legacy request_menu requests are ignored and never open the legacy menu.
     apply(NULL, false, false);
-    assert(!strcmp(sequence, "M") && menu_leaf == 13 && menu_open);
+    assert(!*sequence && !menu_open);
 }
 
 static void reader_returns(void) {

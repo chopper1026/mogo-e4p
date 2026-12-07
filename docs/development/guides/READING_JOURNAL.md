@@ -3,71 +3,61 @@ SPDX-FileCopyrightText: 2026 chopper1026
 SPDX-License-Identifier: GPL-3.0-only
 -->
 
-# 阅读手账 / Reading Journal
+# 阅读统计 / Reading Statistics
 
 ## 使用 / Use
 
-「设置 → 个性化功能 → 组件库 → 显示连续阅读」单独控制题头打卡，默认开启。隐藏不占上下组件位、不移动头像或状态栏，也不停止统计；重新显示时读取当前记录。
+「设置 → 个性化功能 → 组件库 → 显示连续阅读」单独控制首页题头打卡，默认开启。隐藏不占上下组件位、不移动头像或状态栏，也不停止统计；重新显示时读取当前记录。
 
 **Show reading streak** in the Home widget library toggles only the header (on by default). Tracking continues; neither slot, the avatar nor the status bar moves. Showing it again displays the current records.
 
-首页题头按「连续天数 → 七本书脊 → 连续阅读与今日状态」靠左排列，替代原来的「首页」文字。七本窄书脊紧贴，从左到右逐渐增高，对应最近七天，最右为今天。每天有效正文阅读累计满30分钟即达标：今日达标为黑色，往日达标为灰色，未达标为虚线。今天尚未达标时，连续天数保留截至昨天的连续段；昨天也未达标则为0。题头使用固定字号，长天数自动缩小，不随系统字号放大；头像位置不变。
+首页题头按「连续天数 → 七本书脊 → 连续阅读与今日状态」靠左排列，替代原来的「首页」文字。七本窄书脊紧贴，从左到右逐渐增高，对应最近七天，最右为今天。每天有效正文阅读累计满30分钟即达标：今日达标为黑色，往日达标为灰色，未达标为虚线。今天尚未达标时，连续天数保留截至昨天的连续段；昨天也未达标则为0。
 
-The Home title is replaced by a left-aligned sequence of streak days, seven touching ascending book spines, and today's status. The spines represent the last seven days, with Today at the right. Thirty minutes of eligible body time completes a day: black for a completed Today, gray for completed earlier days, and dashed otherwise. An incomplete Today retains the run through yesterday; an incomplete yesterday yields zero. Fixed header sizes fit long counts independently of system text scaling and preserve the avatar position.
+The Home title is replaced by a left-aligned sequence of streak days, seven touching ascending book spines, and today's status. The spines represent the last seven days, with Today at the right. Thirty minutes of eligible body time completes a day: black for a completed Today, gray for completed earlier days, and dashed otherwise. An incomplete Today retains the run through yesterday; an incomplete yesterday yields zero.
 
-在首页长按组件区域，或从设置的「组件库」选择「阅读手账」。它与最近阅读、天气一样占用一个684×472等高区域，同类组件不能重复；默认布局不变。是否放到首页不影响阅读记录采集或题头打卡。
+在首页长按组件区域，或从设置的「组件库」选择「阅读统计」。它占用一个 684×472 区域，同类组件不能重复；移除原 6 幅像素插画，采用瑞士极简编辑风 4bpp 纯数据可视化，支持三种首页样式：
+- **热力图**：近 16 周（7×16 网格，5 档墨韵灰阶，呼应 30 分钟打卡线）
+- **柱状图**：近 14 天每日阅读时长（圆顶柱条、虚线均线、今日高亮）
+- **趋势图**：近 30 天阅读趋势曲线（抗锯齿平滑曲线 + 4×4 拜耳抖动柔和灰阶面积填充）
 
-Choose Reading journal by holding a Home region or opening the component library in Settings. It occupies one 684x472 region and cannot be duplicated, like Reading and Weather. Existing default layouts remain unchanged; recording and the streak header do not require placing the widget.
+首页组件右上角提供极简三图标分段胶囊一键切换样式，「组件库 → 阅读统计样式」同步可选，偏好保存于 NVS `read_pico/stats_style` 并随 v60 配置备份迁移。点击样式胶囊以外的组件主体进入全屏「阅读统计」详情页。
 
-首页只展示今天的阅读时长、书籍数、章节数、翻页数和最多两本书。点击插画以外的组件区域进入详情，默认选中今天；点击当月日历中的日期查看那天的记录。未来日期灰显且不可选，有阅读的日期带方点，今天描边，选中日期反色。详情每页两本书，更多书目可用列表下方箭头或在书目区左右滑动查看；换日期回到第一页。底栏只有中间首页图标，两侧不显示按钮，也没有隐藏点击区。盖板左右键返回，中键回首页，中键长按全刷。
+Choose **Reading statistics** by holding a Home region or opening the component library in Settings. It occupies one 684×472 region and cannot be duplicated. Legacy pixel art scenes are removed in favor of three 4bpp Swiss-editorial data styles: 16-week Heatmap, 14-day Bar Chart, and 30-day Trend Curve. Switch styles directly from the top-right three-icon pill or in Settings → Component Library (`read_pico/stats_style`, backed up from v60). Tap the widget body to open full-screen details.
 
-Home shows only today's duration, book/chapter/turn counts and at most two books. Tap outside the illustration to open details with Today selected, then choose a date in the current-month calendar. Future dates are muted and disabled; reading dates have dots, Today an outline and selection an inverted fill. Details page through two books at a time using arrows above the footer or swipes over the book list; date changes reset paging. Only the center Home footer is active. Side hardware keys return, the middle key goes Home and a middle hold refreshes the page.
+全屏「阅读统计」详情页顶部提供三标签胶囊：**月历 | 图表 | 书籍**：
+- **月历**（默认）：支持 `< 上月 / 下月 >` 自由回溯任意历史月份；展示月度 KPI、6 行强弱灰阶月历，以及底部的「当日 / 本月」切换列表（每本书展示时长、整数起止进度、章节数与翻页数）。点击任意书目进入「单书统计详情」。
+- **图表**：大屏切换「热力图 / 柱状图 / 趋势图」、时间跨度（近 14 天 / 近 30 天 / 近 12 月，热力图为近 16 周 / 近 24 周）与主指标（阅读时长 / 翻页次数），底部附 2×2 核心 KPI 卡片。
+- **书籍**：全历史已统计书单，支持按「最近 / 时长 / 翻页」排序，展示进度条、总时长、阅读天数、总翻页与总章数。点击进入二级页 **「单书统计详情」**：展示首读与最近日期、总进度条与累计进度区间、四列总览指标，以及可翻月的专属「阅读日历」（高亮标注在哪几天看过这本书，点选具体日期查看当日时长、进度变化、翻页与章数）；原书文件仍在时提供「打开阅读」直达入口，删书后仍保留完整历史统计。
 
-首页和详情共用六幅像素场景：沿途有书、街角书店、纸上花园、月面观测站、唱片聆听角、灯塔书屋。点击插画只换图，不进入详情或改变选中日期；同日手动选择会保存。下一天从当前图继续前进一幅，间隔多天按天数推进，跨月不断序列；日期回拨保留当前图并重建日期基线。每日轮换在下一次前台轮询时发生，不为换图唤醒待机设备。空记录仍显示当前选中的场景；旧图及阅读角空景不再内置，已保存的六图序号继续有效。
-
-Home and details share six pixel scenes: Books Along The Way, Corner Bookshop, Paper Garden, Moon Observatory, Vinyl Listening Corner and Lighthouse Library. Tapping art changes only the scene, preserving navigation and date selection. Manual choices persist for the day; subsequent days advance from the current image, including elapsed days and month changes. Clock rollback preserves the image and rebases its date. Rotation happens on the next foreground poll without waking standby. Empty journals use the selected scene too; old scenes and the empty corner are no longer bundled, and saved six-scene indices remain valid.
+The full-screen detail view offers three top tabs (**Calendar | Charts | Books**): multi-month calendar history with Day/Month book lists, full-screen multi-metric charts, and a sortable full-history book list drilling down into per-book detail pages (with a dedicated navigable reading calendar and direct Read Now button when the file exists; deleted books retain their historical stats).
 
 ## 统计口径 / Measurement
 
-- 日期固定使用UTC+8，与当前设备日期一致；有效年份为2024至2099，未校准时显示提示，不把无日期的阅读补记到任意一天。系统时钟不可用时可借用已校准RTC。/ Dates use fixed UTC+8 and years 2024-2099. Invalid time displays a notice instead of inventing dated records; a calibrated RTC can supply time when the system clock is unavailable.
-- 成功开书才建立书目记录，成功翻页才增加一次翻页，前后翻页均计入；边界、加载失败和无效操作不计。书籍按完整路径与文件大小关联，改路径或大小会作为另一书目，不以同名合并。/ Successful opens establish records and successful forward/backward turns increment counts; boundaries and failures do not. Identity uses full path plus size, not title, so changing either creates another identity.
-- 章节数是每天每本书到访过的不同章节数，不是读完章数；同章反复翻页不重复计章。月章节数为各天章节数之和，同一章节在不同天阅读会分别计入。月书籍数按书去重。/ Chapters count distinct visited chapters per book/day, not completed chapters. Revisits on the same day deduplicate; monthly chapters sum daily counts, while monthly books deduplicate identities.
-- 时长沿用现有票根计时准入：仅已加载的正文，工具面板、滑块、书架、锁屏和睡眠不计；超过五分钟无阅读活动后停止计时。单次采样间隔超过五秒或时间倒退不补算间隔，显示分钟向下取整。/ Time follows existing ticket eligibility: loaded body only, excluding tools, sliders, shelf, lock and sleep, and stopping after five inactive minutes. Gaps over five seconds and backward sampling time are excluded; displayed minutes round down.
-- 跨午夜把有效短采样按日期拆分；跨月明细仅保留新月部分，打卡摘要保留昨日尾段。进入新月清除旧月明细，详情不提供月份切换；七日时长与此前连续天数独立保留，可跨月、年延续。日期回拨重设打卡窗口，仅从仍存在的当月明细恢复已知时长；不恢复已清除的旧月。旧票根总量不迁移为虚构记录。/ Midnight samples split by date: monthly details retain the new-month portion, while the streak retains yesterday's tail. Month changes clear old details without month navigation; seven daily totals and the preceding run persist across months and years. Rollback rebases the streak using only surviving current-month rows, without restoring erased months or inventing history from aggregate tickets.
+- 日期固定使用 UTC+8，有效年份 2024–2099，未校准时显示提示，不虚构历史日期。/ Dates use fixed UTC+8 (2024–2099); invalid time displays a notice without inventing history.
+- 成功开书才建立书目记录，成功翻页才增加翻页计数；书籍按完整路径与文件大小关联，分类移书/改名时跨所有历史月份同步迁移身份与路径。/ Successful opens/turns record rows; books are keyed by path plus file size and relocated across all stored months during category moves or renames.
+- **进度**：记录每本书每日首读起点与末次整数百分比（0–100%），展示为 `12%→25% (+13%)`（单日有阅读但不足 1% 显示 `<1%`，回翻不展示负增量）；单书总进度展示当前进度条与累计区间。/ Integer whole-book percentage (0–100%) records daily start/end spans (`12%→25% (+13%)`, `<1%` when under 1%, never negative on backward lookup).
+- **章节数**：保留每日每书不同到访章节数口径作为辅助统计展示。/ Distinct visited chapters per book/day are retained as a supplementary metric.
+- **时长**：沿用正文计时准入（仅已加载正文，排除工具栏/滑块/书架/锁屏/睡眠，5 分钟无活动停止，单次采样 >5 秒或时间倒退不补算）。午夜两侧分别计入对应日期的单书分片、日汇总和打卡，月界也一样。/ Active-body duration follows existing eligibility rules with a 5-minute idle cutoff. Midnight samples are split across both per-book rows, daily totals and streak days, including month boundaries.
 
 ## 持久化与边界 / Persistence And Limits
 
-`reading_journal_model`管理纯日期、统计、打卡摘要、章节位图、轮换及快照格式；`reading_journal`由UI任务独占，读取时钟、挂载内置卷并持久化。`ui_reading_journal`与`ui_reading_streak`纯绘制，不读文件、分配内存或保存；页面通过`app_reading_journal_mode.h`请求进入详情，页面之间不直接引用实现。首页日期或打卡视图变化只刷新题头区域，失败保留待重试状态；不为跨日唤醒待机设备。
+`reading_journal_model` 管理纯日期、多月记录、书目目录、全历史日汇总、七日打卡与 `MGS1`/`MGM1`/`KJR1`/`KJR2` 编解码；`reading_journal` 由 UI 任务独占，负责时钟与 TF 卡持久化；`ui_reading_journal` 与 `ui_reading_streak` 为纯绘制，不读卡、不分配动态内存、不保存。
 
-The model owns pure date/statistics/streak/chapter/scene/snapshot logic. The UI-thread service owns clock reads and internal-volume persistence; both renderers perform no IO, allocation or saves. Home refreshes only the header when its date or streak view changes, retaining failed updates for retry without waking standby. Page transitions use the public app contract rather than including another page's implementation.
+数据统一存储在 TF 卡 `/sdcard/.readpico/reading-stats/`：
+- `index.bin`（`MGS1`）：七日连续阅读打卡、全历史书目汇总表（最多 512 本）、全历史日汇总表（最多 4096 天）与已有月份目录，供首页图表、详情图表与书单零 I/O 瞬时渲染。
+- `mYYYYMM.bin`（`MGM1`）：按月归档的逐日逐书明细（含起止进度与章节去重位图），跨月自动归档旧月永不抹除。
+- **写入与恢复**：先同步独立的 `.new` 数据文件和校验清单 `commit.tmp`，确认卡上留有足够的正式文件安装空间，再同步空标记 `commit.bin`。启动或重试看到标记，用独立副本修复并校验月分片和索引；正式文件全部验证通过后才清理标记与副本。数据文件不靠 FAT 改名替换，清单尚未提交时不改正式文件。目标月应有的分片缺失或损坏时提示错误，不当成空月覆盖。复制备份时保留整个 `reading-stats/` 目录，不混用不同时间点的索引和分片。/ Sync independent `.new` copies and the checksummed `commit.tmp` manifest and check that the card has room for installation before syncing the empty `commit.bin` flag. Boot and retries repair and verify the month shards and index from those copies, then clear the flag and copies. The protocol does not use FAT rename to replace data files or touch live files before committing. Missing or damaged expected shards are not treated as empty. Back up the entire directory together, not files from different snapshots.
+- **升级迁移**：首次挂卡且无 `index.bin` 时读取旧机内 `/flash/reading-journal-{0,1}.bin`（`KJR1`/`KJR2`）最新有效快照；索引和月明细一起提交，保留旧机内文件。/ When no TF index exists, import the latest valid internal snapshot in the same commit as its shard and leave the original files intact.
+- **书籍身份**：设备内移书或改名同步迁移 ID；旧记录和「打开阅读」都按路径与大小验证，不用书名推断。电脑移书不会自动转移统计历史；如果在同一路径覆盖成等长文件，现有 ID 无法区分两个文件。想保留原书统计，换书时请使用不同路径。/ On-device moves preserve stats under the new ID. Path and file size are checked for legacy recovery and direct opening; titles are not used to guess. Host moves do not transfer history. Equal-length replacements at the same path are indistinguishable under the existing ID scheme; use a different path to keep the histories separate.
+- **介质交接**：USB 导出前先保存，失败不交出 TF 卡；归还后从 TF 重新加载。突然拔卡可能丢失尚未提交的内存记录，不将旧缓存写到另一张卡。/ USB export requires a successful flush and reloads after remount. Physical removal may lose uncommitted RAM data; old cache is not carried onto another card.
+- **配置备份**：`Pico-settings.backup` v60 保存并恢复 `read_pico/stats_style`（原值与反码），不打包 TF 历史。恢复旧版 v48–v59 的 `KJR2` 时仅补入缺少的「书籍 ID × 日期」记录，已有 TF 行优先，设备内移书后重试也不重复累加；介质或写入失败会返回错误。/ V60 backs up the widget style, not TF history. Legacy KJR2 restore adds missing book-ID/day rows without overwriting or double-counting existing rows, even after an on-device move; write and media failures propagate.
 
-明细、打卡摘要和插画状态保存在`/flash/reading-journal-0.bin`与`-1.bin`，不依赖TF卡，不上传网络，也不占用小容量NVS记录区。全擦后首次加载无需先扫书架：只有存储层读完整个机内逻辑卷并确认全空，才会初始化。手账不会自动格式化读错或非空的卷。快照使用递增序列、小端字段与校验值交替写入，写入经`epd_flash_begin/end`保护；失败保留内存和上一有效槽。启动读取较新的完整快照，单槽损坏退回另一有效槽；两槽都无法读取时显示存储提示，不自动抹除。`KJR2`比旧格式增加36字节摘要，仍可读取`KJR1`并从其已知明细生成打卡；未记录的日期保持未达标。旧月备份槽在后续写入前可能仍含旧记录，不承诺物理擦除。
 
-Details, streaks and scenes live in alternating internal-volume snapshots, independent of SD and networking, without filling the small NVS partition. After a chip erase, loading the journal does not require a shelf scan: the storage layer may initialize only after reading the entire internal logical volume and verifying it is erased. The journal never automatically formats an unreadable or nonblank volume. Sequence numbers, little-endian fields and checksums validate snapshots; EPD-guarded writes retain RAM and the previous valid slot on failure. Startup selects the newest valid slot and falls back if one is damaged; unreadable slots produce a notice without automatic erasure. KJR2 adds a 36-byte summary and still reads KJR1, deriving streaks only from known rows and leaving unknown days incomplete. An older slot can retain previous-month bytes until overwritten, not forensic erasure.
-
-脏数据约每分钟尝试保存，锁屏、离页和手动换图立即尝试保存。内置卷暂不可用时保留本次内存会话，每30秒重试，恢复后合并磁盘和未保存记录；断电可能丢失最近未落盘的数据。容量为当月最多512条「书籍×日期」记录，每条最多8192个章节位；内存不足、容量上限或存储失败会显示提示，不伪装保存成功。标题最多127字节，按完整UTF-8边界截短，界面长标题另行省略。
-
-Dirty data saves approximately once a minute, with immediate attempts on lock, exit or manual scene changes. Unavailable storage retains the current RAM session, retries every thirty seconds and merges it with disk after recovery. Power loss can lose unsaved changes. Limits are 512 book/day rows and 8192 chapter bits per row; allocation/capacity/storage failures show notices without claiming success. Titles are bounded to 127 bytes at UTF-8 boundaries and further elided for display.
-
-首页布局自 v33 纳入设置备份。v48 起备份当前手账明细、打卡摘要和插画选择；有内容的快照恢复会替换现有手账，空快照或旧备份不改现值。恢复旧票根不会回填手账。
-
-Home placement is included since v33. Version 48 adds journal records, streaks and scene choices; a nonempty backup snapshot replaces the current journal. Empty snapshots and older backups leave it unchanged. Restored tickets do not populate the journal.
-
-## 素材与验证 / Assets And Verification
-
-批准的105×81灰阶PNG与来源清单见[像素场景](../../../main/assets/reading-scenes/README.md)，以2倍整数显示，保持210×162区域。雨、落叶、瀑布和涟漪细节来自固定版本PixelFX的静态帧，保留MIT许可；新增主体与完整构图单独标识。固件无PixelFX运行依赖或动画，第三方权利不因本项目许可改变。
-
-See the scene README for approved 105x81 grayscale PNGs and provenance. Integer 2x display preserves the 210x162 footprint. Static rain/leaves/waterfall/ripple details come from pinned PixelFX effects under MIT; new subjects and compositions are identified separately. Firmware has no PixelFX runtime or animation, and project licensing does not change third-party rights.
+## 验证 / Verification
 
 ```sh
-python3 tools/run_reader_baseline.py journal journal_reader journal_ui weather open controls settings_backup
-python3 tools/dashboard_home_host_test.py
-python3 tools/reading_origin_host_test.py
-python3 tools/reading_journal_ui_host_test.py --output build/reading-journal-native
-python3 tools/generate_reading_scenes.py --check
+python3 tools/check_architecture.py
+python3 tools/run_reader_baseline.py journal journal_reader journal_ui dashboard_home reading_origin architecture settings_backup routing toc_progress_jump usb_storage
+python3 tools/reading_journal_ui_host_test.py --output build/reading-stats-preview
 idf.py --preview build
 ```
-
-模型/服务回归覆盖日历、去重、容量和分配失败、快照损坏与截断、重启、迟到挂载、午夜/月界及无效时钟；打卡另覆盖29:59.999/30:00临界、多本累加、超过七天的跨月连续段、闰日/年界/回拨及KJR1迁移。阅读接入执行真实计时函数；原生UI执行真实内置字体和4bpp绘制，核对七本书脊三态、长天数与无效时间的题头边界、详情手势/按键、书目分页、六图隔离及移除控件区域，并逐像素核对六图的36种显示。导出图使用样例数据，不是设备已采集记录；宿主测试和S31构建不能替代实屏、实际写盘时延、突然断电和设备长期运行验收。
-
-Tests cover the real model/service, timing integration, 29:59.999/30:00 threshold, multi-book totals, long cross-month runs, leap/year dates, rollback and KJR1 migration. Native font/4bpp checks cover three spine states, long counts, invalid time and isolated header bounds, detail actions/paging, scene/control pixels and 36 exact art comparisons. Exported pictures contain fixtures, not collected device history. Host tests and S31 compilation do not establish panel quality, real write latency, power-loss resilience or long-running device acceptance.

@@ -2550,7 +2550,8 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // v 追加 v57 电源键双击锁屏偏好；w 追加 v58 封面进度显隐。
     // v appends the v57 double-click power-lock preference; w appends v58 cover progress visibility.
     // x 复用原抗锯齿字段保存弱档，不增尾块。/ x reuses the existing AA field for Weak without adding a tail.
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : c == 'x' ? 59 : 0;
+    // y 追加 v60 首页阅读统计卡片样式。/ y appends v60 Home reading-stats widget style.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : c == 'x' ? 59 : c == 'y' ? 60 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2746,7 +2747,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETx" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETy" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3008,6 +3009,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     }
     if (ok && portable_format) {
         const uint8_t value = s_shelf_progress;
+        const uint8_t pair[2] = {value, (uint8_t)~value};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
+    if (ok && portable_format) {
+        const uint8_t value = app_home_stats_style();
         const uint8_t pair[2] = {value, (uint8_t)~value};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
@@ -3415,6 +3421,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t shelf_progress[2];
     if (ok && version >= 58) ok = fread(shelf_progress, 1, 2, file) == 2 &&
         (shelf_progress[0] ^ shelf_progress[1]) == 255 && shelf_progress[0] <= SHELF_PROGRESS_DEFAULT;
+    uint8_t stats_style[2] = {0, 0xFF};
+    if (ok && version >= 60) ok = fread(stats_style, 1, 2, file) == 2 &&
+        (stats_style[0] ^ stats_style[1]) == 255 && stats_style[0] < 3u;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3610,6 +3619,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
     if (err == ESP_OK && version >= 58) err = PLAN_U8(NVS_KEY_SHELF_PROGRESS, shelf_progress[0]);
+    if (err == ESP_OK && version >= 60) err = PLAN_U8("stats_style", stats_style[0]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_LANDSCAPE_NOTICE, (reader_flags[0] & 2u) != 0);
     if (err == ESP_OK && version >= 51) err = PLAN_U8("setup_state", setup_state(lang[0], s_setup));
@@ -3679,6 +3689,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 55) s_theme_bg = theme_bg[0];
     if (version >= 57) s_power_double_lock = power_double_lock[0] != 0;
     if (version >= 58) s_shelf_progress = shelf_progress[0];
+    if (version >= 60) app_home_stats_style_apply(stats_style[0]);
     if (version >= 53) {
         s_reader_volume_reverse = (reader_flags[0] & 1u) != 0;
         s_reader_landscape_notice_muted = (reader_flags[0] & 2u) != 0;

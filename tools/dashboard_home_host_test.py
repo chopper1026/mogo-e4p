@@ -101,11 +101,16 @@ static const reading_journal_model_t *app_reading_journal_model(void){return NUL
 static const reading_journal_date_t *app_reading_journal_today(void){return NULL;}
 static const char *app_reading_journal_notice(void){return "";}
 static bool journal_changed;
-static int journal_opens,journal_scenes;
+static int journal_opens,journal_styles;
+static uint8_t stats_style_val;
+uint8_t app_home_stats_style(void){return stats_style_val;}
+bool app_home_set_stats_style(uint8_t s){stats_style_val=s;++journal_styles;return true;}
 static bool app_reading_journal_poll(void){bool changed=journal_changed;journal_changed=false;return changed;}
-static bool app_reading_journal_next_scene(void){++journal_scenes;return true;}
 static void app_reading_journal_open(app_ctx_t *ctx){(void)ctx;++journal_opens;}
-static EpdRect ui_reading_journal_art(EpdRect region){return(EpdRect){438,region.y+78,210,162};}
+static int ui_reading_journal_widget_style_hit(EpdRect region,int x,int y){
+    if(x>=402&&x<618&&y>=region.y+4&&y<region.y+72)return (x-408)*3/204<0?0:(x-408)*3/204>2?2:(x-408)*3/204;
+    return -1;
+}
 static int widget_paints[2];
 static int draws,pages,fulls,last_intent,clock_paints;
 static bool wait_cover,fail_open;
@@ -122,8 +127,8 @@ static void ui_fill_rect_fast(EpdRect r,uint8_t gray,uint8_t *fb){
     for(int y=r.y;y<r.y+r.height;++y)for(int x=r.x;x<r.x+r.width;++x)pixel(fb,x,y,gray);
 }
 static void ui_clear_page(uint8_t *fb){memset(fb,255,sizeof(framebuffer));}
-static void ui_reading_journal_widget(uint8_t *fb,EpdRect region,const reading_journal_model_t *model,const reading_journal_date_t *today,const char *notice){
-    (void)model;(void)today;(void)notice;ui_fill_rect_fast(region,0x77,fb);
+static void ui_reading_journal_widget(uint8_t *fb,EpdRect region,const reading_journal_model_t *model,const reading_journal_date_t *today,reading_stats_style_t style,const char *notice){
+    (void)model;(void)today;(void)style;(void)notice;ui_fill_rect_fast(region,0x77,fb);
 }
 static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){pixel(fb,x,y,gray);}
 static void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
@@ -654,12 +659,12 @@ int main(void){
     for(unsigned slot=0;slot<2;++slot){
         slots[slot]=APP_HOME_WIDGET_JOURNAL;slots[1-slot]=APP_HOME_WIDGET_WEATHER;
         EpdRect region=home_region(slot);render(&ctx,ctx.fb);
-        int opened=journal_opens,scenes=journal_scenes;
-        ev=(ui_gesture_event_t){UI_GESTURE_TAP,500,region.y+150,0,0};
+        int opened=journal_opens,styles=journal_styles;
+        ev=(ui_gesture_event_t){UI_GESTURE_TAP,510,region.y+38,0,0};
         memcpy(before,framebuffer,sizeof(before));
-        assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&journal_scenes==scenes+1&&journal_opens==opened);
+        assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&journal_styles==styles+1&&stats_style_val==1&&journal_opens==opened);
         assert(present(&ctx,APP_REDRAW_AREA));isolated(region);
-        ev.x0=120;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&journal_opens==opened+1&&journal_scenes==scenes+1);
+        ev.x0=120;ev.y0=region.y+150;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&journal_opens==opened+1&&journal_styles==styles+1);
         ev.x0=648;ev.y0=region.y+78;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&journal_opens==opened+2);
         journal_changed=true;assert(on_tick(&ctx)==APP_REDRAW_AREA&&s_widget_dirty==(1u<<slot));
         memcpy(before,framebuffer,sizeof(before));present(&ctx,APP_REDRAW_AREA);isolated(region);

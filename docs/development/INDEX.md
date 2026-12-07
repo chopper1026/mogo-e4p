@@ -27,7 +27,7 @@ This page owns navigation, authority and scope, not per-task summaries. Use the 
 - [CloudZao 传输](guides/CLOUDZAO_TRANSFER.md)：直连收件、发版接入配置与 TF 交还。/ Direct reception, release configuration and TF handoff.
 - [组件与天气](guides/WEATHER.md)：首页布局、选城、网络生命周期与缓存。/ Home layout, city selection, networking and cache.
 - [迷你书库](guides/MINI_LIBRARY.md)：扇页选书、随机/最近模式、封面缓存与动画清理。/ Fan-deck selection, random/recent modes, cover caching and motion cleanup.
-- [阅读手账](guides/READING_JOURNAL.md)：当月逐日统计、日历、六图轮换与本机存储边界。/ Monthly daily records, calendar, six-scene rotation and local persistence limits.
+- [阅读统计](guides/READING_JOURNAL.md)：多月日历、图表、单书明细、TF 提交与旧数据迁移。/ Multi-month calendars, charts, book details, recoverable TF commits and legacy migration.
 - [阅读性能测量](guides/READER_PERFORMANCE.md)：诊断开关、资源归属和样本解释边界。/ Diagnostic flags, resource ownership and measurement limits.
 - [阅读字典](guides/READER_DICTIONARY.md)：选字交互、阅读字体、TF 词库安装、来源许可、格式和取消边界。/ Selection, reader fonts, card packages, licensing, format and cancellation.
 - [阅读方向](guides/READER_ORIENTATION.md)：快捷栏自动旋转与锁定、四向重排、输入及系统竖屏边界。/ Quick auto-rotation/lock, four-way reflow, input and system portrait boundaries.

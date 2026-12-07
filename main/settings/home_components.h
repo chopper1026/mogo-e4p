@@ -38,3 +38,8 @@ bool app_home_library_set_recent(bool recent);
 
 /// 整体提交引导布局。/ Commit both wizard slots together.
 bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bottom);
+/// 首页阅读统计卡片样式（0热力图/1柱状图/2趋势图），独立存入 NVS read_pico/stats_style。
+/// Home reading-stats widget style (0 heatmap / 1 bar / 2 curve), persisted in NVS read_pico/stats_style.
+uint8_t app_home_stats_style(void);
+bool app_home_set_stats_style(uint8_t style);
+void app_home_stats_style_apply(uint8_t style);

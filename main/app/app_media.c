@@ -17,6 +17,7 @@
 #include "ui_weather.h"
 #include "theme_bg_service.h"
 #include "weather_bg_service.h"
+#include "reading_journal.h"
 #include "book/book_cover_jobs.h"
 #include "book/book_lock_collage.h"
 #include "book/reader_prefetch.h"
@@ -81,7 +82,7 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     *mounted = ready;
     if (ready) *invalidated = false;
     if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); (void)ttf_font_preview_cache_clear(); }
-    if (gained) { theme_bg_on_media_ready(); weather_bg_on_media_ready(); }
+    if (gained) { theme_bg_on_media_ready(); weather_bg_on_media_ready(); app_reading_journal_on_media_ready(); }
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;
     *invalidated = true;
@@ -89,6 +90,7 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     ui_header_bg_release();
     weather_bg_on_media_lost();
     ui_weather_release_backgrounds();
+    app_reading_journal_on_media_lost();
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     cloudzao_media_lost();
 #endif

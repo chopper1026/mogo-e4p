@@ -92,18 +92,20 @@ static bool mounted=true,host,driver,msc,connected;
 static sdmmc_card_t *borrowed;
 static int stage,delete_error,usb_error,msc_error,busy,deletes,remounts;
 static int switch_level=1,switch_resets,switch_directions;
-static bool cover_ok=true,avatar_ok=true;
+static bool cover_ok=true,avatar_ok=true,stats_flush_ok=true,stats_saved,stats_invalidated;
 static int cover_calls,avatar_calls,thumbnail_invalidations;
 void lock_images_close(void){++thumbnail_invalidations;}
 static int failed(int where){return stage==where?ESP_FAIL:ESP_OK;}
 void vTaskDelay(int ms){assert(ms>0);}
 const char *esp_err_to_name(int e){(void)e;return "test";}
 int board_sd_get_info(board_sd_info_t *i){i->mounted=mounted;return ESP_OK;}
-int board_sd_sync(void){assert(mounted&&thumbnail_invalidations>0);mounted=false;return ESP_OK;}
+bool app_reading_journal_flush(void){assert(mounted);return stats_saved=stats_flush_ok;}
+void app_reading_journal_on_media_lost(void){assert(stats_saved&&!mounted);stats_invalidated=true;}
+int board_sd_sync(void){assert(mounted&&thumbnail_invalidations>0&&stats_saved);mounted=false;return ESP_OK;}
 int board_sd_remount(void){assert(!driver&&!borrowed&&!msc&&!host&&switch_level==1);mounted=true;++remounts;return ESP_OK;}
 bool ttf_font_is_builtin(void){return true;}
 int ttf_font_open_builtin(void){return ESP_OK;}
-int sdmmc_host_init(void){assert(!mounted&&!host&&switch_level==0);if(failed(1))return ESP_FAIL;host=true;return ESP_OK;}
+int sdmmc_host_init(void){assert(!mounted&&!host&&switch_level==0&&stats_invalidated);stats_invalidated=false;if(failed(1))return ESP_FAIL;host=true;return ESP_OK;}
 int sdmmc_host_init_slot(int slot,const sdmmc_slot_config_t *c){assert(slot==1&&c->width==4&&c->clk==24&&c->cmd==25&&c->d0==20&&c->d1==21&&c->d2==22&&c->d3==23);assert(c->cd==-1&&c->wp==-1&&(c->flags&SDMMC_SLOT_FLAG_INTERNAL_PULLUP));return failed(2);}
 int sdmmc_card_init(const sdmmc_host_t *h,sdmmc_card_t *c){assert(h->max_freq_khz==20000);c->marker=47;return failed(3);}
 int sdmmc_host_deinit(void){assert(!borrowed&&!driver&&!msc);host=false;return ESP_OK;}
@@ -138,6 +140,8 @@ int main(void){
     cover_ok=true;avatar_ok=false;assert(usb_storage_start()==ESP_ERR_NOT_FINISHED);stopped();assert(cover_calls==2&&thumbnail_invalidations==2&&avatar_calls==1&&!remounts&&!switch_resets);
     avatar_ok=true;
     assert(usb_storage_stop()==ESP_OK);stopped();
+    stats_flush_ok=false;assert(usb_storage_start()==ESP_FAIL);stopped();assert(!stats_invalidated);
+    stats_flush_ok=true;
     for(int i=0;i<3;++i){assert(usb_storage_start()==ESP_OK&&usb_storage_connected());busy=3;assert(usb_storage_stop()==ESP_OK);stopped();}
     assert(usb_storage_start()==ESP_OK);delete_error=ESP_FAIL;int before=remounts;
     assert(usb_storage_stop()==ESP_FAIL);retained();assert(borrowed&&remounts==before);
@@ -156,7 +160,7 @@ int main(void){
     stage=delete_error=0;assert(usb_storage_stop()==ESP_OK);stopped();
     assert(collage_invalidations>0);
     assert(switch_resets==1&&switch_directions==1);
-    puts("USB S31: 4-bit 20MHz bus, GPIO36 switch, job guards, delayed writes, 3 stop failures, 6 start failures, exclusive remount and retry passed");
+    puts("USB S31: stats commit/invalidate, 4-bit 20MHz bus, GPIO36 switch, job guards, delayed writes, 3 stop failures, 6 start failures, exclusive remount and retry passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

@@ -4,6 +4,11 @@
  *
  * 中文：从主循环提取导航动作，保持页面回调、系统字体、返回恢复与呈现顺序。
  * English: Navigation extracted from the loop, retaining page callbacks, system fonts, return restoration and presentation ordering.
+ *
+ * 冻结（用户2026-12-07修订）：彻底禁用旧版「功能」调试启动菜单（ui_menu），任何返回、菜单请求或把手均不得打开该页；
+ * 无来源页返回时统一回到首页（已在首页则原地保持）。
+ * Frozen (user revision 2026-12-07): permanently disable the legacy launcher menu (ui_menu); no return, menu request or handle may open it.
+ * Returning without a recorded origin falls back to Home (or stays on Home if already there).
  */
 #include "app_navigation.h"
 #include "app_registry.h"
@@ -116,40 +121,47 @@ void app_navigation_apply_request(app_ctx_t *ctx, const app_desc_t **current,
                                    app_navigation_request_t request,
                                    app_navigation_menu_present_t present_menu,
                                    void *menu_context) {
+    (void)menu_leaf;
+    (void)present_menu;
+    (void)menu_context;
     const app_desc_t *next = request.next;
+    *menu_open = false;
     if (request.go_back) {
         bool main_source = app_navigation_main_page_ready(ctx, *current);
         bool reader_source = *current == &app_book && !main_source;
         bool shelf_source = main_source && app_index_of(*current) == 1;
         display_main_transition_cancel();
-        *menu_open = history->return_app ? history->return_to_menu : true;
-        *menu_leaf = history->return_app ? history->return_menu_leaf : ui_menu_leaf_for_app(*current);
-        if (history->return_app) {
+        const app_desc_t *origin = history->return_app;
+        const app_desc_t *home = app_home_page();
+        const app_desc_t *target = origin ? origin : (*current != home ? home : NULL);
+        history->return_app = NULL;
+        history->return_to_menu = false;
+        if (target && target != *current) {
             if ((*current)->on_exit) (*current)->on_exit(ctx);
-            *current = history->return_app;
-            history->return_app = NULL;
+            *current = target;
             app_font_activate_system();
             // 快捷栏长按离开阅读正文后的返回：按离开时的书重开正文，沿用当前显隐设置。
             // Returning from a quick-bar hold that left the reading body reopens
             // that book with current bar settings instead of landing on the shelf.
-            if (*current == &app_book && s_quick_return_body)
+            if (origin && *current == &app_book && s_quick_return_body)
                 (void)app_book_request_return_to_body(s_quick_return_path);
             if ((*current)->on_enter) (*current)->on_enter(ctx);
-            // 初始化后恢复通用页码，避免 on_enter 的默认页码覆盖来源。
-            // Restore the shared leaf after initialization overrides its default.
-            ctx->leaf = history->return_leaf;
-        }
-        // 一次返回就用掉恢复点；没有来源页时也不留到下次。
-        // One return consumes the resume point, even when there is no origin page.
-        s_quick_return_body = false;
-        if (*menu_open) present_menu(ctx, *current, *menu_leaf, menu_context);
-        else {
+            // 仅返回到真实来源页时恢复通用页码，避免覆盖兜底首页默认状态。
+            // Restore the shared leaf only for a recorded origin, preserving Home defaults on fallback.
+            if (origin) ctx->leaf = history->return_leaf;
+            // 一次返回就用掉恢复点；没有来源页时也不留到下次。
+            // One return consumes the resume point, even when there is no origin page.
+            s_quick_return_body = false;
             if (main_source && app_navigation_main_page_ready(ctx, *current))
                 display_main_transition_arm(*current, shelf_source, true);
             const bool reader_return = reader_source && app_navigation_main_page_ready(ctx, *current);
             if (reader_return) display_request_full_refresh();
             app_present(ctx, *current, reader_return ? APP_REDRAW_FULL : APP_REDRAW_PAGE);
             display_main_transition_disarm();
+        } else {
+            // 已在首页且无更早来源时原地保持，不再弹出旧版功能菜单。
+            // Stay on Home when already there with no earlier origin; never open the legacy menu.
+            s_quick_return_body = false;
         }
     } else if (next) {
         if (next != *current) {
@@ -159,14 +171,9 @@ void app_navigation_apply_request(app_ctx_t *ctx, const app_desc_t **current,
             if (*current != &app_book) s_quick_return_body = false;
             history->return_app = *current;
             history->return_leaf = ctx->leaf;
-            history->return_to_menu = request.selected_from_menu;
-            history->return_menu_leaf = *menu_leaf;
+            history->return_to_menu = false;
+            history->return_menu_leaf = 0;
         }
-        *menu_open = false;
         app_navigation_switch_to(ctx, current, next);
-    } else {
-        *menu_open = true;
-        *menu_leaf = ui_menu_leaf_for_app(*current);
-        present_menu(ctx, *current, *menu_leaf, menu_context);
     }
 }

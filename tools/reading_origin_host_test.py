@@ -65,8 +65,8 @@ static int open_calls,nav=-1;static bool fail_open;
 static int ui_nav_hit(int x,int y){(void)x;return y>=1096?2:-1;}
 static void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;nav=tab;}
 static bool app_book_request_open_from_home(const char *path){assert(!strcmp(path,book.path));++open_calls;return !fail_open;}
-static EpdRect ui_reading_journal_art(EpdRect r){return(EpdRect){438,r.y+78,210,162};}
-static bool app_reading_journal_next_scene(void){return true;}
+static int ui_reading_journal_widget_style_hit(EpdRect r,int x,int y){(void)r;(void)x;(void)y;return -1;}
+bool app_home_set_stats_style(uint8_t s){(void)s;return true;}
 static void app_reading_journal_open(app_ctx_t *ctx){(void)ctx;}
 '''
 unit+='\n'.join(function(n,root/'main/ui/ui_weather.c') for n in ['valid_region','refresh_button','ui_weather_hit'])

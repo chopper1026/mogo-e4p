@@ -46,6 +46,8 @@
  * User revision 2026-11-08: reader touch lock retains only the panel keys; filter live and replayed frames before gestures, quick layer and power dialog.
  * 用户新增（2026-11-15）：统一内存 broker 在输入、快捷层和页面同步后由主循环推进一次，清理回调只在这个安全边界执行。
  * User addition (2026-11-15): advance the unified memory broker once after input, quick-layer and page synchronization; cleanup callbacks run only at this safety boundary.
+ * 冻结修订（用户2026-12-07要求）：彻底禁用旧版「功能」调试启动菜单（ui_menu），不允许通过菜单把手、右键、request_menu 或无来源返回进入；无来源返回统一回首页或原地保持。
+ * Frozen revision (user request 2026-12-07): permanently disable the legacy launcher menu (ui_menu); handles, KEY3, request_menu and origin-less Back may never open it.
  */
 
 #include "../diagnostics/reader_perf.h"
@@ -419,7 +421,6 @@ static app_redraw_t dispatch_key(app_ctx_t *ctx, const app_desc_t *app, unsigned
         if (key != UI_KEY_2 || mapped_gesture(key, APP_KEY_SINGLE, false)) return APP_REDRAW_NONE;
     }
     if (!app->owns_keys && key == UI_KEY_2) return APP_REDRAW_FULL;
-    if (!app->owns_keys && key == UI_KEY_3) { ctx->request_menu = true; return APP_REDRAW_NONE; }
     return app->on_key ? app->on_key(ctx, key) : APP_REDRAW_NONE;
 }
 
@@ -493,26 +494,10 @@ static void panel_key_press(app_ctx_t* ctx, const app_desc_t* current, ui_gestur
             *hold = (panel_key_hold_t){.key = key, .main_page = main_keys, .since_ms = ctx->now_ms};
         }
     } else if (key == UI_KEY_2) {
-        if (*menu_open) {
-            feedback->updates = 0;
-            ui_draw_menu_page(ctx->fb, current, *menu_leaf);
-            guard_draw_result(ctx->hl, update_display_full(ctx->hl));
-        } else if (current->present != NULL && current->present(ctx, APP_REDRAW_FULL)) {
+        if (current->present != NULL && current->present(ctx, APP_REDRAW_FULL)) {
         } else if (current->render != NULL) {
             current->render(ctx, ctx->fb);
             guard_draw_result(ctx->hl, update_display_full(ctx->hl));
-        }
-    } else if (key == UI_KEY_3 && !usb_storage_active()) {
-        *menu_open = !*menu_open;
-        if (*menu_open) {
-            *menu_leaf = ui_menu_leaf_for_app(current);
-            present_menu(ctx, current, *menu_leaf, feedback);
-        } else app_present(ctx, current, APP_REDRAW_PAGE);
-    } else if (*menu_open) {
-        int next = *menu_leaf + (key == UI_KEY_1 ? -1 : 1);
-        if (next >= 0 && next < ui_menu_leaf_count()) {
-            *menu_leaf = next;
-            present_menu(ctx, current, *menu_leaf, feedback);
         }
     } else {
         app_redraw_t redraw = current->on_key ? current->on_key(ctx, key) : APP_REDRAW_NONE;
@@ -1215,35 +1200,13 @@ void app_loop_run(const app_loop_config_t* config) {
             (!replayed || ui_key_hit_test(touch.x, touch.y) < 0)) {
             const int key = ui_key_hit_test(touch.x, touch.y);
             if (key < 0) panel_key_cancel(&key_hold);
-            const bool handle_hit = ui_menu_handle_hit_test(touch.x, touch.y) &&
-                (!current->menu_handle_enabled || current->menu_handle_enabled(&ctx));
             ctx.consumed = true;
-            if (key < 0 && handle_hit) {
-                app_input_cancel_gesture(&ctx, current, &gesture);
-                if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
-                menu_pressed = UI_MENU_HIT_NONE;
-            }
             if (key >= 0) {
                 const int64_t now_ms = ctx.now_ms;
                 ctx.now_ms = key_frame_ms;
                 panel_key_press(&ctx, current, &gesture, key, &key_hold,
                                 &menu_open, &menu_leaf, &menu_pressed, &feedback);
                 ctx.now_ms = now_ms;
-            } else if (handle_hit && !usb_storage_active()) {
-                menu_open = !menu_open;
-                if (menu_open) {
-                    menu_leaf = ui_menu_leaf_for_app(current);
-                    present_menu(&ctx, current, menu_leaf, &feedback);
-                } else app_present(&ctx, current, APP_REDRAW_PAGE);
-            } else if (menu_open) {
-                int hit = ui_menu_hit_test(touch.x, touch.y, menu_leaf);
-                if (hit == UI_MENU_HIT_PREV || hit == UI_MENU_HIT_NEXT) {
-                    menu_leaf += hit == UI_MENU_HIT_NEXT ? 1 : -1;
-                    present_menu(&ctx, current, menu_leaf, &feedback);
-                } else if (hit >= 0 && touch.count == 1) {
-                    menu_pressed = hit;
-                    menu_feedback(&ctx, current, menu_leaf, hit, true, &feedback);
-                }
             } else if (current->on_gesture) {
                 ctx.consumed = false;
             } else {

@@ -10,6 +10,7 @@
 #include "lock_style_images.h"
 #include "book_lock_collage.h"
 #include "usb_storage.h"
+#include "reading_journal.h"
 #include <stdlib.h>
 #include "driver/sdmmc_host.h"
 #include "driver/gpio.h"
@@ -122,6 +123,7 @@ esp_err_t usb_storage_start(void) {
     if (board_sd_get_info(&info) != ESP_OK || !info.mounted) return ESP_ERR_INVALID_STATE;
     // 字体文件在 SD 上，先关闭句柄再卸载。/ Close the SD-backed font before unmounting.
     if (!ttf_font_is_builtin()) ttf_font_open_builtin();
+    if (!app_reading_journal_flush()) return ESP_FAIL;
     esp_err_t err = board_sd_sync();
     if (err != ESP_OK) return err;
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -133,6 +135,9 @@ esp_err_t usb_storage_start(void) {
     slot.d1 = USB_SD_D1; slot.d2 = USB_SD_D2; slot.d3 = USB_SD_D3;
     slot.cd = slot.wp = GPIO_NUM_NC;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    // 交出 TF 前丢弃已提交的本机快照；重新挂载后必须从卡读取。
+    // Discard the committed local snapshot before export; reload it from the card after remount.
+    app_reading_journal_on_media_lost();
     ana_sw(false);
     err = sdmmc_host_init();
     if (err != ESP_OK) goto fail;

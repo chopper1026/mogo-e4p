@@ -33,7 +33,7 @@ static unsigned progress;
 static bool installed, load_slots;
 static int64_t last_meter_ms;
 static const bool full_modes[] = { true, true, false, false };
-static const char* const widgets[] = { "最近阅读", "天气", "留白", "阅读手账", "迷你书库" };
+static const char* const widgets[] = { "最近阅读", "天气", "留白", "阅读统计", "迷你书库" };
 static const app_home_widget_t choices[] = { APP_HOME_WIDGET_READING, APP_HOME_WIDGET_MINI_LIBRARY,
                                              APP_HOME_WIDGET_WEATHER, APP_HOME_WIDGET_JOURNAL,
                                              APP_HOME_WIDGET_EMPTY };
