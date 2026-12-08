@@ -1,32 +1,82 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-# 中文：把内建黑体缺少的 GB2312 汉字生成分块压缩位图，避免整份字体驻留。
-# English: Generate block-compressed missing GB2312 glyphs from the built-in face without retaining a whole font in RAM.
-import argparse, ctypes, hashlib, struct, subprocess, zlib
+# 中文：把内建黑体缺少的 GB2312 与本地化汉字生成分块压缩位图，避免整份字体驻留。
+# English: Generate block-compressed missing GB2312 and localized Han glyphs from the built-in face without retaining a whole font in RAM.
+import argparse, ctypes, hashlib, json, os, shlex, struct, subprocess, zlib
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 BASE=24
 BLOCK=32
 RECORD=77
 
+def read_pack(path):
+    data=path.read_bytes()
+    magic,count,base,block=struct.unpack_from('<4sIII',data)
+    if (magic,base,block)!=(b'PIF1',BASE,BLOCK) or not 0<count<=6763:
+        raise ValueError(f'invalid UI Han header: {path}')
+    chars=struct.unpack_from(f'<{count}H',data,16)
+    blocks=(count+BLOCK-1)//BLOCK
+    offsets=struct.unpack_from(f'<{blocks+1}I',data,16+2*count)
+    payload=memoryview(data)[16+2*count+4*(blocks+1):]
+    if (tuple(sorted(set(chars)))!=chars or offsets[0]!=0 or offsets[-1]!=len(payload)
+            or any(a>=b for a,b in zip(offsets,offsets[1:]))):
+        raise ValueError(f'invalid UI Han index: {path}')
+    records={}
+    for index,(start,end) in enumerate(zip(offsets,offsets[1:])):
+        chunk=zlib.decompress(payload[start:end])
+        group=chars[index*BLOCK:(index+1)*BLOCK]
+        if len(chunk)!=len(group)*RECORD:
+            raise ValueError(f'invalid UI Han block {index}: {path}')
+        records.update((cp,chunk[i*RECORD:(i+1)*RECORD]) for i,cp in enumerate(group))
+    return records
+
+
 def main():
+    from fontTools import subset
     from fontTools.ttLib import TTFont
     from fontTools.varLib.instancer import instantiateVariableFont
-    parser=argparse.ArgumentParser();parser.add_argument('--src',type=Path,default=ROOT/'sdcard/fonts/Hei.ttf');args=parser.parse_args()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--src',type=Path,default=ROOT/'sdcard/fonts/Hei.ttf')
+    parser.add_argument('--extend-existing',action='store_true',
+                        help='add missing localized glyphs without rerasterizing the shipped records')
+    args=parser.parse_args()
+    out=ROOT/'main/assets/ui-hanzi.bin'
+    wanted=set()
+    for line in (ROOT/'main/ui/locale_catalog.inc').read_text().splitlines():
+        if line.startswith('{'):
+            for value in json.loads('['+line[1:-2]+']'):
+                wanted.update(ord(c) for c in value if c not in '\r\n\t')
+    with TTFont(ROOT/'main/assets/builtin.ttf') as builtin:
+        covered=set(builtin.getBestCmap())
+    records=read_pack(out) if args.extend_existing else {}
+    legacy=set()
+    if not args.extend_existing:
+        for hi in range(0xb0,0xf8):
+            for lo in range(0xa1,0xff):
+                try:wanted.add(ord(bytes([hi,lo]).decode('gb2312')))
+                except UnicodeDecodeError:pass
+        # 黄历词条「安碓磑」含GB2312以外的字。/ The almanac mill-installation term needs a non-GB2312 glyph.
+        wanted.add(ord("磑"))
+        # 保留补充库已有的重复字形。/ Retain legacy duplicate glyph coverage.
+        legacy=set(map(ord,"省考庄眉锋抗尘锯冰阴暴冻霾浓雪扬晴雷雹齿"))
+    chars=sorted(((wanted-covered)|legacy)-records.keys())
+    if not chars:
+        return
+    if chars[-1] > 0xffff or len(chars)+len(records)>6763:
+        raise ValueError('UI Han pack exceeds the firmware index limits')
     work=ROOT/'build/ui-hanzi-generator';work.mkdir(parents=True,exist_ok=True)
-    dest=work/'medium.ttf';stamp=work/'source.sha256';digest=hashlib.sha256(args.src.read_bytes()).hexdigest()
+    dest=work/'medium.ttf';stamp=work/'source.sha256'
+    digest=hashlib.sha256(args.src.read_bytes())
+    if args.extend_existing:
+        digest.update(struct.pack(f'<{len(chars)}H',*chars))
+    digest=digest.hexdigest()
     if not dest.is_file() or not stamp.is_file() or stamp.read_text()!=digest:
-        font=TTFont(args.src);font=instantiateVariableFont(font,{'wght':500},inplace=True);font.save(dest);font.close();stamp.write_text(digest)
-    covered=set(TTFont(ROOT/'main/assets/builtin.ttf').getBestCmap());wanted=set()
-    for hi in range(0xb0,0xf8):
-        for lo in range(0xa1,0xff):
-            try:wanted.add(ord(bytes([hi,lo]).decode('gb2312')))
-            except UnicodeDecodeError:pass
-    # 黄历词条「安碓磑」含GB2312以外的字。/ The almanac mill-installation term needs a non-GB2312 glyph.
-    wanted.add(ord("磑"))
-    # 保留补充库已有的重复字形。/ Retain legacy duplicate glyph coverage.
-    legacy=set(map(ord,"省考庄眉锋抗尘锯冰阴暴冻霾浓雪扬晴雷雹齿"))
-    chars=sorted((wanted-covered)|legacy)
+        with TTFont(args.src) as font:
+            if args.extend_existing:
+                selected=subset.Subsetter();selected.populate(unicodes=chars);selected.subset(font)
+            instantiateVariableFont(font,{'wght':500},inplace=True)
+            font.save(dest)
+        stamp.write_text(digest)
     helper=work/'glyph.c';helper.write_text('''#include <stdint.h>
 #include <string.h>
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -45,18 +95,20 @@ int render(uint32_t cp,uint8_t *out){
  return 1;
 }
 ''')
-    libpath=work/'glyph.dylib';subprocess.run(['cc','-shared','-fPIC','-O2','-I'+str(ROOT/'main/font'),str(helper),'-o',str(libpath)],check=True)
+    libpath=work/'glyph.dylib';subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-shared','-fPIC','-O2','-I'+str(ROOT/'main/font'),str(helper),'-o',str(libpath)],check=True)
     lib=ctypes.CDLL(str(libpath));buffer=ctypes.create_string_buffer(dest.read_bytes());assert lib.init(buffer)
-    record=(ctypes.c_uint8*RECORD)();raw=[]
+    record=(ctypes.c_uint8*RECORD)()
     for cp in chars:
         assert lib.render(cp,record),f'missing source glyph {cp:x}'
-        raw.append(bytes(record))
+        records[cp]=bytes(record)
+    chars=sorted(records)
+    raw=[records[cp] for cp in chars]
     offsets=[0];blocks=b''
     for start in range(0,len(raw),BLOCK):
         blocks+=zlib.compress(b''.join(raw[start:start+BLOCK]),9);offsets.append(len(blocks))
     data=struct.pack('<4sIII',b'PIF1',len(chars),BASE,BLOCK)
     data+=struct.pack('<'+'H'*len(chars),*chars)+struct.pack('<'+'I'*len(offsets),*offsets)+blocks
-    out=ROOT/'main/assets/ui-hanzi.bin';out.write_bytes(data)
+    out.write_bytes(data)
     print(f'UI black font: {len(chars)} supplemental Han characters, {len(data)} bytes, at most {BLOCK*RECORD} bytes decoded per block')
 
 if __name__=='__main__':main()

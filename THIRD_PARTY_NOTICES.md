@@ -31,6 +31,7 @@ remain in the source. This project is not an official MindReset release.
 | [CrossMux](https://github.com/0x1abin/crossmux) BLE report mapping and text-turn adaptations | MIT | [CrossMux notice](licenses/CrossMux-MIT.txt) |
 | FreeInk SDK text-turn waveform assembly, commit `96de1be6ce08eb732909e6e8149af8f892b9a2c5` | MIT | [FreeInk SDK notice](licenses/FreeInk-SDK-MIT.txt) |
 | Embedded Noto Sans SC Medium font subset and compressed common-Han bitmaps | SIL OFL-1.1 | [Font license](main/assets/OFL-Noto.txt) |
+| [Source Han Sans TC 2.005R](https://github.com/adobe-fonts/source-han-sans/tree/2.005R): supplemental UI bitmaps for U+5075, U+5E36 and U+8E8D | SIL OFL-1.1 | [Font license](main/assets/OFL-SourceHanSans.txt) |
 | lunar-javascript 1.7.7 — offline lunar/almanac tables | MIT | [Source and notice](tools/vendor/lunar-javascript/LICENSE), [generation](tools/generate_calendar_data.cjs) |
 | Chakra Petch Bold — clock numeral masks | SIL OFL-1.1 | [Font license](main/assets/clock-font/OFL.txt), [source and generation](main/assets/clock-font/README.md) |
 | Libre Bodoni 2.005 — serif digit subset and generated lock-screen bitmaps | SIL OFL-1.1 | [Font license](tools/vendor/libre-bodoni/OFL.txt), [subset provenance](tools/vendor/README.md) |

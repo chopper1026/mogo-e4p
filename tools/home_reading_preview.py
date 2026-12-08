@@ -21,6 +21,7 @@ def unit(source):
     code += host.function('ui_text_fixed_ink_vc', ROOT / 'main/ui/ui_kit.c') + '\n'
     code += host.function('ui_image_dither_gray', ROOT / 'main/ui/ui_image_dither.c') + '\n'
     code += r'''
+#undef ui_text_fixed_context_aa_vc
 #define HOME_REGION_TOP 168
 #define HOME_REGION_HEIGHT 472
 #define APP_HOME_SLOT_COUNT 2

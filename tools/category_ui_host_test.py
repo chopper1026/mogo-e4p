@@ -24,7 +24,7 @@ def adapter():
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
     code = notepad + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE } book_view_t;
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE, PRESET_RENAME } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;
@@ -160,6 +160,7 @@ static void display_present_end(bool held){assert(held&&in_ink_group);in_ink_gro
 static int input_intent;
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool reader_presets_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_font_picker_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static enum EpdDrawError display_refresh_area(display_state_t *hl,int intent,EpdRect area,unsigned flags){
     (void)hl;assert(flags==DISPLAY_REFRESH_DEFAULT);assert(area.width&&area.height);

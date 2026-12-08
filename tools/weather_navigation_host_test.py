@@ -99,6 +99,9 @@ static void display_set_bulk_io(bool active) {
 }
 
 void app_home_components_init(bool legacy) { assert(legacy == view.enabled); ++layout_inits; }
+static uint8_t stats_style;
+uint8_t app_home_stats_style(void) { return stats_style; }
+bool app_home_set_stats_style(uint8_t style) { if (layout_save_ok) stats_style = style; return layout_save_ok; }
 bool app_home_streak_visible(void) { return show_streak; }
 bool app_home_set_streak_visible(bool on) { if (layout_save_ok) show_streak = on; return layout_save_ok; }
 app_home_widget_t app_home_component_at(unsigned slot) { assert(slot < 2); return slots[slot]; }

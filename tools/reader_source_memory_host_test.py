@@ -51,11 +51,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='source-memory-') as directory:
         folder = Path(directory)
         test_summary(folder)
-        make_book(folder / 'small.epub', lambda files: files.update({
-            'OPS/fonts/Example.ttf': b'font-test',
-            'OPS/notes.xhtml': (b'<html><body><p id="fn1">[1] Cross-chapter EPUB footnote.</p>'
-                                b'<p>Body <a id="mid">[2]</a> prose.</p></body></html>'),
-        }))
+        def add_embedded_font(files):
+            files['OPS/fonts/Example.ttf'] = b'OTTO' + b'\0' * 64
+            files['OPS/styles/example.css'] = (
+                '@font-face{font-family:Example;src:url("../fonts/Example.ttf");}'
+                'body{font-family:Example;}')
+            for name in list(files):
+                if name.startswith('OPS/text/'):
+                    files[name] = files[name].replace('<html>', '<html><head>'
+                        '<link rel="stylesheet" href="../styles/example.css"/></head>', 1)
+            files['OPS/notes.xhtml'] = ('<html><body><p id="fn1">[1] Cross-chapter EPUB footnote.</p>'
+                                      '<p>Body <a id="mid">[2]</a> prose.</p></body></html>')
+        make_book(folder / 'small.epub', add_embedded_font)
         make_large_book(folder / 'large.epub', 256)
         (folder / 'sample.txt').write_text('第一章 开始\n正文\n第二章 返回\n正文\n')
         make_mobi(folder / 'sample.mobi', hybrid=True)

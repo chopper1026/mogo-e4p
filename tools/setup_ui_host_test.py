@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from gen_ui_hanzi import read_pack
+
 root=Path(__file__).resolve().parents[1]
 rows=[json.loads('['+line[1:-2]+']') for line in (root/'main/ui/locale_catalog.inc').read_text().splitlines() if line.startswith('{')]
 keys=[r[0] for r in rows]
@@ -18,13 +20,21 @@ def signature(text):
 
 assert signature('20% and retry: %d') == ['%d']
 assert signature('% a / %02d / %%') == ['% a', '%02d', '%%']
+# 译文可补零或调整宽度，但实参类型、顺序与长度修饰符必须不变。
+# Translations may change padding, but not argument types, order or length modifiers.
+def arguments(text):
+    return [re.sub(r'^%[-+ #0]*\d*(?:\.\d+)?', '%', spec) for spec in signature(text)]
+
+assert arguments('%02d / %4.2f') == arguments('%d / %f')
+assert arguments('%ld') != arguments('%d')
 chars=set('简体中文繁體中文English霞鹜新晰黑霞鶩新晰黑')
 for key,tw,en in rows:
-    assert signature(key)==signature(tw)==signature(en),key
+    assert arguments(key)==arguments(tw)==arguments(en),key
     for value in (key,tw,en):chars.update(value)
-# 核对交付的字库，不只检查生成器的输入。/ Inspect the shipped font, not just generator inputs.
+# 核对实际随固件交付的 TTF 和补充位图。/ Check the TTF and supplemental bitmaps shipped in the firmware.
 with TTFont(root/'main/assets/builtin.ttf') as font:
-    missing = sorted(ord(c) for c in chars if c not in '\r\n\t' and ord(c) not in font.getBestCmap())
+    covered=set(font.getBestCmap()) | read_pack(root/'main/assets/ui-hanzi.bin').keys()
+    missing=sorted(ord(c) for c in chars if c not in '\r\n\t' and ord(c) not in covered)
     assert not missing, missing
 with tempfile.TemporaryDirectory(dir=root/'build') as temp:
     t=Path(temp);source=(root/'main/apps/app_setup.c').read_text();(t/'setup_page.inc').write_text(re.sub(r'^#include .*$', '', source, flags=re.M))

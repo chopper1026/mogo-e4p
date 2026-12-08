@@ -207,9 +207,11 @@ void html_text_free(html_text_t *t){free(t->utf8);*t=(html_text_t){0};}
 static void book_ticket_set_live(const void *live){(void)live;}
 static void flush_ticket_stats(void){event('F');}
 static bool app_reading_journal_flush(void){return true;}
+static unsigned percent(size_t page){return (unsigned)page;}
 static unsigned journal_records;
-static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns){
+static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
     assert(path[0]&&title[0]&&size==(uint32_t)file_size&&chapter==s_reader_session.position.chapter&&!ms&&!turns);
+    assert(pct==(int)percent(s_reader_session.position.page));
     assert(!strcmp(path,s_reader_session.book.path)&&!strcmp(title,s_reader_session.book.title));++journal_records;
 }
 static void e0470_page_turn_release(void){}

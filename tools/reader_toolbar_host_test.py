@@ -45,7 +45,7 @@ static bool selection_present;
 static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
 static size_t toc_position;
-static unsigned saved,bookmarked,invalidated,chapter_jumps,bg_sheet_opened;
+static unsigned saved,bookmarked,invalidated,chapter_jumps,bg_sheet_opened,presets_refreshed;
 static int last_jump_dir;
 static bool can_prev_chapter=true,can_next_chapter=true;
 static int view;
@@ -53,6 +53,7 @@ static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=
 static void invalidate_prep(void){++invalidated;}
 static void save_progress(void){++saved;}
 static void ui_reader_bg_sheet_open(void){++bg_sheet_opened;}
+static void reader_presets_refresh_from_card(void){++presets_refreshed;}
 static void set_reader_view(int next){view=next;}
 static size_t current_toc_position(void){return toc_position;}
 static bool bookmark_toggle_current(void){++bookmarked;return true;}
@@ -82,11 +83,12 @@ static void reset(void){
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
  s_bookmark_page=3;s_highlight_list_page=2;s_highlight_list_edit=true;selection_present=true;
- saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
+ saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=presets_refreshed=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
  assert(invalidated==1&&!s_reader_tools_toggle);
  assert(saved==(unsigned)(index==0)&&bookmarked==(unsigned)(index==1));
+ assert(presets_refreshed==(unsigned)(index==2));
  if(index==0){assert(view==TOC&&ctx->leaf==2&&!s_message[0]&&!s_toc_jump_open&&!s_toc_jump_drag);assert(s_reader_panel==READER_PANEL_NONE);}
  else {
   assert(view==READING);

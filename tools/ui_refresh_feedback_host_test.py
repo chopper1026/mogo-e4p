@@ -29,7 +29,7 @@ static bool reader_orientation_sync(void){return false;}
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,UI_HL_MENU_NONE=0};
+enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,UI_HL_MENU_NONE=0};
 static void ui_reader_bg_sheet_close(void){}
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
 enum EpdDrawError {EPD_DRAW_SUCCESS,EPD_DRAW_ERROR,EPD_DRAW_INVALID_CROP,EPD_DRAW_NO_PHASES_AVAILABLE};
@@ -56,6 +56,7 @@ static bool s_shelf_key_paint_pending;
 static app_redraw_t shelf_key_paint(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_NONE;}
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool reader_presets_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_font_picker_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static void prepare_font_picker_previews(void){assert(s_reader_panel==READER_PANEL_FONT_PICKER);}
 enum {UI_PAGER_FIRST,UI_PAGER_PREVIOUS,UI_PAGER_NEXT,UI_PAGER_LAST};
@@ -192,8 +193,10 @@ static bool app_settings_reader_hide_images(void){return test_hide_images;}
 static uint8_t app_settings_reader_full_pages(void){return test_full_pages;}
 static int app_settings_reader_turn_effect(void){return test_effect;}
 static void save_progress(void){}
-static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns){
-    (void)path;(void)title;(void)size;(void)chapter;(void)ms;(void)turns;
+static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);}
+static void track_ticket_stats_at(app_ctx_t *ctx,bool flush,unsigned chapter,int pct){(void)ctx;(void)flush;(void)chapter;(void)pct;}
+static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
+    (void)path;(void)title;(void)size;(void)chapter;(void)ms;(void)turns;(void)pct;
 }
 static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;}
 static bool load_chapter(app_ctx_t *ctx,unsigned chapter,int off,bool last){(void)ctx;(void)off;if(test_load_failed)return false;s_chapter=chapter;s_page=last?1:0;return true;}

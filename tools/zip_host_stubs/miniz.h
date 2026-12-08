@@ -12,7 +12,24 @@
 #define mz_crc32 crc32
 typedef unsigned char mz_uint8;
 typedef unsigned int mz_uint32;
-typedef struct { z_stream stream; int initialized; } tinfl_decompressor;
+// ROM miniz 不拥有外部分配；宿主 zlib 也将状态与字典置于随解码器释放的空间。
+// ROM miniz owns no external allocations; keep the zlib state and window in the host decoder too.
+typedef struct {
+    z_stream stream;
+    int initialized;
+    size_t used;
+    union { max_align_t align; unsigned char bytes[64 * 1024]; } arena;
+} tinfl_decompressor;
+static inline voidpf tinfl_alloc(voidpf opaque, uInt items, uInt size) {
+    tinfl_decompressor *state = opaque;
+    const size_t alignment = _Alignof(max_align_t);
+    size_t offset = (state->used + alignment - 1) / alignment * alignment;
+    size_t available = sizeof(state->arena.bytes) - offset;
+    if (size && items > available / size) return Z_NULL;
+    state->used = offset + (size_t)items * size;
+    return memset(state->arena.bytes + offset, 0, (size_t)items * size);
+}
+static inline void tinfl_free(voidpf opaque, voidpf address) { (void)opaque; (void)address; }
 typedef enum { TINFL_STATUS_FAILED = -1, TINFL_STATUS_DONE = 0,
                TINFL_STATUS_NEEDS_MORE_INPUT = 1, TINFL_STATUS_HAS_MORE_OUTPUT = 2 } tinfl_status;
 #define TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF 4
@@ -22,6 +39,10 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor* state, const mz_
     size_t* in_size, mz_uint8* start, mz_uint8* output, size_t* out_size, mz_uint32 flags) {
     (void)start; (void)flags;
     if (!state->initialized) {
+        state->used = 0;
+        state->stream.zalloc = tinfl_alloc;
+        state->stream.zfree = tinfl_free;
+        state->stream.opaque = state;
         if (inflateInit2(&state->stream, -MAX_WBITS) != Z_OK) return TINFL_STATUS_FAILED;
         state->initialized = 1;
     }

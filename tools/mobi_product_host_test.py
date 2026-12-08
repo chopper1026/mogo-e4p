@@ -32,6 +32,15 @@ static int book_highlight_store_relocate(const char *old,const char *next,uint32
 static const char *app_settings_system_font_path(void){return "";}
 static const char *app_settings_font_path(void){return "";}
 static const char *app_settings_wallpaper_path(void){return "";}
+static const char *app_settings_book_background_path(void){return "";}
+static const char *app_settings_avatar_path(void){return "";}
+static const char *app_settings_bookmark_path(void){return "";}
+static bool board_sd_path_equal(const char *a,const char *b){return !strcasecmp(a,b);}
+static bool app_settings_set_book_background_path(const char *p){(void)p;assert(false);return false;}
+static void app_settings_set_avatar_path(const char *p){(void)p;assert(false);}
+static void app_settings_set_bookmark_path(const char *p){(void)p;assert(false);}
+static int app_settings_lock_style(void){assert(false);return 0;}
+static void app_settings_set_lock_style(int style){(void)style;assert(false);}
 static void app_settings_set_system_font_path(const char *p){(void)p;assert(false);}
 static void app_settings_set_font_path(const char *p){(void)p;assert(false);}
 static void app_settings_set_wallpaper_path(const char *p){(void)p;assert(false);}

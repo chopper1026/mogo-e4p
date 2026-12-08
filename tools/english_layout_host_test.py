@@ -34,7 +34,7 @@ static void bound_catalog(void){
 
 
 def unit():
-    code = with_english(native.unit(True).split('int main(int argc,char **argv)')[0])
+    code = with_english(native.unit(True).split('int main(', 1)[0])
     # 在生产字面选择后观察最终绘制字号；检查同组字不串列，不仅检查坐标点。
     # Observe the final painted size and extent after localization, not just the anchors.
     marker = 'void ui_text_fixed_context_vc('
@@ -123,7 +123,7 @@ def run(output):
     native.run(output, unit())
     # 黄历另用其实际绘图和字框检查，覆盖两个版式及无时钟状态。
     # Reuse the calendar renderer and bounds checks for both faces and the unset-clock state.
-    code = calendar.unit().split('int main(int argc,char **argv)')[0]
+    code = calendar.unit().split('int main(', 1)[0]
     code = code.replace('if(y>450&&y<1160', 's=ui_tr(s);if(y>450&&y<1160').replace('!strcmp(s,labels[i])', '!strcmp(s,ui_tr(labels[i]))')
     code += r'''
 int main(int argc,char **argv){

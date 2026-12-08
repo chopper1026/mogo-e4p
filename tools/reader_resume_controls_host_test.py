@@ -19,7 +19,7 @@ unit = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int64_t now_ms;int leaf;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
-enum {READING,TOC,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};
+enum {READING,TOC,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS};
 static void ui_reader_bg_sheet_close(void){}
 #define READER_WIDTH 684
 #define READER_HEIGHT 1216
@@ -52,9 +52,12 @@ static bool s_clear_confirm,s_landscape_notice_open,s_reader_text_frame,s_reader
 static bool s_reader_stable_frame,s_reader_footer_strong,s_excerpt_forward;
 static bool s_water_turn_pending,s_reader_cleanup,draw_locked,load_failed;
 static int s_water_turn_dir;
+static unsigned percent(size_t page){return (unsigned)page;}
+static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);}
+static void track_ticket_stats_at(app_ctx_t *ctx,bool flush,unsigned chapter,int pct){(void)ctx;(void)chapter;(void)pct;assert(!flush);}
 static unsigned s_stats_pending_turns,s_session_turns,s_turns,s_unsaved,journal_turns;
-static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns){
- assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==s_chapter&&!ms&&turns==1);journal_turns+=turns;
+static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
+ assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==s_chapter&&!ms&&turns==1&&pct==(int)percent(s_page));journal_turns+=turns;
 }
 static int64_t s_last_turn_ms,s_stats_activity_ms,s_progress_frame_ms;
 static unsigned layout_span=100,reflows,paints,saves,failed_reflows;

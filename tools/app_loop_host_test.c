@@ -644,6 +644,7 @@ static void add(int x,int y,int count,int error) {samples[sample_count++]=(sampl
 static void run(void) {app_loop_config_t cfg={.first_app=start_settings?&app_device_settings:start_book?&app_book:start_second?&second:&first};if(!setjmp(done))app_loop_run(&cfg);}
 static app_redraw_t consumed_return_tick(app_ctx_t*c) { if(step==0){c->leaf=7;c->request_app=&second;}else c->request_return=true;return APP_REDRAW_NONE; }
 static app_redraw_t return_tick(app_ctx_t*c) { c->request_return=true; return APP_REDRAW_NONE; }
+static app_redraw_t second_origin_tick(app_ctx_t*c) { if(step==0){c->leaf=7;c->request_app=&first;}else c->request_return=true;return APP_REDRAW_NONE; }
 static app_redraw_t origin_tick(app_ctx_t*c) { c->leaf=7; if(step==0 && request_on_tick)c->request_app=&second; return APP_REDRAW_NONE; }
 static app_redraw_t power_pair_page_change(app_ctx_t *ctx) {
     if (step == 9) ctx->request_app = &second;
@@ -745,7 +746,7 @@ static void test_panel_key_replay(void) {
         touch_sampler_test_push(100+durations[i],0,0,0);
         add(0,0,0,0);run();touch_sampler_test_enable(false);
         assert(keys[1]==(durations[i]<500));
-        assert(long_keys==(durations[i]>=500)&&menus==(durations[i]>=500));
+        assert(long_keys==(durations[i]>=500)&&!menus);
     }
     // 实时与积压路径交错时仍沿用原采样时间，不能漏掉短按或凭处理延迟变成长按。
     // Mixed live/buffered paths retain sample time, without losing taps or turning processing delay into a hold.
@@ -765,7 +766,7 @@ static void test_panel_key_replay(void) {
     touch_sampler_test_push(700,240,1500,1);
     touch_sampler_test_push(800,0,0,0);
     for(int i=0;i<3;++i)add(0,0,0,0);
-    run();touch_sampler_test_enable(false);assert(!keys[1]&&long_keys==1&&menus==1);
+    run();touch_sampler_test_enable(false);assert(!keys[1]&&long_keys==1&&!menus);
     // 滑出或多指会取消，重新滑回不能复活长按或抬手短按。
     // Leaving the key or adding a finger cancels both holds and deferred taps, even after returning.
     for(int multi=0;multi<2;++multi) {
@@ -800,7 +801,7 @@ static void test_panel_key_replay(void) {
     touch_sampler_test_push(0,240,1500,1);touch_sampler_test_push(5,0,0,0);
     touch_sampler_test_push(10,400,1500,1);touch_sampler_test_push(15,0,0,0);
     add(0,0,0,0);run();touch_sampler_test_enable(false);
-    assert(!keys[1]&&!keys[2]&&fulls==2&&menus==1);
+    assert(!keys[1]&&keys[2]==1&&fulls==2&&!menus);
     // 新页刷新期间积压的返回键属于新页，不能被上一轮切页清理抹掉。
     // A Back key buffered while the new page draws belongs to that page, not stale transition cleanup.
     reset();request_on_tick=true;first.on_tick=origin_tick;home_on_key=true;
@@ -1146,15 +1147,15 @@ int main(void) {
     reset();request_on_tick=true;menu_on_tick=true;add(0,0,0,0);run();assert(enters==2&&exits==1&&ticks==1&&!menus);
     reset();first.on_gesture=gesture;request_on_touch=true;cancel_clobber=true;add(100,400,1,0);run();
     assert(enters==2&&events[UI_GESTURE_CANCEL]==1&&!menus);
-    reset();menu_on_tick=true;add(0,0,0,0);add(0,0,0,0);run();assert(menus==1&&ticks==1);
+    reset();menu_on_tick=true;add(0,0,0,0);add(0,0,0,0);run();assert(!menus&&ticks==2);
     reset();first.owns_keys=true;for(int k=0;k<3;k++){add(k*160+80,1500,1,0);add(0,0,0,0);}run();
     assert(keys[0]==1&&keys[1]==1&&keys[2]==1&&!menus&&fulls==1);
-    reset();add(240,1500,1,0);add(0,0,0,0);add(400,1500,1,0);run();assert(!keys[1]&&!keys[2]&&menus==1&&fulls==2);
-    reset();add(650,1150,1,0);add(0,0,0,0);add(100,220,1,0);add(0,0,0,0);run();
-    assert(highlights==1&&restores==1&&enters==2&&exits==1);
-    reset();add(650,1150,1,0);add(0,0,0,0);add(100,220,1,0);add(550,220,1,0);add(100,220,1,0);add(0,0,0,0);run();
-    assert(highlights==1&&restores==1&&enters==1&&!exits);
-    reset();add(650,1150,1,0);add(0,0,0,0);add(100,220,1,0);add(0,0,0,9);run();assert(restores==1&&enters==1);
+    reset();add(240,1500,1,0);add(0,0,0,0);add(400,1500,1,0);run();assert(!keys[1]&&keys[2]==1&&!menus&&fulls==2);
+    // 旧菜单手柄与条目坐标交给当前页，不弹菜单、不产生高亮或跳页。
+    // The old handle and item coordinates reach the current page without menu feedback or routing.
+    reset();first.on_gesture=gesture;add(650,1150,1,0);add(0,0,0,0);add(100,220,1,0);add(0,0,0,0);run();
+    assert(events[UI_GESTURE_PRESS]==2&&events[UI_GESTURE_TAP]==2);
+    assert(!menus&&!highlights&&!restores&&enters==1&&!exits&&fulls==1);
     reset();first.on_gesture=gesture;full_tick=true;add(100,400,1,0);add(0,0,0,0);run();
     assert(events[UI_GESTURE_CANCEL]==1&&!events[UI_GESTURE_TAP]);
     reset();first.on_gesture=gesture;font_due=true;time_offset=4000000;add(100,400,1,0);add(0,0,0,0);run();
@@ -1169,18 +1170,13 @@ int main(void) {
     add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();
     assert(font_relayouts==1&&font_frames==1);
     reset();first.owns_keys=true;add(650,1150,1,0);add(0,0,0,0);add(240,1500,1,0);add(0,0,0,0);add(400,1500,1,0);run();
-    assert(!keys[1]&&!keys[2]&&fulls==2&&menus==2);
-    reset();add(650,1150,1,0);add(0,0,0,0);
-    for(int i=0;i<3;i++){add(100,220,1,0);add(550,220,1,0);add(0,0,0,0);}run();
-    assert(du_areas==6&&gl_areas==1);
-    reset();time_step=1000000;add(650,1150,1,0);add(0,0,0,0);add(100,220,1,0);add(550,220,1,0);add(0,0,0,0);add(0,0,0,0);run();
-    assert(du_areas==2&&gl_areas==1);
+    assert(keys[1]==1&&keys[2]==1&&fulls==1&&!menus);
     reset();first.on_gesture=gesture;time_step=1000000;lock_due=true;
     add(100,400,1,0);add(100,400,1,0);add(100,400,1,0);add(0,0,0,0);run();
     assert(!lock_due&&events[UI_GESTURE_CANCEL]==1&&!events[UI_GESTURE_TAP]&&tick_consumed[2]);
     reset();first.owns_keys=true;first.on_key_long=long_key;time_step=200000;
     add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(0,0,0,0);run();
-    assert(keys[1]==1&&long_keys==1&&menus==1);
+    assert(keys[1]==1&&long_keys==1&&!menus);
     reset();first.owns_keys=true;first.on_key_long=long_key;time_step=200000;
     add(240,1500,1,0);add(0,0,0,0);run();assert(keys[1]==1&&!long_keys&&!menus);
     reset();first.owns_keys=true;first.on_key_long=long_key;time_step=300000;
@@ -1189,50 +1185,45 @@ int main(void) {
     add(240,1500,1,0);add(0,0,0,9);add(240,1500,1,0);add(240,1500,1,0);run();assert(!long_keys);
     reset();first.owns_keys=true;first.on_key_long=long_key;time_step=1000000;lock_due=true;
     add(0,0,0,0);add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(0,0,0,0);run();assert(!lock_due&&!long_keys);
+    // 无来源时，按键、触摸和 tick 返回都进入首页，首页页码使用默认值。
+    // With no origin, key, touch and tick returns use the Home page and its default leaf.
     home_case();home_on_tick=true;add(0,0,0,0);add(0,0,0,0);run();
-    assert(exits==0&&home_enters==0&&menus==1&&last_menu_leaf==1&&menu_background==&second);
-    assert(home_renders==0&&ticks==1&&fulls==1&&mode==1);
+    assert(exits==1&&home_enters==1&&!menus&&home_renders==1&&rendered_leaf==0&&ticks==1);
     home_case();home_on_tick=true;add(0,0,0,0);add(400,1500,1,0);add(0,0,0,0);run();
-    assert(exits==0&&home_enters==0&&menus==1&&home_renders==0);
+    assert(exits==1&&home_enters==1&&!menus&&home_renders==1&&keys[2]==1);
     home_case();home_on_touch=true;request_on_touch=true;menu_on_touch=true;add(100,400,1,0);run();
-    assert(exits==0&&home_enters==0&&menus==1&&home_renders==0&&ticks==0);
+    assert(exits==1&&home_enters==1&&!menus&&home_renders==1&&ticks==0);
     home_case();second.on_gesture=gesture;home_on_touch=true;cancel_clobber=true;response=APP_REDRAW_PAGE;add(100,400,1,0);run();
-    assert(exits==0&&home_enters==0&&menus==1&&events[UI_GESTURE_CANCEL]==1&&home_renders==0);
+    assert(exits==1&&home_enters==1&&!menus&&events[UI_GESTURE_CANCEL]==1&&home_renders==1);
     home_case();second.owns_keys=true;second.on_key_long=long_key;home_on_key=true;time_step=300000;
     add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);add(240,1500,1,0);run();
-    assert(exits==0&&home_enters==0&&menus==1&&!long_keys&&ticks==0);
-    reset();first.render=home_render;first.on_tick=origin_tick;second.on_tick=return_tick;second.on_exit=leave;
-    add(0,0,0,0);add(650,1150,1,0);add(0,0,0,0);add(550,500,1,0);add(0,0,0,0);
-    add(100,220,1,0);add(0,0,0,0);add(0,0,0,0);run();
-    assert(exits==2&&enters==3&&last_menu_leaf==1&&menu_background==&first&&home_renders==1);
-    reset();first.render=home_render;first.on_tick=origin_tick;second.on_tick=return_tick;second.on_exit=leave;
-    add(0,0,0,0);add(650,1150,1,0);add(0,0,0,0);add(550,500,1,0);add(0,0,0,0);
-    add(100,220,1,0);add(0,0,0,0);add(0,0,0,0);add(400,1500,1,0);run();
-    assert(exits==2&&enters==3&&rendered_leaf==7&&home_renders==2);
-    reset();request_on_tick=true;first.render=home_render;first.on_tick=origin_tick;second.on_tick=return_tick;second.on_exit=leave;
+    assert(exits==1&&home_enters==1&&!menus&&!long_keys&&ticks==0);
+    // 已在首页的无来源返回不重新进入或推屏；已记录来源则恢复进入前的页码。
+    // Staying on Home without an origin does not re-enter or redraw; a recorded origin restores its old leaf.
+    reset();first.on_tick=return_tick;first.render=home_render;add(0,0,0,0);add(0,0,0,0);run();
+    assert(!exits&&enters==1&&!menus&&home_renders==1);
+    reset();request_on_tick=true;first.render=home_render;first.on_enter=home_enter;first.on_tick=origin_tick;second.on_tick=return_tick;second.on_exit=leave;
     add(0,0,0,0);add(0,0,0,0);run();
-    assert(exits==2&&enters==3&&!menus&&home_renders==2&&rendered_leaf==7);
-    reset();first.render=home_render;first.on_enter=home_enter;first.on_tick=origin_tick;second.on_tick=return_tick;second.on_exit=leave;
-    add(0,0,0,0);add(650,1150,1,0);add(0,0,0,0);add(550,500,1,0);add(0,0,0,0);
-    add(100,220,1,0);add(0,0,0,0);add(0,0,0,0);
-    add(100,220,1,0);add(0,0,0,0);add(0,0,0,0);add(400,1500,1,0);run();
-    assert(exits==4&&enters==5&&last_menu_leaf==1&&menu_background==&first&&home_renders==2&&rendered_leaf==7);
-    reset();start_second=true;second.on_tick=origin_tick;second.on_exit=leave;second.on_enter=home_enter;second.render=home_render;first.on_tick=return_tick;
-    add(0,0,0,0);add(650,1150,1,0);add(0,0,0,0);add(100,120,1,0);add(0,0,0,0);add(0,0,0,0);add(400,1500,1,0);run();
-    assert(exits==2&&enters==3&&last_menu_leaf==1&&menu_background==&second&&home_renders==2&&rendered_leaf==7);
+    assert(exits==2&&enters==3&&home_enters==2&&!menus&&home_renders==2&&rendered_leaf==7);
+    // 返回来源仅可消费一次，即使来源不是首页。
+    // A non-Home origin is also consumed exactly once.
+    reset();start_second=true;second.on_exit=leave;second.on_enter=home_enter;second.render=home_render;
+    second.on_tick=second_origin_tick;first.on_tick=return_tick;
+    add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();
+    assert(exits==3&&enters==4&&!menus&&home_renders==2&&rendered_leaf==7);
     reset();first.on_tick=consumed_return_tick;second.on_tick=return_tick;second.on_exit=leave;
     add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();
-    assert(exits==2&&enters==3&&menus==1&&last_menu_leaf==0&&menu_background==&first);
+    assert(exits==2&&enters==3&&!menus);
     // 拔卡先关资源再回退字体，取消本轮按键，持续无卡不重复通知。
     // Removal closes consumers before fallback, drops the current key and notifies only once.
     reset();media_test=sd_font=true;mounted_steps[0]=true;time_step=600000;first.on_media_lost=lost;
     add(0,0,0,0);add(80,1500,1,0);add(0,0,0,0);run();
     assert(media_lost==1&&loss_step==1&&builtin_opens==1&&!keys[0]&&fulls==2);
-    // 后台页即使被菜单遮盖也释放资源，仍保留菜单视图。
-    // A menu-covered page still releases resources and retains the menu view.
+    // 旧手柄触摸之后拔卡仍由当前页释放资源并重绘，不显示菜单。
+    // After a legacy-handle touch the current page still releases media and redraws, without a menu.
     reset();media_test=sd_font=true;mounted_steps[0]=true;time_step=600000;first.on_media_lost=lost;
     add(650,1150,1,0);add(0,0,0,0);add(0,0,0,0);run();
-    assert(media_lost==1&&builtin_opens==1&&menus==2&&ticks==0);
+    assert(media_lost==1&&builtin_opens==1&&!menus&&fulls==2);
     // 延迟挂载后拔卡同样被捕获，使用内置字体无需再打开一次。
     // Removal after a late mount is detected without reopening an already built-in font.
     reset();media_test=true;mounted_steps[1]=true;time_step=600000;first.on_media_lost=lost;
@@ -1566,7 +1557,7 @@ int main(void) {
     reset();power_trigger_step=4;time_step=3000000;
     add(650,1150,1,0);add(0,0,0,0);add(550,500,1,0);add(0,0,0,0);add(0,0,0,0);
     add(POWER_BUTTON_X(power_cancel),POWER_BUTTON_Y(power_cancel),1,0);add(0,0,0,0);run();
-    assert(menus==3&&last_menu_leaf==1&&menu_background==&first&&power_open_draws==1&&!shutdowns&&!restarts);
+    assert(!menus&&base_renders==2&&power_open_draws==1&&!shutdowns&&!restarts);
     assert(power_press_draws==1&&power_busy_draws==0&&du_areas==1);
     // 读错、多指或滑出按钮后立即局部 DU 恢复按钮静态，不触发动作。
     // Read errors, multitouch or dragging off immediately restore the button via local DU without committing.
@@ -1830,6 +1821,8 @@ void network_service_resume_after_sleep(void) {}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool weather_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
+void app_reading_journal_on_media_lost(void){}
+void app_reading_journal_on_media_ready(void){}
 void theme_bg_on_media_lost(void){}
 void theme_bg_on_media_ready(void){}
 void weather_bg_on_media_lost(void){}
