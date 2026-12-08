@@ -23,7 +23,6 @@ def unit():
                         "int epd_rotated_display_width(void){return display_rotation&1?684:1216;}")
     base = base.replace("int epd_rotated_display_height(void){return 1216;}",
                         "int epd_rotated_display_height(void){return display_rotation&1?1216:684;}")
-    base = base.replace("left+width>660", "left+width>epd_rotated_display_width()-24")
     base += host.function("ui_text_set_system_scale", KIT) + "\n"
     base += '#include "ui_reader_notice.h"\n'
     view = (ROOT / "main/ui/ui_reader_notice.c").read_text()

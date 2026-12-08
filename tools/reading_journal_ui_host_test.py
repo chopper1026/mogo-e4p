@@ -73,7 +73,7 @@ static void checked_text(uint8_t *f,int x,int y,int px,const char *s,enum EpdFon
     int width=ui_text_fixed_width_px(px,s),left=x;
     if(align==EPD_DRAW_ALIGN_CENTER)left-=width/2;else if(align==EPD_DRAW_ALIGN_RIGHT)left-=width;
     int baseline=y+(above-below)/2;
-    if(left<20||left+width>664||baseline-above<allowed_top||baseline+below>=allowed_bottom){
+    if(left<20||left+width>epd_rotated_display_width()-20||baseline-above<allowed_top||baseline+below>=allowed_bottom){
         fprintf(stderr,"Text out of bounds: %s (%d,%d,%d), left=%d..%d, y=%d..%d allowed %d..%d\n",
                 s,x,y,px,left,left+width,baseline-above,baseline+below,allowed_top,allowed_bottom);
         abort();
@@ -87,7 +87,7 @@ static void checked_aa_text(uint8_t *f,int x,int y,int px,const char *s,const ch
     int width=ui_text_fixed_width_px(px,s),left=x;
     if(align==EPD_DRAW_ALIGN_CENTER)left-=width/2;else if(align==EPD_DRAW_ALIGN_RIGHT)left-=width;
     int baseline=y+(above-below)/2;
-    if(left<20||left+width>664||baseline-above<allowed_top||baseline+below>=allowed_bottom){
+    if(left<20||left+width>epd_rotated_display_width()-20||baseline-above<allowed_top||baseline+below>=allowed_bottom){
         fprintf(stderr,"AA text out of bounds: %s (%d,%d,%d), left=%d..%d, y=%d..%d allowed %d..%d\n",
                 s,x,y,px,left,left+width,baseline-above,baseline+below,allowed_top,allowed_bottom);
         abort();

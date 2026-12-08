@@ -21,7 +21,8 @@ unit = r'''
 #include <string.h>
 #include "book_file_path.h"
 #define ESP_OK 0
-enum {READING,SHELF,CATEGORIES,SEARCH,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_BACKGROUND};
+enum {READING,SHELF,CATEGORIES,SEARCH,PRESET_RENAME};
+enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS};
 typedef struct {int64_t now_ms;} app_ctx_t;
 static int s_reader_slider;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
@@ -59,6 +60,9 @@ static int s_search_parent;
 static bool s_shelf_selecting;
 static unsigned keyboard_ends,category_resets,selections_cleared,shelf_sorts,shelf_restores;
 static void ui_keyboard_end(void){++keyboard_ends;}
+static unsigned preset_resets;
+static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);++preset_resets;}
+static void set_reader_view(int view){s_view=view;}
 static void category_reset(void){++category_resets;}
 static void clear_selection(void){++selections_cleared;}
 static void sort_shelf(app_ctx_t *ctx){(void)ctx;++shelf_sorts;}
@@ -84,7 +88,7 @@ unit += r'''
 int main(void){
     app_ctx_t ctx={.now_ms=2000};s_stats_last_ms=s_stats_activity_ms=1000;
     track_ticket_stats(&ctx);assert(journal_ms==1000&&records==1&&s_stats_pending_ms==1000&&s_session_read_ms==1000);
-    for(int panel=READER_PANEL_TOOLS;panel<=READER_PANEL_BACKGROUND;++panel){
+    for(int panel=READER_PANEL_TOOLS;panel<=READER_PANEL_TYPOGRAPHY_PRESETS;++panel){
         s_reader_panel=panel;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==1000&&polls==(unsigned)(panel-READER_PANEL_TOOLS+1));
     }
     s_reader_panel=READER_PANEL_NONE;s_stats_activity_ms=ctx.now_ms;
@@ -131,6 +135,11 @@ int main(void){
     s_stats_last_ms=s_stats_activity_ms=ctx.now_ms;ctx.now_ms+=400;
     uint32_t before_turn=journal_ms;track_ticket_stats_at(&ctx,false,3,45);
     assert(journal_ms==before_turn+400 && s_stats_last_ms==ctx.now_ms);
+    s_view=PRESET_RENAME;s_reader_panel=READER_PANEL_TYPOGRAPHY_PRESETS;s_stats_last_ms=0;
+    const unsigned prior_keyboard_ends=keyboard_ends;
+    before_lock(&ctx);
+    assert(preset_resets==1&&keyboard_ends==prior_keyboard_ends+1);
+    assert(s_view==READING&&s_reader_panel==READER_PANEL_NONE);
     puts("PASS: actual reader timing excludes panels/shelf/unloaded/sleep/backward/gapped/idle intervals; before_lock is write-free with live snapshot and lock_persist commits cleanly");
 }
 '''
