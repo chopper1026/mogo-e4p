@@ -15,6 +15,7 @@ typedef struct {
     uint32_t magic;
     uint32_t version;
     uint32_t source_size;
+    uint32_t reserved; ///< 原对齐填充；新缓存写零，读取旧缓存时忽略。/ Former alignment padding; zero on write and ignored on read.
     int64_t modified;
     uint64_t path_hash;
 } book_index_cache_header_t;

@@ -12,6 +12,12 @@
 
 #define CACHE_MAGIC UINT32_C(0x52494331)
 
+// 原填充转为显式字段，不改变已发布缓存格式。/ Make the old padding explicit without changing the released cache format.
+_Static_assert(offsetof(book_index_cache_header_t, reserved) == 12 &&
+               offsetof(book_index_cache_header_t, modified) == 16 &&
+               offsetof(book_index_cache_header_t, path_hash) == 24 &&
+               sizeof(book_index_cache_header_t) == 32, "Book index cache header layout");
+
 static uint64_t cache_hash(const char* source, const char* tag) {
     uint64_t hash = UINT64_C(14695981039346656037);
     for (const unsigned char* p = (const unsigned char*)source; *p; ++p)
@@ -31,7 +37,7 @@ bool book_index_cache_prepare(const char* source, const char* tag, uint32_t vers
     uint64_t hash = cache_hash(source, tag);
     *header = (book_index_cache_header_t){
         .magic = CACHE_MAGIC, .version = version, .source_size = (uint32_t)st.st_size,
-        .modified = (int64_t)st.st_mtime, .path_hash = hash,
+        .reserved = 0, .modified = (int64_t)st.st_mtime, .path_hash = hash,
     };
     int n = snprintf(path, cap, "/sdcard/.readpico/index/%016llx-%s.bin",
                      (unsigned long long)hash, tag);

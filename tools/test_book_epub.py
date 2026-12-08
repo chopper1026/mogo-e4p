@@ -112,10 +112,15 @@ def test_recovered_toc_cache():
         assert list(index.glob('*-epub-rzip.bin'))
         body, = index.glob('*-epub-body.bin')
         good = body.read_bytes()
+        assert good[12:16] == bytes(4)
+        # 旧写法可能留下非零对齐字节；它们仍不应影响命中。
+        # Old writers could leave nonzero padding; it must still count as a cache hit.
+        legacy = good[:12] + bytes.fromhex('a5 5a 3c c3') + good[16:]
+        body.write_bytes(legacy)
         os.utime(body, (1_700_000_000,) * 2)
         run('jump')
-        assert body.stat().st_mtime == 1_700_000_000 and body.read_bytes() == good
-        body.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+        assert body.stat().st_mtime == 1_700_000_000 and body.read_bytes() == legacy
+        body.write_bytes(legacy[:-1] + bytes([legacy[-1] ^ 1]))
         run('open')
         assert body.read_bytes() == good and book.read_bytes() == data
         os.utime(book, (1_800_000_000,) * 2)
