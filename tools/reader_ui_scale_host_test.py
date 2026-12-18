@@ -96,6 +96,7 @@ static const char *reader_title_style_name(int style){(void)style;return "静页
 #define APP_BOOK_WEIGHT_FINE_MAX 32
 static bool app_settings_book_vertical(void){return true;}
 static bool app_settings_book_styles(void){return true;}
+static bool app_settings_book_compact_punct(void){return false;}
 static bool app_settings_book_text_ink(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
 typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;

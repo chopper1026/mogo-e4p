@@ -2722,6 +2722,7 @@ static void draw_book_display(uint8_t *fb) {
     draw_sheet_back(fb, top);
     const bool values[UI_BOOK_DISPLAY_COUNT] = {
         [UI_BOOK_STYLES] = app_settings_book_styles(), [UI_BOOK_FONTS] = app_settings_book_fonts(),
+        [UI_BOOK_COMPACT_PUNCT] = app_settings_book_compact_punct(),
         [UI_BOOK_TEXT_INK] = app_settings_book_text_ink(), [UI_BOOK_HIDE_IMAGES] = reader_images_hidden(),
     };
     ui_book_display_draw(fb, scale, values, reader_night_active());
@@ -6420,10 +6421,11 @@ static app_redraw_t reader_night_toggle(app_ctx_t *ctx) {
 
 static app_redraw_t apply_reader_option(app_ctx_t* ctx, int kind) {
     (void)ctx;
-    if (!s_text || kind < 0 || kind > 3) return APP_REDRAW_NONE;
+    if (!s_text || kind < 0 || kind > 4) return APP_REDRAW_NONE;
     bool previous = kind == 0 ? app_settings_reader_statusbar() :
                     kind == 1 ? app_settings_reader_hide_images() :
-                    kind == 2 ? app_settings_book_vertical() : app_settings_book_styles();
+                    kind == 2 ? app_settings_book_vertical() :
+                    kind == 3 ? app_settings_book_styles() : app_settings_book_compact_punct();
     lock_draw();
     size_t off = book_layout_page_start_offset(s_reader_session.position.page);
     invalidate_prep();
@@ -6931,6 +6933,7 @@ static app_redraw_t book_display_action(app_ctx_t *ctx, uint16_t x, uint16_t y) 
     if (y < top) s_reader_panel = READER_PANEL_NONE;
     else if (ui_rect_hit(reader_sheet_back_rect(top), x, y)) s_reader_panel = READER_PANEL_FONT_SETTINGS;
     else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_STYLES), x, y)) return apply_reader_option(ctx, 3);
+    else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_COMPACT_PUNCT), x, y)) return apply_reader_option(ctx, 4);
     else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_HIDE_IMAGES), x, y)) {
         if (reader_night_active()) return APP_REDRAW_NONE;
         return apply_reader_option(ctx, 1);
@@ -7735,6 +7738,7 @@ static void reader_preset_preview_layout(const reader_preset_t *preset) {
     book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
     book_layout_set_vertical(app_settings_book_vertical());
     book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_compact_punct(app_settings_book_compact_punct());
     book_layout_set_text_ink(app_settings_book_text_ink());
     book_layout_set_guide_levels(app_settings_guide_levels());
     book_layout_set_reading_line(app_settings_book_reading_line());
@@ -8359,6 +8363,7 @@ static void on_enter(app_ctx_t* ctx) {
     while (ble_pt_pop_raw(&old_raw)) {}
     book_layout_set_spacing(app_settings_book_line_spacing(), app_settings_book_paragraph_spacing());
     book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_compact_punct(app_settings_book_compact_punct());
     book_layout_set_text_ink(app_settings_book_text_ink());
     // 插图通栏：无背景时整屏宽是面板常量，进入阅读页说一次，之后每次重排都沿用同一条带。
     // 有阅读背景时不开通栏：背景内框靠用户调边距对齐，插图必须跟着正文栏，否则会压到框上。

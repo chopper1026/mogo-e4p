@@ -19,6 +19,7 @@ static size_t span;
 static bool locked, handed_back;
 static unsigned begins, ends, builds, maps, writes, saves, failures;
 static bool statusbar, hide_images, vertical, images_visible, layout_vertical, mode_test;
+static bool compact, layout_compact;
 static bool book_styles, layout_styles, style_write_fails;
 
 static void require_layout_access(void) { assert(locked && handed_back); }
@@ -31,7 +32,7 @@ static bool build(size_t offset,size_t *page) {
     assert(layout_slack==margins[1]); assert(offset==200); ++builds;
     if (failures) { --failures; span = 0; return false; }
     span = (size_t)(px * 2 + layout_tracking + layout_indent * 10 + layout_adjustment);
-    if (mode_test) span += statusbar * 10 + hide_images * 20 + vertical * 30 + layout_styles * 50;
+    if (mode_test) span += statusbar * 10 + hide_images * 20 + vertical * 30 + layout_styles * 50 + layout_compact * 40;
     const size_t prepared = book_layout_page_for_offset(offset);
     if (page) *page = prepared;
     return true;
@@ -74,6 +75,13 @@ void app_settings_set_reader_hide_images(bool value) { require_layout_access(); 
 void app_settings_set_book_vertical(bool value) { require_layout_access(); ++writes; vertical = value; }
 void book_layout_set_images_visible(bool value) { require_layout_access(); assert(value == !hide_images); images_visible = value; }
 void book_layout_set_vertical(bool value) { require_layout_access(); assert(value == vertical); layout_vertical = value; }
+void book_layout_set_compact_punct(bool value) { require_layout_access(); layout_compact = value; }
+bool app_settings_set_book_compact_punct(bool value) {
+    require_layout_access(); assert(builds == 1); ++writes;
+    if (style_write_fails) return false;
+    compact = value;
+    return true;
+}
 void book_layout_set_book_styles(bool value) { require_layout_access(); layout_styles = value; }
 bool app_settings_set_book_styles(bool value) {
     require_layout_access(); assert(builds == 1); ++writes;
@@ -93,6 +101,7 @@ static void reset(void) {
     begins = ends = builds = maps = writes = saves = failures = 0;
     statusbar = images_visible = true;
     hide_images = vertical = layout_vertical = mode_test = false;
+    compact = layout_compact = false;
     book_styles = layout_styles = true; style_write_fails = false;
 }
 
@@ -342,6 +351,19 @@ int main(void) {
         assert(!reader_reflow_option_locked(&reflow, 3, previous, offset));
         assert(book_styles == previous && layout_styles == previous && builds == 2 && writes == 1);
         assert(position.page == 2 && maps == 2);
+        end();
+    }
+    for (int previous = 0; previous < 2; ++previous) for (int fault = 0; fault < 3; ++fault) {
+        reset(); mode_test = true;
+        compact = layout_compact = previous;
+        failures = fault == 1;
+        style_write_fails = fault == 2;
+        size_t offset = book_layout_page_start_offset(position.page);
+        begin();
+        assert(reader_reflow_option_locked(&reflow, 4, previous, offset) == !fault);
+        assert(compact == (fault ? previous : !previous) && layout_compact == compact);
+        assert(position.page == (fault ? 2u : offset / span));
+        assert(writes == (fault != 1) && builds == (fault ? 2u : 1u));
         end();
     }
     test_font_reflow();

@@ -1253,6 +1253,55 @@ static void prose_indent(void) {
     free(seen);reset(&b);reset(&a);assert(!blocks);
     puts("PASS: horizontal/vertical prose indentation replaces authored blanks without moving source coordinates");
 }
+// 字形宽度与字间距独立，包含居中式、偏靠式和已收窄的引号。
+// Separate advance and tracking; cover centered, side-aligned and already narrow marks.
+static re_glyph_metrics_t punct_glyph(void *ctx,const re_style_t *style,uint32_t cp) {
+    (void)style;
+    return (re_glyph_metrics_t){.advance=(cp==0x201d?8:20)+*(int *)ctx,.ascent=14,.descent=4};
+}
+static bool punct_ink(void *ctx,const re_style_t *s,uint32_t cp,int ink[2]) {
+    (void)ctx;(void)s;
+    switch(cp){
+    case 0xff0c: ink[0]=2; ink[1]=7; break;
+    case 0x201c: ink[0]=12; ink[1]=18; break;
+    case 0x3002: case 0xff01: ink[0]=7; ink[1]=13; break;
+    case 0xff1f: ink[0]=1; ink[1]=12; break;
+    default: return false;
+    }
+    return true;
+}
+static void compact_punctuation(void) {
+    static const char html[]="<p>甲，“乙。”？！……——,.</p>";
+    re_arena_t a,b;init(&a);init(&b);
+    re_dom_t *d=NULL;re_css_styles_t *s=NULL;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,1,&d)==ESP_OK);
+    re_css_prefs_t pref={.font_px=24,.body_em=20,.body_ascent=16,.line_percent=150,.force_space=true};
+    assert(re_css_compute(&b,NULL,d,&pref,&s)==ESP_OK);
+    geometry_test_t *seen=calloc(1,sizeof(*seen));assert(seen);
+    for(int track=-2;track<=2;track+=2)for(int mode=0;mode<3;++mode){
+        re_layout_metrics_t m={.ctx=&track,.glyph=punct_glyph,.horizontal_ink=mode==2?NULL:punct_ink};
+        re_layout_geometry_t g={.width=500,.height=160,.compact_punct=mode!=0,.tracking=track};
+        memset(seen,0,sizeof(*seen));
+        assert(re_layout_h(d,s,0,NULL,&g,&m,page_capture,seen)==ESP_OK && seen->pages==1);
+        int x=0;unsigned offset=0,adjusted=0;
+        for(unsigned k=0;k<seen->used;++k){
+            const re_paint_cmd_t *c=&seen->cmd[k];
+            assert(c->box.x==x && c->offset==offset);
+            if(c->aux){
+                ++adjusted;assert(mode==1 && c->length==3);
+                if(offset==3)assert(c->box.w==(track<0?9:10+track) && c->aux==1);
+                else if(offset==6)assert(c->box.w==(track<0?10:10+track) && c->aux==11);
+                else if(offset==12)assert(c->box.w==(track<0?10:10+track) && c->aux==6);
+                else assert(offset==18 && c->box.w==(track<0?14:14+track) && c->aux==1);
+            }
+            offset+=c->length;x+=c->box.w;
+        }
+        assert(offset==38 && adjusted==(mode==1?4:0));
+        if(mode!=1)assert(x==268+14*track);
+    }
+    free(seen);reset(&b);reset(&a);assert(!blocks);
+    puts("PASS: compact mark cell widths, left trims, tracking, protected marks and missing bounds");
+}
 static void body_closers(void) {
     // 连标跨节点；回退、只裁白、微收字距和借用真实右边距分别覆盖。
     // Exercise retreat, side bearings, tracking and real margin slack across adjacent text nodes.
@@ -3082,5 +3131,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); compact_punctuation(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

@@ -116,23 +116,24 @@ static void reader_reflow_set_option(int kind, bool value) {
     else if (kind == 1) {
         app_settings_set_reader_hide_images(value);
         book_layout_set_images_visible(!value);
-    } else {
+    } else if (kind == 3) book_layout_set_book_styles(value);
+    else if (kind == 4) book_layout_set_compact_punct(value);
+    else {
         app_settings_set_book_vertical(value);
         book_layout_set_vertical(value);
     }
 }
 
 bool reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset) {
-    if (kind < 0 || kind > 3) return false;
-    if (kind == 3) book_layout_set_book_styles(!previous);
-    else reader_reflow_set_option(kind, !previous);
+    if (kind < 0 || kind > 4) return false;
+    reader_reflow_set_option(kind, !previous);
     size_t page;
     bool ok = reflow->build(offset, &page);
     if (ok && kind == 3) ok = app_settings_set_book_styles(!previous);
+    if (ok && kind == 4) ok = app_settings_set_book_compact_punct(!previous);
     if (ok) reflow->position->page = page;
     else {
-        if (kind == 3) book_layout_set_book_styles(previous);
-        else reader_reflow_set_option(kind, previous);
+        reader_reflow_set_option(kind, previous);
         (void)reflow->build(offset, NULL);
     }
     return ok;

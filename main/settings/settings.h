@@ -560,6 +560,10 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent);
 bool app_settings_book_styles(void);
 /// 保存失败返回 false，内存不变。/ Failed persistence returns false without changing memory.
 bool app_settings_set_book_styles(bool enabled);
+/// 横排正文紧凑标点，默认关闭。/ Compact punctuation in horizontal prose, off by default.
+bool app_settings_book_compact_punct(void);
+/// 保存失败时保留原值。/ Keep the prior value on save failure.
+bool app_settings_set_book_compact_punct(bool enabled);
 /// 书内正文黑度优化默认开启，持久化失败保留原值。/ Darker authored text defaults on; keep the prior value on save failure.
 bool app_settings_book_text_ink(void);
 bool app_settings_set_book_text_ink(bool enabled);

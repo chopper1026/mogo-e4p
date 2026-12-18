@@ -81,6 +81,7 @@ static bool app_settings_book_vertical(void) { ++setting_reads; return (flags & 
 #ifndef LEGACY
 static bool app_settings_reader_shake_turn(void) { ++setting_reads; return (flags & 32) != 0; }
 static bool app_settings_book_fonts(void) { ++setting_reads; return (flags & 1) != 0; }
+static bool app_settings_book_compact_punct(void) { ++setting_reads; return (flags & 4) != 0; }
 static bool app_settings_book_text_ink(void) { ++setting_reads; return (flags & 2) != 0; }
 static bool app_settings_book_styles(void) { ++setting_reads; return (flags & 64) != 0; }
 static bool app_settings_reader_touch_disabled(void) { ++setting_reads; return (flags & 128) != 0; }

@@ -46,6 +46,7 @@ typedef struct {
     uint8_t indent;                                   ///< 首行缩进 0..3 字 / First-line indent in em
     int8_t indent_adjust;                             ///< 缩进微调 -100..100 px / Indent pixel adjustment
     uint8_t vertical_text;                            ///< 竖排正文开关 / Vertical body text
+    uint8_t compact_punct;                            ///< 横排紧凑标点 / Compact horizontal punctuation
     uint8_t text_ink;                                 ///< 正文黑度优化 / Darker authored text
     uint8_t book_styles;                              ///< 书内样式开关 / In-book styles
     uint8_t title_style;                              ///< 章节题头样式 / Chapter heading style

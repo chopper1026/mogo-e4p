@@ -75,6 +75,7 @@ static int s_px=36,s_reader_slider=-1;
 static ui_reader_settings_group_t s_reader_settings_group;
 static int app_settings_book_weight_fine(void){return 0;}
 static int app_settings_book_title_style(void){return 3;}
+static bool app_settings_book_compact_punct(void){return false;}
 static bool app_settings_book_text_ink(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_STANDARD;}

@@ -129,6 +129,7 @@ static bool s_reading_line_monochrome;
 static bool s_weak_antialias;
 static bool s_images_visible = true;
 static bool s_book_styles = true;
+static bool s_compact_punct;
 static bool s_text_ink;
 // 竖排：同一套折行与禁则逻辑，只是推进方向朝下、堆叠方向朝左。
 // Vertical setting: the same wrapping and kinsoku logic, with the advance running down and the
@@ -501,6 +502,7 @@ void book_layout_set_images_visible(bool visible) { s_images_visible = visible; 
 bool book_layout_images_visible(void) { return s_images_visible; }
 void book_layout_set_book_styles(bool enabled) { s_book_styles = enabled; }
 bool book_layout_book_styles(void) { return s_book_styles; }
+void book_layout_set_compact_punct(bool enabled) { s_compact_punct = enabled; }
 void book_layout_set_text_ink(bool enabled) { s_text_ink = enabled; }
 void book_layout_set_vertical(bool vertical) { s_vertical = vertical; }
 bool book_layout_vertical(void) { return s_vertical; }
@@ -1086,6 +1088,7 @@ static __attribute__((noinline)) void native_text_options(re_chapter_options_t *
                 .force_align=!styled,.paragraph_align=RE_CSS_JUSTIFY,.antialias=style->fonts.antialias,
                 .heading_theme=styled?s_native_heading:0,.heading_px=s_native_heading_px},
         .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.english_hyphen=true,.reading_guides=true,
+                   .compact_punct=s_compact_punct && !s_vertical,.tracking=(int8_t)s_tracking_px,
                    .art_width=styled?(uint16_t)s_image_rect.width:0,.art_x=styled?(int16_t)(s_image_rect.x-rect.x):0},
         .metrics={.ctx=styled?(void *)style:&style->fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
                   .horizontal_ink=reader_native_horizontal_ink,
@@ -1619,6 +1622,7 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
             .force_indent=!s_book_styles,.force_space=true,.antialias=metrics->fonts.antialias,
             .heading_theme=s_native_heading,.heading_px=s_native_heading_px},
         .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.hide_images=!s_images_visible,.english_hyphen=true,.reading_guides=true,
+                   .compact_punct=s_compact_punct && !s_vertical,.tracking=(int8_t)s_tracking_px,
                    .art_width=(uint16_t)s_image_bleed_width,.art_x=(int16_t)-rect.x},
         .metrics={.ctx=metrics,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
                   .horizontal_ink=reader_native_horizontal_ink,
@@ -1658,6 +1662,7 @@ static bool neighbor_matches_any(const re_doc_t *doc,uint16_t fragment,const re_
     const re_layout_geometry_t *g=&s_neighbor.geometry,*h=&options->geometry;
     return s_neighbor.font_key==ttf_font_layout_key() && s_neighbor.vertical==options->vertical &&
         g->width==h->width && g->height==h->height && g->hide_images==h->hide_images &&
+        g->compact_punct==h->compact_punct &&
         g->art_width==h->art_width && g->art_x==h->art_x &&
         a->font_px==b->font_px && a->line_percent==b->line_percent && a->book_style==b->book_style &&
         a->heading_px==b->heading_px && a->heading_theme==b->heading_theme && a->margin_right==b->margin_right &&

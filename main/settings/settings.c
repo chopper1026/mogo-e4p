@@ -267,6 +267,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_BOOK_LINE "bk_line"
 #define NVS_KEY_BOOK_PARA "bk_para"
 #define NVS_KEY_BOOK_STYLES "bk_styles"
+#define NVS_KEY_BOOK_COMPACT_PUNCT "bk_punct"
 #define NVS_KEY_BOOK_TEXT_INK "bk_text_ink"
 // 旧单一边距键只作左右边距的升级回退与降级回写；新配置按四向各存一键。
 // The old single-margin key only backs the left/right upgrade fallback and downgrade writes;
@@ -493,6 +494,7 @@ static bool s_book_fonts = true;
 // untouched.
 static bool s_book_vertical;
 static bool s_book_styles = true;
+static bool s_book_compact_punct;
 static bool s_book_text_ink = true;
 // 题头样式默认「静页余白」：与历史渲染一致，升级后画面不变。
 // The heading style defaults to plain, the historical rendering, so upgrading changes nothing.
@@ -991,6 +993,8 @@ void app_settings_init(void) {
     uint8_t book_styles = 1;
     nvs_get_u8(h, NVS_KEY_BOOK_STYLES, &book_styles);
     s_book_styles = book_styles != 0;
+    uint8_t compact = 0;
+    s_book_compact_punct = nvs_get_u8(h, NVS_KEY_BOOK_COMPACT_PUNCT, &compact) == ESP_OK && compact == 1;
     uint8_t text_ink = 1;
     s_book_text_ink = nvs_get_u8(h, NVS_KEY_BOOK_TEXT_INK, &text_ink) != ESP_OK || text_ink != 0;
     uint8_t title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
@@ -2295,6 +2299,10 @@ bool app_settings_book_styles(void) { return s_book_styles; }
 bool app_settings_set_book_styles(bool enabled) {
     return save_book_toggle(NVS_KEY_BOOK_STYLES, &s_book_styles, enabled);
 }
+bool app_settings_book_compact_punct(void) { return s_book_compact_punct; }
+bool app_settings_set_book_compact_punct(bool enabled) {
+    return save_book_toggle(NVS_KEY_BOOK_COMPACT_PUNCT, &s_book_compact_punct, enabled);
+}
 bool app_settings_book_text_ink(void) { return s_book_text_ink; }
 bool app_settings_set_book_text_ink(bool enabled) {
     return save_book_toggle(NVS_KEY_BOOK_TEXT_INK, &s_book_text_ink, enabled);
@@ -2322,6 +2330,7 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent) {
     X(NVS_KEY_BOOK_PARA, s_book_para, paragraph_spacing, 50) \
     X(NVS_KEY_BOOK_INDENT, s_book_indent, indent, 2) \
     X(NVS_KEY_BOOK_VERTICAL, s_book_vertical, vertical_text, 0) \
+    X(NVS_KEY_BOOK_COMPACT_PUNCT, s_book_compact_punct, compact_punct, 0) \
     X(NVS_KEY_BOOK_TEXT_INK, s_book_text_ink, text_ink, 1) \
     X(NVS_KEY_BOOK_STYLES, s_book_styles, book_styles, 1) \
     X(NVS_KEY_BOOK_TITLE_STYLE, s_book_title_style, title_style, APP_BOOK_TITLE_STYLE_DEFAULT) \
@@ -2903,6 +2912,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == '.') return 65;
     if (c == '/') return 66;
     if (c == ':') return 67;
+    if (c == ';') return 68;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3119,7 +3129,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET:" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET;" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3419,6 +3429,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {zone, (uint8_t)~zone};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    // v68 在阅读记录之前追加开关和反码。/ V68 appends the toggle and its complement before the journal.
+    if (ok && portable_format) {
+        const uint8_t pair[2] = {s_book_compact_punct, (uint8_t)~(uint8_t)s_book_compact_punct};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3545,7 +3560,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_VOLUME_REVERSE,0}, {NVS_KEY_LANDSCAPE_NOTICE,0}, {NVS_KEY_SHAKE_TURN,0}, {NVS_KEY_AUTO_TURN,APP_READER_AUTO_TURN_DEFAULT_SEC},
         {NVS_KEY_CHROME_HEADER_H,APP_READER_HEADER_HEIGHT_DEFAULT}, {NVS_KEY_CHROME_FOOTER_H,APP_READER_FOOTER_HEIGHT_DEFAULT},
         {NVS_KEY_READER_PROGRESS,1}, {NVS_KEY_UP_ACTION,APP_READER_KEY_NONE}, {NVS_KEY_BOOK_FONTS,1}, {NVS_KEY_BOOK_VERTICAL,0},
-        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
+        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_COMPACT_PUNCT,0}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
         {NVS_KEY_CELLULAR,0}, {NVS_KEY_NETWORK_ROUTE,NETWORK_ROUTE_AUTO}, {NVS_KEY_NETWORK_PRIORITY,NETWORK_AUTO_WIFI_FIRST},
         {NVS_KEY_HOME_FULL,0}, {NVS_KEY_WALLPAPER_MODE,APP_WALLPAPER_MODE_CROP}, {NVS_KEY_LOCK_ART_FAST,0}, {NVS_KEY_OFF_ART_FAST,0}, {NVS_KEY_MAIN_REFRESH,APP_MAIN_REFRESH_WATER},
         {NVS_KEY_HOME_COMPONENT,APP_HOME_FOLDER}, {NVS_KEY_HOME_GOAL,30}, {NVS_KEY_HIDE_IMAGES,0}, {NVS_KEY_SHELF_RECENT,0},
@@ -3854,6 +3869,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t zone[2] = {0};
     if (ok && version >= 67) ok = fread(zone, 1, sizeof(zone), file) == sizeof(zone) &&
         (zone[0] ^ zone[1]) == 255 && device_zone_valid(zone[0]);
+    uint8_t compact[2] = {0};
+    if (ok && version >= 68) ok = fread(compact, 1, sizeof(compact), file) == sizeof(compact) &&
+        compact[0] <= 1 && (compact[0] ^ compact[1]) == 255;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -4048,6 +4066,7 @@ esp_err_t app_settings_backup_restore(void) {
     BACKUP_SET_U8(NVS_KEY_BOOK_PARA, BK_PARAGRAPH);
     BACKUP_SET_U8(NVS_KEY_SHELF_STYLE, BK_SHELF);
     if (err == ESP_OK && version >= 67) err = PLAN_U8(NVS_KEY_ZONE, zone[0]);
+    if (err == ESP_OK && version >= 68) err = PLAN_U8(NVS_KEY_BOOK_COMPACT_PUNCT, compact[0]);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
     if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
@@ -4135,6 +4154,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 62) s_book_text_ink = ink[0] != 0;
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
     if (version >= 67) device_zone_apply(zone[0]);
+    if (version >= 68) s_book_compact_punct = compact[0] != 0;
     if (version >= 65) s_guide = guide;
     if (version >= 64) app_home_reading_style_apply(reading_style[0]);
     if (version >= 61) {

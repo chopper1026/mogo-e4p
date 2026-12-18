@@ -164,6 +164,8 @@ bool book_layout_images_visible(void);
 void book_layout_set_book_styles(bool enabled);
 /// 查询当前是否保留书内样式。/ Report whether in-book styles are currently enabled.
 bool book_layout_book_styles(void);
+/// 重排前设置横排正文标点收白。/ Configure horizontal prose punctuation before reflow.
+void book_layout_set_compact_punct(bool enabled);
 /// 仅重绘时加深书内文字；调用方先取消旧预绘。/ Darken authored text at paint time only; caller cancels stale prepaint first.
 void book_layout_set_text_ink(bool enabled);
 /// 竖排：正文自上而下成列、列序自右向左，标点按竖排禁则处理，拉丁与括号转 90°，插图独占一页。

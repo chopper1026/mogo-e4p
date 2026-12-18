@@ -42,6 +42,7 @@ typedef struct {
 typedef enum {
     UI_BOOK_STYLES,   ///< 书内样式 / Book styles
     UI_BOOK_FONTS,    ///< 书内字体 / Embedded fonts
+    UI_BOOK_COMPACT_PUNCT, ///< 紧凑标点 / Compact punctuation
     UI_BOOK_TEXT_INK, ///< 正文黑度优化 / Text contrast
     UI_BOOK_HIDE_IMAGES, ///< 隐藏插图 / Hide illustrations
     UI_BOOK_DISPLAY_COUNT

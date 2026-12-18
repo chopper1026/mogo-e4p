@@ -24,7 +24,7 @@
 #endif
 
 #define READER_PRESETS_MAGIC UINT32_C(0x4D475031) /* "MGP1" */
-#define READER_PRESETS_VERSION UINT32_C(2)
+#define READER_PRESETS_VERSION UINT32_C(3)
 #define READER_PRESETS_MAX_FILE_BYTES (32u * 1024u)
 
 #define READER_PRESET_PX_MIN 18
@@ -75,6 +75,7 @@ typedef struct __attribute__((packed)) {
     uint16_t font_len;
     uint16_t bg_len;
     book_guide_t guide;
+    uint8_t compact_punct;
 } preset_disk_slot_t;
 
 /* ---- 工具函数 / Internal helpers ---- */
@@ -230,6 +231,7 @@ void reader_preset_sanitize(reader_preset_t *preset) {
     if (preset->indent_adjust > 100) preset->indent_adjust = 100;
 
     preset->vertical_text = preset->vertical_text ? 1 : 0;
+    preset->compact_punct = preset->compact_punct ? 1 : 0;
     preset->text_ink = preset->text_ink ? 1 : 0;
     preset->book_styles = preset->book_styles ? 1 : 0;
     if (preset->title_style >= APP_BOOK_TITLE_STYLE_COUNT) preset->title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
@@ -281,6 +283,7 @@ void reader_preset_capture_current(reader_preset_t *out, const char *name) {
     out->indent = app_settings_book_indent();
     out->indent_adjust = app_settings_book_indent_adjust();
     out->vertical_text = app_settings_book_vertical() ? 1 : 0;
+    out->compact_punct = app_settings_book_compact_punct();
     out->text_ink = app_settings_book_text_ink();
     out->book_styles = app_settings_book_styles() ? 1 : 0;
 
@@ -324,6 +327,7 @@ bool reader_preset_matches_current(const reader_preset_t *preset) {
     if (preset->indent != current.indent) return false;
     if (preset->indent_adjust != current.indent_adjust) return false;
     if (preset->vertical_text != current.vertical_text) return false;
+    if (preset->compact_punct != current.compact_punct) return false;
     if (preset->text_ink != current.text_ink) return false;
     if (preset->book_styles != current.book_styles) return false;
     if (preset->title_style != current.title_style) return false;
@@ -393,7 +397,7 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
         err = ESP_ERR_INVALID_STATE;
     } else if (hdr.magic != READER_PRESETS_MAGIC) {
         err = ESP_ERR_INVALID_STATE;
-    } else if (hdr.version != 1 && hdr.version != READER_PRESETS_VERSION) {
+    } else if (hdr.version < 1 || hdr.version > READER_PRESETS_VERSION) {
         err = ESP_ERR_NOT_SUPPORTED;
     } else if (hdr.slot_count != READER_PRESET_SLOTS ||
                (uint64_t)sizeof(hdr) + (uint64_t)hdr.payload_bytes != (uint64_t)st.st_size) {
@@ -408,7 +412,8 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
     for (unsigned i = 0; err == ESP_OK && i < READER_PRESET_SLOTS; ++i) {
         // v1 字符串紧跟旧定长头；仅对实际读取的字节验算 CRC。/ V1 strings follow the shorter header; checksum only bytes on disk.
         preset_disk_slot_t d = {.guide = BOOK_GUIDE_DEFAULT};
-        const size_t bytes = hdr.version == 1 ? offsetof(preset_disk_slot_t, guide) : sizeof(d);
+        const size_t bytes = hdr.version == 1 ? offsetof(preset_disk_slot_t, guide) :
+                             hdr.version == 2 ? offsetof(preset_disk_slot_t, compact_punct) : sizeof(d);
         if (fread(&d, 1, bytes, f) != bytes) { err = ESP_ERR_INVALID_STATE; break; }
         crc = crc32_update(crc, &d, bytes);
         consumed += bytes;
@@ -434,6 +439,7 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
         p->indent = d.indent;
         p->indent_adjust = d.indent_adjust;
         p->vertical_text = d.vertical_text;
+        p->compact_punct = d.compact_punct;
         p->text_ink = !d.text_ink_off;
         p->book_styles = d.book_styles;
         p->title_style = d.title_style;
@@ -508,6 +514,7 @@ static esp_err_t write_binary_file(const char *path, const reader_preset_store_t
             d->indent = p->indent;
             d->indent_adjust = p->indent_adjust;
             d->vertical_text = p->vertical_text;
+            d->compact_punct = p->compact_punct;
             d->text_ink_off = !p->text_ink;
             d->book_styles = p->book_styles;
             d->title_style = p->title_style;

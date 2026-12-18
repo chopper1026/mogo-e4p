@@ -209,6 +209,60 @@ static void body_spacing(const char *dir){
     assert(glyphs && count==11 && glyphs[0].y==glyphs[10].y && glyphs[9].length==1 && glyphs[10].start==28);
     book_layout_set_spacing(150,50);book_layout_free();
 }
+// 同一原文经 TXT、EPUB 两条入口，校对选区、书位和分步预绘。
+// Check selection, anchors and sliced replay for identical TXT and EPUB prose.
+static void product_compact_punct(const char *dir) {
+    static const char sample[]="雨停了，她问：“走吗？”他点头。";
+    char html[256];snprintf(html,sizeof(html),"<html><body><p>%s</p></body></html>",sample);
+    re_doc_t doc={.ops=&ops,.state=html,.format=RE_DOC_EPUB};
+    html_slice_block_t block={0,sizeof(sample)-1};
+    html_text_t content={.utf8=(char *)sample,.len=sizeof(sample)-1,.slice_blocks=&block,.count=1};
+    const EpdRect r={24,48,W-48,800};
+    const int px=48,han=ttf_text_width_px(px,"一");
+    book_layout_set_first_line_indent(0);book_layout_enable_selection(true);
+    for(int epub=0;epub<=1;++epub)for(int vertical=0;vertical<=1;++vertical){
+        book_layout_set_vertical(vertical);
+        re_xpointer_t anchor;
+        for(int pass=0;pass<3;++pass){
+            bool on=pass==1;
+            book_layout_set_compact_punct(on);
+            assert(epub?book_layout_build_doc(&doc,0,&content,r,px):
+                   book_layout_build_plain(sample,sizeof(sample)-1,r,px,0,false,NULL));
+            memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,r,px);
+            size_t n=0,offset=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&n);
+            assert(g && n==16);
+            for(size_t i=0;i<n;++i){
+                assert(g[i].start==3*i && g[i].length==3);
+                if(!vertical && i)assert(g[i-1].x+g[i-1].width==g[i].x);
+            }
+            if(!pass){
+                assert(book_layout_native_position(24,0,&anchor));
+                memcpy(frames[1],frames[0],FRAME);
+            }else{
+                assert(book_layout_native_resolve(&anchor,0,&offset) && offset==24);
+                assert((memcmp(frames[0],frames[1],FRAME)!=0)==(on && !vertical));
+            }
+            if(!vertical){
+                assert(g[3].width==(on?(han+1)/2:han) && g[7].width==(on?(han+1)/2:ttf_text_width_px(px,"“")));
+                if(!epub && pass<2)save(dir,on?"punctuation-on":"punctuation-off",frames[0]);
+            }
+        }
+    }
+    book_layout_set_vertical(false);
+    const EpdRect narrow={24,48,14*han,800};
+    for(int on=0;on<=1;++on){
+        book_layout_set_compact_punct(on);
+        assert(book_layout_build_plain(sample,sizeof(sample)-1,narrow,px,0,false,NULL));
+        memset(frames,0xff,sizeof(frames));book_layout_draw_page(frames[0],0,narrow,px);
+        size_t n=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&n);
+        assert(g && n==16 && (g[0].y==g[15].y)==on);
+        book_layout_draw_cursor_t cursor={0};int result;
+        do{result=book_layout_draw_slice(frames[1],0,narrow,px,&cursor);}while(!result);
+        assert(result==1 && !memcmp(frames[0],frames[1],FRAME));
+    }
+    book_layout_set_compact_punct(false);book_layout_set_first_line_indent(2);book_layout_free();
+    puts("PASS: compact TXT/EPUB punctuation selection, anchors, vertical exclusion and pixel-exact reset");
+}
 static void product_plain(const char *dir){
     static const char row[]="Far hills and the north pier, after the rain. 远方来信。 Tabs\tstay.\r\n\r\n";
     static char text[8192];
@@ -6270,6 +6324,7 @@ int main(int argc,char **argv){
     }
     if (argc==2) { product_many_art_pressure(argv[1]); ttf_font_unload(); return 0; }
     body_spacing(argv[1]);
+    product_compact_punct(argv[1]);
     compatible_hidden_range(argv[56]);
     compatible_linked(argv[57]);
     compatible_linked(argv[58]);

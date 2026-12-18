@@ -48,6 +48,8 @@ typedef struct {
     const re_note_view_t *view;
     const re_layout_geometry_t *g;
     const re_layout_metrics_t *m;
+    const re_style_t *han_style;
+    int han_width;
     re_layout_page_fn visit;
     void *ctx;
     re_arena_t page_memory;
@@ -437,8 +439,48 @@ static unsigned hyphen_at(layout_t *l,unsigned fit) {
     size_t best=re_line_hyphen_fit(l->m->hyphen(word,b-a),1,fit-a,room(l),native_hyphen_width,&state,NULL);
     return best?a+(unsigned)best:0;
 }
-// 只在溢出时查询标点的实际字框。先试算整串，失败时不改变下一行的字格。
-// Query real bounds only on overflow. Plan the whole cluster before changing any cell.
+// 不按 Unicode 宽度一刀切：西文、破折号和省略号保留原步进。
+// Use an explicit set so Western marks, dashes and ellipses retain their advances.
+static bool compact_mark(uint32_t cp) {
+    switch(cp) {
+    case 0x3001: case 0x3002: case 0xff0c: case 0xff1a: case 0xff1b: case 0xff01: case 0xff1f:
+    case 0x2018: case 0x2019: case 0x201c: case 0x201d: case 0xff08: case 0xff09:
+    case 0x3014: case 0x3015: case 0xff3b: case 0xff3d:
+        return true;
+    default: return cp>=0x3008 && cp<=0x3011;
+    }
+}
+
+static void compact_cell(layout_t *l,const re_style_t *s,inline_t *t) {
+    if(!compact_mark(t->cp) || !l->m || !l->m->horizontal_ink)return;
+    // 按当前字体的「一」计宽，字距不参与折半。/ Halve the current face's Han advance, not its tracking.
+    int tracking=l->g->tracking;
+    if(l->han_style!=s){
+        l->han_style=s;
+        l->han_width=measure(l,s,0x4e00).advance-tracking;
+    }
+    // 不再挤压已经很窄的比例标点（小于四分之三字宽）。/ Leave proportional marks below three-quarter width alone.
+    int han=l->han_width, natural=t->width-tracking, ink[2];
+    if(han<=0 || natural*4<han*3 || !l->m->horizontal_ink(l->m->ctx,s,t->cp,ink) ||
+       ink[0]<0 || ink[1]<=ink[0] || ink[1]>natural)return;
+    // 偏靠式从空白较多的一侧收，居中式两侧均收；港台式居中问叹号保持原宽。
+    // Trim the open side or both sides of centered marks. Keep centered question/exclamation marks full.
+    int bias=ink[0]+ink[1]-natural;
+    bool centered=bias*5>=-natural && bias*5<=natural;
+    if(centered && (t->cp==0xff1f || t->cp==0xff01))return;
+    // 负字距先消耗右侧留白，不够时从左侧借；正字距完整保留。
+    // Charge negative tracking against right-side slack first, borrowing from the left if needed. Keep positive tracking intact.
+    int left=max(0,ink[0]-2),right=max(0,natural-ink[1]-2)+min(0,tracking);
+    int cut=min(natural-(han+1)/2,left+right);
+    if(cut<=0)return;
+    int preferred=centered?cut/2:(bias>0?cut:0);
+    int shift=clamp(preferred,max(0,cut-right),left);
+    t->width-=cut;
+    t->note=(uint16_t)(1+shift);
+}
+
+// 行尾先试算整串，跳过已处理的标点，避免重复裁白或覆盖绘制偏移。
+// Plan the entire tail before committing. Never trim a compact mark twice or overwrite its shift.
 static bool fit_closers(layout_t *l,unsigned first,unsigned end,int excess){
     const re_css_prefs_t *p=re_css_prefs(l->styles);
     const box_t *b=box(l);
@@ -451,6 +493,7 @@ static bool fit_closers(layout_t *l,unsigned first,unsigned end,int excess){
         const inline_t *t=&l->line[k];
         int ink[2];
         if(t->kind!=I_TEXT || (t->flags&I_UNBREAK))return false;
+        if(l->g->compact_punct && compact_mark(t->cp))continue;
         if(!l->m || !l->m->horizontal_ink || !l->m->horizontal_ink(l->m->ctx,style(l,t->node),t->cp,ink))continue;
         int left=max(0,ink[0]-2),right=max(0,t->width-ink[1]-2);
         int amount=min(t->width/2,left+right);
@@ -594,6 +637,8 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
     bool pre=ws==RE_CSS_WS_PRE||ws==RE_CSS_WS_PRE_WRAP;
     const re_css_prefs_t *pref=re_css_prefs(l->styles);
     bool plain=pref->plain_text;
+    const bool compact=l->g->compact_punct && box(l)->prose && !l->view && !l->table_row && !rise &&
+        px==pref->font_px && (plain || ws==RE_CSS_WS_NORMAL);
     const bool uniform=plain && l->g->uniform_plain && !n->parent;
     uint32_t warmed=l->m && l->m->warm_bounds ? 0 : n->text_len;
     const uint32_t start=box(l)->trim_indent && box(l)->first_line?re_indent_start(p,n->text_len,ws):0;
@@ -629,6 +674,7 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
         inline_t i={.node=id,.offset=off,.cp=cp,.link=link,.bytes=(uint8_t)step,.width=g.advance,.ascent=g.ascent,
                    .descent=g.descent,.rise=(int16_t)rise,.edge=re_line_edge(cp,false),
                    .flags=ws==RE_CSS_WS_PRE||ws==RE_CSS_WS_NOWRAP?I_UNBREAK:0};
+        if(compact)compact_cell(l,s,&i);
         if(space&&!pre){
             i.flags|=I_SPACE;
             if(l->count&&!l->space_pending){

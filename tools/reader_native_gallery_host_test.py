@@ -1014,7 +1014,7 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                         *map(str, images), *map(str, local_links), *map(str, shifted), *map(str, grouped), *map(str, group_links), *map(str, merged), *map(str, remote_links), str(hidden_compat), str(linked_epub), str(linked_kf8), str(illustrated_epub), str(illustrated_kf8)],
                        cwd=ROOT, check=True)
         raw = list(work.glob('*.4bpp'))
-        assert len(raw) == 31 and ({'leading-0','leading-10','leading-30'} | {f'theme-{i}' for i in range(1,6)} | {f'vertical-theme-{i}' for i in range(6)} | {'legacy-neutral-horizontal', 'legacy-neutral-vertical',
+        assert len(raw) == 33 and ({'punctuation-on','punctuation-off','leading-0','leading-10','leading-30'} | {f'theme-{i}' for i in range(1,6)} | {f'vertical-theme-{i}' for i in range(6)} | {'legacy-neutral-horizontal', 'legacy-neutral-vertical',
                                    'legacy-styled-horizontal', 'legacy-styled-vertical',
                                    'styled-retry-horizontal', 'styled-retry-vertical',
                                    'projected-heading-horizontal', 'projected-heading-vertical'}) <= {f.stem for f in raw}

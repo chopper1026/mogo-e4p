@@ -53,6 +53,7 @@ static uint8_t s_book_tracking = 15;
 static uint8_t s_book_indent = 2;
 static uint8_t s_book_indent_adjust = 20;
 static bool s_book_vertical = false;
+static bool s_book_compact_punct;
 static bool s_book_styles = true, s_book_text_ink = true;
 static uint8_t s_book_title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
 static uint8_t s_book_title_size = APP_BOOK_TITLE_SIZE_DEFAULT;
@@ -123,6 +124,8 @@ int8_t app_settings_book_indent_adjust(void) { return s_book_indent_adjust <= 12
 void app_settings_set_book_indent_adjust(int8_t v) { s_book_indent_adjust = v >= -20 ? v + 20 : 100 - v; }
 bool app_settings_book_vertical(void) { return s_book_vertical; }
 void app_settings_set_book_vertical(bool on) { s_book_vertical = on; }
+bool app_settings_book_compact_punct(void) { return s_book_compact_punct; }
+bool app_settings_set_book_compact_punct(bool on) { s_book_compact_punct = on; return true; }
 bool app_settings_book_text_ink(void) { return s_book_text_ink; }
 bool app_settings_set_book_text_ink(bool on) { s_book_text_ink = on; return true; }
 bool app_settings_book_styles(void) { return s_book_styles; }
@@ -509,8 +512,13 @@ int main(void) {
     assert(app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE, 2));
     assert(!reader_preset_matches_current(&store.slots[0]));
     assert(app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE, 4));
+    assert(!store.slots[0].compact_punct);
+    assert(app_settings_set_book_compact_punct(true));
+    assert(!reader_preset_matches_current(&store.slots[0]));
+    assert(app_settings_set_book_compact_punct(false) && reader_preset_matches_current(&store.slots[0]));
     assert(store.slots[0].text_ink && app_settings_set_book_text_ink(false));
     assert(!reader_preset_matches_current(&store.slots[0]));
+    assert(app_settings_set_book_compact_punct(true));
     // 3) 另一套竖排自定义图片背景样式存入槽位 3 并自定义中文名。
     app_settings_set_font_path("/sdcard/fonts/Kaiti.ttf");
     app_settings_set_book_px(54);
@@ -533,6 +541,7 @@ int main(void) {
     reader_preset_store_init(&reloaded);
     assert(reader_preset_store_load(&reloaded) == ESP_OK);
     assert(reader_preset_used_count(&reloaded) == 2);
+    assert(!reloaded.slots[0].compact_punct && reloaded.slots[3].compact_punct);
     assert(reloaded.slots[0].text_ink && !reloaded.slots[3].text_ink);
     assert(!strcmp(reloaded.slots[0].font_path, "/sdcard/fonts/Songti.ttf"));
     assert(reloaded.slots[0].book_px == 44 && reloaded.slots[0].weight_fine == 6);
@@ -768,6 +777,18 @@ void test_legacy_guide_slot(void) {
     const book_guide_t defaults=BOOK_GUIDE_DEFAULT;
     assert(reader_preset_store_load(&legacy)==ESP_OK && !strcmp(legacy.slots[0].name,"old"));
     assert(!memcmp(legacy.slots[0].guide.level,defaults.level,BOOK_GUIDE_FIELDS));
+    assert(!legacy.slots[0].compact_punct);
+    enum { v2_bytes = 46 };
+    _Static_assert(offsetof(preset_disk_slot_t, compact_punct) == v2_bytes, "v2 wire size");
+    uint8_t v2[v2_bytes * READER_PRESET_SLOTS + 3] = {0};
+    slot.guide = defaults;
+    memcpy(v2, &slot, v2_bytes);
+    memcpy(v2 + v2_bytes, "two", 3);
+    header.version = 2; header.payload_bytes = sizeof(v2); header.payload_crc = crc32_update(0,v2,sizeof(v2));
+    f = fopen(READER_PRESETS_PATH,"wb");
+    assert(f && fwrite(&header,sizeof(header),1,f)==1 && fwrite(v2,sizeof(v2),1,f)==1 && !fclose(f));
+    assert(reader_preset_store_load(&legacy)==ESP_OK && !strcmp(legacy.slots[0].name,"two"));
+    assert(!legacy.slots[0].compact_punct && !memcmp(legacy.slots[0].guide.level,defaults.level,BOOK_GUIDE_FIELDS));
     assert(!remove(READER_PRESETS_PATH));
 }
 '''

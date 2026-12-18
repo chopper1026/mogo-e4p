@@ -499,6 +499,10 @@ static void book_layout_set_reading_line(int style){(void)style;}
 static void book_layout_set_reading_line_follow_text(bool on){(void)on;}
 static void book_layout_set_reading_line_offset(int offset){(void)offset;}
 static void book_layout_set_images_visible(bool visible){test_images_visible=visible;}
+static bool test_compact, test_layout_compact;
+static bool app_settings_book_compact_punct(void){return test_compact;}
+static bool app_settings_set_book_compact_punct(bool enabled){test_compact=enabled;return true;}
+static void book_layout_set_compact_punct(bool enabled){test_layout_compact=enabled;}
 static bool test_layout_text_ink;
 static bool app_settings_book_text_ink(void){return true;}
 static void book_layout_set_text_ink(bool enabled){test_layout_text_ink=enabled;}

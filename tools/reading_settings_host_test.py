@@ -19,7 +19,7 @@ typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {unsigned chapter,page,offset;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {READER_PANEL_NONE,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TURN_SETTINGS,READER_PANEL_AUTO_TURN_SETTINGS,READER_PANEL_KEY_SETTINGS,READER_PANEL_CHROME_SETTINGS,READER_PANEL_TOOLS,READER_PANEL_BOOK_DISPLAY,READER_PANEL_FONT_SETTINGS};
-static int s_reader_panel, s_turns, invalidates, toggles[4], full_pages = 10, effect;
+static int s_reader_panel, s_turns, invalidates, toggles[5], full_pages = 10, effect;
 static struct {unsigned tab;} s_keys={.tab=3};
 static bool ui_rect_hit(EpdRect r,unsigned x,unsigned y){return x>=(unsigned)r.x&&x<(unsigned)(r.x+r.width)&&y>=(unsigned)r.y&&y<(unsigned)(r.y+r.height);}
 static unsigned app_settings_reader_full_pages(void){return full_pages;}
@@ -40,7 +40,7 @@ static void book_layout_set_text_ink(bool on){assert(draw_locked&&on==ink);}
 static bool reader_night_active(void){return night;}
 static unsigned app_settings_reader_turn_effect(void){return effect;}
 static void app_settings_set_reader_turn_effect(unsigned n){effect=n;}
-static app_redraw_t apply_reader_option(app_ctx_t *ctx,int i){(void)ctx;assert(i>=0&&i<4);++toggles[i];return APP_REDRAW_PAGE;}
+static app_redraw_t apply_reader_option(app_ctx_t *ctx,int i){(void)ctx;assert(i>=0&&i<5);++toggles[i];return APP_REDRAW_PAGE;}
 static void invalidate_prep(void){++invalidates;}
 static unsigned touch_toggles;
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;++touch_toggles;return APP_REDRAW_PAGE;}
@@ -96,7 +96,7 @@ int main(void){
             assert(book_display_action(&ctx,r.x,end)==APP_REDRAW_NONE);
             assert(book_display_action(&ctx,r.x+r.width-1,end-1)==APP_REDRAW_PAGE);
         }
-        assert(toggles[1]==(int)scale-99&&toggles[3]==toggles[1]&&fonts==!!(toggles[1]%2)&&ink==fonts);
+        assert(toggles[1]==(int)scale-99&&toggles[3]==toggles[1]&&toggles[4]==toggles[1]&&fonts==!!(toggles[1]%2)&&ink==fonts);
         EpdRect contrast=ui_book_display_rect(scale,UI_BOOK_TEXT_INK);
         fail_save=true;assert(book_display_action(&ctx,contrast.x,contrast.y)==APP_REDRAW_PAGE);fail_save=false;
         assert(ink==fonts && s_reader_notice_until==1801 && *s_reader_notice);

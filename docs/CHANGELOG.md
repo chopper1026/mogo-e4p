@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 「排版 → 精排设置」新增「紧凑标点」，默认关闭。开启后按字体留白收紧横排正文中的中文标点，保留字形和阅读位置。/ The new Compact punctuation toggle under Typography → Book formatting trims whitespace around Chinese punctuation in horizontal prose without scaling glyphs or losing your place. It defaults off.
+
 - 修复部分字体下首行缩进设为 2 字却显示为 1 字或 3 字的问题。个人缩进按正文汉字宽度和字间距计算，不再取决于全角空格的宽度。/ Fixed two-character reader indents appearing as one or three characters with some fonts. Indents now use the body font’s Han advance and letter spacing rather than the width of an ideographic space.
 
 ## v1.3.6 · 2026-12-18

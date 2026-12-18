@@ -16,6 +16,8 @@ typedef struct {
     bool reading_guides; ///< 留下可选导读线几何，不把用户的线型写入页表 / Seal guide geometry without capturing the user’s line style
     bool english_hyphen; ///< 允许由语言适配器提供英文断词 / Enable injected English hyphenation
     bool uniform_plain; ///< 纯文本段首去空白，空段不占行或列 / Omit plain-text indentation and blank paragraphs
+    bool compact_punct; ///< 仅收紧横排正文标点的空白 / Trim only blank space in horizontal prose punctuation
+    int8_t tracking; ///< 字形步进中已计入的字间距 / Tracking already included in glyph advances
     bool bounded_recovery; ///< 已验证借用正文的低水位重放 / Low-water replay of validated borrowed text
     uint16_t art_width; ///< 独立无声明大图的通栏宽度；0 表示不通栏 / Full-bleed width for unstyled standalone art, or zero
     re_dom_window_t window; ///< 可选正文窗口；保留祖先盒与选择器语义 / Optional body window, retaining ancestor boxes and selectors
