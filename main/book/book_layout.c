@@ -653,6 +653,16 @@ static int line_em_for(int px) {
     if (em < 1) return px > 0 ? px : 1;
     return em > px ? px : em;
 }
+// 个人缩进按正文汉字步进（含字距）计格，缺字时退回字身。原文全角空格仍按字体自身宽度排。
+// Count reader indent in Han advances including tracking, falling back to em. Printed U+3000 keeps its own width.
+static int reader_indent_for(int px) {
+    if (!s_first_line_indent_em) return 0;
+    int cell = ttf_font_has_text("一") ? ttf_text_width_px(px, "一") : 0;
+    if (cell <= 0) cell = line_em_for(px);
+    cell += s_tracking_px;
+    int indent = (int)s_first_line_indent_em * (cell > 0 ? cell : 1) + s_first_line_indent_adjust_px;
+    return indent > 0 ? indent : 0;
+}
 static int line_height_for(int px) {
     return (int)((unsigned)line_em_for(px) * s_line_percent / 100);
 }
@@ -1124,16 +1134,9 @@ static bool build_native_text(const char *text,size_t len,EpdRect rect,int px,in
     ttf_draw_set_runs(NULL,0);
     s_native_fonts = (reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
                                              .antialias=ttf_get_antialias()};
-    int indent = (int)s_first_line_indent_em * ttf_text_width_px(px, "　") + s_first_line_indent_adjust_px;
-    if (s_range_count && s_book_styles) {
-        // 无样式变化的兼容正文也不能凭空增加缩进。/ Do not invent indentation for markup without style changes.
-        indent=0;
-    } else if (s_range_count) {
-        int em=ttf_text_width_px(px,"一");
-        em=(em>0?em:px)+s_tracking_px;
-        indent=s_first_line_indent_em?(int)s_first_line_indent_em*(em>0?em:1)+s_first_line_indent_adjust_px:0;
-        if (indent<0 || indent+px>(s_vertical?rect.height:rect.width)) indent=0;
-    }
+    // 无样式变化的兼容正文也不能凭空增加缩进。/ Do not invent indentation for markup without style changes.
+    int indent = s_range_count && s_book_styles ? 0 : reader_indent_for(px);
+    if (s_range_count && indent+px>(s_vertical?rect.height:rect.width)) indent=0;
     compat_probe_t small_probes[NATIVE_IMAGE_PROBE_MAX]={0}, *large_probes=NULL;
     // 只为超过栈内缓存的可见插图槽分配尺寸快照；每槽四字节，分页后不保留。
     // If visible art exceeds the inline cache, use four scratch bytes per slot, freed after pagination.
@@ -1209,7 +1212,7 @@ bool book_layout_build_plain_doc(const re_doc_t *doc,size_t part,const char *tex
     uint32_t selected=0,pages=0;
     flow_style_t style={.fonts={.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
         .antialias=ttf_get_antialias()},.px=px,.pitch=pitch,.em=line_em_for(px),
-        .indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px};
+        .indent=reader_indent_for(px)};
     if (pitch>rect.height) goto reject;
     const book_txt_t *txt=doc && doc->format==RE_DOC_TXT?doc->state:NULL;
     if (txt && (part>=txt->count || !txt->entries || (txt->nav_count && !txt->nav))) goto reject;
@@ -1607,8 +1610,7 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
     if (s_book_styles) memcpy(metrics->fonts.family,s_native_faces,sizeof(s_native_faces));
     // 书内样式保留级联缩进（含零）和段首空格；统一排版才替换两者。
     // Preserve cascaded indents (including zero) and printed spaces unless uniform typography is requested.
-    int indent=!s_book_styles && s_first_line_indent_em?(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px:0;
-    if (indent<0) indent=0;
+    const int indent=s_book_styles?0:reader_indent_for(px);
     *options=(re_chapter_options_t){
         .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,.reader_margins=true,
             .vertical_indent_em=s_vertical && s_book_styles?line_em_for(px):0,

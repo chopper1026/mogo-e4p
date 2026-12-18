@@ -12,7 +12,8 @@ import tempfile
 import zlib
 import zipfile
 
-from reader_title_style_preview import ROOT, write_shims
+from fontTools.ttLib import TTFont
+from reader_title_style_preview import FONT, ROOT, write_shims
 from test_book_kf8 import make_indx, make_kf8, png, vwi_fwd
 from test_book_mobi import ICON_VARIANTS, make_icon_notes, make_mobi, make_palmdoc
 
@@ -678,6 +679,15 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                     book.writestr('flat.xhtml', text)
                 subprocess.run([str(exe), str(fixture), 'admitted-author' if authored else 'admitted-replay'], cwd=ROOT, check=True)
             return
+        # 只改临时字体的全角空格，复现两字缩进变一字和三字。/ Vary only U+3000 in temporary faces to reproduce one- and three-cell indents.
+        for halves in (1, 3):
+            fixture = work / f'indent-{halves}.ttf'
+            with TTFont(FONT) as face:
+                cmap = face.getBestCmap()
+                han, _ = face['hmtx'][cmap[ord('在')]]
+                face['hmtx'][cmap[0x3000]] = (han * halves // 2, 0)
+                face.save(fixture)
+            subprocess.run([str(exe), str(fixture), 'reader-indent'], cwd=ROOT, check=True)
         # 独立字库加尾部填充跨过 4 MiB，不随仓库分发大测试字体。/ Pad a real face past 4 MiB without shipping a large fixture.
         fixture = work / 'late-face.epub'
         with zipfile.ZipFile(fixture, 'w', compression=zipfile.ZIP_DEFLATED) as book:

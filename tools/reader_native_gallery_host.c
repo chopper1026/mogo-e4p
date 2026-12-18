@@ -764,6 +764,47 @@ static int first_line_gap(const EpdRect rect, int px) {
     return 0;
 }
 
+// 全角空格可能比汉字窄或宽。直接核对三个排版入口绘制后的首字坐标。
+// U+3000 can be narrower or wider than Han. Check the painted first cell across all three layout paths.
+static void product_reader_indent(const char *path) {
+    assert(ttf_font_open_stream(path)==ESP_OK);
+    const int px=48, han=ttf_text_width_px(px,"在"), blank=ttf_text_width_px(px,"　");
+    assert(han>0 && blank>0 && blank!=han);
+    const EpdRect rect={32,40,600,720};
+    char text[]="在母星";
+    html_slice_block_t block={0,strlen(text)};
+    html_text_t content={.utf8=text,.len=strlen(text),.slice_blocks=&block,.count=1};
+    re_doc_t doc={.ops=&ops,.state="<html><body><p>在母星</p></body></html>",.format=RE_DOC_EPUB};
+    book_layout_set_book_styles(false);
+    book_layout_enable_selection(true);
+    static const struct { int cells, tracking, adjust; } cases[]={{2,0,0},{1,4,7},{3,-2,-5},{0,0,8}};
+    for (int vertical=0;vertical<2;++vertical) {
+        book_layout_set_vertical(vertical);
+        for (size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
+            book_layout_set_first_line_indent(cases[i].cells);
+            book_layout_set_typography(cases[i].tracking);
+            book_layout_set_first_line_indent_adjust(cases[i].adjust);
+            const int expected=cases[i].cells?cases[i].cells*(han+cases[i].tracking)+cases[i].adjust:0;
+            enum { PLAIN, EPUB, PROJECTED };
+            for (int mode=PLAIN;mode<=PROJECTED;++mode) {
+                if (mode==PLAIN) assert(book_layout_build_plain(text,strlen(text),rect,px,0,false,NULL));
+                else {
+                    assert(book_layout_build_doc(mode==EPUB?&doc:NULL,0,&content,rect,px));
+                    re_xpointer_t position;
+                    assert(book_layout_native_position(0,0,&position)==(mode==EPUB));
+                }
+                memset(frames[0],0xff,FRAME);
+                book_layout_draw_page(frames[0],0,rect,px);
+                size_t n=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&n);
+                assert(g && n==3 && g[0].start==0);
+                assert((vertical?g[0].y-rect.y:g[0].x-rect.x)==expected);
+            }
+        }
+    }
+    book_layout_free();ttf_font_unload();
+    printf("PASS: reader indent follows Han advance (%dpx), not U+3000 (%dpx), on both axes\n",han,blank);
+}
+
 static void product_book_style_typography(void) {
     static const char html[]="<html><head><style>"
         "p{line-height:2.4;margin:30px 0;text-indent:4em}"
@@ -856,7 +897,7 @@ static void product_book_style_typography(void) {
     assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
     first_line_gap(rect,px);
     g=book_layout_glyphs(0,&count);
-    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em+8);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+ttf_text_width_px(px,"远")+8);
     // 无缩进时不叠加旧微调；两个空格不占字格，首字仍按原位置往返。
     // Zero indent ignores prior fine tuning; the first visible glyph still round-trips past both blanks.
     book_layout_set_first_line_indent(0);book_layout_set_first_line_indent_adjust(8);
@@ -6175,6 +6216,7 @@ int main(int argc,char **argv){
     setvbuf(stdout,NULL,_IOLBF,0);
     assert((argc==2 || argc==3 || argc==4 || argc==61) && ttf_font_open_builtin()==ESP_OK);
     if(argc==3 && !strcmp(argv[2],"chunked-face")){product_chunked_face(argv[1]);return 0;}
+    if(argc==3 && !strcmp(argv[2],"reader-indent")){product_reader_indent(argv[1]);return 0;}
     if (argc==4) {
         const bool record=!strcmp(argv[2],"palm-record"),toc=!strcmp(argv[2],"palm-reject-toc");
         const bool admit=record || !strcmp(argv[2],"palm-identity");

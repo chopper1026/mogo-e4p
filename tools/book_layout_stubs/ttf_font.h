@@ -23,6 +23,8 @@ int ttf_font_select(int slot);
 int ttf_font_selected(void);
 /// 固定度量替身不换字库。/ This fixed-metrics fixture never replaces its face.
 static inline uint64_t ttf_font_layout_key(void) { return 1; }
+/// 固定度量替身覆盖全部测试字符。/ The fixed-metrics face covers all fixture characters.
+static inline bool ttf_font_has_text(const char *text) { return text != NULL; }
 bool ttf_font_slot_ready(int slot);
 int ttf_text_width_px(int px, const char* text);
 int ttf_text_left_bearing_px(int px, const char* text);

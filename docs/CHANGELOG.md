@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 修复部分字体下首行缩进设为 2 字却显示为 1 字或 3 字的问题。个人缩进按正文汉字宽度和字间距计算，不再取决于全角空格的宽度。/ Fixed two-character reader indents appearing as one or three characters with some fonts. Indents now use the body font’s Han advance and letter spacing rather than the width of an ideographic space.
+
 ## v1.3.6 · 2026-12-18
 
 - 系统日志减少滑动和翻页时的重复记录，刷屏欠载时补充阅读操作、扫描现场与恢复结果。/ System logs reduce swipe and page-turn noise and show reader actions, scan failures and recovery details on underruns.
