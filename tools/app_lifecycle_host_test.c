@@ -62,6 +62,7 @@ bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);event('H')
 bool shutdown_wallpaper_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool lock_images_quiesce(unsigned timeout_ms) { assert(timeout_ms==2000 || timeout_ms == 250); event('G'); return images_ok; }
 bool home_library_quiesce(unsigned timeout){assert(timeout==2000||timeout==250);return true;}
+void book_ticket_cache_clear(void) { event('T'); }
 bool book_cover_jobs_quiesce(unsigned timeout_ms) { assert(timeout_ms == 2000 || timeout_ms == 250); event('C'); return cover_ok; }
 bool ui_avatar_quiesce(unsigned timeout_ms) { assert(timeout_ms == 2000 || timeout_ms == 250); event('A'); return avatar_ok; }
 bool network_service_pause_for_sleep(void) { event('W'); return transfer_ok; }
@@ -146,12 +147,12 @@ int main(void) {
     reset(); weather_ok=false; assert(!app_lifecycle_prepare_light().jobs_ready); expect("H");
     reset();
     assert(app_lifecycle_memory_clean(MM_CLEAN_USER_SHORTCUT));
-    expect("OQFKV");
+    expect("OQTFKV");
     reset(); ota = true;
     assert(!app_lifecycle_memory_clean(MM_CLEAN_MEMORY_PAGE)); expect("O");
     reset(); prefetch_ready = false;
     assert(!app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQ");
     reset(); images_ok = cover_ok = avatar_ok = false;
-    assert(app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQFKV");
+    assert(app_lifecycle_memory_clean(MM_CLEAN_PRESSURE)); expect("OQTFKV");
     puts("app_lifecycle: PASS (checkpoint, short-circuit, budgets, awake fallback, repeat handoff)");
 }

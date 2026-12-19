@@ -264,7 +264,7 @@ extern int jpegdec_gray_memory(const uint8_t *data, int size, unsigned divisor, 
 
 static bool jpegdec_gray(const uint8_t *data, size_t size, unsigned frame_width,
                          unsigned frame_height, unsigned out_width, unsigned out_height,
-                         unsigned divisor, size_t budget, uint8_t *out) {
+                         unsigned divisor, size_t budget, uint8_t *out, const image_gray_output_t *extra) {
     if (!data || size < 4 || size > INT32_MAX || !frame_width || !frame_height) return false;
     jpegdec_plane_t plane = {
         .stride = (frame_width + divisor - 1) / divisor,
@@ -281,6 +281,10 @@ static bool jpegdec_gray(const uint8_t *data, size_t size, unsigned frame_width,
         ok = resample_gray8(plane.plane, plane.stride, plane.stride, plane.height,
                             out_width, out_height, out);
     }
+    if (ok && extra) {
+        ok = resample_gray8(plane.plane, plane.stride, plane.stride, plane.height,
+                            extra->width, extra->height, extra->pixels);
+    }
     free(plane.plane);
     return ok;
 }
@@ -295,6 +299,25 @@ static int jpeg_target_scale(unsigned width, unsigned height, unsigned out_width
     return scale;
 }
 
+#if BOOK_JPEG_HW
+static bool resample_hw(const book_jpeg_hw_image_t *image, image_gray_output_t dst) {
+    return image->gray
+        ? resample_gray8(image->pixels, image->stride, image->width, image->height,
+                         dst.width, dst.height, dst.pixels)
+        : resample_rgb565(image->pixels, image->stride, image->width, image->height,
+                          dst.width, dst.height, dst.pixels);
+}
+
+static bool jpeg_hw_grayscale(const uint8_t *data, size_t size, image_gray_output_t first,
+                              const image_gray_output_t *extra) {
+    book_jpeg_hw_image_t image;
+    if (!book_jpeg_hw_decode(data, size, 8u * 1024u * 1024u, &image)) return false;
+    const bool ok = resample_hw(&image, first) && (!extra || resample_hw(&image, *extra));
+    book_jpeg_hw_free(&image);
+    return ok;
+}
+#endif
+
 static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
                       unsigned out_height, uint8_t *out, bool comic) {
     if (size > UINT32_MAX) return false;
@@ -302,23 +325,13 @@ static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
     unsigned frame_width = 0, frame_height = 0;
     const bool framed = book_jpeg_frame(data, size, &sof, &frame_width, &frame_height);
     if (framed && sof == 0xC2)
-        return jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, 8, SIZE_MAX, out);
+        return jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, 8, SIZE_MAX, out, NULL);
 #if BOOK_JPEG_HW
     // 基线 JPEG 先试 S31 硬件整幅解码；失败或超预算时继续走下面的软件 1/1…1/8 路径。
     // Try the S31 hardware full-frame decode for baseline JPEGs; any failure or budget
     // overrun continues into the software 1/1...1/8 path below.
-    if (framed && sof == 0xC0) {
-        book_jpeg_hw_image_t image;
-        if (book_jpeg_hw_decode(data, size, 8u * 1024u * 1024u, &image)) {
-            const bool ok = image.gray
-                ? resample_gray8(image.pixels, image.stride, image.width, image.height,
-                                 out_width, out_height, out)
-                : resample_rgb565(image.pixels, image.stride, image.width, image.height,
-                                  out_width, out_height, out);
-            book_jpeg_hw_free(&image);
-            if (ok) return true;
-        }
-    }
+    if (framed && sof == 0xC0 &&
+        jpeg_hw_grayscale(data, size, (image_gray_output_t){out, out_width, out_height}, NULL)) return true;
 #endif
     if (comic && framed && sof == 0xC0) {
         // 大漫画超出硬件整幅预算时直接解亮度；缩小后两轴仍覆盖目标，不放大 DC 缩略图。
@@ -326,7 +339,7 @@ static bool jpeg_gray(const uint8_t *data, size_t size, unsigned out_width,
         unsigned divisor = 1;
         while (divisor < 8 && frame_width / (divisor * 2) >= out_width &&
                frame_height / (divisor * 2) >= out_height) divisor *= 2;
-        if (jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, divisor, 3u * 1024u * 1024u, out)) return true;
+        if (jpegdec_gray(data, size, frame_width, frame_height, out_width, out_height, divisor, 3u * 1024u * 1024u, out, NULL)) return true;
     }
     esp_jpeg_image_cfg_t cfg = { .indata = (uint8_t *)data, .indata_size = (uint32_t)size,
                                  .out_format = JPEG_IMAGE_FORMAT_RGB565 };
@@ -494,12 +507,49 @@ static bool png_gray_input(const uint8_t *data, size_t size, FILE *file, unsigne
     return png_gray_input_cancel(data,size,file,out_width,out_height,out,alpha,NULL,NULL);
 }
 
+static bool valid_gray_output(image_gray_output_t output) {
+    return output.pixels && output.width && output.height && output.width <= 1216 &&
+           output.height <= 1216 && (size_t)output.width * output.height <= 684u * 1216u;
+}
+
+bool image_try_grayscale_pair(const uint8_t *data, size_t size, bool png,
+                             image_gray_output_t first, image_gray_output_t second) {
+    if (!valid_gray_output(first) || !valid_gray_output(second) || first.pixels == second.pixels ||
+        !data || !size || size > INT32_MAX) return false;
+    unsigned w, h;
+    if (png) {
+        // 仅在余量充足时展开原尺寸灰度，保留原有预乘和双线性取样。大图仍逐行解码。
+        // Expand native gray only with headroom, preserving alpha composition and bilinear taps. Stream larger files as before.
+        if (!book_image_dimensions(data, size, true, &w, &h) || (uint64_t)w * h > 4u * 1024u * 1024u)
+            return false;
+        size_t bytes = (size_t)w * h;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < bytes + 2u * 1024u * 1024u)
+            return false;
+        uint8_t *plane = cover_alloc(bytes);
+        if (!plane) return false;
+        bool ok = png_gray_input(data, size, NULL, w, h, plane, NULL) &&
+                  resample_gray8(plane, w, w, h, first.width, first.height, first.pixels) &&
+                  resample_gray8(plane, w, w, h, second.width, second.height, second.pixels);
+        free(plane);
+        return ok;
+    }
+
+    uint8_t sof;
+    if (!book_jpeg_frame(data, size, &sof, &w, &h)) return false;
+    if (sof == 0xc2)
+        return jpegdec_gray(data, size, w, h, first.width, first.height, 8, SIZE_MAX, first.pixels, &second);
+#if BOOK_JPEG_HW
+    // 软件基线解码的 IDCT 分档依赖目标尺寸，不共享降采样结果。
+    // Software baseline IDCT depends on target size. Never share a reduced decode across targets.
+    if (sof == 0xc0) return jpeg_hw_grayscale(data, size, first, &second);
+#endif
+    return false;
+}
+
 static bool image_grayscale(const uint8_t *data, size_t size, bool png,
                             unsigned out_width, unsigned out_height, uint8_t *out, bool comic,
                             image_cancel_fn cancelled, void *context) {
-    if (!data || !size || !out || !out_width || !out_height ||
-        out_width > 1216 || out_height > 1216 || (size_t)out_width * out_height > 684u * 1216u)
-        return false;
+    if (!data || !size || !valid_gray_output((image_gray_output_t){out, out_width, out_height})) return false;
     if (cancelled && cancelled(context)) return false;
     if (size >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4))
         return book_webp_grayscale(data, size, out_width, out_height, out);

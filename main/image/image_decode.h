@@ -51,6 +51,18 @@ book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
 /// Decode JPEG/PNG/static WebP to byte grayscale, bounded to one panel; WebP is signature-detected.
 bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
                           unsigned out_width, unsigned out_height, uint8_t *out);
+
+/// 调用方持有的紧密灰度输出。/ Caller-owned tightly packed gray output.
+typedef struct {
+    uint8_t *pixels; ///< 每像素一个字节 / One byte per pixel
+    unsigned width, height; ///< 输出尺寸 / Output dimensions
+} image_gray_output_t;
+
+/// 尝试从同一解码平面独立生成两个不同尺寸的输出。失败时丢弃两份结果，按原路径分别解码。
+/// Try two independent crops of a single decoded plane. On failure discard both outputs and decode separately.
+bool image_try_grayscale_pair(const uint8_t *data, size_t size, bool png,
+                             image_gray_output_t first, image_gray_output_t second);
+
 /// 漫画基线 JPEG 的软件回退直接解目标所需的亮度平面。/ Decode a target-sized luma plane on the comic baseline JPEG software path.
 bool image_comic_grayscale(const uint8_t *data, size_t size, bool png,
                            unsigned out_width, unsigned out_height, uint8_t *out);

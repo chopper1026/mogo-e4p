@@ -20,6 +20,7 @@
 #include "reading_journal.h"
 #include "book/book_cover_jobs.h"
 #include "book/book_lock_collage.h"
+#include "book/book_ticket.h"
 #include "book/reader_prefetch.h"
 #include "storage_jobs.h"
 #include "lock_style_images.h"
@@ -57,7 +58,12 @@ static int64_t s_media_remount_ms;
 
 bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
                        bool* mounted, bool* invalidated) {
-    if (usb_storage_active()) { *mounted = false; *invalidated = false; return false; }
+    if (usb_storage_active()) {
+        if (*mounted) book_ticket_cache_clear();
+        *mounted = false;
+        *invalidated = false;
+        return false;
+    }
     board_sd_info_t info = {0};
     esp_err_t err = board_sd_get_info(&info);
     // 判失效后卡又回到位：消费者已在 lost 里关掉句柄，重挂一次让字体和目录自己回来。
@@ -81,7 +87,14 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
     bool gained = !*mounted && ready;
     *mounted = ready;
     if (ready) *invalidated = false;
-    if (gained || lost) { lock_images_close(); ui_avatar_invalidate(); (void)book_cover_jobs_quiesce(0); book_lock_collage_invalidate(); (void)ttf_font_preview_cache_clear(); }
+    if (gained || lost) {
+        lock_images_close();
+        ui_avatar_invalidate();
+        (void)book_cover_jobs_quiesce(0);
+        book_lock_collage_invalidate();
+        book_ticket_cache_clear();
+        (void)ttf_font_preview_cache_clear();
+    }
     if (gained) { theme_bg_on_media_ready(); weather_bg_on_media_ready(); app_reading_journal_on_media_ready(); }
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;

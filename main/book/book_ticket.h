@@ -44,7 +44,9 @@ bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style
 
 /// 按当前待机票根样式预览独立背景选项，不修改持久偏好。/ Preview a background using the active standby ticket style without changing preferences.
 bool book_ticket_preview(uint8_t *fb, bool cover_background);
-/// 在壁纸选择器批量预览期间复用已解码高清封面；离页或失卡时立即释放。
-/// Reuse decoded hi-res covers during picker batch previews; release immediately on close or media loss.
+/// 开始批量预览，共用最近一本书的高清灰度图。/ Share the last book's gray planes across batch previews.
 void book_ticket_cache_begin(void);
-void book_ticket_cache_end(void);
+/// 正常离页时可为待机封面票根保留所需灰度图。/ On normal close, optionally keep the planes needed for standby.
+void book_ticket_cache_end(bool keep_for_lock);
+/// 在 UI 安全边界释放全部票根封面，不改变选图器状态。/ Release all ticket covers at a UI safe point without closing the picker.
+void book_ticket_cache_clear(void);

@@ -376,7 +376,8 @@ void ui_lock_style_close(void) {
     free(s_background);
     s_background = NULL;
     clear_ticket_gallery_cache();
-    book_ticket_cache_end();
+    book_ticket_cache_end(app_settings_lock_style() == 0 &&
+                          app_settings_ticket_background() == APP_TICKET_BACKGROUND_COVER);
     s_album = s_rotation_open = s_ticket_gallery = false;
     s_open = false;
     s_pending = s_preview = s_ticket_preview = -1;
@@ -489,7 +490,7 @@ void ui_lock_style_media_lost(void) {
     shutdown_wallpaper_cancel();
     s_off_commit = s_off_loading = false;
     lock_images_close();
-    book_ticket_cache_end();
+    book_ticket_cache_end(false);
     invalidate_cache();
     s_catalogue_ready = true;
     s_scan_pending = false;
@@ -507,7 +508,7 @@ void ui_lock_style_media_ready(void) {
     shutdown_wallpaper_cancel();
     s_off_commit = s_off_loading = false;
     lock_images_close();
-    book_ticket_cache_end();
+    book_ticket_cache_end(false);
     invalidate_cache();
     s_pending = s_preview = s_ticket_preview = -1;
     if (s_open) {

@@ -6,6 +6,7 @@ English: Regress the pinned WebP decoder and optionally read private EPUBs in pl
 """
 import argparse
 import os
+import random
 from pathlib import Path
 import struct
 import subprocess
@@ -87,6 +88,12 @@ def main():
         strips_path = work / "comic.jpg"
         stripes.save(strips_path, quality=92, subsampling=2)
         subprocess.run([str(exe), "comic", str(strips_path)], check=True)
+        # 同一封面生成两种裁切，包含透明像素与渐进 JPEG。/ Exercise separate cover crops with alpha and progressive JPEG.
+        samples = random.Random(82).randbytes(1086 * 1448 * 4)
+        cover = Image.frombytes("RGBA", (1086, 1448), samples.translate(bytes((v % 8) * 36 for v in range(256))))
+        cover.save(work / "cover.png", compress_level=1)
+        cover.convert("RGB").save(work / "cover.jpg", progressive=True)
+        subprocess.run([str(exe), "pair", str(work / "cover.png"), str(work / "cover.jpg")], check=True)
         good = []
         for name, mode, color, lossless, metadata in (
                 ("lossy", "RGB", (128, 128, 128), False, {}),

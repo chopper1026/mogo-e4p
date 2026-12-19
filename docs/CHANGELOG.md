@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 加快阅读票根锁屏。同一本书可复用预览或上次锁屏的高清封面，三款邮票也减少了绘制计算。保留原有分辨率、裁切和刷新方式。/ Reading tickets can reuse the same book’s high-resolution cover from previews or a previous lock. All three stamp styles also draw more efficiently. Resolution, cropping and refresh settings stay unchanged.
+
 - 修复待机和关机的「日历」、关机的「阅读票根」需要再点一次选项才能启用的问题。现在点选即启用，沿用上次设置。/ Tapping Calendar on either wallpaper tab or Reading Ticket on the shutdown tab now activates it with the last saved preferences.
 
 - 阅读票根移除旧版裁纸缺口样式，全新推出 10 款可选样式（邮票：典藏邮票、小型张、手撕联票；信封：火漆信封短款；横腰封：经典横腰、双色横腰、极简横腰；竖腰封：题签竖腰、中轴竖腰、撞色竖腰），并支持优先显示真实书内书名与原生高清封面。在「壁纸 → 待机壁纸／关机壁纸 → 阅读票根 → 票根样式」中可按分类浏览三图画廊、点选即用、长按大图预览，待机与关机样式独立记忆并随 v69 配置备份迁移。/ Replaced the legacy scalloped reading ticket with 10 selectable styles (3 Stamps: Classic, Souvenir Sheet, Stub; 1 Envelope: Short Wax-Sealed; 3 Horizontal Obis: Classic, Split, Slim; 3 Vertical Obis: Spine, Centered, Split), metadata-first book titles, and native hi-res embedded covers. Pick styles in the categorized three-up Ticket Style gallery with long-press preview; standby and shutdown choices persist independently and travel in v69 backups.

@@ -246,6 +246,7 @@ ticket_art=r'''
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <utime.h>
 #define BOOK_COVER_W 176
 #define BOOK_COVER_H 240
 #define BOOK_EXCERPT_CAP 240
@@ -259,7 +260,7 @@ typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_ERR_NOT_FOUND 0x105
 #define ESP_ERR_NO_MEM 0x101
-typedef enum { MM_OWNER_FILE_JOB = 1 } mm_owner_t;
+typedef enum { MM_OWNER_FILE_JOB = 1, MM_OWNER_UI_CACHE } mm_owner_t;
 typedef enum { MM_POOL_PSRAM = 1 } mm_pool_t;
 enum EpdFontFlags { EPD_DRAW_ALIGN_LEFT = 0, EPD_DRAW_ALIGN_RIGHT = 1, EPD_DRAW_ALIGN_CENTER = 2 };
 #define MALLOC_CAP_SPIRAM 1
@@ -281,6 +282,8 @@ static unsigned ticket_background,ticket_style_choice;
 static unsigned app_settings_ticket_background(void){return ticket_background;}
 static unsigned app_settings_ticket_style(void){return ticket_style_choice;}
 static bool history=true,cover_ok=true,list_cover_ok=false,alloc_ok=true;
+static unsigned store_revision, cover_reads;
+static unsigned book_store_revision(void){return store_revision;}
 static bool embedded_cover_ok=false,mutate_during_decode=false;
 static unsigned embedded_src_w=1086,embedded_src_h=1448;
 static unsigned embedded_bg_decodes,embedded_inset_decodes,last_inset_w,last_inset_h;
@@ -292,6 +295,10 @@ static char mock_renamed_title[256]="";
 static unsigned meta_read_calls;
 static unsigned list_cover_width=120,list_cover_height=240;
 static unsigned rotation,cover_loads,text_draws;
+enum {EPD_ROT_LANDSCAPE,EPD_ROT_PORTRAIT,EPD_ROT_INVERTED_LANDSCAPE,EPD_ROT_INVERTED_PORTRAIT};
+static int epd_get_rotation(void){return rotation==1?EPD_ROT_INVERTED_PORTRAIT:rotation==2?EPD_ROT_PORTRAIT:EPD_ROT_LANDSCAPE;}
+static int epd_width(void){return rotation?1216:684;}
+static int epd_height(void){return rotation?684:1216;}
 static size_t live;
 static struct {void *p;size_t n;} mm_slots[16];
 static size_t heap_caps_get_free_size(unsigned caps){assert(caps==3);return mock_free_psram>live?mock_free_psram-live:0;}
@@ -307,7 +314,7 @@ static void mm_free(void *p){
  for(unsigned i=0;i<16;++i)if(mm_slots[i].p==p){assert(live>=mm_slots[i].n);live-=mm_slots[i].n;mm_slots[i].p=NULL;free(p);return;}
  abort();
 }
-static size_t offset(int x,int y){assert(x>=0&&x<684&&y>=0&&y<1216);return rotation?(size_t)(683-x)*1216+y:(size_t)y*684+x;}
+static size_t offset(int x,int y){assert(x>=0&&x<684&&y>=0&&y<1216);return rotation==2?(size_t)x*1216+1215-y:rotation?(size_t)(683-x)*1216+y:(size_t)y*684+x;}
 static uint8_t pixel(const uint8_t *fb,int x,int y){size_t at=offset(x,y);return ((fb[at/2]>>((at&1)*4))&15)*17;}
 static uint8_t ui_read_pixel(const uint8_t *fb,int x,int y){size_t at=offset(x,y);return (uint8_t)((fb[at/2]>>((at&1)*4))&15);}
 static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){if(x<0||x>=684||y<0||y>=1216)return;size_t at=offset(x,y);unsigned shift=(at&1)*4;fb[at/2]=(fb[at/2]&~(15u<<shift))|((gray>>4)<<shift);}
@@ -326,7 +333,8 @@ static void ui_text_title_ink_vc(uint8_t *fb,int x,int y,int px,const char *text
 static void ui_text_title_bold_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *face,enum EpdFontFlags align){(void)fb;(void)x;(void)y;(void)px;(void)face;(void)align;record_text(text);}
 static bool book_cover_load_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending){assert(*path&&*title&&!decode&&!pending);(void)author;++cover_loads;if(!cover_ok)return false;memset(gray,0,BOOK_COVER_W*BOOK_COVER_H);return true;}
 static bool book_cover_load_list_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending,unsigned *width,unsigned *height){(void)path;(void)title;(void)author;assert(!decode&&!pending&&width&&height);if(!list_cover_ok)return false;*width=list_cover_width;*height=list_cover_height;memset(gray,UI_GRAY_WHITE,BOOK_COVER_W*BOOK_COVER_H);for(unsigned y=0;y<*height;++y)for(unsigned x=0;x<*width;++x)gray[y*(*width)+x]=(uint8_t)((x+y)%200);return true;}
-static uint8_t app_settings_system_contrast(void){return 100;}
+static uint8_t contrast=100;
+static uint8_t app_settings_system_contrast(void){return contrast;}
 static bool book_progress_last_path(char *path,size_t size){snprintf(path,size,"%s",mock_last_path);return history;}
 static bool book_excerpt_load(const char *path,char out[BOOK_EXCERPT_CAP]){assert(path&&*path);snprintf(out,BOOK_EXCERPT_CAP,"就算失败，我也想知道，自己倒在距离终点多远的地方。");return true;}
 static bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;(void)size;++progress_loads;*out=(book_progress_t){.chapter=4,.pct=42};return true;}
@@ -347,7 +355,7 @@ static esp_err_t book_metadata_read(const char *path,char *title,size_t title_si
  return ESP_OK;
 }
 static esp_err_t book_metadata_cover_bounded(const char *path,uint8_t **data,size_t *size,bool *png,size_t budget){
- (void)path;(void)budget;
+ (void)path;(void)budget;++cover_reads;
  if(!embedded_cover_ok)return ESP_ERR_NOT_FOUND;
  uint8_t *raw=malloc(64);assert(raw);memset(raw,0x5a,64);
  *data=raw;*size=64;*png=true;return ESP_OK;
@@ -376,14 +384,59 @@ ticket_art+=function('book_title_from_path',ROOT/'main/book/book_title.c')+'\n'
 ticket_art+=function('book_title_clean_import',ROOT/'main/book/book_title.c')+'\n'
 ticket_art+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/book/book_ticket_styles.c').read_text(),flags=re.M)+'\n'
 ticket_src=(ROOT/'main/book/book_ticket.c').read_text()
+ticket_art+=r'''
+static bool pair_ok=true;
+static unsigned pairs;
+bool image_try_grayscale_pair(const uint8_t *data,size_t size,bool png,image_gray_output_t a,image_gray_output_t b){
+ ++pairs;
+ assert(data&&size==64&&png&&a.width==684&&a.height==1216&&b.width==512&&b.height==682);
+ if(!pair_ok)return false;
+ memset(a.pixels,0x33,(size_t)a.width*a.height);
+ memset(b.pixels,0x66,(size_t)b.width*b.height);
+ return true;
+}
+'''
 ticket_art+=ticket_src[ticket_src.index('static bool cover_load_list_cache('):]+'\n'
 ticket_art+=r'''
 static bool seen_contains(const char *needle){
  for(unsigned i=0;i<seen_text_count;++i)if(strstr(seen_texts[i],needle))return true;
  return false;
 }
+// 直接按目标像素判定纸面、边线和阴影，独立校验整块填充与跳过区域。
+// Classify every destination pixel independently of the bulk fill and skipped spans.
+static void check_paper(uint8_t *frame,uint8_t *ref,int x,int y,int w,int h,int pitch,int r,int tear,bool shadow){
+ for(size_t at=0;at<BYTES;++at)frame[at]=ref[at]=(uint8_t)(at*37+at/311);
+ uint8_t ink=shadow?0x10:0x20;
+ for(int j=0;j<h+9;++j)for(int i=0;i<w+7;++i){
+  if(tkt_perf_inside(i,j,w,h,pitch,r,tear)){
+   bool solid=tkt_perf_inside(i-1,j,w,h,pitch,r,tear)&&tkt_perf_inside(i+1,j,w,h,pitch,r,tear)&&
+              tkt_perf_inside(i,j-1,w,h,pitch,r,tear)&&tkt_perf_inside(i,j+1,w,h,pitch,r,tear);
+   epd_draw_pixel(x+i,y+j,solid?0xff:ink,ref);
+  }else if(shadow&&tkt_perf_inside(i-7,j-9,w,h,pitch,r,tear))tkt_darken_px(ref,x+i,y+j,152);
+ }
+ tkt_perforated_paper(frame,x,y,w,h,pitch,r,0xff,ink,shadow,tear);
+ assert(!memcmp(frame,ref,BYTES));
+}
 int main(void){
  uint8_t frame[BYTES],original[BYTES];
+ for(rotation=1;rotation<=2;++rotation){
+  check_paper(frame,original,54,78,576,1052,34,10,0,true);
+  check_paper(frame,original,54,78,576,1052,34,10,690,true);
+  check_paper(frame,original,96,194,316,434,26,7,0,false);
+ }
+ // 全帧逐字节对照旧逐像素绘制，包含查表内存不足。/ Compare every byte to scalar drawing, including table OOM.
+ uint8_t *src=malloc(BYTES*2);assert(src);
+ for(size_t i=0;i<BYTES*2;++i)src[i]=(uint8_t)(i*37+i/4+i/684);
+ for(rotation=1;rotation<=2;++rotation)for(int c=40;c<=160;c+=60){
+  contrast=c;
+  for(int y=0;y<1216;++y)for(int x=0;x<684;++x)
+   epd_draw_pixel(x,y,ui_image_dither_gray(ui_image_cover_tone(src[y*684+x],contrast),x,y),original);
+  assert(cover_pack_portrait(frame,src,contrast)&&!memcmp(original,frame,BYTES)&&!live);
+  alloc_ok=false;memset(frame,0,BYTES);
+  cover_background_draw(frame,src,684,1216);
+  assert(!memcmp(original,frame,BYTES)&&!live);alloc_ok=true;
+ }
+ free(src);contrast=100;
  mock_day=20806;
  mock_stats=(ticket_stats_t){.day=20806,.total_seconds=66300,.today_seconds=2520,.total_turns=2410,.today_turns=86};
  for(int i=0;i<30;++i)mock_recent_days[i]=(uint32_t)((i%7)*600+300);
@@ -451,6 +504,10 @@ int main(void){
  assert(embedded_bg_decodes==1&&embedded_inset_decodes==0&&cover_loads==fb_loads);
  assert(pixel(frame,679,4)!=0&&pixel(frame,679,4)!=187);
  assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_STAMP_CLASSIC)&&!live);
+ assert(pairs==1&&embedded_bg_decodes==1&&embedded_inset_decodes==0&&cover_loads==fb_loads);
+ memcpy(original,frame,BYTES);pair_ok=false;
+ assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_STAMP_CLASSIC)&&!live);
+ assert(!memcmp(original,frame,BYTES)&&pairs==2);pair_ok=true;
  assert(embedded_bg_decodes==2&&embedded_inset_decodes==1&&last_inset_w==512&&last_inset_h==682&&cover_loads==fb_loads);
  // 6) 选图器批量缓存：遍历 10 款样式只解码一次高清背景与一次插图封面，结束释放 100% PSRAM。
  embedded_bg_decodes=embedded_inset_decodes=0;
@@ -458,9 +515,62 @@ int main(void){
  for(unsigned st=0;st<APP_TICKET_STYLE_COUNT;++st){
   assert(book_ticket_preview_style(frame,true,(uint8_t)st));
  }
- assert(embedded_bg_decodes==1&&embedded_inset_decodes==1&&live==(size_t)684*1216+(size_t)512*682);
- book_ticket_cache_end();
+ assert(pairs==3&&!embedded_bg_decodes&&!embedded_inset_decodes&&live==(size_t)684*1216+(size_t)512*682);
+ book_ticket_cache_end(false);
  assert(!live);
+ // 缓存命中时零取图、零解码。两种独立输出分别保留，方向、对比度和实时进度仍随锁屏更新。
+ // Hits skip extraction and both decodes. Reapply rotation, contrast and live progress to independent outputs.
+ ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;ticket_background=APP_TICKET_BACKGROUND_COVER;
+ rotation=1;pair_ok=false;embedded_bg_decodes=embedded_inset_decodes=cover_reads=0;
+ const size_t full=(size_t)684*1216, both=full+(size_t)512*682;
+ book_ticket_cache_begin();
+ assert(book_ticket_preview_style(original,true,ticket_style_choice)&&live==both);
+ book_ticket_cache_end(true);
+ assert(book_ticket_draw(frame,false)&&!memcmp(frame,original,BYTES)&&live==both);
+ assert(cover_reads==1&&embedded_bg_decodes==1&&embedded_inset_decodes==1);
+ book_ticket_live_t current={.active=true,.file_size=8,.chapter=2,.pct=65};
+ strcpy(current.path,mock_last_path);book_ticket_set_live(&current);
+ rotation=2;contrast=140;seen_text_count=0;
+ assert(book_ticket_draw(frame,true)&&seen_contains("65%")&&cover_reads==1);
+ assert(memcmp(frame,original,BYTES));
+ book_ticket_cache_clear();assert(!live);
+ assert(book_ticket_draw(original,true)&&!memcmp(frame,original,BYTES)&&cover_reads==2);
+ assert(book_ticket_draw(frame,true)&&!memcmp(frame,original,BYTES)&&cover_reads==2);
+ book_ticket_set_live(NULL);contrast=100;
+ ticket_style_choice=APP_TICKET_STYLE_OBI_V_SPLIT;
+ assert(book_ticket_draw(frame,false)&&live==full&&cover_reads==2);
+ ticket_style_choice=APP_TICKET_STYLE_STAMP_STUB;
+ assert(book_ticket_draw(frame,false)&&live==both&&cover_reads==3);
+ assert(embedded_bg_decodes==2&&embedded_inset_decodes==3);
+ // 同路径同大小替换、书库变更、换书、失卡和内存压力。/ Check mtime, library revision, path, media and pressure.
+ struct utimbuf stamp={.actime=1700000000,.modtime=1700000000};
+ assert(!utime(mock_last_path,&stamp));
+ assert(book_ticket_draw(frame,false)&&cover_reads==4&&live==both);
+ ++store_revision;
+ assert(book_ticket_draw(frame,false)&&cover_reads==5&&live==both);
+ FILE *alt=fopen("other.epub","wb");assert(alt&&fwrite("EPUBDATA",1,8,alt)==8&&!fclose(alt));
+ strcpy(mock_last_path,"other.epub");assert(!utime(mock_last_path,&stamp));
+ assert(book_ticket_draw(frame,false)&&cover_reads==6&&live==both);
+ alt=fopen("other.epub","ab");assert(alt&&fputc('X',alt)!=EOF&&!fclose(alt)&&!utime(mock_last_path,&stamp));
+ assert(book_ticket_draw(frame,false)&&cover_reads==7&&live==both);
+ assert(!remove(mock_last_path)&&book_ticket_draw(frame,false)&&!live);
+ strcpy(mock_last_path,current.path);
+ mock_free_psram=5u*1024u*1024u;
+ assert(book_ticket_draw(frame,false)&&cover_reads==8&&!live);
+ mock_free_psram=8u*1024u*1024u;embedded_cover_ok=false;
+ book_ticket_cache_begin();
+ assert(book_ticket_preview_style(frame,true,ticket_style_choice)&&!live);
+ book_ticket_cache_end(true);
+ embedded_cover_ok=true;
+ assert(book_ticket_draw(frame,false)&&cover_reads==10&&live==both);
+ history=false;assert(!book_ticket_draw(frame,false)&&!live);history=true;
+ ticket_style_choice=APP_TICKET_STYLE_OBI_V_SPLIT;
+ assert(book_ticket_draw(frame,false)&&live==full);
+ ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;mutate_during_decode=true;
+ assert(book_ticket_draw(frame,false)&&!live);
+ mutate_during_decode=false;
+ pair_ok=true;
+ puts("PASS: exact stamp borders, tears and shadows, picker-to-lock reuse, zero warm extraction or decode, live progress, pressure and source invalidation");
  // 7) PSRAM 紧张或解码期间源文件变化时安全回退且无泄漏。
  mock_free_psram=1536u*1024u;fb_loads=cover_loads;embedded_bg_decodes=0;
  assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_OBI_V_SPLIT)&&!live);

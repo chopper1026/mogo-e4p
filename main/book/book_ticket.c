@@ -23,6 +23,7 @@
 #include "book_excerpt.h"
 #include "book_metadata.h"
 #include "book_progress.h"
+#include "book_store.h"
 #include "book_title.h"
 #include "memory_manager.h"
 #include "settings.h"
@@ -197,14 +198,31 @@ static bool style_uses_inset_cover(uint8_t style) {
             return true;
     }
 }
-static bool decode_embedded_covers(const char *path, int64_t expected_size, int64_t expected_mtime,
-                                   bool need_bg, bool need_inset,
-                                   uint8_t **out_bg, unsigned *out_bg_w, unsigned *out_bg_h,
-                                   uint8_t **out_inset, unsigned *out_inset_w, unsigned *out_inset_h) {
-    if ((!need_bg && !need_inset) || !book_metadata_supported(path)) return false;
+
+// UI 线程仅保留一本书的原始灰度输出，方向、对比度、抖动和动态文字仍逐次合成。
+// Keep one book's untinted gray outputs on the UI thread. Apply rotation, contrast, dithering and live text per draw.
+typedef struct {
+    char path[288];
+    int64_t size, mtime;
+    unsigned revision;
+    bool bg_tried, inset_tried;
+    uint8_t *bg_gray, *inset_gray;
+    unsigned bg_w, bg_h, inset_w, inset_h;
+} ticket_cover_cache_t;
+static ticket_cover_cache_t s_cover_cache;
+static bool s_picker_active;
+
+void book_ticket_cache_clear(void) {
+    mm_free(s_cover_cache.bg_gray);
+    mm_free(s_cover_cache.inset_gray);
+    s_cover_cache = (ticket_cover_cache_t){0};
+}
+
+static void decode_embedded_covers(ticket_cover_cache_t *c, bool need_bg, bool need_inset) {
+    const char *path = c->path;
     const size_t reserve = 1536u * 1024u;
     size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (available <= reserve) return false;
+    if (available <= reserve) return;
     size_t budget = available - reserve, raw_bytes = 0;
     if (budget > 4u * 1024u * 1024u) budget = 4u * 1024u * 1024u;
     uint8_t *raw = NULL;
@@ -213,19 +231,14 @@ static bool decode_embedded_covers(const char *path, int64_t expected_size, int6
     if (book_metadata_cover_bounded(path, &raw, &raw_bytes, &png, budget) != ESP_OK ||
         !book_image_dimensions(raw, raw_bytes, png, &sw, &sh) || !sw || !sh) {
         free(raw);
-        return false;
+        return;
     }
     uint8_t *bg = NULL, *inset = NULL;
     unsigned bg_w = 0, bg_h = 0, iw = 0, ih = 0;
     if (need_bg) {
         bg_w = UI_LOCK_WIDTH;
         bg_h = UI_LOCK_HEIGHT;
-        bg = mm_alloc(MM_OWNER_FILE_JOB, MM_POOL_PSRAM, (size_t)bg_w * bg_h, 0, reserve);
-        if (bg && !book_image_grayscale(raw, raw_bytes, png, bg_w, bg_h, bg)) {
-            mm_free(bg);
-            bg = NULL;
-            bg_w = bg_h = 0;
-        }
+        bg = mm_alloc(MM_OWNER_UI_CACHE, MM_POOL_PSRAM, (size_t)bg_w * bg_h, 0, reserve);
     }
     if (need_inset) {
         // 票内封面按原比例解码至最高 512×684（不放大原图），保留清晰封面细节。
@@ -237,61 +250,134 @@ static bool decode_embedded_covers(const char *path, int64_t expected_size, int6
         else iw = (unsigned)((uint64_t)sw * ih / sh);
         if (!iw) iw = 1;
         if (!ih) ih = 1;
-        inset = mm_alloc(MM_OWNER_FILE_JOB, MM_POOL_PSRAM, (size_t)iw * ih, 0, reserve);
+    }
+
+    // 只共享解码后的源图，两幅图仍各自裁切取样。共享失败时恢复先背景后插图的内存顺序。
+    // Share only the decoded source. Keep independent crops and retry background first at the original memory peak.
+    if (bg && need_inset) {
+        inset = mm_alloc(MM_OWNER_UI_CACHE, MM_POOL_PSRAM, (size_t)iw * ih, 0, reserve);
+        if (inset && !image_try_grayscale_pair(raw, raw_bytes, png,
+                                              (image_gray_output_t){bg, bg_w, bg_h},
+                                              (image_gray_output_t){inset, iw, ih})) {
+            mm_free(inset);
+            inset = NULL;
+        }
+    }
+    if (bg && !inset && !book_image_grayscale(raw, raw_bytes, png, bg_w, bg_h, bg)) {
+        mm_free(bg);
+        bg = NULL;
+    }
+    if (need_inset && !inset) {
+        inset = mm_alloc(MM_OWNER_UI_CACHE, MM_POOL_PSRAM, (size_t)iw * ih, 0, reserve);
         if (inset && !book_image_grayscale(raw, raw_bytes, png, iw, ih, inset)) {
             mm_free(inset);
             inset = NULL;
-            iw = ih = 0;
         }
     }
     free(raw);
     struct stat after;
-    if (stat(path, &after) || !S_ISREG(after.st_mode) ||
-        (int64_t)after.st_size != expected_size || (int64_t)after.st_mtime != expected_mtime) {
+    if (stat(path, &after) || !S_ISREG(after.st_mode) || after.st_size != c->size ||
+        after.st_mtime != c->mtime || book_store_revision() != c->revision) {
+        // 补图期间书源失效，之前命中的另一幅也不可用。/ A changed source also invalidates the previously cached plane.
         mm_free(bg);
         mm_free(inset);
-        return false;
+        book_ticket_cache_clear();
+        return;
     }
-    if (out_bg) { *out_bg = bg; *out_bg_w = bg_w; *out_bg_h = bg_h; } else mm_free(bg);
-    if (out_inset) { *out_inset = inset; *out_inset_w = iw; *out_inset_h = ih; } else mm_free(inset);
-    return bg != NULL || inset != NULL;
+    if (bg) {
+        c->bg_gray = bg;
+        c->bg_w = bg_w;
+        c->bg_h = bg_h;
+    }
+    if (inset) {
+        c->inset_gray = inset;
+        c->inset_w = iw;
+        c->inset_h = ih;
+    }
 }
-typedef struct {
-    bool enabled;
-    char path[288];
-    int64_t size;
-    int64_t mtime;
-    bool bg_tried;
-    uint8_t *bg_gray;
-    unsigned bg_w;
-    unsigned bg_h;
-    bool inset_tried;
-    uint8_t *inset_gray;
-    unsigned inset_w;
-    unsigned inset_h;
-} ticket_cover_cache_t;
-static ticket_cover_cache_t s_cover_cache;
 
-static void cover_cache_clear_buffers(void) {
-    mm_free(s_cover_cache.bg_gray);
-    mm_free(s_cover_cache.inset_gray);
-    s_cover_cache.bg_gray = NULL;
-    s_cover_cache.inset_gray = NULL;
-    s_cover_cache.bg_w = s_cover_cache.bg_h = 0;
-    s_cover_cache.inset_w = s_cover_cache.inset_h = 0;
-    s_cover_cache.bg_tried = s_cover_cache.inset_tried = false;
-    s_cover_cache.path[0] = '\0';
-    s_cover_cache.size = 0;
-    s_cover_cache.mtime = 0;
+static void retain_lock_covers(bool keep, bool need_inset) {
+    // 批量预览可跳过失败项，实际锁屏始终重试。仅在内存充足时保留成功输出。
+    // Skip failed attempts only within a preview batch. Retain successful outputs only with ample headroom.
+    ticket_cover_cache_t *c = &s_cover_cache;
+    if (!need_inset) {
+        mm_free(c->inset_gray);
+        c->inset_gray = NULL;
+        c->inset_w = c->inset_h = 0;
+    }
+    if (!keep || (!c->bg_gray && !c->inset_gray) ||
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) {
+        book_ticket_cache_clear();
+        return;
+    }
+    c->bg_tried = c->bg_gray != NULL;
+    c->inset_tried = c->inset_gray != NULL;
 }
 
 void book_ticket_cache_begin(void) {
-    s_cover_cache.enabled = true;
+    s_picker_active = true;
 }
 
-void book_ticket_cache_end(void) {
-    cover_cache_clear_buffers();
-    s_cover_cache.enabled = false;
+void book_ticket_cache_end(bool keep_for_lock) {
+    s_picker_active = false;
+    retain_lock_covers(keep_for_lock, style_uses_inset_cover((uint8_t)app_settings_ticket_style()));
+}
+
+static void prepare_covers(const char *path, const struct stat *st, bool bg, bool inset, bool standby) {
+    ticket_cover_cache_t *c = &s_cover_cache;
+    const unsigned revision = book_store_revision();
+    if (strcmp(c->path, path) || c->size != st->st_size || c->mtime != st->st_mtime ||
+        c->revision != revision) {
+        book_ticket_cache_clear();
+        snprintf(c->path, sizeof(c->path), "%s", path);
+        c->size = st->st_size;
+        c->mtime = st->st_mtime;
+        c->revision = revision;
+    }
+    const bool fetch_bg = bg && !c->bg_gray && (standby || !c->bg_tried);
+    const bool fetch_inset = inset && !c->inset_gray && (standby || !c->inset_tried);
+    if (!fetch_bg && !fetch_inset) return;
+    c->bg_tried |= fetch_bg;
+    c->inset_tried |= fetch_inset;
+    decode_embedded_covers(c, fetch_bg, fetch_inset);
+}
+
+// 原生竖屏每两行对应同一物理字节。按列分块，避免跨整屏反复读改写 PSRAM。
+// Two portrait rows share a physical byte. Tile columns to avoid read-modify-write traffic across the entire frame.
+static bool cover_pack_portrait(uint8_t *fb, const uint8_t *gray, uint8_t contrast) {
+    const int rotation = epd_get_rotation();
+    if (epd_width() != UI_LOCK_HEIGHT || epd_height() != UI_LOCK_WIDTH ||
+        (rotation != EPD_ROT_INVERTED_PORTRAIT && rotation != EPD_ROT_PORTRAIT)) return false;
+    const bool reverse = rotation == EPD_ROT_PORTRAIT;
+    uint8_t (*levels)[256] = mm_alloc(MM_OWNER_FILE_JOB, MM_POOL_PSRAM, 16 * 256, 0, 0);
+    if (!levels) return false;
+    // 查表保留逻辑坐标的 Bayer 相位，反向时交换半字节。
+    // Preserve the logical Bayer phase and swap nibbles for the opposite orientation.
+    for (int phase = 0; phase < 16; ++phase) {
+        const int x = phase & 3, y = phase >> 2;
+        const bool high = (y & 1) != reverse;
+        for (int g = 0; g < 256; ++g) {
+            uint8_t value = ui_image_dither_gray(ui_image_cover_tone(g, contrast), x, y);
+            levels[phase][g] = high ? value & 0xf0 : value >> 4;
+        }
+    }
+    const int stride = UI_LOCK_HEIGHT / 2;
+    for (int left = 0; left < UI_LOCK_WIDTH; left += 32) {
+        const int end = left + 32 < UI_LOCK_WIDTH ? left + 32 : UI_LOCK_WIDTH;
+        for (int y = 0; y < UI_LOCK_HEIGHT; y += 2) {
+            const uint8_t *top = gray + (size_t)y * UI_LOCK_WIDTH;
+            const uint8_t *bottom = top + UI_LOCK_WIDTH;
+            const int col = reverse ? stride - 1 - y / 2 : y / 2;
+            const int phase = (y & 3) * 4;
+            for (int x = left; x < end; ++x) {
+                const int row = reverse ? x : UI_LOCK_WIDTH - 1 - x;
+                const int i = phase + (x & 3);
+                fb[row * stride + col] = levels[i][top[x]] | levels[i + 4][bottom[x]];
+            }
+        }
+    }
+    mm_free(levels);
+    return true;
 }
 
 static void cover_background_draw(uint8_t *fb, const uint8_t *gray, unsigned w, unsigned h) {
@@ -301,6 +387,7 @@ static void cover_background_draw(uint8_t *fb, const uint8_t *gray, unsigned w, 
     }
     const uint8_t contrast = app_settings_system_contrast();
     if (w == UI_LOCK_WIDTH && h == UI_LOCK_HEIGHT) {
+        if (cover_pack_portrait(fb, gray, contrast)) return;
         // 原生 684×1216 灰阶封面逐像素直绘，不做二次缩放。
         // Paint native 684x1216 grayscale cover 1:1 without secondary resampling.
         for (int y = 0; y < UI_LOCK_HEIGHT; ++y) {
@@ -354,10 +441,13 @@ bool book_ticket_live_path(char *out, size_t cap) {
     return true;
 }
 
-bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style) {
+static bool render_ticket(uint8_t *fb, bool cover_background, uint8_t style, bool standby) {
     char path[288];
     const bool use_live_path = book_ticket_live_path(path, sizeof(path));
-    if (!use_live_path && !book_progress_last_path(path, sizeof(path))) return false;
+    if (!use_live_path && !book_progress_last_path(path, sizeof(path))) {
+        book_ticket_cache_clear();
+        return false;
+    }
     struct stat st;
     bool file_valid = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 &&
                       (uint64_t)st.st_size <= UINT32_MAX;
@@ -452,60 +542,21 @@ bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style
     unsigned bg_w = 0, bg_h = 0;
     const uint8_t *inset_ptr = NULL;
     unsigned inset_w = 0, inset_h = 0;
-    uint8_t *owned_bg = NULL;
-    uint8_t *owned_inset = NULL;
     uint8_t *fallback_gray = NULL;
-
-    if (file_valid && book_metadata_supported(path)) {
-        if (s_cover_cache.enabled) {
-            if (strcmp(s_cover_cache.path, path) ||
-                s_cover_cache.size != (int64_t)st.st_size ||
-                s_cover_cache.mtime != (int64_t)st.st_mtime) {
-                cover_cache_clear_buffers();
-                snprintf(s_cover_cache.path, sizeof(s_cover_cache.path), "%s", path);
-                s_cover_cache.size = (int64_t)st.st_size;
-                s_cover_cache.mtime = (int64_t)st.st_mtime;
-            }
-            bool fetch_bg = cover_background && !s_cover_cache.bg_tried;
-            bool fetch_inset = need_inset && !s_cover_cache.inset_tried;
-            if (fetch_bg || fetch_inset) {
-                uint8_t *new_bg = NULL, *new_inset = NULL;
-                unsigned nbw = 0, nbh = 0, niw = 0, nih = 0;
-                (void)decode_embedded_covers(path, (int64_t)st.st_size, (int64_t)st.st_mtime,
-                                             fetch_bg, fetch_inset,
-                                             fetch_bg ? &new_bg : NULL, &nbw, &nbh,
-                                             fetch_inset ? &new_inset : NULL, &niw, &nih);
-                if (fetch_bg) {
-                    s_cover_cache.bg_tried = true;
-                    s_cover_cache.bg_gray = new_bg;
-                    s_cover_cache.bg_w = nbw;
-                    s_cover_cache.bg_h = nbh;
-                }
-                if (fetch_inset) {
-                    s_cover_cache.inset_tried = true;
-                    s_cover_cache.inset_gray = new_inset;
-                    s_cover_cache.inset_w = niw;
-                    s_cover_cache.inset_h = nih;
-                }
-            }
-            if (cover_background && s_cover_cache.bg_gray) {
-                bg_ptr = s_cover_cache.bg_gray;
-                bg_w = s_cover_cache.bg_w;
-                bg_h = s_cover_cache.bg_h;
-            }
-            if (need_inset && s_cover_cache.inset_gray) {
-                inset_ptr = s_cover_cache.inset_gray;
-                inset_w = s_cover_cache.inset_w;
-                inset_h = s_cover_cache.inset_h;
-            }
-        } else {
-            (void)decode_embedded_covers(path, (int64_t)st.st_size, (int64_t)st.st_mtime,
-                                         cover_background, need_inset,
-                                         cover_background ? &owned_bg : NULL, &bg_w, &bg_h,
-                                         need_inset ? &owned_inset : NULL, &inset_w, &inset_h);
-            bg_ptr = owned_bg;
-            inset_ptr = owned_inset;
+    if (file_valid && book_metadata_supported(path) && (cover_background || need_inset)) {
+        prepare_covers(path, &st, cover_background, need_inset, standby);
+        if (cover_background) {
+            bg_ptr = s_cover_cache.bg_gray;
+            bg_w = s_cover_cache.bg_w;
+            bg_h = s_cover_cache.bg_h;
         }
+        if (need_inset) {
+            inset_ptr = s_cover_cache.inset_gray;
+            inset_w = s_cover_cache.inset_w;
+            inset_h = s_cover_cache.inset_h;
+        }
+    } else if (!file_valid || !s_picker_active) {
+        book_ticket_cache_clear();
     }
     if ((cover_background && !bg_ptr) || (need_inset && !inset_ptr)) {
         fallback_gray = cover_load(path, data.title, data.author);
@@ -529,11 +580,14 @@ bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style
     data.cover_background = cover_background;
     data.contrast = app_settings_system_contrast();
     if (cover_background) cover_background_draw(fb, bg_ptr, bg_w, bg_h);
-    mm_free(owned_bg);
     book_ticket_style_draw(fb, style, &data);
-    mm_free(owned_inset);
     mm_free(fallback_gray);
+    if (!s_picker_active) retain_lock_covers(standby && cover_background, need_inset);
     return true;
+}
+
+bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style) {
+    return render_ticket(fb, cover_background, style, false);
 }
 
 bool book_ticket_preview(uint8_t *fb, bool cover_background) {
@@ -542,6 +596,6 @@ bool book_ticket_preview(uint8_t *fb, bool cover_background) {
 
 bool book_ticket_draw(uint8_t *fb, bool reader_background) {
     (void)reader_background;
-    return book_ticket_preview_style(fb, app_settings_ticket_background() == APP_TICKET_BACKGROUND_COVER,
-                                     (uint8_t)app_settings_ticket_style());
+    return render_ticket(fb, app_settings_ticket_background() == APP_TICKET_BACKGROUND_COVER,
+                         (uint8_t)app_settings_ticket_style(), true);
 }

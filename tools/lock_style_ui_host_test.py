@@ -172,7 +172,8 @@ static const uint8_t *lock_images_pixels(const char *p,lock_image_mode_t mode,bo
 }
 static unsigned ticket_cache_begins,ticket_cache_ends;static bool ticket_cache_active;
 static void book_ticket_cache_begin(void){++ticket_cache_begins;ticket_cache_active=true;}
-static void book_ticket_cache_end(void){++ticket_cache_ends;ticket_cache_active=false;}
+#define APP_TICKET_BACKGROUND_COVER 1
+static void book_ticket_cache_end(bool keep){if(keep)assert(selected_style==0&&ticket_choice==1);++ticket_cache_ends;ticket_cache_active=false;}
 static bool book_ticket_preview_style(uint8_t *fb,bool cover,uint8_t style){++face_prepares;last_preview_style=style;if(ticket_preview_failed)return false;unsigned nib=cover?(5u+(style&7u)):(15u-(style&3u));fixture_frame(fb,cover?"ticket-cover":"ticket-transparent",(int)((nib<<4)|nib));return true;}
 static bool book_ticket_preview(uint8_t *fb,bool cover){return book_ticket_preview_style(fb,cover,(uint8_t)ticket_style_choice);}
 static bool book_lock_collage_preview(uint8_t *fb){++face_prepares;fixture_frame(fb,"collage-native",0xbb);return true;}

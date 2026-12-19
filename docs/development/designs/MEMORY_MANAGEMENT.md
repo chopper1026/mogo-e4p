@@ -110,6 +110,7 @@ Any task may request cleanup; only the UI loop advances `mm_tick`. Quick control
 | 参与者 / Participant | 回收范围和门控 / Eviction and guards |
 | --- | --- |
 | `app_lifecycle_memory_clean` | USB 存储或 OTA 忙时返回 PARTIAL。/ Return PARTIAL during USB storage or a busy OTA operation. |
+| `book_ticket_cache_clear` | 阅读预绘成功交还后，释放待机票根与预览共用的单书高清灰度图，计入 UI 缓存，最多 1,181,952 字节。保留预览会话，下次绘制按需生成。/ After reader prefetch releases its resources, drop up to 1,181,952 bytes of single-book gray planes tracked as UI cache. Keep the picker session active and rebuild on demand. |
 | `reader_prefetch_trim` | 尝试绘制锁，不等待；繁忙时返回 PARTIAL并保留共享字体。成功时丢弃目标与帧，保留任务和锁供重建。/ Try the draw lock without waiting; retain shared fonts when busy. Otherwise discard the target/frame and retain the worker/locks for reuse. |
 | `ttf_font_cache_clear_all` | 清空全部字体槽的字形位图（共享上限通常为 320 KiB，大字库准入后为 1 MiB），释放文件块/run 缓冲及流式扩展字框（含暂存槽，每槽最多 80 KiB）；保留字体来源、装载信息和阅读状态。/ Clear glyphs (shared cap 320 KiB, or 1 MiB for admitted large fonts) and release file block/run buffers and streamed bounds (up to 80 KiB per slot, including the stashed face), retaining faces and reading state. |
 | `ui_font_cache_clear` | 释放 UI 字形位图和槽数组；内置字体元数据保留，下次绘制按需重建。/ Free UI glyph bitmaps and their slot array, retaining built-in face metadata for lazy reconstruction. |

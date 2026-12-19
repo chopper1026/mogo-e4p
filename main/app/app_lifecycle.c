@@ -7,6 +7,7 @@
 #include "app_content_open.h"
 #include "app_registry.h"
 #include "boot_state.h"
+#include "book/book_ticket.h"
 #include "time_service.h"
 #include "weather_service.h"
 #include "weather_bg_service.h"
@@ -102,6 +103,7 @@ bool app_lifecycle_memory_clean(mm_clean_reason_t reason) {
     // 推屏已经交还阅读借用；防御性地尝试锁，繁忙时保留所有共享字体资源。
     // Presentation has returned reader borrows; defensively try the lock and retain shared fonts while busy.
     if (!reader_prefetch_trim()) return false;
+    book_ticket_cache_clear();
     (void)ttf_font_cache_clear_all();
     (void)ttf_font_preview_cache_clear();
     (void)ui_font_cache_clear();

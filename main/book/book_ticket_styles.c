@@ -196,23 +196,21 @@ static bool tkt_perf_inside(int lx, int ly, int w, int h, int pitch, int r, int 
 static void tkt_perforated_paper(uint8_t *fb, int x0, int y0, int w, int h,
                                  int pitch, int r, uint8_t fill, uint8_t outline,
                                  bool shadow, int tear_y) {
-    if (shadow) {
-        const int sdx = 7, sdy = 9;
-        for (int ly = 0; ly < h; ++ly) {
-            for (int lx = 0; lx < w; ++lx) {
-                int sx = x0 + lx + sdx, sy = y0 + ly + sdy;
-                if (!tkt_in(sx, sy)) continue;
-                // 只在主纸片之外绘制阴影 / Only shadow outside the stamp silhouette itself.
-                if (tkt_perf_inside(sx - x0, sy - y0, w, h, pitch, r, tear_y)) continue;
-                if (tkt_perf_inside(lx, ly, w, h, pitch, r, tear_y)) tkt_darken_px(fb, sx, sy, 152);
-            }
-        }
-    }
+    // 中央实心区的四邻点与偏移后的阴影落点均在纸内。一次填满，只在边带逐像素判定。
+    // The solid core, its four neighbors and its shadow destinations all lie inside the paper.
+    // Fill it in one pass and evaluate only the edge bands pixel by pixel.
+    const int dx = shadow ? 7 : 0, dy = shadow ? 9 : 0;
+    const int left = (tear_y > 0 ? r * 3 / 2 : r) + 1, top = r + 1;
+    const int right = w - left - dx, bottom = h - top - dy;
+    tkt_fill_rect(fb, x0 + left, y0 + top, right - left, bottom - top, fill);
     for (int ly = 0; ly < h; ++ly) {
-        int py = y0 + ly;
-        if (py < 0 || py >= TKT_H) continue;
+        const bool skip_core = ly >= top && ly < bottom && right > left;
+        const int py = y0 + ly;
         for (int lx = 0; lx < w; ++lx) {
+            if (skip_core && lx == left) lx = right;
             if (!tkt_perf_inside(lx, ly, w, h, pitch, r, tear_y)) continue;
+            if (shadow && !tkt_perf_inside(lx + dx, ly + dy, w, h, pitch, r, tear_y))
+                tkt_darken_px(fb, x0 + lx + dx, py + dy, 152);
             bool border = !tkt_perf_inside(lx - 1, ly, w, h, pitch, r, tear_y) ||
                           !tkt_perf_inside(lx + 1, ly, w, h, pitch, r, tear_y) ||
                           !tkt_perf_inside(lx, ly - 1, w, h, pitch, r, tear_y) ||

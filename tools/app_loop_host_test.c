@@ -1810,6 +1810,7 @@ void ui_avatar_invalidate(void) {}
 bool home_library_quiesce(unsigned timeout){(void)timeout;return true;}
 bool book_cover_jobs_quiesce(unsigned timeout){(void)timeout;return true;}
 void book_lock_collage_invalidate(void) {}
+void book_ticket_cache_clear(void) {}
 
 bool ble_pt_connected(void) { return false; }
 const char *ble_pt_enable_block_reason(void) { return NULL; }

@@ -72,6 +72,8 @@ bool lock_images_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 void lock_images_close(void){event('T');}
 bool ui_avatar_quiesce(unsigned timeout_ms) { assert(timeout_ms == 0); event('V'); return avatar_ok; }
 void book_lock_collage_invalidate(void) { event('C'); }
+static unsigned ticket_clears;
+void book_ticket_cache_clear(void) { ++ticket_clears; }
 void ui_text_set_system_font(bool active) { assert(!active); event('S'); }
 static void lost(app_ctx_t *ctx) { assert(ctx); event('L'); ++lost_count; }
 static void ready(app_ctx_t *ctx) { assert(ctx); event('R'); ++ready_count; }
@@ -101,7 +103,7 @@ int main(void) {
     // Quiesce covers before closing the page, then fall back the face; never notify twice.
     status = -9; builtin = false; quiesce_ok = false;
     assert(app_media_poll(&ctx, &page, &mounted, &invalidated)); expect("ITAQCJLBS");
-    assert(!mounted && invalidated && lost_count == 1);
+    assert(!mounted && invalidated && lost_count == 1 && ticket_clears == 2);
     assert(!app_media_poll(&ctx, &page, &mounted, &invalidated)); expect("I");
     info.present = true;
     // 重挂前两个后台使用者都必须交还；失败不重复通知页面，也不访问卡。
@@ -126,12 +128,12 @@ int main(void) {
     assert(remounts == 2);
     status = ESP_OK; info.mounted = true;
     assert(!app_media_poll(&ctx, &page, &mounted, &invalidated)); expect("ITAQCjR");
-    assert(mounted && !invalidated && ready_count == 2);
+    assert(mounted && !invalidated && ready_count == 2 && ticket_clears == 3);
     // USB 所有权期间不访问卡、不发失效通知；退出后走已有就绪通知。
     // Under USB ownership, never access the card or signal loss; exiting uses the existing ready notification.
     usb = true; invalidated = true;
     assert(!app_media_poll(&ctx, &page, &mounted, &invalidated)); expect("");
-    assert(!mounted && !invalidated);
+    assert(!mounted && !invalidated && ticket_clears == 4);
     usb = false;
     assert(!app_media_poll(&ctx, &page, &mounted, &invalidated)); expect("ITAQCjR");
     // 没有页面回调及尚无可用字体时，仍正确传播失效并选择系统回退。

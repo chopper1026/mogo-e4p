@@ -82,6 +82,30 @@ static uint8_t *read_file(const char *path, size_t *size) {
     fclose(file); *size = (size_t)n; return data;
 }
 
+// 双输出与两次单独解码逐字节一致。/ Verify both crops byte-for-byte against independent decodes.
+static void check_pair(const char *path) {
+    size_t size;
+    uint8_t *data = read_file(path, &size);
+    const bool png = strstr(path, ".png") != NULL;
+    image_gray_output_t bg = {malloc(684*1216), 684, 1216};
+    image_gray_output_t inset = {malloc(512*682), 512, 682};
+    uint8_t *reference = malloc(684*1216);
+    assert(bg.pixels && inset.pixels && reference);
+    assert(image_try_grayscale_pair(data, size, png, bg, inset) && !live);
+    assert(book_image_grayscale(data, size, png, bg.width, bg.height, reference));
+    assert(!memcmp(bg.pixels, reference, bg.width*bg.height));
+    assert(book_image_grayscale(data, size, png, inset.width, inset.height, reference));
+    assert(!memcmp(inset.pixels, reference, inset.width*inset.height));
+    // 逐次拒绝平面、PNG 行缓冲和两幅输出的采样表。/ Fail the plane, PNG row and both sets of maps in turn.
+    for (int i = 0; i < (png ? 6 : 5); ++i) {
+        fail_after = i;
+        assert(!image_try_grayscale_pair(data, size, png, bg, inset) && !live);
+        fail_after = -1;
+    }
+    assert(!image_try_grayscale_pair(data, size, png, bg, bg) && !live);
+    free(reference); free(inset.pixels); free(bg.pixels); free(data);
+}
+
 static void check_webp(const char *path) {
     size_t size = 0; uint8_t *data = read_file(path, &size);
     unsigned w = 0, h = 0; uint8_t out[64 + 16];
@@ -192,6 +216,8 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < 4; ++i) assert(!pthread_join(threads[i], NULL));
         assert(!live);
         puts("PASS: concurrent lossy/lossless/alpha initialization and decoding");
+    } else if (!strcmp(argv[1], "pair")) {
+        for (int i = 2; i < argc; ++i) check_pair(argv[i]);
     } else if (!strcmp(argv[1], "comic")) {
         size_t size = 0;
         uint8_t *data = read_file(argv[2], &size);
