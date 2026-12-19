@@ -1,6 +1,6 @@
 # 壁纸 / Wallpaper
 
-设置 → 个性化功能 → 壁纸提供「待机壁纸」「关机壁纸」两个页签；切换页签不修改任何已保存选择。主页左侧预览当前浏览的样式，右侧黑底表示正在浏览，勾选表示已启用，保存成功后才更新勾选。下方只显示当前样式适用的选项。待机页点「自定义图片」「透明书封」或「日历」仅展开选项，不替换当前样式。票根分类使用记住的背景，拼贴、时钟和书籍封面点选即启用。「简约时钟」沿用上次的[时钟方向](LOCK_CLOCK.md)，下方可切换竖屏（默认）或横屏，保存成功后更新预览。
+设置 → 个性化功能 → 壁纸提供「待机壁纸」「关机壁纸」两个页签；切换页签不修改任何已保存选择。主页左侧预览当前浏览的样式，右侧黑底表示正在浏览，勾选表示已启用，保存成功后才更新勾选。下方只显示当前样式适用的选项。待机页点「自定义图片」或「透明书封」仅展开选项。其余样式点选即启用。两个页签各自记住日历版式、票根样式和背景，再次点选「日历」或「阅读票根」即可沿用。「简约时钟」沿用上次的[时钟方向](LOCK_CLOCK.md)，下方可切换竖屏（默认）或横屏，保存成功后更新预览。
 
 浏览自定义图片或透明书封时，主页与相册下方的「显示方式」均可选择「裁剪填满」或「完整显示」。裁剪填满按屏幕比例铺满并裁掉超出边缘的部分；完整显示保持图片原比例，缩放到屏幕内。普通壁纸留白，透明书封透出底页。两种显示方式分别保存，切换图片或重启后仍保留；壁纸旧设置默认使用裁剪填满，透明书封默认完整显示以保持既有行为。
 
@@ -58,8 +58,8 @@ EPUB/MOBI prefer embedded artwork, with grayscale output bounded to 560×1000 (c
 「关机壁纸」提供自定义图片、阅读票根、书架拼贴、日历、书籍封面和系统默认六种样式，不再提供留白；旧留白配置自动迁移为系统默认。系统默认显示「mogo 已关机」及开机提示。其余样式可开关关机提示，开启时在底部居中显示 36 px 单行提示，避开拼贴右下角书籍数量及其描边。使用与待机壁纸分别保存的选择。票根背景可选纯白或封面背景，日历可选老黄历或万年历，两项均不修改待机页设置。关机时使用最新阅读记录、书架封面或当前日期生成；无可用素材或生成失败时使用系统画面。拼贴预览沿用上次成功生成的快照。
 The shutdown tab offers custom wallpaper, reading ticket, shelf collage, calendar, book cover and the built-in face. The optional 36 px single-line bottom-center notice leaves the collage count and outline untouched. Retired white settings migrate to the built-in face. Ticket backgrounds and calendar variants are saved independently of standby art. Shutdown generates current content and falls back to the built-in face if unavailable; collage previews use the last valid snapshot.
 
-自定义壁纸可选裁剪填满或完整显示；完整显示按原比例缩放、四周留白。浏览分类不启用，点选图片且TF缓存和设置保存成功后才应用；票根和日历在下方点选选项后启用，拼贴、书籍封面和系统默认点选即启用。保存过程中取景与提示开关不改写待提交的图片。另选、翻页、长按预览、切换目录或页签、返回、离页或失卡取消尚未提交的选择；失败保留原选择。
-Custom art supports independent crop/contain framing. Browsing does not enable it; completed image preparation and a successful save apply it. Ticket and calendar require an inline option; collage, book cover and the built-in face activate directly. Navigation and media loss cancel unpublished work; failures retain the prior selection.
+自定义壁纸可选裁剪填满或完整显示；完整显示按原比例缩放、四周留白。自定义图片在选图并成功保存 TF 缓存和设置后启用。其余关机样式点选即启用，日历沿用上次的版式，阅读票根沿用上次的样式和背景。保存过程中取景与提示开关不改写待提交的图片。另选、翻页、长按预览、切换目录或页签、返回、离页或失卡取消尚未提交的选择；失败保留原选择。
+Custom art supports independent crop/contain framing. Browsing does not enable it; completed image preparation and a successful save apply it. All other shutdown styles activate on tap. Calendar reuses its last layout and Reading Ticket keeps its last design and background. Navigation and media loss cancel unpublished work; failures retain the prior selection.
 
 电源菜单关机和待机方式「彻底关机」直接显示关机画面；仅浅睡继续显示原锁屏，定时浅睡在10/30/60分钟到期后切换关机画面再断电，提前唤醒取消本轮倒计时。时钟在浅睡中更新，关机后使用静态关机图；重启沿用重启画面。关机画面推屏失败不执行断电；断电交接失败时，菜单关机返回可操作原页，锁屏/定时入口恢复受密码保护的锁屏等待，不因超时解锁。
 Menu shutdown and immediate-off standby present shutdown art directly. Light sleep retains its lock; timed sleep switches to shutdown art at expiry before powering off, while early wake cancels that countdown. Restart retains its own face. A failed present blocks power-off; failed handoff restores the current page or protected locked waiting, never an unlocked timeout.

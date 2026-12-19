@@ -1415,7 +1415,7 @@ static void select_style(int i) {
     leave_selection();
     if (s_off_tab) {
         s_off_browse = off_values[i];
-        if (!images_tab() && !is_ticket() && !is_calendar()) {
+        if (!images_tab() && saved_style() != browsed_style()) {
             app_shutdown_wallpaper_t value = *app_settings_shutdown_wallpaper();
             value.style = (uint8_t)s_off_browse;
             off_save(value);
@@ -1423,13 +1423,13 @@ static void select_style(int i) {
         restore_off_preview();
     } else {
         s_tab = i;
-        if (is_ticket())
-            save_choice(NULL, app_settings_ticket_background());
+        if (is_ticket() || is_calendar())
+            save_choice(NULL, variant());
         else if (is_cover())
             save_choice(NULL, app_settings_lock_cover_crop());
         else if (is_clock())
             save_choice(NULL, app_settings_clock_landscape());
-        else if (!images_tab() && !is_calendar())
+        else if (!images_tab())
             save_choice(NULL, 0);
     }
     request_images();

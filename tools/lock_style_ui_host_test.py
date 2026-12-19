@@ -371,9 +371,16 @@ int main(int argc,char **argv){
   ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/shutdown-custom-%u.raw",argv[1],font_percent);save(file,fb);
   unsigned ticket_before=ticket_choice,calendar_before=calendar_choice;
   for(int mode=1;mode<OFF_STYLE_COUNT;++mode){
-   assert(style(mode)&&s_off_browse==off_values[mode]);pump();
+   // 内置关机样式直接启用，保存失败时保留原勾选。/ Built-in shutdown faces activate on tap and retain the old check on failure.
    if(mode==1||mode==3){
-    assert(off_value.style!=off_values[mode]);
+    uint8_t previous=off_value.style;
+    off_commit_failure=true;
+    assert(style(mode)&&saved_style()==previous&&strstr(s_notice,"保存失败"));
+    off_commit_failure=false;
+   }
+   assert(style(mode)&&s_off_browse==off_values[mode]);pump();
+   assert(saved_style()==off_values[mode]);
+   if(mode==1||mode==3){
     assert(control(ROW_VARIANT,1)&&off_value.style==off_values[mode]);
     assert((mode==1?off_value.ticket_background:off_value.calendar_style)==1);
     if(mode==1){
@@ -385,10 +392,13 @@ int main(int argc,char **argv){
      assert(pick_ticket(2)&&off_ticket_style_choice==APP_TICKET_STYLE_OBI_V_SPLIT&&off_value.style==APP_OFF_TICKET);
      assert(ticket_style_choice==lock_tkt_before);
      assert(ui_lock_style_back()&&!s_ticket_gallery);
+     assert(style(5)&&style(mode)&&saved_style()==APP_OFF_TICKET);
+     assert(off_value.ticket_background==1&&off_ticket_style_choice==APP_TICKET_STYLE_OBI_V_SPLIT);
      off_ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;
+    }else{
+     assert(style(5)&&style(mode)&&saved_style()==APP_OFF_CALENDAR&&off_value.calendar_style==1);
     }
    }else{
-    assert(off_value.style==off_values[mode]);
     if(off_value.style==APP_OFF_BOOK_COVER){
      assert(!tap(36,762));check_cover_panel(fb,true,true);
      off_commit_failure=true;assert(control(ROW_FIT,0)&&!off_value.cover_crop);off_commit_failure=false;
@@ -415,6 +425,10 @@ int main(int argc,char **argv){
   assert(style(4)&&s_tab==4);unsigned before=writes;
   assert(!tap(309,861)&&!tap(648,861)&&writes==before);
   assert(tap(580,861)&&selected_style==4&&calendar_choice==1);
+  // 从时钟切回日历时沿用万年历，无需再点版式。/ Returning from clock restores the monthly calendar in one tap.
+  assert(style(5)&&saved_style()==APP_LOCK_STYLE_CLOCK);
+  failed_save=true;assert(style(4)&&saved_style()==APP_LOCK_STYLE_CLOCK&&strstr(s_notice,"保存失败"));failed_save=false;
+  assert(style(4)&&saved_style()==4&&calendar_choice==1&&off_value.style==APP_OFF_SYSTEM);
   failed_save=true;assert(control(ROW_VARIANT,0)&&calendar_choice==1&&strstr(s_notice,"保存失败"));failed_save=false;
   assert(style(1)&&s_tab==1);assert(control(ROW_VARIANT,1)&&selected_style==0&&ticket_choice==1);
   assert(style(0)&&s_tab==0);assert(tap(590,986)&&wallpaper_mode==1&&image_mode()==LOCK_IMAGE_FIT);
