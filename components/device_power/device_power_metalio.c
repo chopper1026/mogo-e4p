@@ -1127,6 +1127,8 @@ static int64_t s_batt_last_save_us;
 // 涓流判满的确认窗口起点（µs，-1 表示未在窗口内）。 / Start of the taper-full
 // confirmation window (µs; -1 when outside the window).
 static int64_t s_batt_full_since_us = -1;
+static pmu_charge_indicator_t s_pending_indicator;
+static int64_t s_pending_since_us = -1;
 static int64_t s_batt_poll_us;
 static bool s_batt_poll_reusable, s_batt_lock_idle;
 
@@ -1302,6 +1304,34 @@ void device_power_key_sampler_pause_for_sleep(void) {
     key_unlock();
 }
 
+// 只记住本轮有效判满，不能从取整的百分比、空闲或 VBUS 编码推断已满。
+// Retain only an observed full event, never infer one from rounded SOC, idle or VBUS codes.
+static void batt_update_indicator(int64_t now, bool valid, bool charging, bool done, int mv, int ma) {
+    const pmu_charge_indicator_t old = s_snap.charge_indicator;
+    const bool was_full = old == PMU_INDICATOR_TAPER || old == PMU_INDICATOR_FULL;
+    pmu_charge_indicator_t next = PMU_INDICATOR_NONE;
+    if (valid) {
+        const bool retain = was_full && pmu_battery_percent(&s_snap) == 100 &&
+                            ma < BATT_FULL_MA && ma > (charging ? -BATT_FULL_DISCHARGE_MA : -5);
+        const bool full = mv >= BATT_DONE_MIN_MV && (done || retain);
+        if (charging) next = full ? PMU_INDICATOR_TAPER : PMU_INDICATOR_CHARGING;
+        else if (full) next = PMU_INDICATOR_FULL;
+    }
+    // 停充、失效与放电需跨采样确认，避免短暂回充切换造成闪动。仅在新采样时推进。
+    // Confirm stops, errors and discharge across polls to ignore brief recharge transitions.
+    if (old != PMU_INDICATOR_NONE && next != old &&
+        (next == PMU_INDICATOR_NONE || next == PMU_INDICATOR_FULL)) {
+        if (s_pending_indicator != next || s_pending_since_us < 0 || now < s_pending_since_us) {
+            s_pending_indicator = next;
+            s_pending_since_us = now;
+            return;
+        }
+        if (now - s_pending_since_us < KEY_LOCK_BATT_POLL_US) return;
+    }
+    s_pending_since_us = -1;
+    s_snap.charge_indicator = next;
+}
+
 static void poll_battery(void) {
     const int64_t now = esp_timer_get_time();
     s_batt_poll_reusable = false;
@@ -1392,6 +1422,9 @@ static void poll_battery(void) {
     } else {
         s_snap.flags &= ~PMU_STATUS_BATTERY_VALID;
     }
+
+    batt_update_indicator(now, have_v && have_i && have_chg && !s_charger_uv_shutdown,
+                          charging, charge_done, mv, ma);
 
     // 学习直接消费本轮采样，不经过日志开关、队列或卡；欠压路径不等待保存。
     // Learning consumes this poll directly, independent of log switches, queues and cards; undervoltage never waits for persistence.
@@ -1486,6 +1519,7 @@ esp_err_t device_power_init(i2c_master_bus_handle_t bus_handle,
     s_batt_poll_reusable = false;
     s_bus = bus_handle;
     memset(&s_snap, 0, sizeof(s_snap));
+    s_pending_since_us = -1;
 
     (void)add_dev(BQ27220_ADDR, &s_bq);
     (void)add_dev(CX25601N_ADDR, &s_cx);

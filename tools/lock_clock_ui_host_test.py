@@ -18,7 +18,8 @@ def run(work):
     code=host.host_preamble()
     begin,end=code.index('static struct {void *p;'),code.index('static enum EpdRotation')
     code=code[:begin]+r'''
-void *heap_caps_malloc(size_t n,int c){(void)c;return malloc(n);}
+static bool fail_underlay;
+void *heap_caps_malloc(size_t n,int c){(void)c;return fail_underlay && n==3328 ? NULL : malloc(n);}
 void *heap_caps_calloc(size_t n,size_t z,int c){(void)c;return calloc(n,z);}
 void *heap_caps_realloc(void *p,size_t n,int c){(void)c;return realloc(p,n);}
 void heap_caps_free(void *p){free(p);}
@@ -31,24 +32,90 @@ void lock_pin_wipe(void *p,unsigned n){memset(p,0,n);}
     code=code.replace('int epd_rotated_display_height(void){return 1216;}',host.function('epd_rotated_display_height',ROOT/'components/epdiy/src/epdiy.c'))
     code+=host.function('epd_set_rotation',ROOT/'components/epdiy/src/epdiy.c')+'\n#include "display_orientation.c"\n'
     code+=host.epdiy_slices()+host.function('ui_control_gray',ROOT/'main/ui/ui_kit.h')+'\n'
-    for name in ('clamp_radius','draw_arc','ui_draw_round_rect_raw','ui_draw_round_rect','ui_fill_round_rect_raw','ui_fill_round_rect','ui_read_pixel','icon_row_decode', 'icon_nibble','ui_draw_icon'):
+    for name in ('ui_inset_rect','clamp_radius','draw_arc','ui_draw_round_rect_raw','ui_draw_round_rect','ui_fill_round_rect_raw','ui_fill_round_rect','ui_read_pixel','icon_row_decode', 'icon_nibble','ui_draw_icon'):
         code+=host.function(name,ROOT/'main/ui/ui_kit.c')+'\n'
     code+=r'''
 #define UI_NAV_BOLT_ICON_PX 26
-typedef struct {int percent;bool charging;} pmu_snapshot_t;
-static pmu_snapshot_t sample={76,false};
+enum {PMU_INDICATOR_NONE,PMU_INDICATOR_CHARGING,PMU_INDICATOR_TAPER,PMU_INDICATOR_FULL};
+typedef struct {int percent;bool charging;int charge_indicator;} pmu_snapshot_t;
+static pmu_snapshot_t sample={.percent=76};
 static bool landscape;
 static bool app_settings_clock_landscape(void){return landscape;}
 static const pmu_snapshot_t *device_power_get(void){return &sample;}
 static int pmu_battery_percent(const pmu_snapshot_t *p){return p->percent;}
 static bool pmu_battery_charging(const pmu_snapshot_t *p){return p->charging;}
 '''
+    code+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/ui/ui_lock_charge.c').read_text(),flags=re.M)
     code+=host.function('ui_nav_battery_draw',ROOT/'main/ui/ui_nav.c')+'\n'
     code+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/ui/ui_lock_clock.c').read_text(),flags=re.M)
     code+='\n#include "assets/clock_digits.h"\n' if '#include "assets/clock_digits.h"' not in code else ''
     # Generated data must precede the production functions.
     code=code.replace('EpdRect ui_lock_clock_area(void)', '#include "assets/clock_digits.h"\nEpdRect ui_lock_clock_area(void)',1)
     code+=r'''
+#include "esp_heap_caps.h"
+#define APP_LOCK_STYLE_CLOCK 5
+#define DISPLAY_REFRESH_DETAIL 1
+#define DISPLAY_REFRESH_DEFAULT 0
+typedef struct {uint8_t *fb;} EpdiyHighlevelState;
+enum EpdDrawError {EPD_DRAW_SUCCESS,SCAN_FAILED};
+static bool rails, power, fail_scan, fail_wake;
+static int style;
+static int64_t now_us;
+static int64_t esp_timer_get_time(void){return now_us;}
+static int app_settings_lock_style(void){return style;}
+static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *hl){return hl->fb;}
+static int board_ioe_wake(void){assert(!rails&&!power);rails=true;return fail_wake?-1:ESP_OK;}
+static int board_ioe_sleep(bool off){assert(!off&&rails&&!power);rails=false;return ESP_OK;}
+static void epd_poweron(void){assert(rails&&!power);power=true;}
+static void epd_poweroff(void){assert(rails&&power);power=false;}
+static enum EpdDrawError display_refresh_area(EpdiyHighlevelState *hl,int intent,EpdRect area,int flags){
+    assert(hl&&power&&rails&&intent==DISPLAY_REFRESH_DETAIL&&!flags);
+    assert(area.width==128&&area.height==52&&area.x==(style==4?278:524)&&area.y==(style==4?12:32));
+    return fail_scan?SCAN_FAILED:EPD_DRAW_SUCCESS;
+}
+static void guard_draw_result(EpdiyHighlevelState *hl,enum EpdDrawError result){assert(hl&&result==fail_scan);}
+'''
+    code+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/lock/lock_charge.c').read_text(),flags=re.M)
+    code+=r'''
+static void check_overlay(uint8_t *fb,const char *folder){
+    EpdiyHighlevelState hl={fb};
+    const size_t bytes=684*1216/2;
+    uint8_t *base=malloc(bytes);assert(base);
+    for(size_t i=0;i<bytes;++i)base[i]=(uint8_t)(i*73);
+    memcpy(fb,base,bytes);
+    for(style=0;style<=6;++style){
+        sample.charge_indicator=PMU_INDICATOR_CHARGING;
+        lock_charge_begin(fb);assert((memcmp(base,fb,bytes)==0)==(style==APP_LOCK_STYLE_CLOCK));
+        if(style==4)assert(charge_area().x==278&&charge_area().y==12);
+        lock_charge_end(fb,true);assert(!memcmp(base,fb,bytes)&&!lock_charge_due());
+    }
+    sample.percent=79;now_us=59999999;assert(!lock_charge_due());
+    ++now_us;assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due());
+    sample.charge_indicator=PMU_INDICATOR_TAPER;fail_wake=true;
+    assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due()&&!rails&&!power);
+    now_us+=2000000;fail_wake=false;fail_scan=true;
+    assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due()&&!rails&&!power);
+    now_us+=2000000;fail_scan=false;fail_underlay=true;
+    assert(lock_charge_due()&&!lock_charge_tick(&hl)&&!lock_charge_due()&&!rails&&!power);
+    now_us+=30000000;fail_underlay=false;
+    assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due());
+    sample.charge_indicator=PMU_INDICATOR_FULL;
+    assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due());
+    sample.charge_indicator=PMU_INDICATOR_NONE;
+    assert(lock_charge_due()&&lock_charge_tick(&hl)&&!lock_charge_due());
+    assert(!memcmp(base,fb,bytes)&&!power&&!rails);free(base);
+    memset(fb,0x77,bytes);
+    const int levels[]={78,100,100,100,8,99};
+    for(unsigned i=0;i<sizeof(levels)/sizeof(levels[0]);++i){
+        sample.charge_indicator=i==2?PMU_INDICATOR_TAPER:i==3?PMU_INDICATOR_FULL:PMU_INDICATOR_CHARGING;
+        sample.percent=levels[i];
+        lock_charge_begin(fb);
+        char path[1024];snprintf(path,sizeof(path),"%s/clock-badge-%u.raw",folder,i);save(path,fb);
+        lock_charge_end(fb,true);
+        for(size_t j=0;j<bytes;++j)assert(fb[j]==0x77);
+    }
+    sample.charge_indicator=PMU_INDICATOR_NONE;
+}
 static void check_bounds(uint8_t *fb,ui_lock_clock_face_t face){
     enum EpdRotation before=epd_get_rotation();
     memset(fb,0x55,684*1216/2);ui_lock_clock_draw(fb,&face);EpdRect a=ui_lock_clock_area();
@@ -81,23 +148,28 @@ static void check_battery_contrast(void){
 }
 int main(int argc,char **argv){
  assert(argc==2&&ttf_font_open_builtin()==ESP_OK);check_battery_contrast();uint8_t *fb=malloc(684*1216/2);assert(fb);char path[1024];
- ui_lock_clock_face_t face={true,16,48,11,10,2};
+ check_overlay(fb,argv[1]);
+ ui_lock_clock_face_t face={true,16,48,11,10,2,{0}};sample.charging=false;sample.percent=78;
  for(int digit=0;digit<10;++digit){face.hour=digit*2;face.minute=digit*6;face.weekday=digit%7;check_bounds(fb,face);}
- face=(ui_lock_clock_face_t){true,16,48,11,10,2};
+ face=(ui_lock_clock_face_t){true,16,48,11,10,2,{0}};
  const char *names[]={"clock-lockscreen-host","clock-midnight","clock-last-minute","clock-uncalibrated","clock-charging"};
  for(int i=0;i<5;++i){
   if(i==1){face.hour=face.minute=0;face.month=1;face.day=1;face.weekday=5;}
   if(i==2){face.hour=23;face.minute=59;face.month=12;face.day=31;face.weekday=4;}
   if(i==3)face.valid=false;
-  if(i==4){face=(ui_lock_clock_face_t){true,16,48,11,10,2};sample.charging=true;}
+  if(i==4){face=(ui_lock_clock_face_t){true,16,48,11,10,2,{0}};sample.charging=true;}
+  sample.charge_indicator=sample.charging ? PMU_INDICATOR_CHARGING : PMU_INDICATOR_NONE;
+  face.charge=ui_lock_charge_current();
   check_bounds(fb,face);memset(fb,255,684*1216/2);ui_lock_clock_draw(fb,&face);
   snprintf(path,sizeof(path),"%s/%s.raw",argv[1],names[i]);save(path,fb);
  }
  landscape=true;sample.charging=false;display_orientation_set(DISPLAY_ORIENTATION_PORTRAIT);
  for(int digit=0;digit<10;++digit){face.hour=digit*2;face.minute=digit*6;face.weekday=digit%7;check_bounds(fb,face);}
- face=(ui_lock_clock_face_t){true,8,26,12,17,4};
+ face=(ui_lock_clock_face_t){true,8,26,12,17,4,{0}};
  for(int i=0;i<3;++i){
   sample.charging=i==1;face.valid=i!=2;
+  sample.charge_indicator=sample.charging ? PMU_INDICATOR_CHARGING : PMU_INDICATOR_NONE;
+  face.charge=ui_lock_charge_current();
   check_bounds(fb,face);memset(fb,255,684*1216/2);ui_lock_clock_draw(fb,&face);
   snprintf(path,sizeof(path),"%s/clock-landscape-%d.raw",argv[1],i);save(path,fb);
  }

@@ -159,6 +159,8 @@ idf_component_register(
         "lock/lock_pin_flow.c"
         "lock/lock_screen.c"
         "lock/lock_calendar.c"
+        "lock/lock_charge.c"
+        "ui/ui_lock_charge.c"
         "lock/lock_clock.c"
         "ui/ui_lock_clock.c"
         "ui/ui_lock_style.c"

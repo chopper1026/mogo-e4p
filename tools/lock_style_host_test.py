@@ -90,6 +90,8 @@ static bool book_lock_bookmark_draw_mode(uint8_t *fb,const char *p,bool crop_to_
  assert(!strcmp(p,app_settings_bookmark_path()));assert(crop_to_fill==(bookmark_mode==APP_BOOKMARK_MODE_CROP));return draw(3,fb);
 }
 static bool lock_calendar_draw(uint8_t *fb){return draw(4,fb);}
+static void lock_charge_begin(uint8_t *fb){assert(fb);}
+static void lock_charge_end(uint8_t *fb,bool painted){assert(fb);(void)painted;}
 static bool lock_clock_draw(uint8_t *fb){return draw(5,fb);}
 static bool book_lock_cover_draw(uint8_t *fb,bool crop){cover_draw_crop=crop;return draw(APP_LOCK_STYLE_BOOK_COVER,fb);}
 static void lock_clock_presented(bool success){assert(style==5&&success);}

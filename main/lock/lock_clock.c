@@ -17,7 +17,7 @@
 #include <time.h>
 #include <string.h>
 
-typedef struct { int64_t minute; int power; } clock_identity_t;
+typedef struct { int64_t minute; int percent; bool charging, full, bolt; } clock_identity_t;
 static clock_identity_t s_drawn, s_painted;
 static bool s_painted_valid;
 static int64_t s_retry_us, s_anchor_us, s_rtc_read_us;
@@ -43,9 +43,11 @@ static clock_identity_t sample(ui_lock_clock_face_t *face, bool force) {
             *face=(ui_lock_clock_face_t){.valid=true,.hour=day.tm_hour,.minute=day.tm_min,
                 .month=day.tm_mon+1,.day=day.tm_mday,.weekday=day.tm_wday};
     }
+    face->charge = ui_lock_charge_current();
     const pmu_snapshot_t *pmu=device_power_get();
     return (clock_identity_t){.minute=face->valid?utc/60:-1,
-        .power=(pmu_battery_percent(pmu)+1)*2+(pmu_battery_charging(pmu)?1:0)};
+        .percent=pmu_battery_percent(pmu), .charging=face->charge.charging,
+        .full=face->charge.full, .bolt= !face->charge.full && !face->charge.charging && pmu_battery_charging(pmu)};
 }
 bool lock_clock_draw(uint8_t *fb) {
     if (!fb) return false;
@@ -66,7 +68,8 @@ bool lock_clock_tick(EpdiyHighlevelState *hl) {
     lock_sleep_trace_mark(LOCK_TRACE_CLOCK_SAMPLE, 0);
 #endif
     ui_lock_clock_face_t face;clock_identity_t current=sample(&face,false);
-    if (s_painted_valid && current.minute==s_painted.minute && current.power==s_painted.power) return false;
+    if (s_painted_valid && current.minute==s_painted.minute && current.percent==s_painted.percent &&
+        current.charging==s_painted.charging && current.full==s_painted.full && current.bolt==s_painted.bolt) return false;
     s_drawn=current;
 #if CONFIG_APP_LOCK_SLEEP_TRACE
     lock_sleep_trace_mark(LOCK_TRACE_CLOCK_DRAW, 0);

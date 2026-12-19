@@ -57,6 +57,9 @@ High-voltage taper-full confirmation requires continuous valid sampling: while c
 NVS 电量算法版本当前为3；无版本、版本1/2和不兼容记录不恢复，首次按当前曲线估算，不清空其他设置。五分钟周期、充电状态变化、累计变化至少2%（至少隔一分钟）及正常重启/关机前保存有效值；值和模型身份都相同时不重复写。保存失败不记作成功，意外断电可能丢失最近变化；启动仍检查电压容差。当前原子记录与旧键兼容边界见下文。
 The NVS SOC algorithm revision is 3. Ignore unversioned, revision-1/2 and incompatible records, estimating from the active curve without erasing other settings. Save valid values every five minutes, on charger changes, after at least 2% movement (at least one minute apart) and before normal restart/shutdown. Skip writes only when both value and model identity match. Failed saves are not cached as successes; unexpected power loss may lose recent movement. Boot restoration still checks voltage tolerance. The atomic record and legacy-key compatibility are defined below.
 
+浅睡用的 `charge_indicator` 只在内存中记录本轮判满。需要电压、电流及 CX 状态有效，沿用硬件 top-off / 连续尾充和 4300 mV 对齐门槛。仅显示 100%、芯片空闲或输入编码为零均不能触发判满。停充、放电和失效按至少间隔 2 秒的采样确认，状态不改变电量滤波、充电控制、持久化或轮询时限。浅睡低负载下拔线可能要等到出现明显放电或电量回落才清除满电提示。
+The RAM-only `charge_indicator` uses valid voltage, current and CX samples and the existing top-off or sustained taper result with the 4300 mV gate. A displayed 100%, idle charger or zero input code cannot establish fullness. Stop, discharge and invalidation use samples at least two seconds apart. Filtering, charging control, persistence and poll deadlines remain unchanged. After unplugging under low load, the full badge may remain until discharge is detectable or the displayed level falls.
+
 ## 自动电量校准 / Automatic battery calibration
 
 入口为「设置 → 电源管理 → 自动电量校准(beta)」，新安装及升级默认关闭；开启后在日常清醒使用中学习本机放电曲线。关闭仅停止学习，已有曲线继续生效；「重置校准」需再次点按确认，恢复系统曲线并清除样本，开关保留。不要求专门放电，也不保证几天完成；碎片使用可能长期无法覆盖完整区间。

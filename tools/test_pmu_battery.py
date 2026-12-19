@@ -12,7 +12,7 @@ backend = root / 'components/device_power/device_power_metalio.c'
 source = backend.read_text()
 # 提取真实滤波参数与类型；采样流程直接执行产品实现。/ Extract real filter parameters/types and execute the product polling implementation.
 defines = '\n'.join(line for line in source.splitlines()
-                    if re.match(r'#define (?:BATT_|BQ_REG_|CX_REG_STATUS1\b|CX_CHG_STAT_TOPOFF\b|KEY_LOCK_IDLE_MIN_MV\b)', line))
+                    if re.match(r'#define (?:BATT_|BQ_REG_|CX_REG_STATUS1\b|CX_CHG_STAT_TOPOFF\b|KEY_LOCK_BATT_POLL_US\b|KEY_LOCK_IDLE_MIN_MV\b)', line))
 curve = re.search(r'^static const int32_t s_soc_curve\[.*?\};', source, re.M | re.S).group(0)
 types = '\n'.join(re.search(r'typedef struct \{[^}]*\} ' + name + ';', source, re.S).group(0)
                   for name in ('batt_filter_t',))
@@ -33,6 +33,8 @@ code += defines + '\n' + curve + '\n' + types + '\n'
 code += r'''
 static void *s_bq, *s_cx;
 static pmu_snapshot_t s_snap;
+static pmu_charge_indicator_t s_pending_indicator;
+static int64_t s_pending_since_us;
 static batt_filter_t s_batt_filter;
 static batt_log_state_t s_batt_log;
 static batt_cal_t s_batt_cal;
@@ -82,11 +84,11 @@ static esp_err_t dev_read(void *dev, uint8_t reg, uint8_t *out, size_t len) {
     out[0] = value & 0xff; out[1] = value >> 8; return ESP_OK;
 }
 '''
-for name in ('bq_read_voltage', 'bq_read_current', 'batt_compensated_mv', 'batt_curve_soc', 'batt_effective_soc', 'batt_filter_step', 'batt_full_now', 'batt_log_enabled', 'poll_battery'):
+for name in ('bq_read_voltage', 'bq_read_current', 'batt_compensated_mv', 'batt_curve_soc', 'batt_effective_soc', 'batt_filter_step', 'batt_full_now', 'batt_log_enabled', 'batt_update_indicator', 'poll_battery'):
     code += function(name, backend) + '\n'
 code += r'''
 static void reset(void) {
-    memset(&s_snap, 0, sizeof(s_snap)); s_snap.present = true;
+    memset(&s_snap, 0, sizeof(s_snap)); s_snap.present = true; s_pending_since_us = -1;
     memset(&s_batt_filter, 0, sizeof(s_batt_filter));
     batt_cal_init(&s_batt_cal,s_soc_curve,0);
     s_bq = (void *)1; s_cx = (void *)2;
@@ -169,6 +171,20 @@ int main(void) {
     assert(pmu_battery_percent(&s_snap)<100);
     now_us=30000000; poll_battery();
     assert(pmu_battery_percent(&s_snap)==100);
+    assert(s_snap.charge_indicator==PMU_INDICATOR_TAPER);
+    charger_state=0;raw_ma=0;now_us+=2000000;poll_battery();
+    assert(s_snap.charge_indicator==PMU_INDICATOR_TAPER);
+    now_us+=2000000;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_FULL);
+    charger_state=2;now_us+=2000000;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_TAPER);
+    charger_state=0;raw_ma=-75;now_us+=2000000;poll_battery();
+    now_us+=2000000;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_NONE);
+    reset();raw_mv=4400;raw_ma=0;poll_battery();
+    assert(pmu_battery_percent(&s_snap)==100 && s_snap.charge_indicator==PMU_INDICATOR_NONE);
+    charger_state=2;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_CHARGING);
+    charger_fail=true;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_CHARGING);
+    now_us+=2000000;poll_battery();assert(s_snap.charge_indicator==PMU_INDICATOR_NONE);
+    reset();raw_mv=4200;charger_state=CX_CHG_STAT_TOPOFF;poll_battery();
+    assert(s_snap.charge_indicator==PMU_INDICATOR_CHARGING);
     reset(); raw_mv=4370; raw_ma=10; charger_state=2; poll_battery();
     now_us=30000000;poll_battery();assert(pmu_battery_percent(&s_snap)<100);
     for(int i=1;i<=29;i++){now_us+=1000000;poll_battery();}

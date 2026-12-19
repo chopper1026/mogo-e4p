@@ -15,7 +15,8 @@ UNIT=r'''
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
-typedef struct {bool valid;int hour,minute,month,day,weekday;} ui_lock_clock_face_t;
+#include "ui_lock_charge.h"
+typedef struct {bool valid;int hour,minute,month,day,weekday;ui_lock_charge_t charge;} ui_lock_clock_face_t;
 typedef struct {int unused;} EpdiyHighlevelState;
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int percent;bool charging;} pmu_snapshot_t;
@@ -40,6 +41,10 @@ static int fake_gettimeofday(struct timeval *tv,void *tz){(void)tz;tv->tv_sec=sy
 static const pmu_snapshot_t *device_power_get(void){return &pmu;}
 static int pmu_battery_percent(const pmu_snapshot_t *p){return p->percent;}
 static bool pmu_battery_charging(const pmu_snapshot_t *p){return p->charging;}
+static bool full;
+ui_lock_charge_t ui_lock_charge_current(void){
+ return (ui_lock_charge_t){.charging=pmu.charging,.full=full,.percent=pmu.percent};
+}
 static EpdRect ui_lock_clock_area(void){return (EpdRect){160,288,384,672};}
 static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *hl){assert(hl);return framebuffer;}
 static void ui_lock_clock_draw(uint8_t *fb,const ui_lock_clock_face_t *f){assert(fb==framebuffer);face=*f;++draws;}
@@ -56,7 +61,7 @@ UNIT+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/lock/lock_clock.c').read_text()
 UNIT+=r'''
 static void reset(int64_t utc){
  now_us=1000000;rtc_utc=sys_utc=utc;rtc_ok=display_ok=ioe_wake_ok=true;powered=ioe_awake=false;
- reads=draws=presents=guards=poweroffs=ioe_wakes=ioe_parks=0;pmu=(pmu_snapshot_t){76,false};
+ reads=draws=presents=guards=poweroffs=ioe_wakes=ioe_parks=0;pmu=(pmu_snapshot_t){76,false};full=false;
  s_painted_valid=s_anchor_valid=s_rtc_attempted=false;s_retry_us=s_anchor_us=s_rtc_read_us=0;
 }
 static void advance(int seconds){now_us+=(int64_t)seconds*1000000;rtc_utc+=seconds;sys_utc+=seconds;}
@@ -95,6 +100,8 @@ int main(void){
  advance(1);display_ok=true;assert(lock_clock_tick(&hl)&&s_painted_valid&&presents==2);advance(2);assert(!lock_clock_tick(&hl));
  // Battery/charging changes are independent of the minute identity.
  pmu.percent=75;assert(lock_clock_tick(&hl));advance(2);pmu.charging=true;assert(lock_clock_tick(&hl));advance(2);assert(!lock_clock_tick(&hl));
+ full=true;assert(lock_clock_tick(&hl)&&face.charge.full&&face.charge.charging);
+ advance(2);pmu.charging=false;assert(lock_clock_tick(&hl)&&face.charge.full&&!face.charge.charging);
  // RTC correction can move either way; invalid RTC falls back to the system clock without calibrating it.
  reset(1794300480);lock_clock_draw(framebuffer);lock_clock_presented(true);advance(30);rtc_utc+=3600;assert(lock_clock_tick(&hl));expect(17,48,11,10,2);
  advance(30);rtc_utc-=7200;assert(lock_clock_tick(&hl));expect(15,49,11,10,2);

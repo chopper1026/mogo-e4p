@@ -44,6 +44,8 @@
  * Frozen revision (2026-12-17): opt-in timed art can shorten sleep until the next image; count mode adds no wake and shutdown wins.
  * 冻结修订（2026-12-05）：为减少待机空唤醒，仅静态锁屏且电源采样确认可延长时允许最长 30 秒浅睡；时钟、手势追踪、充电恢复与定时关机保留较早时机。
  * Frozen revision (2026-12-05): to reduce idle wakes, allow up to 30 seconds only on static locks with a qualifying power sample; preserve earlier clock, gesture, recharge recovery and shutdown timing.
+ * 冻结修订（2026-12-19）：为免解锁查看充电结果，仅浅睡锁屏复用已有采样更新提示，不改变唤醒和关机时限。
+ * Frozen revision (2026-12-19): Show charge progress without unlocking, using existing light-sleep samples and preserving wake and shutdown deadlines.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
  * Frozen: Manual collage feedback uses the true badge history without its own frame copy; timed shutdown may retain the lock frame for failure recovery.
  */
@@ -57,6 +59,7 @@
 #include "lock_calendar.h"
 #include "lock_clock.h"
 #include "lock_wallpaper.h"
+#include "lock_charge.h"
 #include "wallpaper_rotation.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "lock_sleep_trace.h"
@@ -572,11 +575,14 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
             else if (image_us <= esp_timer_get_time()) image_us = esp_timer_get_time() + interval_us;
             continue;
         }
-        if (clock_lock && !power_held && !power_pair_pending) {
+        const bool charge_due = hl && !clock_lock && !up_key.down && !up_key.pending &&
+            !up_key.wait_release && lock_charge_due() &&
+            device_power_lock_sleep_limit_us(APP_LOCK_KEY_POLL_US) == APP_LOCK_KEY_POLL_US;
+        if ((clock_lock || charge_due) && !power_held && !power_pair_pending) {
             // 只在清醒绘屏期间快采，停用时保留本轮短按；回到循环顶部先处理输入和原截止时间。
             // Sample keys during the awake scan, retain its short press, then recheck inputs and the original deadline.
             (void)device_power_key_sampler_enable(true);
-            const bool refreshed = lock_clock_tick(hl);
+            const bool refreshed = clock_lock ? lock_clock_tick(hl) : lock_charge_tick(hl);
             device_power_key_sampler_pause_for_sleep();
             if (refreshed) continue;
         }
@@ -771,7 +777,9 @@ static void restore_lock_after_shutdown(EpdiyHighlevelState *hl, const uint8_t *
         epd_hl_set_all_white(hl);
         (void)ui_builtin_image_draw(fb, UI_BUILTIN_IMAGE_LOCK);
     }
+    lock_charge_begin(fb);
     enum EpdDrawError result = update_display_full_clean_once_if_needed(hl);
+    lock_charge_end(fb, result == EPD_DRAW_SUCCESS);
     if (app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) lock_clock_presented(result == EPD_DRAW_SUCCESS);
     epd_poweroff();
 }
@@ -956,9 +964,11 @@ void enter_lock_and_sleep(
     // Only manual collages reuse badge history; transparent tickets and covers clear once after composition.
     const int64_t lock_t_clear = esp_timer_get_time();
     enum EpdDrawError result;
+    lock_charge_begin(framebuffer);
     if (feedback_visible) result = update_display_full_clean_once_if_needed(hl);
     else if (app_settings_wallpaper_fast(false, lock_style)) result = update_display_full_clean_once(hl);
     else result = update_display_full_clean(hl);
+    lock_charge_end(framebuffer, result == EPD_DRAW_SUCCESS);
     const int64_t lock_t_panel = esp_timer_get_time();
     if (lock_style == 2 && lock_drawn && result == EPD_DRAW_SUCCESS) book_lock_collage_cache_commit(framebuffer);
     if (lock_style == 1 && lock_drawn && result == EPD_DRAW_SUCCESS) ui_wallpaper_cache_commit(framebuffer);

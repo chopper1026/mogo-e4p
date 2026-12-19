@@ -11,6 +11,7 @@
 #include "lock_calendar.h"
 #include "lock_clock.h"
 #include "lock_wallpaper.h"
+#include "lock_charge.h"
 #include "settings.h"
 #include "ui_pinpad.h"
 #include "ui_kit.h"
@@ -129,7 +130,10 @@ void lock_screen_authenticate(EpdiyHighlevelState *hl,cst836u_handle_t touch,sc7
     unsigned failures=0;int64_t retry_at=0;
     for(;;){
         if(waiting){
-            restore_art(fb,original);bool painted=present(hl,ui_pinpad_full());
+            restore_art(fb,original);
+            lock_charge_begin(fb);
+            bool painted=present(hl,ui_pinpad_full());
+            lock_charge_end(fb,painted);
             if(clock)lock_clock_presented(painted);
             app_lock_wait_key_idle(800);epd_poweroff();
             // 定时关机失败回退原有锁屏等待及故障恢复；超时不能绕过密码验证。

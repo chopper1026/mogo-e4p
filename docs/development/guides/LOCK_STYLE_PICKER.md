@@ -2,6 +2,14 @@
 
 设置 → 个性化功能 → 壁纸提供「待机壁纸」「关机壁纸」两个页签；切换页签不修改任何已保存选择。主页左侧预览当前浏览的样式，右侧黑底表示正在浏览，勾选表示已启用，保存成功后才更新勾选。下方只显示当前样式适用的选项。待机页点「自定义图片」或「透明书封」仅展开选项。其余样式点选即启用。两个页签各自记住日历版式、票根样式和背景，再次点选「日历」或「阅读票根」即可沿用。「简约时钟」沿用上次的[时钟方向](LOCK_CLOCK.md)，下方可切换竖屏（默认）或横屏，保存成功后更新预览。
 
+浅睡锁屏自动显示充电状态。白底闪电显示充电进度，百分比已取整到 100% 但尚未确认满电时显示「充电中」。黑底「已满」表示本轮已确认满电，仍充电时保留闪电，停充后改为对勾。对勾不保证线仍连接，放电确认后移除。锁屏后再插线，静态壁纸可能要等约 30 秒才能检测到变化。充电不延后关机，关机画面不显示提示。
+
+静态画面只为提示暂存 128×52 像素，通常位于右上角，日历放在顶栏中间。纯百分比变化每分钟最多局刷一次，状态变化优先。成功换图同步显示新提示，缓存保留原图。简约时钟沿用自身刷新区和电池位置。沿用电源轮询，密码输入暂停更新，不为此新增唤醒或设置项。
+
+During light sleep, a white lightning badge shows progress. A rounded 100% without confirmation reads “Charging”. A black “Full” badge keeps the bolt while charging continues and uses a check mark when it stops. The check does not assert a cable connection. Confirmed discharge clears the badge. Static locks can take about 30 seconds to detect a cable. Charging preserves shutdown timing and the independent shutdown image.
+
+Static locks temporarily save only the 128×52 badge region at the top right or between calendar headings. Percentage-only scans are limited to once per minute. Status changes take priority. Rotated art is cached without the overlay. Clocks use the existing battery position and refresh area. Updates use existing power polls and pause during PIN entry.
+
 浏览自定义图片或透明书封时，主页与相册下方的「显示方式」均可选择「裁剪填满」或「完整显示」。裁剪填满按屏幕比例铺满并裁掉超出边缘的部分；完整显示保持图片原比例，缩放到屏幕内。普通壁纸留白，透明书封透出底页。两种显示方式分别保存，切换图片或重启后仍保留；壁纸旧设置默认使用裁剪填满，透明书封默认完整显示以保持既有行为。
 
 自定义待机和关机壁纸在生成 16 级灰阶前会压深中间调，重点拉开高亮和浅灰之间的层次，并用有序抖动保留相邻灰阶之间的细节；纯黑、纯白和完整显示的白边不变。待机壁纸、缩图和密码背景的旧成品缓存会自动重建。透明书封在锁屏合成和选图缩图时仅对前景像素套用同一调色曲线与有序抖动，保留纯黑、纯白、原底页亮度与缩图棋盘，不改变既有抠图阈值；缩图和密码背景旧缓存自动重建。已保存的旧关机壁纸仍能显示，不需要原图；旧缓存只在显示前调色，不改写 TF 卡；对已经过初版调色的成品只补偿浅灰，不重复压深中间调。原图还在时，重新选图可在量化前调色，保留更多浅灰细节。已经是纯白的原图区域无法恢复细节。

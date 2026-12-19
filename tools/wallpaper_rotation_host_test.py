@@ -42,6 +42,8 @@ static int epd_width(void){return UI_LOCK_WIDTH;}
 static int epd_height(void){return UI_LOCK_HEIGHT;}
 static int board_ioe_wake(void){assert(parked);parked=false;return io_fail;}
 static int board_ioe_sleep(bool off){assert(!off&&!power&&!parked);parked=true;return 0;}
+static void lock_charge_begin(uint8_t *fb){assert(fb);}
+static void lock_charge_end(uint8_t *fb,bool painted){assert(fb);(void)painted;}
 static void epd_poweron(void){assert(!parked);power=true;}
 static void epd_poweroff(void){assert(power);power=false;}
 static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *hl){return hl->fb;}

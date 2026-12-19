@@ -336,6 +336,8 @@ static enum EpdDrawError update_display_full_clean(EpdiyHighlevelState *hl){retu
 #define APP_LOCK_STYLE_CLOCK 5
 #define UI_BUILTIN_IMAGE_LOCK 0
 static unsigned app_settings_lock_style(void){return 1;}
+static void lock_charge_begin(uint8_t *fb){assert(fb);}
+static void lock_charge_end(uint8_t *fb,bool painted){assert(fb);(void)painted;}
 static bool lock_clock_draw(uint8_t *fb){(void)fb;assert(0);return false;}
 static void lock_clock_presented(bool ok){(void)ok;assert(0);}
 static bool lock_screen_restore(uint8_t *fb){(void)fb;assert(0);return false;}

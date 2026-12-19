@@ -631,7 +631,7 @@ void batt_log_observe(batt_log_state_t *state,const batt_log_sample_t *sample){
 '''
     for name in ('bq_read_voltage', 'bq_read_current', 'bq_read_soc',
                  'batt_compensated_mv', 'batt_curve_soc', 'batt_effective_soc', 'batt_filter_step', 'batt_full_now',
-                 'poll_key', 'poll_battery', 'wake_battery_snapshot_reusable',
+                 'poll_key', 'batt_update_indicator', 'poll_battery', 'wake_battery_snapshot_reusable',
                  'device_power_lock_sleep_limit_us', 'device_power_poll', 'device_power_take_key_wakeup'):
         code += function(name, path) + '\n'
     return code
@@ -835,6 +835,14 @@ static void lock_wallpaper_tick(EpdiyHighlevelState *hl,int64_t deadline){
     assert(hl&&parked&&key_sampling&&now_us<deadline&&!resume_count);
     ++rotation_ticks;now_us+=500000;
 }
+static bool charge_due;
+static bool lock_charge_due(void){return charge_due;}
+static bool lock_charge_tick(EpdiyHighlevelState *hl){
+    assert(charge_due && hl && parked && key_sampling && !resume_count);
+    charge_due=false;now_us+=500000;
+    if(scenario==23)key_pending=true;
+    return true;
+}
 static bool lock_clock_tick(EpdiyHighlevelState *hl){
     assert(hl&&parked&&key_sampling&&suspend_count==1&&!resume_count);++clock_ticks;
     if(scenario==23){key_pending=true;++clock_refreshes;now_us+=500000;return true;}
@@ -976,7 +984,7 @@ static void reset_sleep(int next){
     wake_causes=0;parked=no_ioe=false;
     suspend_count=resume_count=ioe_wake_count=sleep_count=key_polls=cache_restores=pclk_wake_resets=last_wake=0;
     assert(!calibration_locked);log_locks=log_wakes=0;timer_us=first_timer_us=0;
-    power_idle=false;power_sleep_limit=0;
+    power_idle=false;power_sleep_limit=0;charge_due=false;
     nvs_fault=0;saved_size=pending_size=0;
     nvs_reads=nvs_writes=nvs_commits=nvs_closes=live_logs=saved_logs=0;
     summary[0]=0;devices[0x20].regs[1]=0xff;
@@ -1165,9 +1173,15 @@ int main(void){
     reset_sleep(31);pickup_setting=false;power_idle=true;double_power=true;
     assert(sleep_wait_as_locked(acc,0,&hl)==APP_WAKE_KEY);
     assert(first_timer_us==30000000&&timer_us==POWER_KEY_GESTURE_POLL_US&&power_clicks==2);
-    reset_sleep(20);pickup_setting=false;power_idle=true;power_sleep_limit=200000;
+    reset_sleep(23);pickup_setting=false;charge_due=true;
+    assert(sleep_wait_as_locked(acc,now_us+600000000,&hl)==APP_WAKE_KEY);
+    assert(!charge_due&&!sleep_count&&resume_count==1&&key_sampling);
+    reset_sleep(20);pickup_setting=false;charge_due=true;
+    assert(sleep_wait_as_locked(acc,now_us+4500000,&hl)==APP_WAKE_TIMEOUT);
+    assert(!charge_due&&first_timer_us==2000000&&sleep_count==2);
+    reset_sleep(20);pickup_setting=false;power_idle=true;charge_due=true;power_sleep_limit=200000;
     assert(sleep_wait_as_locked(acc,now_us+200000,&hl)==APP_WAKE_TIMEOUT);
-    assert(first_timer_us==200000&&sleep_count==1);
+    assert(charge_due&&first_timer_us==200000&&sleep_count==1);
     reset_sleep(20);pickup_setting=false;power_idle=true;rotation_us=5000000;
     int64_t stop=now_us+15000000;
     assert(sleep_wait_as_locked(acc,stop,&hl)==APP_WAKE_TIMEOUT);

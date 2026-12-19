@@ -1,7 +1,7 @@
 # 简约时钟锁屏 / Minimal clock lock
 
-在「设置 → 个性化功能 → 壁纸 → 待机壁纸 → 简约时钟 → 时钟方向」选择。竖屏（默认）上下对齐显示小时和分钟，无冒号；横屏按顺时针方向绘制单行 `HH:MM`，下方一行依次显示月日、星期和固件电量图标。两种版式均为24小时制，固定使用 Chakra Petch Bold 数字，中文沿用系统字体，不显示年份或电量百分比。方向独立于阅读旋转，绘制后立即恢复原方向，不旋转密码键盘。
-Choose Orientation under Standby wallpaper → Minimal clock. Portrait (default) stacks hours and minutes without a colon. Landscape rotates the face clockwise and places month/day, weekday and battery below a single `HH:MM` row. Both use fixed 24-hour Chakra Petch Bold digits and system text, without a year or battery percentage. The drawing pass restores the original orientation before the PIN keypad or screen update.
+在「设置 → 个性化功能 → 壁纸 → 待机壁纸 → 简约时钟 → 时钟方向」选择。竖屏（默认）上下对齐显示小时和分钟，无冒号；横屏按顺时针方向绘制单行 `HH:MM`，下方一行依次显示月日、星期和固件电量图标。两种版式均为24小时制，固定使用 Chakra Petch Bold 数字，中文沿用系统字体，不显示年份。浅睡充电时用[充电提示](LOCK_STYLE_PICKER.md)替换原电池图标，平时不显示百分比。方向独立于阅读旋转，绘制后立即恢复原方向，不旋转密码键盘。
+Choose Orientation under Standby wallpaper → Minimal clock. Portrait (default) stacks hours and minutes without a colon. Landscape rotates the face clockwise and places month/day, weekday and battery below a single `HH:MM` row. Both use fixed 24-hour Chakra Petch Bold digits and system text, without a year. During charging the standby badge replaces the battery icon. Idle clocks omit the percentage. The drawing pass restores the original orientation before the PIN keypad or screen update.
 
 「仅浅睡」持续更新；「浅睡后关机」更新到所选10/30/60分钟截止点，再切换独立关机画面并断电；「彻底关机」直接显示关机画面，不保留冻结时钟。选择时钟不自动更改待机方式。电源键或已开启的拿起唤醒沿用现有行为，已设密码仍须验证。
 Light-only standby keeps updating. Timed standby updates until its 10/30/60-minute deadline; full off uses the separate shutdown image. Selecting the clock preserves the standby choice and existing key/pickup/PIN behavior.
@@ -9,7 +9,7 @@ Light-only standby keeps updating. Timed standby updates until its 10/30/60-minu
 ## 时间与刷新 / Time and refresh
 
 - 按设备时区显示（默认北京），支持2024–2099年的有效UTC时间。锁屏入口读取PCF8563 RTC，每30秒只读重取锚点，中间用单调计时外推；RTC失败时使用系统时间，两者无效时显示横线及「请先校准时间」。不联网、不校准系统或RTC。
-- 浅睡保留既有2秒定时轮询。分钟或电量/充电状态变化时仅重画时钟区域（竖屏384×672，横屏960×400，推屏时均用竖屏坐标），经统一 `DISPLAY_REFRESH_DETAIL` 灰阶出口同步推屏，完成后关闭EPD供电；分钟边界可延迟一个轮询间隔加采样与绘制时间。
+- 浅睡保留既有2秒定时轮询。分钟、电量、充电或判满状态变化时仅重画时钟区域（竖屏384×672，横屏960×400，推屏时均用竖屏坐标），经统一 `DISPLAY_REFRESH_DETAIL` 灰阶出口同步推屏，完成后关闭EPD供电；分钟边界可延迟一个轮询间隔加采样与绘制时间。
 - 仅成功呈现才登记分钟身份；失败等待2秒后重试。显示出口仍执行原有供电检查与故障恢复，故障恢复可能整屏刷新。
 - 更新留在同一次浅睡等待中，保留原始关机截止点。刷新前仅恢复IOE方向与P14供电并等待80ms稳定，完成后先关闭EPD供电，再恢复IOE睡眠状态；IOE恢复失败不启动屏幕供电，等待2秒后重试。不恢复触摸、前光或网络。绘屏期间临时开启现有电源键快采，睡前等待在途读取结束并保留本轮事件；先处理用户唤醒，再处理到期和下一次更新。
 

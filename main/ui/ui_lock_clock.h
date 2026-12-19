@@ -3,9 +3,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "epdiy.h"
+#include "ui_lock_charge.h"
 typedef struct {
     bool valid;
     int hour, minute, month, day, weekday;
+    ui_lock_charge_t charge; ///< 仅待机时显示充电提示 / Standby-only charge badge
 } ui_lock_clock_face_t;
 /// 当前版式的竖屏局刷区域。/ Portrait-coordinate refresh bounds for the selected layout.
 EpdRect ui_lock_clock_area(void);

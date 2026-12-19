@@ -94,6 +94,8 @@ static void epd_poweroff(void){}
 static bool ui_builtin_image_draw(uint8_t *fb,int image){assert(image==UI_BUILTIN_IMAGE_LOCK);memset(fb,224,FRAME_BYTES);return true;}
 static size_t heap_caps_get_free_size(int caps){(void)caps;return low_memory?1024*1024:8*1024*1024;}
 static void *heap_caps_malloc(size_t n,int caps){(void)caps;++original_allocs;return malloc(n);}
+static void lock_charge_begin(uint8_t *fb){assert(fb);}
+static void lock_charge_end(uint8_t *fb,bool painted){assert(fb);(void)painted;}
 static bool lock_clock_draw(uint8_t *fb){++clock_draws;memset(fb,(uint8_t)(0x30+clock_draws),FRAME_BYTES);return true;}
 static void lock_clock_presented(bool success){assert(success);++clock_presented;}
 static void app_lock_wait_key_idle(int ms){(void)ms;}

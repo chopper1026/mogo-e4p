@@ -63,10 +63,12 @@ static void landscape_draw(uint8_t *fb, const ui_lock_clock_face_t *face, const 
 
     // 同行排版，按实际字宽居中，给充电图标留出固定空间。
     // Center the row by measured advances, reserving space for the charging icon.
+    const bool badge = face->charge.full || face->charge.charging;
+    const int power_width = badge ? UI_LOCK_CHARGE_WIDTH : 44;
     int px = ttf_em_height_px(32), width, date_width;
     do {
         date_width = text_width(px, date, 2);
-        width = date_width + (day ? 40 + text_width(px, day, 3) : 0) + 40 + 44;
+        width = date_width + (day ? 40 + text_width(px, day, 3) : 0) + 40 + power_width;
         if (width <= 920) break;
     } while (--px > 0);
     int x = (1216 - width) / 2;
@@ -74,7 +76,8 @@ static void landscape_draw(uint8_t *fb, const ui_lock_clock_face_t *face, const 
         ttf_draw_text_px_spaced(fb, x, 504, px, date, 2, 0, 15);
         if (day) ttf_draw_text_px_spaced(fb, x + date_width + 40, 504, px, day, 3, 0, 15);
     }
-    ui_nav_battery_draw(fb, x + width - 44, 493);
+    if (badge) ui_lock_charge_draw(fb, x + width - power_width, 493 - UI_LOCK_CHARGE_HEIGHT/2, face->charge);
+    else ui_nav_battery_draw(fb, x + width - 44, 493);
 }
 void ui_lock_clock_draw(uint8_t *fb, const ui_lock_clock_face_t *face) {
     if (!fb || !face) return;
@@ -103,5 +106,7 @@ void ui_lock_clock_draw(uint8_t *fb, const ui_lock_clock_face_t *face) {
             ui_fill_rect_fast((EpdRect){222+column*151,392+row*208,88,20},UI_GRAY_BLACK,fb);
         centered(fb,800,26,ui_tr("请先校准时间"),2);
     }
-    ui_nav_battery_draw(fb,322,914);
+    if (face->charge.full || face->charge.charging)
+        ui_lock_charge_draw(fb, 342 - UI_LOCK_CHARGE_WIDTH/2, 914 - UI_LOCK_CHARGE_HEIGHT/2, face->charge);
+    else ui_nav_battery_draw(fb,322,914);
 }

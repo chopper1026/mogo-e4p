@@ -45,6 +45,14 @@ typedef struct {
     uint16_t low_soc_threshold;
 } pmu_config_t;
 
+/// 仅用于显示，停充与电量已满独立判断。/ Display only. Charging and confirmed fullness are independent.
+typedef enum {
+    PMU_INDICATOR_NONE,     ///< 空闲或未知 / Idle or unknown
+    PMU_INDICATOR_CHARGING, ///< 正在充电 / Charging
+    PMU_INDICATOR_TAPER,    ///< 确认满电且仍在充电 / Full but still charging
+    PMU_INDICATOR_FULL,     ///< 本轮确认满电后停充 / Charging stopped after confirmed full
+} pmu_charge_indicator_t;
+
 typedef struct {
     bool present;
     bool identity_ok;
@@ -124,6 +132,8 @@ typedef struct {
     uint16_t last_op_status;
     esp_err_t last_err;
 
+    /// 经过去抖的充电提示，不参与充电控制和电量计算。/ Debounced indication, independent of control and SOC.
+    pmu_charge_indicator_t charge_indicator;
 } pmu_snapshot_t;
 
 /// 共用电量接口：优先采用有效的兼容轻量快照，否则读取状态快照；未知返回 -1。

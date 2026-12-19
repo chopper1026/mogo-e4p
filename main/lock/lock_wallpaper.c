@@ -1,5 +1,6 @@
 // 仅在主线程使用，锁屏出图与相册预览使用相同的顺序。/ Main-thread lock art follows the album preview order.
 #include "lock_wallpaper.h"
+#include "lock_charge.h"
 #include "wallpaper_order.h"
 #include "settings.h"
 #include "ui_wallpaper.h"
@@ -103,11 +104,13 @@ void lock_wallpaper_tick(EpdiyHighlevelState *hl, int64_t shutdown_us) {
     bool painted = false;
     if (board_ioe_wake() == ESP_OK && prepare(fb, true, shutdown_us) &&
         (!shutdown_us || esp_timer_get_time() < shutdown_us)) {
+        lock_charge_begin(fb);
         epd_poweron();
         enum EpdDrawError result = app_settings_wallpaper_fast(false, 1)
             ? update_display_full_clean_once(hl) : update_display_full_clean(hl);
         epd_poweroff();
         painted = result == EPD_DRAW_SUCCESS;
+        lock_charge_end(fb, painted);
     }
     (void)board_ioe_sleep(false);
     if (painted) {
