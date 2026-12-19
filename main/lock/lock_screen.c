@@ -40,9 +40,13 @@ typedef struct {uint32_t magic,rotation,style,checksum;uint64_t wallpaper;} art_
 static uint32_t checksum(const uint8_t *bytes){uint32_t h=2166136261u;for(unsigned i=0;i<FRAME_BYTES;++i)h=(h^bytes[i])*16777619u;return h;}
 static uint64_t wallpaper_key(void){
     if(app_settings_lock_style()==4)return lock_calendar_key();
-    // 背景选择参与缓存身份，切换后不能复用另一种背景。/ Include the ticket background in the cache identity.
-    if(app_settings_lock_style()==0)return app_settings_ticket_background()==APP_TICKET_BACKGROUND_COVER
-        ?UINT64_C(0x5449434b45543035):UINT64_C(0x5449434b45543036);
+    // 背景与票根样式选择参与缓存身份，切换或升级后不能复用旧样式缓存。
+    // Include ticket background and style in the cache identity so style/upgrade changes always redraw.
+    if(app_settings_lock_style()==0){
+        uint64_t base=app_settings_ticket_background()==APP_TICKET_BACKGROUND_COVER
+            ?UINT64_C(0x5449434b45543130):UINT64_C(0x5449434b45543230);
+        return base+(uint64_t)app_settings_ticket_style();
+    }
     if(app_settings_lock_style()==2)return UINT64_C(0x434f4c4c41474535);
     if(app_settings_lock_style()!=1 && app_settings_lock_style()!=3)return 0;
     const char *path=app_settings_lock_style()==3?app_settings_bookmark_path():app_settings_wallpaper_path();

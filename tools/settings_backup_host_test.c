@@ -343,6 +343,8 @@ static int durable_styles = -1, pending_styles = -1;
 static bool styles_write_fails;
 static int durable_touch = -1, pending_touch = -1;
 static int durable_ticket = -1, pending_ticket = -1;
+static int durable_ticket_style = -1, pending_ticket_style = -1;
+static int durable_off_ticket_style = -1, pending_off_ticket_style = -1;
 static bool ticket_write_fails;
 static int durable_face = -1, pending_face = -1;
 static int durable_rule = -1, pending_rule = -1, durable_rule_follow = -1, pending_rule_follow = -1;
@@ -384,7 +386,7 @@ static int durable_shelf_progress=-1, pending_shelf_progress=-1;
 static int durable_punct=-1, pending_punct=-1;
 static int durable_ink=-1, pending_ink=-1;
 static int durable_guide[BOOK_GUIDE_FIELDS]={-1,-1,-1,-1,-1}, pending_guide[BOOK_GUIDE_FIELDS];
-#define GUIDE_ZONE_PUNCT_BYTES (2 * BOOK_GUIDE_FIELDS + 4)
+#define GUIDE_ZONE_PUNCT_BYTES (2 * BOOK_GUIDE_FIELDS + 8)
 static int durable_auto_turn=-1, pending_auto_turn=-1;
 static int durable_art_fast[2]={-1,-1}, pending_art_fast[2];
 static int durable_vol_rev=-1, pending_vol_rev=-1;
@@ -411,13 +413,14 @@ esp_err_t backup_nvs_open(const char *ns, int mode, nvs_handle_t *h) {
     pending_styles = -1;
     pending_touch = -1;
     pending_ticket = -1;
+    pending_ticket_style = pending_off_ticket_style = -1;
     pending_face = -1;
     pending_rule = pending_rule_follow = -1;
     if (mode == NVS_READWRITE && face_open_fails) return ESP_FAIL;
     pending_up = -1;
     return nvs_open(ns, mode, h);
 }
-void backup_nvs_close(nvs_handle_t h) { pending_shelf_slot=-1; pending_off[0]=0; pending_quick[0]=0; pending_chrome=-1; pending_tap[0]=0; pending_regions = pending_progress = pending_styles = pending_touch = pending_up = pending_ticket = pending_face = pending_vol_rev = pending_land_tip = -1; pending_chrome_visible[0] = pending_chrome_visible[1] = -1; nvs_close(h); }
+void backup_nvs_close(nvs_handle_t h) { pending_shelf_slot=-1; pending_off[0]=0; pending_quick[0]=0; pending_chrome=-1; pending_tap[0]=0; pending_regions = pending_progress = pending_styles = pending_touch = pending_up = pending_ticket = pending_ticket_style = pending_off_ticket_style = pending_face = pending_vol_rev = pending_land_tip = -1; pending_chrome_visible[0] = pending_chrome_visible[1] = -1; nvs_close(h); }
 esp_err_t backup_nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
     for (int off=0;off<2;++off) if (!strcmp(key,off?NVS_KEY_OFF_ART_FAST:NVS_KEY_LOCK_ART_FAST)) {
         if (durable_art_fast[off]<0) return ESP_ERR_NVS_NOT_FOUND;
@@ -462,6 +465,16 @@ esp_err_t backup_nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
     if (!strcmp(key, NVS_KEY_TICKET_BACKGROUND)) {
         if (durable_ticket < 0) return ESP_ERR_NVS_NOT_FOUND;
         *value = (uint8_t)durable_ticket;
+        return ESP_OK;
+    }
+    if (!strcmp(key, NVS_KEY_TICKET_STYLE)) {
+        if (durable_ticket_style < 0) return ESP_ERR_NVS_NOT_FOUND;
+        *value = (uint8_t)durable_ticket_style;
+        return ESP_OK;
+    }
+    if (!strcmp(key, NVS_KEY_OFF_TICKET_STYLE)) {
+        if (durable_off_ticket_style < 0) return ESP_ERR_NVS_NOT_FOUND;
+        *value = (uint8_t)durable_off_ticket_style;
         return ESP_OK;
     }
     if (!strcmp(key, NVS_KEY_BOOK_STYLES)) {
@@ -525,6 +538,16 @@ esp_err_t backup_nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     if (!strcmp(key, NVS_KEY_TICKET_BACKGROUND)) {
         if (ticket_write_fails) return ESP_FAIL;
         pending_ticket = value;
+        return ESP_OK;
+    }
+    if (!strcmp(key, NVS_KEY_TICKET_STYLE)) {
+        if (ticket_write_fails) return ESP_FAIL;
+        pending_ticket_style = value;
+        return ESP_OK;
+    }
+    if (!strcmp(key, NVS_KEY_OFF_TICKET_STYLE)) {
+        if (ticket_write_fails) return ESP_FAIL;
+        pending_off_ticket_style = value;
         return ESP_OK;
     }
     if (!strcmp(key, NVS_KEY_BOOK_STYLES)) {
@@ -621,6 +644,8 @@ esp_err_t backup_nvs_commit(nvs_handle_t h) {
     if (err == ESP_OK && pending_styles >= 0) durable_styles = pending_styles;
     if (err == ESP_OK && pending_touch >= 0) durable_touch = pending_touch;
     if (err == ESP_OK && pending_ticket >= 0) durable_ticket = pending_ticket;
+    if (err == ESP_OK && pending_ticket_style >= 0) durable_ticket_style = pending_ticket_style;
+    if (err == ESP_OK && pending_off_ticket_style >= 0) durable_off_ticket_style = pending_off_ticket_style;
     if (err == ESP_OK && pending_up >= 0) durable_up = pending_up;
     return err;
 }
@@ -770,14 +795,14 @@ static void test_zone(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     assert(app_settings_set_zone(3));
     FILE *file = fopen(BACKUP_FILE, "r+b");
-    assert(file && !fseek(file, journal_offset - 4, SEEK_SET));
+    assert(file && !fseek(file, journal_offset - 8, SEEK_SET));
     assert(fputc(99, file) == 99 && fputc(156, file) == 156 && !fclose(file));
     int before = commit_count;
     assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == before);
     assert(device_zone_current() == 3);
     file = fopen(BACKUP_FILE, "r+b");
     const uint8_t id = ZONE_FIXED + 71;
-    assert(file && !fseek(file, journal_offset - 4, SEEK_SET));
+    assert(file && !fseek(file, journal_offset - 8, SEEK_SET));
     assert(fputc(id, file) == id && fputc(255-id, file) == 255-id && !fclose(file));
     assert(app_settings_backup_restore() == ESP_OK && device_zone_current() == id);
     app_settings_init();
@@ -826,15 +851,74 @@ static void test_compact_punct(void) {
     assert(app_settings_set_book_compact_punct(true));app_settings_init();assert(app_settings_book_compact_punct());
     assert((app_settings_backup_save)()==ESP_OK && app_settings_set_book_compact_punct(false));
     FILE *file=fopen(BACKUP_FILE,"r+b");
-    assert(file && !fseek(file,journal_offset-1,SEEK_SET) && fputc(0,file)==0 && !fclose(file));
+    assert(file && !fseek(file,journal_offset-5,SEEK_SET) && fputc(0,file)==0 && !fclose(file));
     int before=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && before==commit_count && !app_settings_book_compact_punct());
     file=fopen(BACKUP_FILE,"r+b");
-    assert(file && !fseek(file,journal_offset-1,SEEK_SET) && fputc(254,file)==254 && !fclose(file));
+    assert(file && !fseek(file,journal_offset-5,SEEK_SET) && fputc(254,file)==254 && !fclose(file));
     assert(app_settings_backup_restore()==ESP_OK && app_settings_book_compact_punct() && durable_punct==1);
     assert(app_settings_backup_save()==ESP_OK && app_settings_set_book_compact_punct(false));
     assert(app_settings_backup_restore()==ESP_OK && !app_settings_book_compact_punct());
     puts("PASS: compact punctuation restart, save failure, v68 corruption/restore and legacy preservation");
+}
+
+static void test_ticket_style(void) {
+    durable_ticket_style = durable_off_ticket_style = -1;
+    app_settings_init();
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    for (unsigned i = 0; i < APP_TICKET_STYLE_COUNT; ++i) {
+        const char *name = app_settings_ticket_style_name((app_ticket_style_t)i);
+        assert(name && name[0]);
+    }
+    assert(!strcmp(app_settings_ticket_style_name((app_ticket_style_t)99),
+                   app_settings_ticket_style_name(APP_TICKET_STYLE_STAMP_CLASSIC)));
+    assert(!app_settings_set_ticket_style((app_ticket_style_t)APP_TICKET_STYLE_COUNT));
+    assert(!app_settings_set_ticket_style((app_ticket_style_t)255));
+    assert(!app_settings_set_off_ticket_style((app_ticket_style_t)APP_TICKET_STYLE_COUNT));
+    commit_fails = true;
+    assert(!app_settings_set_ticket_style(APP_TICKET_STYLE_ENVELOPE_WAX));
+    assert(!app_settings_set_off_ticket_style(APP_TICKET_STYLE_OBI_V_SPLIT));
+    commit_fails = false;
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    assert(app_settings_set_ticket_style(APP_TICKET_STYLE_ENVELOPE_WAX));
+    assert(app_settings_set_off_ticket_style(APP_TICKET_STYLE_OBI_V_SPLIT));
+    app_settings_init();
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_ENVELOPE_WAX);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_OBI_V_SPLIT);
+    assert((app_settings_backup_save)() == ESP_OK);
+    assert(app_settings_set_ticket_style(APP_TICKET_STYLE_STAMP_STUB));
+    assert(app_settings_set_off_ticket_style(APP_TICKET_STYLE_OBI_H_SLIM));
+    FILE *file = fopen(BACKUP_FILE, "r+b");
+    assert(file && !fseek(file, journal_offset - 4, SEEK_SET) && fputc(APP_TICKET_STYLE_COUNT, file) == APP_TICKET_STYLE_COUNT && fputc((uint8_t)~(uint8_t)APP_TICKET_STYLE_COUNT, file) == (int)(uint8_t)~(uint8_t)APP_TICKET_STYLE_COUNT && !fclose(file));
+    int before = commit_count;
+    assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == before);
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_STAMP_STUB);
+    file = fopen(BACKUP_FILE, "r+b");
+    assert(file && !fseek(file, journal_offset - 4, SEEK_SET) && fputc(APP_TICKET_STYLE_ENVELOPE_WAX, file) == APP_TICKET_STYLE_ENVELOPE_WAX && fputc((uint8_t)~(uint8_t)APP_TICKET_STYLE_ENVELOPE_WAX, file) == (int)(uint8_t)~(uint8_t)APP_TICKET_STYLE_ENVELOPE_WAX && !fclose(file));
+    file = fopen(BACKUP_FILE, "r+b");
+    assert(file && !fseek(file, journal_offset - 1, SEEK_SET) && fputc(0, file) == 0 && !fclose(file));
+    assert(app_settings_backup_restore() == ESP_ERR_INVALID_RESPONSE && commit_count == before);
+    file = fopen(BACKUP_FILE, "r+b");
+    assert(file && !fseek(file, journal_offset - 1, SEEK_SET) && fputc((uint8_t)~(uint8_t)APP_TICKET_STYLE_OBI_V_SPLIT, file) == (int)(uint8_t)~(uint8_t)APP_TICKET_STYLE_OBI_V_SPLIT && !fclose(file));
+    assert(app_settings_backup_restore() == ESP_OK);
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_ENVELOPE_WAX && durable_ticket_style == APP_TICKET_STYLE_ENVELOPE_WAX);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_OBI_V_SPLIT && durable_off_ticket_style == APP_TICKET_STYLE_OBI_V_SPLIT);
+    assert(app_settings_backup_save() == ESP_OK);
+    assert(app_settings_set_ticket_style(APP_TICKET_STYLE_OBI_H_CENTER));
+    assert(app_settings_set_off_ticket_style(APP_TICKET_STYLE_OBI_V_CENTER));
+    assert(app_settings_backup_restore() == ESP_OK);
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_OBI_H_CENTER);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_OBI_V_CENTER);
+    durable_ticket_style = 99;
+    durable_off_ticket_style = 99;
+    app_settings_init();
+    assert(app_settings_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_STAMP_CLASSIC);
+    durable_ticket_style = durable_off_ticket_style = -1;
+    app_settings_init();
+    puts("PASS: ticket style defaults, independence, failed commit, v69 corruption/restore and legacy preservation");
 }
 
 static void test_book_text_ink(void) {
@@ -1402,7 +1486,7 @@ static void test_clock_style(void) {
     settings_backup_v1_t clock_header;
     FILE *clock_file=fopen(BACKUP_FILE,"rb");
     assert(clock_file&&fread(&clock_header,1,sizeof(clock_header),clock_file)==sizeof(clock_header)&&!fclose(clock_file));
-    assert(backup_version(&clock_header)==68&&clock_header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|32));
+    assert(backup_version(&clock_header)==69&&clock_header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|32));
     clock_header.magic[7]='.';backup_seal(&clock_header);assert(!backup_valid(&clock_header));
     clock_header.flags[BK_LOCK]=APP_LOCK_STYLE_CLOCK;backup_seal(&clock_header);assert(backup_valid(&clock_header));
     assert(app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,0));
@@ -2369,12 +2453,17 @@ static void test_portable_backup(void) {
     FILE *file;
     assert(app_settings_set_zone(16));
     assert(app_settings_set_book_compact_punct(true));
-    for (const char *versions = ":/wvu"; *versions; ++versions) {
+    assert(app_settings_set_ticket_style(APP_TICKET_STYLE_ENVELOPE_WAX));
+    assert(app_settings_set_off_ticket_style(APP_TICKET_STYLE_OBI_V_SPLIT));
+    for (const char *versions = ";:/wvu"; *versions; ++versions) {
         const char version_magic = *versions;
-        const long source_end = version_magic==':' ? journal_offset : version_magic=='/' ? journal_offset - 2 :
-                                version_magic=='w' ? journal_offset - 4 :
+        const long source_end = version_magic==';' ? journal_offset :
+                                version_magic==':' ? journal_offset - 4 :
+                                version_magic=='/' ? journal_offset - 6 :
+                                version_magic=='w' ? journal_offset - 8 :
                                 version_magic=='v' ? v58_end : v57_end;
-        const long target_end = version_magic=='w' ? v58_end : source_end - 2;
+        const long target_end = version_magic==';' ? journal_offset - 4 :
+                                version_magic=='w' ? v58_end : source_end - 2;
         file = fopen(BACKUP_FILE, "r+b");
         settings_backup_v1_t legacy_header;
         uint8_t legacy_ext[7];
@@ -2398,7 +2487,7 @@ static void test_portable_backup(void) {
             assert(!backup_valid(&legacy_header));
             legacy_header.magic[7] = version_magic;
         }
-        if (version_magic != '/' && version_magic != ':') legacy_header.flags[BK_SHAKE] = 0;
+        if (version_magic != '/' && version_magic != ':' && version_magic != ';') legacy_header.flags[BK_SHAKE] = 0;
         backup_seal(&legacy_header);
         uint32_t legacy_hash = backup_shutdown_checksum(&legacy_header, legacy_ext[0], legacy_ext[1], legacy_ext[2]);
         for (unsigned i=0; i<4; ++i) legacy_ext[3+i]=(uint8_t)(legacy_hash >> (8*i));
@@ -2415,6 +2504,9 @@ static void test_portable_backup(void) {
             assert(app_settings_set_power_double_lock(false));
         }
         assert(app_settings_backup_restore()==ESP_OK && app_settings_power_double_lock());
+        assert(app_settings_ticket_style() == APP_TICKET_STYLE_ENVELOPE_WAX);
+        assert(app_settings_off_ticket_style() == APP_TICKET_STYLE_OBI_V_SPLIT);
+        if (version_magic == ';') { assert(app_settings_set_book_compact_punct(true)); continue; }
         assert(app_settings_book_compact_punct());
         if (version_magic == ':') { assert(app_settings_set_zone(16)); continue; }
         assert(device_zone_current() == 16);
@@ -2423,6 +2515,8 @@ static void test_portable_backup(void) {
         assert(app_settings_shelf_show_cover_progress(1)==(version_magic<'w'));
         assert(app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==(version_magic=='w' ? 2 : 3));
     }
+    assert(app_settings_set_ticket_style(APP_TICKET_STYLE_STAMP_CLASSIC));
+    assert(app_settings_set_off_ticket_style(APP_TICKET_STYLE_STAMP_CLASSIC));
     assert(app_settings_set_book_compact_punct(false));
     assert(app_settings_set_zone(ZONE_BEIJING));
     file = fopen(BACKUP_FILE, "r+b");
@@ -2505,7 +2599,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET;",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSET<",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2542,7 +2636,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET;",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSET<",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_home_set_stats_style(0));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
@@ -3866,6 +3960,7 @@ int main(void) {
     test_zone();
     test_guide_levels();
     test_compact_punct();
+    test_ticket_style();
     test_book_text_ink();
     test_reader_auto_turn_and_swipe();
     test_reader_progress_bar();

@@ -294,7 +294,8 @@ void ui_power_shutdown_prepare(uint8_t *fb) {
     if (value->style == APP_OFF_SYSTEM) { ui_power_final_draw(fb, false); return; }
     ui_clear_page(fb);
     bool ok = false;
-    if (value->style == APP_OFF_TICKET) ok = book_ticket_preview(fb, value->ticket_background == 1);
+    if (value->style == APP_OFF_TICKET)
+        ok = book_ticket_preview_style(fb, value->ticket_background == 1, (uint8_t)app_settings_off_ticket_style());
     else if (value->style == APP_OFF_COLLAGE) ok = book_lock_collage_prepare(fb);
     else if (value->style == APP_OFF_BOOK_COVER) ok = book_lock_cover_draw(fb, value->cover_crop);
     else if (value->style == APP_OFF_CALENDAR) ok = lock_calendar_draw_variant(fb, value->calendar_style == 1);

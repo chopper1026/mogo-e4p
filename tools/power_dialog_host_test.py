@@ -108,12 +108,13 @@ static bool shutdown_wallpaper_read(const app_shutdown_wallpaper_t *v,uint8_t *p
 '''
 code+=r'''
 static bool generated_ok=true,last_variant;
-static unsigned generated_kind;
+static unsigned generated_kind,off_ticket_style=3,last_ticket_style;
+static unsigned app_settings_off_ticket_style(void){return off_ticket_style;}
 static bool generated(uint8_t *p,unsigned kind,bool variant){
  for(unsigned i=0;i<sizeof(fb);++i)assert(p[i]==255);
  generated_kind=kind;last_variant=variant;memset(p,(int)(kind*17),sizeof(fb));return generated_ok;
 }
-static bool book_ticket_preview(uint8_t *p,bool cover){return generated(p,4,cover);}
+static bool book_ticket_preview_style(uint8_t *p,bool cover,uint8_t style){last_ticket_style=style;return generated(p,4,cover);}
 static bool book_lock_collage_prepare(uint8_t *p){return generated(p,5,false);}
 static bool lock_calendar_draw_variant(uint8_t *p,bool month){return generated(p,6,month);}
 static bool book_lock_cover_draw(uint8_t *p,bool crop){return generated(p,7,crop);}
@@ -187,8 +188,10 @@ int main(int argc,char **argv){
  const unsigned styles[]={APP_OFF_TICKET,APP_OFF_COLLAGE,APP_OFF_CALENDAR,APP_OFF_BOOK_COVER};
  for(unsigned i=0;i<sizeof(styles)/sizeof(styles[0]);++i)for(unsigned variant=0;variant<2;++variant){
   off_config.style=styles[i];off_config.ticket_background=off_config.calendar_style=off_config.cover_crop=variant;
+  off_ticket_style=variant?10:3;last_ticket_style=255;
   app_shutdown_wallpaper_t saved=off_config;memset(fb,0x11,sizeof(fb));ui_power_shutdown_prepare(fb);
   assert(generated_kind==i+4&&fb[0]==(i+4)*17&&last_variant==(i!=1&&(bool)variant));
+  if(styles[i]==APP_OFF_TICKET)assert(last_ticket_style==off_ticket_style);
   assert(!memcmp(&saved,&off_config,sizeof(saved)));
   generated_ok=false;ui_power_shutdown_prepare(fb);assert(fb[0]==255);generated_ok=true;
  }

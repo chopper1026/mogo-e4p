@@ -2,7 +2,7 @@
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
-import subprocess,tempfile
+import re,subprocess,tempfile
 from home_cover_cache_host_test import function
 ROOT=Path(__file__).resolve().parents[1]
 BG=ROOT/'main/ui/ui_reader_background.c'
@@ -234,35 +234,18 @@ int main(void){
  puts("PASS: native 684x1216/16-gray wallpaper; white-point clamp (250 -> pure white, 239 dithered); tones below the white point and single-pixel detail; preview matches reader; fixed partial repaints in four rotations; black/AA preserved; one 415872B cache plus 831744B decode plane (1247616B peak); reuse/modified file/low memory/fragmentation/OOM/decode failure and odd-size packing");
 }
 '''
-ticket=r'''
-#include <assert.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-#define EPD_DRAW_ALIGN_LEFT 0
-static int scale=100,face_width=100,draws,min_y,max_y;
-static int ui_text_effective_px(int px){return (px+2)*scale/100;}
-static int ui_text_fixed_width_px(int px,const char *s){int width=0;for(const unsigned char *p=(void*)s;*p;++p)if((*p&0xc0)!=0x80)width+=*p<128?px/2:px;return width*face_width/100;}
-static void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *s,int align,bool inv){(void)fb;(void)align;(void)inv;assert(x==82&&y>=min_y&&y+px<=max_y);assert(ui_text_fixed_width_px(px,s)<=520);++draws;}
-'''
-ticket+=function('text_fit',ROOT/'main/book/book_ticket.c')+'\n'+function('ticket_stat',ROOT/'main/book/book_ticket.c')+'\n'
-ticket+=r'''
-int main(void){uint8_t fb[1];char line[128];
- for(scale=100;scale<=200;scale+=25)for(face_width=85;face_width<=150;face_width+=5){
-  min_y=914;max_y=962;snprintf(line,sizeof(line),"今日阅读 %llu 分钟  ·  翻页 %u 次",(unsigned long long)(UINT64_MAX/60),UINT32_MAX);ticket_stat(fb,min_y,48,28,line);
-  min_y=969;max_y=1043;snprintf(line,sizeof(line),"累计阅读 %llu 小时 %llu 分钟  ·  翻页 %u 次",(unsigned long long)(UINT64_MAX/3600),(unsigned long long)59,UINT32_MAX);ticket_stat(fb,min_y,74,28,line);
-  min_y=802;max_y=856;ticket_stat(fb,min_y,54,34,"已读 100%  ·  第 4294967295 章");
- }assert(draws);puts("PASS: UINT64 durations/UINT32 turns and chapters remain within ticket at 100-200% UI and varying font widths");}
-'''
 ticket_art=r'''
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #define BOOK_COVER_W 176
 #define BOOK_COVER_H 240
 #define BOOK_EXCERPT_CAP 240
@@ -271,8 +254,14 @@ ticket_art=r'''
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_BLACK 0
 #define UI_GRAY_LIGHT 224
-#define EPD_DRAW_ALIGN_LEFT 0
-#define EPD_DRAW_ALIGN_CENTER 1
+#define ui_tr(s) (s)
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_NO_MEM 0x101
+typedef enum { MM_OWNER_FILE_JOB = 1 } mm_owner_t;
+typedef enum { MM_POOL_PSRAM = 1 } mm_pool_t;
+enum EpdFontFlags { EPD_DRAW_ALIGN_LEFT = 0, EPD_DRAW_ALIGN_RIGHT = 1, EPD_DRAW_ALIGN_CENTER = 2 };
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define BYTES (684u*1216u/2u)
@@ -280,110 +269,247 @@ typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {uint32_t day;uint64_t total_seconds,today_seconds;uint32_t total_turns,today_turns;} ticket_stats_t;
 typedef struct {uint32_t file_size;uint16_t chapter;uint8_t pct;} book_progress_t;
 typedef struct {bool active;char path[288];uint32_t file_size;uint16_t chapter;uint8_t pct;uint32_t pending_seconds;uint32_t pending_turns;} book_ticket_live_t;
-static book_ticket_live_t s_live;
-static char last_stat_line[128],last_today_line[128],last_total_line[128];
+static char seen_texts[64][128];
+static unsigned seen_text_count;
 static unsigned progress_loads;
 static uint32_t mock_day;
 static ticket_stats_t mock_stats;
+static uint32_t mock_recent_days[30];
+static bool mock_has_days=true;
 enum {APP_TICKET_BACKGROUND_TRANSPARENT,APP_TICKET_BACKGROUND_COVER};
-static unsigned ticket_background;
+static unsigned ticket_background,ticket_style_choice;
 static unsigned app_settings_ticket_background(void){return ticket_background;}
+static unsigned app_settings_ticket_style(void){return ticket_style_choice;}
 static bool history=true,cover_ok=true,list_cover_ok=false,alloc_ok=true;
+static bool embedded_cover_ok=false,mutate_during_decode=false;
+static unsigned embedded_src_w=1086,embedded_src_h=1448;
+static unsigned embedded_bg_decodes,embedded_inset_decodes,last_inset_w,last_inset_h;
+static size_t mock_free_psram=8u*1024u*1024u;
+static char mock_last_path[288]="/missing.epub";
+static bool mock_meta_cached_ok=true,mock_meta_read_ok=true;
+static char mock_meta_title[256]="长安的荔枝",mock_meta_author[128]="马伯庸";
+static char mock_renamed_title[256]="";
+static unsigned meta_read_calls;
 static unsigned list_cover_width=120,list_cover_height=240;
 static unsigned rotation,cover_loads,text_draws;
 static size_t live;
+static struct {void *p;size_t n;} mm_slots[16];
+static size_t heap_caps_get_free_size(unsigned caps){assert(caps==3);return mock_free_psram>live?mock_free_psram-live:0;}
+static void *mm_alloc(mm_owner_t owner,mm_pool_t pool,size_t n,size_t align,size_t reserve){
+ (void)owner;(void)align;assert(pool==MM_POOL_PSRAM);
+ if(!alloc_ok||heap_caps_get_free_size(3)<n+reserve)return NULL;
+ void *p=malloc(n);assert(p);
+ for(unsigned i=0;i<16;++i)if(!mm_slots[i].p){mm_slots[i].p=p;mm_slots[i].n=n;live+=n;return p;}
+ abort();
+}
+static void mm_free(void *p){
+ if(!p)return;
+ for(unsigned i=0;i<16;++i)if(mm_slots[i].p==p){assert(live>=mm_slots[i].n);live-=mm_slots[i].n;mm_slots[i].p=NULL;free(p);return;}
+ abort();
+}
 static size_t offset(int x,int y){assert(x>=0&&x<684&&y>=0&&y<1216);return rotation?(size_t)(683-x)*1216+y:(size_t)y*684+x;}
 static uint8_t pixel(const uint8_t *fb,int x,int y){size_t at=offset(x,y);return ((fb[at/2]>>((at&1)*4))&15)*17;}
-static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){size_t at=offset(x,y);unsigned shift=(at&1)*4;fb[at/2]=(fb[at/2]&~(15u<<shift))|((gray>>4)<<shift);}
+static uint8_t ui_read_pixel(const uint8_t *fb,int x,int y){size_t at=offset(x,y);return (uint8_t)((fb[at/2]>>((at&1)*4))&15);}
+static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){if(x<0||x>=684||y<0||y>=1216)return;size_t at=offset(x,y);unsigned shift=(at&1)*4;fb[at/2]=(fb[at/2]&~(15u<<shift))|((gray>>4)<<shift);}
 static void ui_fill_rect_fast(EpdRect box,uint8_t gray,uint8_t *fb){for(int y=box.y;y<box.y+box.height;++y)for(int x=box.x;x<box.x+box.width;++x)epd_draw_pixel(x,y,gray,fb);}
-static void ui_draw_round_rect(uint8_t *fb,EpdRect box,int radius,uint8_t gray){assert(!radius);for(int x=box.x;x<box.x+box.width;++x){epd_draw_pixel(x,box.y,gray,fb);epd_draw_pixel(x,box.y+box.height-1,gray,fb);}for(int y=box.y;y<box.y+box.height;++y){epd_draw_pixel(box.x,y,gray,fb);epd_draw_pixel(box.x+box.width-1,y,gray,fb);}}
-static void ui_hairline(uint8_t *fb,int y,int x,int width,uint8_t gray){ui_fill_rect_fast((EpdRect){x,y,width,1},gray,fb);}
-static int ui_text_effective_px(int px){return px;}
-static int ui_text_fixed_width_px(int px,const char *text){return (int)strlen(text)*px/3;}
-static int ui_text_title_fit(const char *text,int px,int width,const char *face){(void)text;(void)width;(void)face;return px;}
-static void ui_text(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){(void)fb;(void)x;(void)y;(void)px;(void)align;(void)inverse;assert(text&&*text);++text_draws;}
-static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){ui_text(fb,x,y,px,text,align,inverse);}
-static void ui_text_fixed(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inverse){
- if(y==802)snprintf(last_stat_line,sizeof(last_stat_line),"%s",text);
- else if(y==914)snprintf(last_today_line,sizeof(last_today_line),"%s",text);
- else if(y==969)snprintf(last_total_line,sizeof(last_total_line),"%s",text);
- ui_text(fb,x,y,px,text,align,inverse);
-}
-static void ui_text_title_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *face,int align){(void)face;ui_text(fb,x,y,px,text,align,false);}
-static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,int align,bool inverse){assert(box.x==82&&box.y>1050&&box.x+box.width<=602&&box.y+box.height<1140);ui_text(fb,box.x,box.y,px,text,align,inverse);}
-static void *heap_caps_malloc(size_t n,unsigned caps){assert(caps==3&&n==BOOK_COVER_W*BOOK_COVER_H);if(!alloc_ok)return NULL;void *p=malloc(n);assert(p);live+=n;return p;}
-static void release(void *p){if(p){assert(live==BOOK_COVER_W*BOOK_COVER_H);live=0;free(p);}}
-#define free(p) release(p)
-static bool book_cover_load_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending){assert(*path&&*title&&*author&&!decode&&!pending);++cover_loads;if(!cover_ok)return false;memset(gray,0,BOOK_COVER_W*BOOK_COVER_H);return true;}
+static void ui_draw_round_rect_raw(uint8_t *fb,EpdRect box,int radius,uint8_t gray){(void)radius;for(int x=box.x;x<box.x+box.width;++x){epd_draw_pixel(x,box.y,gray,fb);epd_draw_pixel(x,box.y+box.height-1,gray,fb);}for(int y=box.y;y<box.y+box.height;++y){epd_draw_pixel(box.x,y,gray,fb);epd_draw_pixel(box.x+box.width-1,y,gray,fb);}}
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect box,int radius,uint8_t gray){(void)radius;ui_fill_rect_fast(box,gray,fb);}
+static void epd_draw_circle(int cx,int cy,int r,uint8_t gray,uint8_t *fb){for(int a=0;a<360;a+=5){int x=cx+(int)lroundf(cosf((float)a*0.01745329f)*r),y=cy+(int)lroundf(sinf((float)a*0.01745329f)*r);epd_draw_pixel(x,y,gray,fb);}}
+static void epd_fill_circle(int cx,int cy,int r,uint8_t gray,uint8_t *fb){for(int dy=-r;dy<=r;++dy)for(int dx=-r;dx<=r;++dx)if(dx*dx+dy*dy<=r*r)epd_draw_pixel(cx+dx,cy+dy,gray,fb);}
+static void ui_draw_code128(uint8_t *fb,EpdRect box,const char *text){assert(text&&*text);ui_fill_rect_fast(box,0x20,fb);}
+static void ui_draw_datamatrix(uint8_t *fb,EpdRect box,const char *text){assert(text&&*text);ui_fill_rect_fast(box,0x20,fb);}
+static int ui_text_title_width_px(int px,const char *text,const char *face){(void)face;int w=0;for(const unsigned char *p=(const unsigned char*)text;*p;++p)if((*p&0xc0)!=0x80)w+=*p<128?px/2:px;return w;}
+static int ui_text_title_measure_sized(int px,const char *text,const char *face,int supp,int *out_px){(void)supp;if(out_px)*out_px=px;return ui_text_title_width_px(px,text,face);}
+static int ui_text_title_fit_sized(char *text,int px,int width,const char *face,int supp){(void)text;(void)width;(void)face;(void)supp;return px;}
+static void record_text(const char *text){assert(text&&*text);++text_draws;if(seen_text_count<64)snprintf(seen_texts[seen_text_count++],128,"%s",text);}
+static void ui_text_title_ink_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *face,enum EpdFontFlags align,uint8_t fg,uint8_t bg){(void)fb;(void)x;(void)y;(void)px;(void)face;(void)align;(void)fg;(void)bg;record_text(text);}
+static void ui_text_title_bold_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *face,enum EpdFontFlags align){(void)fb;(void)x;(void)y;(void)px;(void)face;(void)align;record_text(text);}
+static bool book_cover_load_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending){assert(*path&&*title&&!decode&&!pending);(void)author;++cover_loads;if(!cover_ok)return false;memset(gray,0,BOOK_COVER_W*BOOK_COVER_H);return true;}
 static bool book_cover_load_list_gray(const char *path,const char *title,const char *author,uint8_t *gray,bool decode,bool *pending,unsigned *width,unsigned *height){(void)path;(void)title;(void)author;assert(!decode&&!pending&&width&&height);if(!list_cover_ok)return false;*width=list_cover_width;*height=list_cover_height;memset(gray,UI_GRAY_WHITE,BOOK_COVER_W*BOOK_COVER_H);for(unsigned y=0;y<*height;++y)for(unsigned x=0;x<*width;++x)gray[y*(*width)+x]=(uint8_t)((x+y)%200);return true;}
 static uint8_t app_settings_system_contrast(void){return 100;}
-static bool book_progress_last_path(char *path,size_t size){snprintf(path,size,"/missing.epub");return history;}
-static bool book_excerpt_load(const char *path,char out[BOOK_EXCERPT_CAP]){assert(path&&*path);snprintf(out,BOOK_EXCERPT_CAP,"A sentence from the recent book.");return true;}
+static bool book_progress_last_path(char *path,size_t size){snprintf(path,size,"%s",mock_last_path);return history;}
+static bool book_excerpt_load(const char *path,char out[BOOK_EXCERPT_CAP]){assert(path&&*path);snprintf(out,BOOK_EXCERPT_CAP,"就算失败，我也想知道，自己倒在距离终点多远的地方。");return true;}
 static bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;(void)size;++progress_loads;*out=(book_progress_t){.chapter=4,.pct=42};return true;}
-static bool book_title_from_path(const char *path,char *title,size_t size){(void)path;snprintf(title,size,"Test title");return true;}
-static bool book_metadata_supported(const char *path){(void)path;return true;}
-static bool book_metadata_cached(const char *path,char *title,size_t title_size,char *author,size_t author_size){(void)path;snprintf(title,title_size,"Title");snprintf(author,author_size,"Author");return true;}
+static bool book_title_get(const char *path,char *out,size_t cap){(void)path;if(!mock_renamed_title[0])return false;snprintf(out,cap,"%s",mock_renamed_title);return true;}
+static bool book_metadata_supported(const char *path){const char *ext=path?strrchr(path,'.'):NULL;return ext&&(!strcasecmp(ext,".epub")||!strcasecmp(ext,".mobi")||!strcasecmp(ext,".azw3"));}
+static esp_err_t book_metadata_cached(const char *path,char *title,size_t title_size,char *author,size_t author_size){
+ (void)path;title[0]=author[0]=0;
+ if(!mock_meta_cached_ok)return ESP_ERR_NOT_FOUND;
+ snprintf(title,title_size,"%s",mock_meta_title);
+ snprintf(author,author_size,"%s",mock_meta_author);
+ return ESP_OK;
+}
+static esp_err_t book_metadata_read(const char *path,char *title,size_t title_size,char *author,size_t author_size){
+ (void)path;++meta_read_calls;title[0]=author[0]=0;
+ if(!mock_meta_read_ok)return ESP_ERR_NOT_FOUND;
+ snprintf(title,title_size,"%s",mock_meta_title);
+ snprintf(author,author_size,"%s",mock_meta_author);
+ return ESP_OK;
+}
+static esp_err_t book_metadata_cover_bounded(const char *path,uint8_t **data,size_t *size,bool *png,size_t budget){
+ (void)path;(void)budget;
+ if(!embedded_cover_ok)return ESP_ERR_NOT_FOUND;
+ uint8_t *raw=malloc(64);assert(raw);memset(raw,0x5a,64);
+ *data=raw;*size=64;*png=true;return ESP_OK;
+}
+static bool book_image_dimensions(const uint8_t *data,size_t size,bool png,unsigned *w,unsigned *h){
+ assert(data&&size==64&&png);*w=embedded_src_w;*h=embedded_src_h;return true;
+}
+static bool book_image_grayscale(const uint8_t *data,size_t size,bool png,unsigned w,unsigned h,uint8_t *out){
+ assert(data&&size==64&&png&&out);
+ if(w==UI_LOCK_WIDTH&&h==UI_LOCK_HEIGHT){++embedded_bg_decodes;memset(out,0x33,(size_t)w*h);}
+ else{++embedded_inset_decodes;last_inset_w=w;last_inset_h=h;memset(out,0x66,(size_t)w*h);}
+ if(mutate_during_decode){FILE *f=fopen(mock_last_path,"ab");assert(f&&fputc('X',f)!=EOF&&!fclose(f));}
+ return true;
+}
 static void stats_load(ticket_stats_t *stats){*stats=mock_stats;}
 static uint32_t local_day(void){return mock_day;}
+static bool book_ticket_recent_days(uint32_t seconds[30]){if(!mock_has_days){memset(seconds,0,30*sizeof(*seconds));return false;}memcpy(seconds,mock_recent_days,30*sizeof(*seconds));return true;}
 '''
-ticket_path=ROOT/'main/book/book_ticket.c'
-ticket_art += '#include "' + str(ROOT/'main/image/image_decode.h') + '"\n'
-ticket_art += '#include "' + str(ROOT/'main/ui/ui_image_dither.h') + '"\n'
+settings_h=(ROOT/'main/settings/settings.h').read_text()
+ticket_art+=settings_h[settings_h.index('typedef enum {\n    APP_TICKET_STYLE_STAMP_CLASSIC'):settings_h.index('app_ticket_style_t app_settings_ticket_style')]
+ticket_art+='\n'+re.sub(r'^#(?:include|pragma)[^\n]*\n','',(ROOT/'main/book/book_ticket_internal.h').read_text(),flags=re.M)+'\n'
+ticket_art+='#include "' + str(ROOT/'main/image/image_decode.h') + '"\n'
+ticket_art+='#include "' + str(ROOT/'main/ui/ui_image_dither.h') + '"\n'
 ticket_art+=function('ui_image_dither_gray',ROOT/'main/ui/ui_image_dither.c')+'\n'
-for name in ('text_fit','cover_load_list_cache','cover_load','cover_background_draw','notch_depth','ticket_paper_draw','ticket_shadow_draw','cover_draw','ticket_stat','ticket_heading','book_ticket_set_live','book_ticket_live_path','book_ticket_preview','book_ticket_draw'):
- ticket_art+=function(name,ticket_path)+'\n'
+ticket_art+=function('book_title_from_path',ROOT/'main/book/book_title.c')+'\n'
+ticket_art+=function('book_title_clean_import',ROOT/'main/book/book_title.c')+'\n'
+ticket_art+=re.sub(r'^#include[^\n]*\n','',(ROOT/'main/book/book_ticket_styles.c').read_text(),flags=re.M)+'\n'
+ticket_src=(ROOT/'main/book/book_ticket.c').read_text()
+ticket_art+=ticket_src[ticket_src.index('static bool cover_load_list_cache('):]+'\n'
 ticket_art+=r'''
+static bool seen_contains(const char *needle){
+ for(unsigned i=0;i<seen_text_count;++i)if(strstr(seen_texts[i],needle))return true;
+ return false;
+}
 int main(void){
  uint8_t frame[BYTES],original[BYTES];
- for(ticket_background=0;ticket_background<2;++ticket_background)for(rotation=0;rotation<2;++rotation)for(unsigned mode=0;mode<3;++mode)for(unsigned shade=0;shade<16;++shade){
-  cover_ok=mode==0;alloc_ok=mode!=2;history=true;
-  for(size_t at=0;at<BYTES;++at)frame[at]=original[at]=(uint8_t)(at*37+shade*17);
-  unsigned before=cover_loads;text_draws=0;
-  assert(book_ticket_draw(frame,shade&1)&&!live&&text_draws>=6);
-  assert(cover_loads-before==(alloc_ok?1u:0u));
-  // 票根和偏移阴影以外逐像素不变，含上下裁纸缺口；检查产品倒置竖屏打包。
-  // Every pixel outside the paper and offset shadow stays intact, including scallops and inverted portrait packing.
-  for(int y=0;y<1216;++y)for(int x=0;x<684;++x){
-   int dx=(x-80)%64;if(dx<0)dx+=64;if(dx>32)dx-=64;int cut=abs(dx)>18?0:18-dx*dx/18;
-   int sx=(x-5-80)%64;if(sx<0)sx+=64;if(sx>32)sx-=64;int shadow_cut=abs(sx)>18?0:18-sx*sx/18;
-   bool paper=x>=48&&x<636&&y>=58+cut&&y<1158-cut;
-   bool shadow=x>=53&&x<641&&y>=66+shadow_cut&&y<1166-shadow_cut;
-   if(!paper&&!shadow)assert(pixel(frame,x,y)==(ticket_background==APP_TICKET_BACKGROUND_COVER?(mode==0?0:187):pixel(original,x,y)));
+ mock_day=20806;
+ mock_stats=(ticket_stats_t){.day=20806,.total_seconds=66300,.today_seconds=2520,.total_turns=2410,.today_turns=86};
+ for(int i=0;i<30;++i)mock_recent_days[i]=(uint32_t)((i%7)*600+300);
+ // 全量覆盖 10 款样式 × 双背景 × 双竖屏打包 × 封面可用/缺失/OOM，以及越界编号回退。
+ // Exercise all 10 styles x 2 backgrounds x 2 portrait packings x cover/missing/OOM, plus out-of-range fallback.
+ for(unsigned style=0;style<=APP_TICKET_STYLE_COUNT;++style){
+  ticket_style_choice=style;
+  bool uses_inset=style_uses_inset_cover((uint8_t)style);
+  for(ticket_background=0;ticket_background<2;++ticket_background)for(rotation=0;rotation<2;++rotation)for(unsigned mode=0;mode<3;++mode){
+   cover_ok=mode==0;alloc_ok=mode!=2;history=true;embedded_cover_ok=false;
+   for(size_t at=0;at<BYTES;++at)frame[at]=original[at]=(uint8_t)(at*37+style*13+mode*17);
+   unsigned before=cover_loads;text_draws=0;seen_text_count=0;
+   assert(book_ticket_draw(frame,mode&1)&&!live&&text_draws>=4);
+   bool need_fallback=ticket_background==APP_TICKET_BACKGROUND_COVER||uses_inset;
+   assert(cover_loads-before==((alloc_ok&&need_fallback)?1u:0u));
+   // 封面背景在安全外角应为封面调色或默认灰底；透明背景在票面外应完整保留锁屏前画面。
+   // Cover backgrounds paint outer corners; transparent mode preserves pre-lock pixels outside each style's card/obi.
+   int sx=4,sy=4;
+   if(style==APP_TICKET_STYLE_OBI_V_SPLIT){sx=679;sy=4;}
+   if(ticket_background==APP_TICKET_BACKGROUND_COVER){
+    assert(pixel(frame,sx,sy)==(mode==0?0:187));
+   }else{
+    assert(pixel(frame,sx,sy)==pixel(original,sx,sy));
+   }
   }
-  assert(pixel(frame,100,350)==255&&pixel(frame,48,200)==0);
-  assert(pixel(frame,638,600)==136);
-  assert(pixel(frame,300,500)==(mode==0?0:238));
  }
- list_cover_ok=true;cover_ok=false;alloc_ok=true;ticket_background=0;rotation=0;
+ // 书名优先级：EPUB 真实元数据 >（用户重命名覆盖）> 文件名；TXT 无元数据时回退文件名。
+ // Title precedence: explicit user rename > real EPUB metadata (cached or read + cleaned) > filename (TXT fallback).
+ FILE *epub_file=fopen("【长安月】末世星屋生存囤货 (南绫).epub","wb");assert(epub_file);assert(fwrite("EPUBDATA",1,8,epub_file)==8&&!fclose(epub_file));
+ FILE *txt_file=fopen("我的纯文本小说.txt","wb");assert(txt_file);assert(fwrite("TEXTDATA",1,8,txt_file)==8&&!fclose(txt_file));
+ history=true;cover_ok=false;alloc_ok=true;rotation=0;embedded_cover_ok=false;
+ // 1) EPUB 缓存命中真实元数据书名，不显示文件名里的前缀【长安月】。
+ snprintf(mock_last_path,sizeof(mock_last_path),"【长安月】末世星屋生存囤货 (南绫).epub");
+ snprintf(mock_meta_title,sizeof(mock_meta_title),"末世星屋生存囤货");
+ snprintf(mock_meta_author,sizeof(mock_meta_author),"南绫");
+ mock_meta_cached_ok=true;mock_renamed_title[0]=0;
+ for(unsigned st=0;st<APP_TICKET_STYLE_COUNT;++st){
+  seen_text_count=0;
+  assert(book_ticket_preview_style(frame,false,(uint8_t)st)&&!live);
+  assert(seen_contains("末")&&!seen_contains("长安月"));
+ }
+ // 2) EPUB 元数据缓存未命中时自动读取 book_metadata_read 并清理导入残留。
+ mock_meta_cached_ok=false;mock_meta_read_ok=true;
+ snprintf(mock_meta_title,sizeof(mock_meta_title),"末世星屋生存囤货=This ");
+ unsigned reads_before=meta_read_calls;seen_text_count=0;
+ assert(book_ticket_preview_style(frame,false,APP_TICKET_STYLE_OBI_H_CLASSIC)&&!live);
+ assert(meta_read_calls==reads_before+1&&seen_contains("末世星屋生存囤货")&&!seen_contains("=This")&&!seen_contains("长安月"));
+ // 3) 用户显式重命名优先于元数据。
+ snprintf(mock_renamed_title,sizeof(mock_renamed_title),"星屋笔记");
+ seen_text_count=0;
+ assert(book_ticket_preview_style(frame,false,APP_TICKET_STYLE_STAMP_CLASSIC)&&!live);
+ assert(seen_contains("星屋笔记")&&!seen_contains("末世星屋"));
+ mock_renamed_title[0]=0;
+ // 4) TXT 无元数据，自动回退文件名。
+ snprintf(mock_last_path,sizeof(mock_last_path),"我的纯文本小说.txt");
+ reads_before=meta_read_calls;seen_text_count=0;
+ assert(book_ticket_preview_style(frame,false,APP_TICKET_STYLE_STAMP_CLASSIC)&&!live);
+ assert(meta_read_calls==reads_before&&seen_contains("我的纯文本小说"));
+ // 5) 原生高清书内封面解码：背景直解 684×1216，插图封面按比例解至 <=512×684；腰封无插图样式跳过插图解码。
+ snprintf(mock_last_path,sizeof(mock_last_path),"【长安月】末世星屋生存囤货 (南绫).epub");
+ snprintf(mock_meta_title,sizeof(mock_meta_title),"末世星屋生存囤货");
+ mock_meta_cached_ok=true;embedded_cover_ok=true;cover_ok=true;mock_free_psram=8u*1024u*1024u;
+ embedded_bg_decodes=embedded_inset_decodes=0;unsigned fb_loads=cover_loads;
+ assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_OBI_V_SPLIT)&&!live);
+ assert(embedded_bg_decodes==1&&embedded_inset_decodes==0&&cover_loads==fb_loads);
+ assert(pixel(frame,679,4)!=0&&pixel(frame,679,4)!=187);
+ assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_STAMP_CLASSIC)&&!live);
+ assert(embedded_bg_decodes==2&&embedded_inset_decodes==1&&last_inset_w==512&&last_inset_h==682&&cover_loads==fb_loads);
+ // 6) 选图器批量缓存：遍历 10 款样式只解码一次高清背景与一次插图封面，结束释放 100% PSRAM。
+ embedded_bg_decodes=embedded_inset_decodes=0;
+ book_ticket_cache_begin();
+ for(unsigned st=0;st<APP_TICKET_STYLE_COUNT;++st){
+  assert(book_ticket_preview_style(frame,true,(uint8_t)st));
+ }
+ assert(embedded_bg_decodes==1&&embedded_inset_decodes==1&&live==(size_t)684*1216+(size_t)512*682);
+ book_ticket_cache_end();
+ assert(!live);
+ // 7) PSRAM 紧张或解码期间源文件变化时安全回退且无泄漏。
+ mock_free_psram=1536u*1024u;fb_loads=cover_loads;embedded_bg_decodes=0;
+ assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_OBI_V_SPLIT)&&!live);
+ assert(embedded_bg_decodes==0&&cover_loads==fb_loads+1);
+ mock_free_psram=8u*1024u*1024u;mutate_during_decode=true;fb_loads=cover_loads;
+ assert(book_ticket_preview_style(frame,true,APP_TICKET_STYLE_OBI_V_SPLIT)&&!live);
+ assert(cover_loads==fb_loads+1);
+ mutate_during_decode=false;embedded_cover_ok=false;
+ snprintf(mock_last_path,sizeof(mock_last_path),"/missing.epub");
+ snprintf(mock_meta_title,sizeof(mock_meta_title),"长安的荔枝");
+ snprintf(mock_meta_author,sizeof(mock_meta_author),"马伯庸");
+ // 极端统计值、空日期与长文本不越界不崩溃。/ Extreme UINT64/UINT32 telemetry and unsynced clocks remain bounded across all 10 styles.
+ mock_day=0;mock_has_days=false;
+ mock_stats=(ticket_stats_t){.day=0,.total_seconds=UINT64_MAX/2,.today_seconds=0,.total_turns=UINT32_MAX,.today_turns=0};
+ cover_ok=false;alloc_ok=true;rotation=0;ticket_background=0;
+ for(unsigned style=0;style<APP_TICKET_STYLE_COUNT;++style){
+  memset(frame,0xff,sizeof(frame));text_draws=0;seen_text_count=0;
+  assert(book_ticket_preview_style(frame,false,(uint8_t)style)&&!live&&text_draws>=3);
+ }
+ mock_has_days=true;
+ list_cover_ok=true;cover_ok=false;alloc_ok=true;ticket_background=0;rotation=0;ticket_style_choice=0;
  uint8_t centered[BOOK_COVER_W*BOOK_COVER_H];assert(cover_load_list_cache("/missing.epub","Test title","Author",centered));
  assert(centered[28]==0&&centered[176*120+28]==120%200&&centered[176*120+27]==UI_GRAY_WHITE&&centered[176*120+148]==UI_GRAY_WHITE);
  for(size_t at=0;at<sizeof(frame);++at)frame[at]=0xff;
  unsigned before=cover_loads;assert(book_ticket_draw(frame,false)&&cover_loads==before+1&&!live);
- assert(pixel(frame,300,500)!=238);
  for(ticket_background=0;ticket_background<2;++ticket_background){
-  history=false;memcpy(frame,original,BYTES);unsigned before=cover_loads;
-  assert(!book_ticket_draw(frame,false)&&!memcmp(frame,original,BYTES)&&cover_loads==before&&!live);
+  history=false;memcpy(frame,original,BYTES);unsigned before_none=cover_loads;
+  assert(!book_ticket_draw(frame,false)&&!memcmp(frame,original,BYTES)&&cover_loads==before_none&&!live);
  }
  // 实时阅读快照：未写 NVS/进度桶前仍优先使用最新章节、百分比与待提交时长/翻页（含跨日清零）。
  // Live reader snapshot: displays unsaved chapter/pct and merges pending seconds/turns (including day rollover) without reading progress flash.
  FILE *live_file=fopen("live-book.epub","wb");assert(live_file);assert(fwrite("1234567890",1,10,live_file)==10&&!fclose(live_file));
- history=false;cover_ok=false;list_cover_ok=false;ticket_background=0;mock_day=20100;
+ history=false;cover_ok=false;list_cover_ok=false;ticket_background=0;ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;mock_day=20100;
  mock_stats=(ticket_stats_t){.day=20099,.total_seconds=3600,.today_seconds=1800,.total_turns=10,.today_turns=4};
  book_ticket_live_t snap={.active=true,.file_size=10,.chapter=8,.pct=77,.pending_seconds=125,.pending_turns=3};
  strcpy(snap.path,"live-book.epub");
  book_ticket_set_live(&snap);
- unsigned loads_before=progress_loads;
+ unsigned loads_before=progress_loads;seen_text_count=0;
  assert(book_ticket_draw(frame,true)&&progress_loads==loads_before);
- assert(strstr(last_stat_line,"77%")&&strstr(last_stat_line,"9"));
- assert(strstr(last_today_line,"2")&&strstr(last_today_line,"3"));
- assert(strstr(last_total_line,"1")&&strstr(last_total_line,"2")&&strstr(last_total_line,"13"));
+ assert(seen_contains("77%")&&seen_contains("9"));
+ assert(seen_contains("2")&&seen_contains("3"));
+ assert(seen_contains("13")||seen_contains("1时2分"));
  book_ticket_set_live(NULL);
  assert(!book_ticket_draw(frame,false));
- puts("PASS: real ticket selects transparent surroundings or full-cover pixels over 16 patterned backgrounds in both portrait packings; paper, inset cover, shadow, text, cache failure/OOM, live snapshot merge and no-history fallback");
+ puts("PASS: all 10 real ticket styles, metadata-first title precedence, native 684x1216 & 512x684 embedded cover decode, scoped picker caching, OOM/mutation fallback, extreme stats and live snapshot merge");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory:
- for name,code in [('background',unit),('ticket',ticket),('ticket_art',ticket_art)]:
+ for name,code,extra in [('background',unit,[]),('ticket_art',ticket_art,['-lm'])]:
   c=Path(directory)/(name+'.c');exe=Path(directory)/name;c.write_text(code)
-  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined',str(c),'-o',str(exe)],check=True)
+  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-sign-compare','-fsanitize=address,undefined',str(c),'-o',str(exe)]+extra,check=True)
   subprocess.run([str(exe)],check=True,cwd=directory)

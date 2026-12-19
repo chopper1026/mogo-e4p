@@ -36,8 +36,15 @@ esp_err_t book_ticket_record(uint32_t seconds, uint32_t turns);
 bool book_ticket_recent_days(uint32_t seconds[30]);
 /// 当前月每日真实阅读秒数，兼容旧30日记录；无有效日期返回 false。/ Current-month measured seconds with legacy 30-day migration; false without a valid date.
 bool book_ticket_month_days(int year, int month, uint32_t seconds[31]);
-/// 按背景偏好叠加票根或先铺书籍封面；无最近阅读记录时返回 false。/ Paint a ticket over the current frame or a full-screen book cover as selected; false without reading history.
+/// 按背景与样式偏好叠加票根或先铺书籍封面；无最近阅读记录时返回 false。/ Paint a ticket over the current frame or a full-screen book cover using saved style/background; false without reading history.
 bool book_ticket_draw(uint8_t *fb, bool reader_background);
 
-/// 预览独立背景选项，不修改持久偏好。/ Preview a background without changing preferences.
-bool book_ticket_preview(uint8_t *fb,bool cover_background);
+/// 预览指定票根样式与背景，不修改持久偏好。/ Preview a specific ticket style and background without changing preferences.
+bool book_ticket_preview_style(uint8_t *fb, bool cover_background, uint8_t style);
+
+/// 按当前待机票根样式预览独立背景选项，不修改持久偏好。/ Preview a background using the active standby ticket style without changing preferences.
+bool book_ticket_preview(uint8_t *fb, bool cover_background);
+/// 在壁纸选择器批量预览期间复用已解码高清封面；离页或失卡时立即释放。
+/// Reuse decoded hi-res covers during picker batch previews; release immediately on close or media loss.
+void book_ticket_cache_begin(void);
+void book_ticket_cache_end(void);

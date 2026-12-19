@@ -58,11 +58,12 @@ static const int xs[3]={158,342,526},ys[4]={544,703,862,1021},E0470_WAVEFORM=0,E
 static uint8_t framebuffer[FRAME_BYTES];
 static uint8_t selected_style;
 enum {APP_TICKET_BACKGROUND_TRANSPARENT,APP_TICKET_BACKGROUND_COVER};
-static unsigned ticket_background;
+static unsigned ticket_background,ticket_style;
 static uint64_t calendar_key=0x43414c0100000000;
 static uint64_t lock_calendar_key(void){return calendar_key;}
 static uint64_t lock_calendar_frame_key(void){return calendar_key;}
 static unsigned app_settings_ticket_background(void){return ticket_background;}
+static unsigned app_settings_ticket_style(void){return ticket_style;}
 static const char *wallpaper="";
 static unsigned app_settings_wallpaper_mode(void){return 0;}
 static bool rotate_art;
@@ -186,12 +187,21 @@ int main(void){
  for(unsigned at=0;at<FRAME_BYTES;++at)assert(f[at]==0xee);
  lock_screen_save(framebuffer);assert(lock_screen_restore(f));
  for(unsigned background=0;background<2;++background){
-  selected_style=0;ticket_background=background;lock_screen_save(framebuffer);assert(lock_screen_restore(f));
+  selected_style=0;ticket_background=background;ticket_style=3;lock_screen_save(framebuffer);assert(lock_screen_restore(f));
   ticket_background=1-background;memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f));
   for(unsigned at=0;at<FRAME_BYTES;++at)assert(f[at]==0xee);
-  ticket_background=background;assert(lock_screen_restore(f));
+  ticket_background=background;ticket_style=7;memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f));
+  for(unsigned at=0;at<FRAME_BYTES;++at)assert(f[at]==0xee);
+  ticket_style=3;assert(lock_screen_restore(f));
+  // 旧锯齿票根缓存标识不能复用。/ Reject legacy scalloped ticket cache keys.
+  const uint64_t legacy_keys[2]={UINT64_C(0x5449434b45543035),UINT64_C(0x5449434b45543036)};
+  FILE *legacy_tkt=fopen(LOCK_ART_PATH,"r+b");assert(legacy_tkt);
+  art_header_t tkt_hdr;assert(fread(&tkt_hdr,1,sizeof(tkt_hdr),legacy_tkt)==sizeof(tkt_hdr));
+  tkt_hdr.wallpaper=legacy_keys[background];rewind(legacy_tkt);
+  assert(fwrite(&tkt_hdr,1,sizeof(tkt_hdr),legacy_tkt)==sizeof(tkt_hdr)&&fclose(legacy_tkt)==0);
+  memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f)&&f[0]==0xee);
  }
- ticket_background=0;
+ ticket_background=0;ticket_style=0;
  selected_style=1;assert(!lock_screen_restore(f));
  wallpaper=LOCK_SCREEN_CACHE_PARENT "/a.jpg";lock_screen_save(framebuffer);assert(lock_screen_restore(f));
  // 壁纸初版色调的PIN背景不能被复用。 / Reject the first-tone PIN background for the same wallpaper.

@@ -203,6 +203,26 @@ typedef enum {
 } app_ticket_background_t;
 app_ticket_background_t app_settings_ticket_background(void);
 bool app_settings_set_ticket_background(app_ticket_background_t background);
+/// 阅读票根样式（邮票 3 款、信封 1 款、横腰封 3 款、竖腰封 3 款，共 10 款）；待机与关机分别记忆，默认典藏邮票。
+/// Reading ticket styles (3 stamps, 1 envelope, 3 horizontal obis, 3 vertical obis); remembered independently for standby and shutdown, defaulting to classic stamp.
+typedef enum {
+    APP_TICKET_STYLE_STAMP_CLASSIC = 0,   ///< 典藏邮票 / Classic stamp
+    APP_TICKET_STYLE_STAMP_SHEET = 1,     ///< 小型张 / Souvenir sheet
+    APP_TICKET_STYLE_STAMP_STUB = 2,      ///< 手撕联票 / Stub stamp
+    APP_TICKET_STYLE_ENVELOPE_WAX = 3,    ///< 火漆信封 / Wax-sealed short envelope
+    APP_TICKET_STYLE_OBI_H_CLASSIC = 4,   ///< 经典横腰 / Classic horizontal obi
+    APP_TICKET_STYLE_OBI_H_CENTER = 5,    ///< 双色横腰 / Split horizontal obi
+    APP_TICKET_STYLE_OBI_H_SLIM = 6,      ///< 极简横腰 / Slim horizontal obi
+    APP_TICKET_STYLE_OBI_V_CLASSIC = 7,   ///< 题签竖腰 / Spine vertical obi
+    APP_TICKET_STYLE_OBI_V_CENTER = 8,    ///< 中轴竖腰 / Centered vertical obi
+    APP_TICKET_STYLE_OBI_V_SPLIT = 9,     ///< 撞色竖腰 / Split vertical obi
+    APP_TICKET_STYLE_COUNT = 10,
+} app_ticket_style_t;
+app_ticket_style_t app_settings_ticket_style(void);
+bool app_settings_set_ticket_style(app_ticket_style_t style);
+app_ticket_style_t app_settings_off_ticket_style(void);
+bool app_settings_set_off_ticket_style(app_ticket_style_t style);
+const char *app_settings_ticket_style_name(app_ticket_style_t style);
 /// 日历子样式独立记忆；选择时与主样式原子保存。/ Remember the calendar variant; atomically persist it with the active style.
 typedef enum {
     APP_CALENDAR_ALMANAC = 0,

@@ -35,7 +35,14 @@
 #include <strings.h>
 #include <time.h>
 
-enum { TAB_BOOK_COVER = 6, FACE_BOOK_COVER = 7, FACE_BOOK_COVER_CROP, FACE_COUNT };
+enum {
+    TAB_BOOK_COVER = 6,
+    FACE_OFF_TICKET_WHITE = 6,
+    FACE_OFF_TICKET_COVER = 7,
+    FACE_BOOK_COVER = 8,
+    FACE_BOOK_COVER_CROP = 9,
+    FACE_COUNT = 10
+};
 static const uint8_t values[] = { 1, 0, 2, 3, 4, APP_LOCK_STYLE_CLOCK, APP_LOCK_STYLE_BOOK_COVER };
 static const char* const names[] = { "自定义图片", "阅读票根", "书架拼贴", "透明书封",
                                      "日历",       "简约时钟", "书籍封面" };
@@ -48,6 +55,13 @@ enum {
     OFF_STYLE_COUNT = sizeof(off_values) / sizeof(off_values[0])
 };
 static bool s_album, s_rotation_open, s_rotation_current;
+static bool s_ticket_gallery;
+static int s_ticket_scope, s_ticket_page, s_ticket_preview = -1;
+static uint8_t* s_ticket_thumbs[APP_TICKET_STYLE_COUNT];
+static bool s_ticket_done[APP_TICKET_STYLE_COUNT];
+static uint64_t s_ticket_thumb_key;
+static uint8_t* s_ticket_large;
+static bool s_ticket_large_done;
 static int s_rotation_items[3], s_rotation_count;
 static unsigned s_rotation_used;
 static int s_tab, s_pages[2], s_preview = -1, s_pending = -1, s_count;
@@ -74,6 +88,7 @@ EpdRect ui_lock_style_dirty(void) {
 static const EpdRect hero = { 36, 270, 288, 512 };
 static const EpdRect gallery_exit = { 400, 249, 248, 88 };
 static const EpdRect album_area = { 24, 346, 636, 535 };
+static const EpdRect ticket_gallery_area = { 24, 252, 636, 560 };
 static EpdRect purpose_rect(int i) {
     return (EpdRect){ 36 + i * 306, 148, 306, 82 };
 }
@@ -90,6 +105,15 @@ static EpdRect scope_rect(void) {
 }
 static EpdRect arrow_rect(int i) {
     return (EpdRect){ 448 + i * 150, 350, 64, 64 };
+}
+static EpdRect ticket_card_rect(int i) {
+    return (EpdRect){ 36 + i * 210, 346, 192, 390 };
+}
+static EpdRect ticket_scope_rect(void) {
+    return (EpdRect){ 36, 260, 322, 68 };
+}
+static EpdRect ticket_arrow_rect(int i) {
+    return (EpdRect){ 448 + i * 150, 262, 64, 64 };
 }
 static uint8_t browsed_style(void) {
     return s_off_tab ? (uint8_t)s_off_browse : values[s_tab];
@@ -130,22 +154,53 @@ static int variant(void) {
         return s_off_tab ? off->ticket_background : (int)app_settings_ticket_background();
     return s_off_tab ? off->calendar_style : (int)app_settings_calendar_style();
 }
-// 下方最多四行，按可用功能紧排；相册只显示取景和刷新。/ Pack up to four rows; the album only offers framing and refresh.
-typedef enum { ROW_IMAGE, ROW_ROTATION, ROW_FIT, ROW_VARIANT, ROW_REFRESH, ROW_HINT } row_kind_t;
+static app_ticket_style_t active_ticket_style(void) {
+    return s_off_tab ? app_settings_off_ticket_style() : app_settings_ticket_style();
+}
+static int ticket_scope_range(int scope, int* first) {
+    static const int starts[5] = { 0, 0, 3, 4, 7 };
+    static const int counts[5] = { APP_TICKET_STYLE_COUNT, 3, 1, 3, 3 };
+    if (scope < 0 || scope >= 5) scope = 0;
+    if (first) *first = starts[scope];
+    return counts[scope];
+}
+static int ticket_page_count(void) {
+    return (ticket_scope_range(s_ticket_scope, NULL) + 2) / 3;
+}
+static int ticket_style_at(int slot) {
+    int first = 0;
+    int count = ticket_scope_range(s_ticket_scope, &first);
+    int idx = s_ticket_page * 3 + slot;
+    return idx >= 0 && idx < count ? first + idx : -1;
+}
+// 下方最多四行，按可用功能紧排；相册和票根画廊只显示对应快捷选项。
+// Pack up to four rows; the album and ticket gallery only show their inline options.
+typedef enum {
+    ROW_IMAGE,
+    ROW_ROTATION,
+    ROW_TICKET_STYLE,
+    ROW_FIT,
+    ROW_VARIANT,
+    ROW_REFRESH,
+    ROW_HINT
+} row_kind_t;
 typedef struct {
     row_kind_t kind;
     EpdRect area;
 } setting_row_t;
 static int setting_rows(setting_row_t rows[4]) {
     int n = 0;
-    if (!s_album && images_tab()) rows[n++].kind = ROW_IMAGE;
-    if (!s_album && !s_off_tab && s_tab == 0) rows[n++].kind = ROW_ROTATION;
-    if (images_tab() || is_cover()) rows[n++].kind = ROW_FIT;
-    if (is_ticket() || is_calendar() || is_clock()) rows[n++].kind = ROW_VARIANT;
+    bool gallery = s_album || s_ticket_gallery;
+    if (!gallery && images_tab()) rows[n++].kind = ROW_IMAGE;
+    if (!gallery && !s_off_tab && s_tab == 0) rows[n++].kind = ROW_ROTATION;
+    if (!gallery && is_ticket()) rows[n++].kind = ROW_TICKET_STYLE;
+    if (!s_ticket_gallery && (images_tab() || is_cover())) rows[n++].kind = ROW_FIT;
+    if (!s_album && (is_ticket() || is_calendar() || is_clock())) rows[n++].kind = ROW_VARIANT;
     if (app_settings_wallpaper_refresh_selectable(s_off_tab, browsed_style()))
         rows[n++].kind = ROW_REFRESH;
-    if (!s_album && s_off_tab && s_off_browse != APP_OFF_SYSTEM) rows[n++].kind = ROW_HINT;
-    int top = s_album ? 896 : 816, step = s_album ? 98 : n == 4 ? 68 : 90;
+    if (!gallery && s_off_tab && s_off_browse != APP_OFF_SYSTEM) rows[n++].kind = ROW_HINT;
+    int top = s_ticket_gallery ? 836 : s_album ? 896 : 816;
+    int step = gallery ? 98 : n == 4 ? 68 : 90;
     for (int i = 0; i < n; ++i) rows[i].area = (EpdRect){ 36, top + step * i, 612, step };
     return n;
 }
@@ -154,10 +209,11 @@ static EpdRect segment(EpdRect row, int i) {
     return (EpdRect){ 310 + i * 169, row.y + (row.height - h) / 2, 169, h };
 }
 bool ui_lock_style_preview_open(void) {
-    return s_preview >= 0;
+    return s_preview >= 0 || s_ticket_preview >= 0;
 }
 bool ui_lock_style_preview_ready(void) {
-    return ui_lock_style_preview_open() && s_states_valid && s_image_states[0] == LOCK_IMAGE_READY;
+    if (s_ticket_preview >= 0) return s_ticket_large_done && s_ticket_large != NULL;
+    return s_preview >= 0 && s_states_valid && s_image_states[0] == LOCK_IMAGE_READY;
 }
 static bool bookmark_image_path(const char* path) {
     const char* ext = path ? strrchr(path, '.') : NULL;
@@ -300,6 +356,17 @@ static void request_images(void) {
     s_batch_changed = false;
     queue_images();
 }
+static void clear_ticket_gallery_cache(void) {
+    for (int i = 0; i < APP_TICKET_STYLE_COUNT; ++i) {
+        free(s_ticket_thumbs[i]);
+        s_ticket_thumbs[i] = NULL;
+        s_ticket_done[i] = false;
+    }
+    s_ticket_thumb_key = 0;
+    free(s_ticket_large);
+    s_ticket_large = NULL;
+    s_ticket_large_done = false;
+}
 void ui_lock_style_close(void) {
     shutdown_wallpaper_cancel();
     s_off_commit = s_off_loading = false;
@@ -308,9 +375,11 @@ void ui_lock_style_close(void) {
     lock_images_pause();
     free(s_background);
     s_background = NULL;
-    s_album = s_rotation_open = false;
+    clear_ticket_gallery_cache();
+    book_ticket_cache_end();
+    s_album = s_rotation_open = s_ticket_gallery = false;
     s_open = false;
-    s_pending = s_preview = -1;
+    s_pending = s_preview = s_ticket_preview = -1;
     s_states_valid = false;
 }
 static void invalidate_cache(void) {
@@ -320,6 +389,7 @@ static void invalidate_cache(void) {
     s_items = NULL;
     s_count = 0;
     s_catalogue_ready = false;
+    clear_ticket_gallery_cache();
     for (int i = 0; i < FACE_COUNT; ++i) {
         free(s_faces[i]);
         s_faces[i] = NULL;
@@ -333,20 +403,38 @@ static time_t preview_time(void) {
     if (utc < 1704067200 && power && power->time_synced) utc = power->unix_sec;
     return utc;
 }
-static void validate_faces(void) {
+static uint64_t font_preview_hash(void) {
     uint64_t font = UINT64_C(14695981039346656037);
     const char* path = ttf_font_path();
     for (const unsigned char* p = (const unsigned char*)(path ? path : ""); *p; ++p)
         font = (font ^ *p) * UINT64_C(1099511628211);
     font = (font ^ app_settings_system_font_size()) * UINT64_C(1099511628211);
     font = (font ^ app_settings_system_contrast()) * UINT64_C(1099511628211);
+    return font;
+}
+static uint64_t ticket_gallery_key(void) {
     time_t utc = preview_time();
     uint64_t local = utc >= 1704067200 ? (uint64_t)device_local_seconds(utc) : 0;
     uint64_t day = local / 86400;
     uint64_t progress = book_progress_revision();
+    uint64_t mode = ((uint64_t)s_off_tab << 1) | (uint64_t)(variant() ? 1u : 0u);
+    uint64_t data = ((progress << 32) ^ day ^ (mode << 56));
+    uint64_t key = (font_preview_hash() ^ data) * UINT64_C(1099511628211);
+    return key ? key : 1u;
+}
+static void validate_faces(void) {
+    uint64_t font = font_preview_hash();
+    time_t utc = preview_time();
+    uint64_t local = utc >= 1704067200 ? (uint64_t)device_local_seconds(utc) : 0;
+    uint64_t day = local / 86400;
+    uint64_t progress = book_progress_revision();
+    uint64_t standby_ts = (uint64_t)app_settings_ticket_style();
+    uint64_t off_ts = (uint64_t)app_settings_off_ticket_style();
     for (int i = 0; i < FACE_COUNT; ++i) {
         uint64_t data = i >= FACE_BOOK_COVER ? progress
-                        : (i < 2 || i == 6)  ? (progress << 32) ^ day
+                        : i < 2 ? ((progress << 32) ^ day ^ (standby_ts << 48))
+                        : (i == FACE_OFF_TICKET_WHITE || i == FACE_OFF_TICKET_COVER)
+                            ? ((progress << 32) ^ day ^ (off_ts << 48) ^ UINT64_C(0x5500000000000000))
                         : i < 4              ? day
                         : i == 4             ? local / 60
                                              : book_lock_collage_preview_revision();
@@ -360,6 +448,9 @@ static void validate_faces(void) {
                 s_faces[i] = NULL;
             }
         }
+    }
+    if (s_ticket_gallery && s_ticket_thumb_key && s_ticket_thumb_key != ticket_gallery_key()) {
+        clear_ticket_gallery_cache();
     }
 }
 void ui_lock_style_open(const uint8_t* background) {
@@ -382,8 +473,7 @@ void ui_lock_style_open(const uint8_t* background) {
     s_pages[0] = locate_page(app_settings_wallpaper_path(), false, s_show_all_wall);
     s_pages[1] = locate_page(app_settings_bookmark_path(), true, s_show_all_cover);
     s_off_page = locate_page(app_settings_shutdown_wallpaper()->path, false, s_show_all_off);
-    if (!s_face_done[0] || !s_face_done[1])
-        s_background = heap_caps_malloc(684u * 1216u / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_background = heap_caps_malloc(684u * 1216u / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (s_background) {
         if (background)
             memcpy(s_background, background, 684u * 1216u / 2);
@@ -391,6 +481,7 @@ void ui_lock_style_open(const uint8_t* background) {
             memset(s_background, 255, 684u * 1216u / 2);
     }
     lock_images_open();
+    book_ticket_cache_begin();
     request_images();
 }
 static void restore_off_preview(void);
@@ -398,6 +489,7 @@ void ui_lock_style_media_lost(void) {
     shutdown_wallpaper_cancel();
     s_off_commit = s_off_loading = false;
     lock_images_close();
+    book_ticket_cache_end();
     invalidate_cache();
     s_catalogue_ready = true;
     s_scan_pending = false;
@@ -405,7 +497,7 @@ void ui_lock_style_media_lost(void) {
     if (s_rotation_open) rotation_preview();
     s_states_valid = false;
     s_pages[0] = s_pages[1] = s_off_page = 0;
-    s_preview = s_pending = -1;
+    s_preview = s_pending = s_ticket_preview = -1;
     s_batch_changed = true;
     free(s_background);
     s_background = NULL;
@@ -415,14 +507,16 @@ void ui_lock_style_media_ready(void) {
     shutdown_wallpaper_cancel();
     s_off_commit = s_off_loading = false;
     lock_images_close();
+    book_ticket_cache_end();
     invalidate_cache();
-    s_pending = s_preview = -1;
+    s_pending = s_preview = s_ticket_preview = -1;
     if (s_open) {
         s_scan_pending = true;
         s_offline = false;
         s_notice[0] = 0;
         validate_faces();
         lock_images_open();
+        book_ticket_cache_begin();
         restore_off_preview();
         request_images();
         s_batch_changed = true;
@@ -490,14 +584,25 @@ static void paint_image(uint8_t* fb, const char* path, bool large, EpdRect r) {
         placeholder(fb, r, state == LOCK_IMAGE_FAILED ? "无法加载" : "加载中");
 }
 static int current_face(void) {
-    if (s_album || images_tab()) return -1;
+    if (s_album || s_ticket_gallery || images_tab()) return -1;
     if (is_cover()) return cover_crop() ? FACE_BOOK_COVER_CROP : FACE_BOOK_COVER;
-    if (is_ticket()) return variant() ? 1 : s_off_tab ? 6 : 0;
+    if (is_ticket()) {
+        if (s_off_tab) return variant() ? FACE_OFF_TICKET_COVER : FACE_OFF_TICKET_WHITE;
+        return variant() ? 1 : 0;
+    }
     if (is_calendar()) return 2 + variant();
     if (s_off_tab) return s_off_browse == APP_OFF_COLLAGE ? 5 : -1;
     return s_tab == 5 ? 4 : 5;
 }
 static bool visible_ready(void) {
+    if (s_ticket_preview >= 0) return s_ticket_large_done;
+    if (s_ticket_gallery) {
+        for (int i = 0; i < 3; ++i) {
+            int id = ticket_style_at(i);
+            if (id >= 0 && !s_ticket_done[id]) return false;
+        }
+        return true;
+    }
     if (!s_states_valid || ((s_album || images_tab()) && s_scan_pending)) return false;
     for (int i = 0; i < 3; ++i)
         if (s_image_states[i] == LOCK_IMAGE_PENDING) return false;
@@ -622,6 +727,15 @@ static void draw_settings(uint8_t* fb) {
                 ui_draw_icon(fb, 634, y, 32, UI_ICON_CHEVRON_RIGHT, 0);
                 break;
             }
+            case ROW_TICKET_STYLE: {
+                label(fb, (EpdRect){ 36, y - 26, 245, 52 }, 33, "票根样式", false);
+                draw_label(
+                    fb, (EpdRect){ 292, y - 25, 310, 50 }, 29,
+                    app_settings_ticket_style_name(active_ticket_style()),
+                    EPD_DRAW_ALIGN_RIGHT, false);
+                ui_draw_icon(fb, 634, y, 32, UI_ICON_CHEVRON_RIGHT, 0);
+                break;
+            }
             case ROW_FIT: draw_pair(fb, r, "显示方式", "裁剪填满", "完整显示", framing()); break;
             case ROW_VARIANT:
                 if (is_clock())
@@ -651,7 +765,7 @@ static void draw_settings(uint8_t* fb) {
             }
         }
     }
-    if (!s_album && count < 3) {
+    if (!s_album && !s_ticket_gallery && count < 3) {
         const char* hint = NULL;
         if (is_cover())
             hint = "最近阅读的封面";
@@ -724,6 +838,48 @@ static void draw_album(uint8_t* fb) {
         label(
             fb, (EpdRect){ 36, 832, 612, 44 }, 28,
             s_notice[0] ? s_notice : "点选即用 · 长按图片预览", true);
+}
+/* ---- 票根样式画廊 / Reading ticket style gallery ---- */
+static void draw_ticket_gallery(uint8_t* fb) {
+    static const char* const scope_names[5] = { "全部样式", "邮票", "信封", "横腰封", "竖腰封" };
+
+    ui_draw_icon(fb, 52, 294, 31, UI_ICON_TICKET, 0);
+    const char* scope = scope_names[s_ticket_scope >= 0 && s_ticket_scope < 5 ? s_ticket_scope : 0];
+    label(fb, (EpdRect){ 84, 268, 215, 52 }, 30, scope, false);
+    int sw = ui_text_fixed_width_px(ui_text_effective_px(30), ui_tr(scope));
+    ui_draw_icon(fb, 106 + (sw < 215 ? sw : 215), 294, 28, UI_ICON_CHEVRON_DOWN, 0);
+
+    int pages = ticket_page_count();
+    for (int i = 0; i < 2; ++i) {
+        EpdRect a = ticket_arrow_rect(i);
+        ui_draw_icon(
+            fb, a.x + 32, a.y + 32, 32, i ? UI_ICON_CHEVRON_RIGHT : UI_ICON_CHEVRON_LEFT,
+            pages > 1 ? 0 : 0xb0);
+    }
+    char position[28];
+    snprintf(position, sizeof(position), "%d / %d", s_ticket_page + 1, pages ? pages : 1);
+    label(fb, (EpdRect){ 512, 271, 86, 46 }, 27, position, true);
+
+    for (int i = 0; i < 3; ++i) {
+        int id = ticket_style_at(i);
+        if (id < 0) break;
+        EpdRect r = ticket_card_rect(i), picture = { r.x + 6, r.y + 6, 180, 320 };
+        bool active = saved_style() == browsed_style() && (int)active_ticket_style() == id;
+        if (s_ticket_thumbs[id])
+            paint_pixels(fb, s_ticket_thumbs[id], LOCK_THUMB_WIDTH, LOCK_THUMB_HEIGHT, picture);
+        else
+            placeholder(fb, picture, s_ticket_done[id] ? "暂无阅读" : "准备中");
+        outline(fb, picture, 0, 1, 0xa0);
+        if (active) {
+            outline(fb, (EpdRect){ r.x, r.y, 192, 332 }, 10, 4, 0);
+            checkmark(fb, r.x + 166, r.y + 28);
+        }
+        label(fb, (EpdRect){ r.x, 688, r.width, 46 }, 27,
+              app_settings_ticket_style_name((app_ticket_style_t)id), true);
+    }
+    label(
+        fb, (EpdRect){ 36, 752, 612, 44 }, 28,
+        s_notice[0] ? s_notice : "点选即用 · 长按预览", true);
 }
 /* ---- 自动轮换 / Rotation ---- */
 static EpdRect rotation_mode_rect(int i) {
@@ -838,11 +994,27 @@ void ui_lock_style_render(uint8_t* fb) {
     ui_nav_status(fb);
     ui_draw_icon(fb, 53, 115, 44, UI_ICON_CHEVRON_LEFT, 0);
     label(
-        fb, (EpdRect){ 92, 80, s_preview >= 0 ? 500 : 208, 64 }, 49,
-        s_preview >= 0 ? "图片预览" : s_rotation_open ? "自动轮换" : "壁纸", false);
+        fb, (EpdRect){ 92, 80, (s_preview >= 0 || s_ticket_preview >= 0 || s_ticket_gallery) ? 500 : 208, 64 }, 49,
+        s_ticket_preview >= 0 ? "票根预览"
+        : s_preview >= 0      ? "图片预览"
+        : s_rotation_open     ? "自动轮换"
+        : s_ticket_gallery    ? "阅读票根"
+                              : "壁纸",
+        false);
     if (s_rotation_open) {
         if (s_notice[0]) draw_label(fb, (EpdRect){312, 91, 336, 46}, 27, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
         draw_rotation(fb);
+    } else if (s_ticket_preview >= 0) {
+        EpdRect preview = { 90, 184, 504, 896 };
+        if (s_ticket_large) {
+            paint_pixels(fb, s_ticket_large, 342, 608, preview);
+            outline(fb, preview, 0, 1, 0xa0);
+        } else {
+            placeholder(fb, preview, s_ticket_large_done ? "暂无阅读" : "准备中");
+        }
+        label(
+            fb, (EpdRect){ 36, 142, 612, 36 }, 24,
+            app_settings_ticket_style_name((app_ticket_style_t)s_ticket_preview), true);
     } else if (s_preview >= 0) {
         EpdRect preview = { 90, 184, 504, 896 };
         if (ui_lock_style_preview_ready())
@@ -852,7 +1024,7 @@ void ui_lock_style_render(uint8_t* fb) {
                 fb, preview, s_image_states[0] == LOCK_IMAGE_FAILED ? "无法加载" : "加载中");
         label(fb, (EpdRect){ 36, 142, 612, 36 }, 24, s_items[s_preview].name, true);
     } else {
-        if (s_notice[0] && !s_album)
+        if (s_notice[0] && !s_album && !s_ticket_gallery)
             draw_label(
                 fb, (EpdRect){ 312, 91, 336, 46 }, 27, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
         ui_fill_rect_fast((EpdRect){ 36, 229, 612, 2 }, 0xb0, fb);
@@ -864,6 +1036,8 @@ void ui_lock_style_render(uint8_t* fb) {
         }
         if (s_album)
             draw_album(fb);
+        else if (s_ticket_gallery)
+            draw_ticket_gallery(fb);
         else
             draw_styles(fb);
         draw_settings(fb);
@@ -908,6 +1082,36 @@ static uint8_t* reduce_frame(const uint8_t* fb) {
         }
     return pixels;
 }
+static uint8_t* reduce_frame_large(const uint8_t* fb) {
+    uint8_t* pixels = heap_caps_malloc(342u * 608u / 2u, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pixels) return NULL;
+    for (unsigned y = 0; y < 608; ++y)
+        for (unsigned x = 0; x < 342; x += 2) {
+            unsigned pair = 0;
+            for (unsigned i = 0; i < 2; ++i) {
+                unsigned sum = 0;
+                for (unsigned dy = 0; dy < 2; ++dy)
+                    for (unsigned dx = 0; dx < 2; ++dx)
+                        sum += frame_gray(fb, (int)((x + i) * 2 + dx), (int)(y * 2 + dy));
+                pair |= ((sum + 2) / 4) << (i * 4);
+            }
+            pixels[(y * 342 + x) / 2] = (uint8_t)pair;
+        }
+    return pixels;
+}
+static uint8_t* render_ticket_buffer(bool cover_bg, bool use_bg, uint8_t style, bool large) {
+    if (s_offline) return NULL;
+    uint8_t* canvas = heap_caps_malloc(684u * 1216u / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!canvas) return NULL;
+    if (use_bg && s_background)
+        memcpy(canvas, s_background, 684u * 1216u / 2);
+    else
+        memset(canvas, 255, 684u * 1216u / 2);
+    bool ok = book_ticket_preview_style(canvas, cover_bg, style);
+    uint8_t* pixels = ok ? (large ? reduce_frame_large(canvas) : reduce_frame(canvas)) : NULL;
+    free(canvas);
+    return pixels;
+}
 static void prepare_face(int face) {
     if (s_offline && (face < 2 || face >= 5)) {
         s_face_done[face] = true;
@@ -926,24 +1130,29 @@ static void prepare_face(int face) {
         if (!pixels) s_face_keys[face] = 0;
         return;
     }
+    if (face < 2 || face == FACE_OFF_TICKET_WHITE || face == FACE_OFF_TICKET_COVER) {
+        bool cover_bg = (face == 1 || face == FACE_OFF_TICKET_COVER);
+        bool use_bg = (face == 0);
+        uint8_t style = face >= FACE_OFF_TICKET_WHITE ? (uint8_t)app_settings_off_ticket_style()
+                                                      : (uint8_t)app_settings_ticket_style();
+        uint8_t* pixels = render_ticket_buffer(cover_bg, use_bg, style, false);
+        free(s_faces[face]);
+        s_faces[face] = pixels;
+        s_face_done[face] = true;
+        if (!pixels) s_face_keys[face] = 0;
+        return;
+    }
     uint8_t* canvas = heap_caps_malloc(684u * 1216u / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_face_done[face] = true;
     if (!canvas) {
         free(s_faces[face]);
         s_faces[face] = NULL;
         s_face_keys[face] = 0;
-        if (s_face_done[0] && s_face_done[1]) {
-            free(s_background);
-            s_background = NULL;
-        }
         return;
     }
     memset(canvas, 255, 684u * 1216u / 2);
     bool ok = true;
-    if (face < 2 || face == 6) {
-        if (face != 6 && s_background) memcpy(canvas, s_background, 684u * 1216u / 2);
-        ok = book_ticket_preview(canvas, face == 1);
-    } else if (face < 5) {
+    if (face < 5) {
         time_t utc = preview_time();
         calendar_date_t date;
         bool valid = calendar_from_utc((int64_t)utc * 1000, &date);
@@ -970,10 +1179,6 @@ static void prepare_face(int face) {
     // Failed replacement must not display a stale book; settle now and retry on the next visit.
     if (!pixels) s_face_keys[face] = 0;
     free(canvas);
-    if (s_face_done[0] && s_face_done[1]) {
-        free(s_background);
-        s_background = NULL;
-    }
 }
 static bool save_choice(const char* path, unsigned option) {
     if (s_tab == 0) option = (unsigned)app_settings_wallpaper_mode();
@@ -1104,12 +1309,39 @@ bool ui_lock_style_tick(int64_t now_ms) {
             changed = true;
         }
     }
-    // 仅准备左侧正在看的样式，隐藏的书封与相册预读不阻塞定稿。
-    // Prepare only the visible face. Hidden covers and album prefetch never hold up presentation.
-    int face = current_face();
-    if (face >= 0 && !s_face_done[face]) {
-        prepare_face(face);
-        changed = true;
+    // 仅准备左侧正在看的样式或票根画廊当前页可见项，不阻塞定稿。
+    // Prepare only the visible face or visible ticket-gallery cards without blocking unrelated tabs.
+    if (s_ticket_preview >= 0) {
+        if (!s_ticket_large_done) {
+            bool cover_bg = variant() != 0;
+            bool use_bg = !s_off_tab && !cover_bg;
+            free(s_ticket_large);
+            s_ticket_large = render_ticket_buffer(cover_bg, use_bg, (uint8_t)s_ticket_preview, true);
+            s_ticket_large_done = true;
+            changed = true;
+        }
+    } else if (s_ticket_gallery) {
+        uint64_t key = ticket_gallery_key();
+        if (s_ticket_thumb_key != key) {
+            clear_ticket_gallery_cache();
+            s_ticket_thumb_key = key;
+        }
+        bool cover_bg = variant() != 0;
+        bool use_bg = !s_off_tab && !cover_bg;
+        for (int i = 0; i < 3; ++i) {
+            int id = ticket_style_at(i);
+            if (id < 0 || s_ticket_done[id]) continue;
+            free(s_ticket_thumbs[id]);
+            s_ticket_thumbs[id] = render_ticket_buffer(cover_bg, use_bg, (uint8_t)id, false);
+            s_ticket_done[id] = true;
+            changed = true;
+        }
+    } else {
+        int face = current_face();
+        if (face >= 0 && !s_face_done[face]) {
+            prepare_face(face);
+            changed = true;
+        }
     }
     unsigned revision = lock_images_revision();
     if (revision != s_seen || !s_states_valid) {
@@ -1134,15 +1366,24 @@ static void restore_off_preview(void) {
 }
 static void leave_selection(void) {
     off_cancel();
-    s_pending = -1;
+    s_pending = s_ticket_preview = -1;
+    free(s_ticket_large);
+    s_ticket_large = NULL;
+    s_ticket_large_done = false;
     s_notice[0] = 0;
-    s_album = s_rotation_open = false;
+    s_album = s_rotation_open = s_ticket_gallery = false;
 }
 bool ui_lock_style_back(void) {
-    if (s_preview >= 0) {
+    if (s_ticket_preview >= 0) {
+        s_ticket_preview = -1;
+        free(s_ticket_large);
+        s_ticket_large = NULL;
+        s_ticket_large_done = false;
+        s_notice[0] = 0;
+    } else if (s_preview >= 0) {
         s_preview = -1;
         s_notice[0] = 0;
-    } else if (s_album || s_rotation_open) {
+    } else if (s_album || s_rotation_open || s_ticket_gallery) {
         leave_selection();
         restore_off_preview();
     } else
@@ -1151,7 +1392,9 @@ bool ui_lock_style_back(void) {
     return true;
 }
 static bool select_purpose(int tab) {
-    if (s_rotation_open || s_preview >= 0 || tab < 0 || tab > 1 || tab == (int)s_off_tab) return false;
+    if (s_rotation_open || s_preview >= 0 || s_ticket_preview >= 0 || tab < 0 || tab > 1 ||
+        tab == (int)s_off_tab)
+        return false;
     leave_selection();
     s_off_tab = tab == 1;
     restore_off_preview();
@@ -1162,8 +1405,10 @@ bool ui_lock_style_step_tab(int delta) {
     return select_purpose((int)s_off_tab + delta);
 }
 app_horizontal_zone_t ui_lock_style_zone(int x, int y) {
-    if (s_rotation_open || s_preview >= 0 || y >= UI_NAV_TOUCH_TOP) return APP_HORIZONTAL_BLOCK;
+    if (s_rotation_open || s_preview >= 0 || s_ticket_preview >= 0 || y >= UI_NAV_TOUCH_TOP)
+        return APP_HORIZONTAL_BLOCK;
     if (s_album && ui_rect_hit(album_area, x, y)) return APP_HORIZONTAL_LOCAL;
+    if (s_ticket_gallery && ui_rect_hit(ticket_gallery_area, x, y)) return APP_HORIZONTAL_LOCAL;
     return APP_HORIZONTAL_TABS;
 }
 static void select_style(int i) {
@@ -1228,6 +1473,17 @@ static bool settings_tap(int x, int y) {
             request_images();
             return true;
         }
+        if (rows[j].kind == ROW_TICKET_STYLE) {
+            off_cancel();
+            s_notice[0] = 0;
+            s_ticket_gallery = true;
+            s_ticket_scope = 0;
+            s_ticket_page = (int)active_ticket_style() / 3;
+            s_ticket_preview = -1;
+            if (s_ticket_thumb_key != ticket_gallery_key()) clear_ticket_gallery_cache();
+            request_images();
+            return true;
+        }
         if (rows[j].kind == ROW_IMAGE) {
             if (s_offline) return false;
             off_cancel();
@@ -1263,10 +1519,84 @@ static bool settings_tap(int x, int y) {
                 value.ticket_background = (uint8_t)i;
             else
                 value.calendar_style = (uint8_t)i;
-            off_save(value);
-        } else
-            save_choice(NULL, i);
+            if (off_save(value) && is_ticket() && s_ticket_gallery) clear_ticket_gallery_cache();
+        } else {
+            if (save_choice(NULL, i) && is_ticket() && s_ticket_gallery) clear_ticket_gallery_cache();
+        }
         return true;
+    }
+    return false;
+}
+static bool ticket_gallery_save(app_ticket_style_t id) {
+    bool ok = false;
+    if (s_off_tab) {
+        app_ticket_style_t prev = app_settings_off_ticket_style();
+        ok = app_settings_set_off_ticket_style(id);
+        if (ok && app_settings_shutdown_wallpaper()->style != APP_OFF_TICKET) {
+            app_shutdown_wallpaper_t value = *app_settings_shutdown_wallpaper();
+            value.style = APP_OFF_TICKET;
+            ok = off_save(value);
+            if (!ok) (void)app_settings_set_off_ticket_style(prev);
+            if (ok) validate_faces();
+            return ok;
+        }
+    } else {
+        app_ticket_style_t prev = app_settings_ticket_style();
+        ok = app_settings_set_ticket_style(id);
+        if (ok && saved_style() != 0) {
+            ok = save_choice(NULL, app_settings_ticket_background());
+            if (!ok) (void)app_settings_set_ticket_style(prev);
+            if (ok) validate_faces();
+            return ok;
+        }
+    }
+    if (ok) validate_faces();
+    snprintf(s_notice, sizeof(s_notice), "%s", ok ? ui_tr("已保存") : ui_tr("保存失败，请重试"));
+    return ok;
+}
+static bool ticket_gallery_gesture(const ui_gesture_event_t* ev) {
+    const int x = ev->x0, y = ev->y0;
+    bool tap = ev->type == UI_GESTURE_TAP, hold = ev->type == UI_GESTURE_LONG_PRESS;
+    if (tap && ui_rect_hit(ticket_scope_rect(), x, y)) {
+        s_ticket_scope = (s_ticket_scope + 1) % 5;
+        s_ticket_page = 0;
+        s_notice[0] = 0;
+        request_images();
+        return true;
+    }
+    if (!ui_rect_hit(ticket_gallery_area, x, y)) return false;
+    int delta = 0;
+    if ((tap && ui_rect_hit(ticket_arrow_rect(1), x, y)) || ev->type == UI_GESTURE_SWIPE_L ||
+        ev->type == UI_GESTURE_SWIPE_U)
+        delta = 1;
+    if ((tap && ui_rect_hit(ticket_arrow_rect(0), x, y)) || ev->type == UI_GESTURE_SWIPE_R ||
+        ev->type == UI_GESTURE_SWIPE_D)
+        delta = -1;
+    if (delta) {
+        int pages = ticket_page_count();
+        if (pages < 2) return false;
+        s_ticket_page = (s_ticket_page + delta + pages) % pages;
+        s_notice[0] = 0;
+        request_images();
+        return true;
+    }
+    if (tap || hold) {
+        for (int i = 0; i < 3; ++i) {
+            if (!ui_rect_hit(ticket_card_rect(i), x, y)) continue;
+            int id = ticket_style_at(i);
+            if (id < 0) return false;
+            if (hold) {
+                s_ticket_preview = id;
+                free(s_ticket_large);
+                s_ticket_large = NULL;
+                s_ticket_large_done = false;
+                s_notice[0] = 0;
+                request_images();
+                return true;
+            }
+            ticket_gallery_save((app_ticket_style_t)id);
+            return true;
+        }
     }
     return false;
 }
@@ -1340,13 +1670,14 @@ bool ui_lock_style_gesture(const ui_gesture_event_t* ev) {
     bool tap = ev->type == UI_GESTURE_TAP;
     int x = ev->x0, y = ev->y0;
     if (s_rotation_open) return tap && rotation_tap(x, y);
-    if (s_preview >= 0) return tap && y < 190 && ui_lock_style_back();
+    if (s_preview >= 0 || s_ticket_preview >= 0) return tap && y < 190 && ui_lock_style_back();
     if (tap)
         for (int i = 0; i < 2; ++i)
             if (ui_rect_hit(purpose_rect(i), x, y)) return select_purpose(i);
     if (s_album && y < 896) return album_gesture(ev);
+    if (s_ticket_gallery && y < 836) return ticket_gallery_gesture(ev);
     if (!tap) return false;
-    if (!s_album)
+    if (!s_album && !s_ticket_gallery)
         for (int i = 0; i < (s_off_tab ? OFF_STYLE_COUNT : STANDBY_STYLE_COUNT); ++i) {
             if (ui_rect_hit(style_rect(i), x, y)) {
                 select_style(i);

@@ -207,6 +207,8 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_SYS_CONTRAST "sys_contrast"
 #define NVS_KEY_LOCK_STYLE "lock_ui"
 #define NVS_KEY_TICKET_BACKGROUND "ticket_bg"
+#define NVS_KEY_TICKET_STYLE "ticket_style"
+#define NVS_KEY_OFF_TICKET_STYLE "off_tkt_style"
 #define NVS_KEY_LOCK_FACE "lock_face"
 #define NVS_KEY_WALLPAPER "wallpaper"
 #define NVS_KEY_ROTATION "wall_cycle"
@@ -351,6 +353,8 @@ static uint8_t lock_face_encode(unsigned style, unsigned calendar, bool cover_cr
 static bool s_lock_cover_crop, s_clock_landscape;
 static app_calendar_style_t s_calendar_style = APP_CALENDAR_ALMANAC;
 static app_ticket_background_t s_ticket_background = APP_TICKET_BACKGROUND_TRANSPARENT;
+static app_ticket_style_t s_ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
+static app_ticket_style_t s_off_ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
 static char s_wallpaper[288];
 static wallpaper_rotation_t s_rotation = WALL_ROTATION_DEFAULT;
 static app_wallpaper_mode_t s_wallpaper_mode = APP_WALLPAPER_MODE_CROP;
@@ -669,6 +673,8 @@ void app_settings_init(void) {
     device_zone_apply(ZONE_BEIJING);
     s_rotation = WALL_ROTATION_DEFAULT;
     s_lock_art_fast = s_off_art_fast = 0;
+    s_ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
+    s_off_ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
     s_power_double_lock = false;
     s_gestures = GESTURES_DEFAULT;
     s_theme_bg = 0;
@@ -825,6 +831,14 @@ void app_settings_init(void) {
     s_ticket_background = nvs_get_u8(h, NVS_KEY_TICKET_BACKGROUND, &ticket_background) == ESP_OK &&
                           ticket_background <= APP_TICKET_BACKGROUND_COVER
         ? (app_ticket_background_t)ticket_background : APP_TICKET_BACKGROUND_TRANSPARENT;
+    uint8_t ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
+    s_ticket_style = nvs_get_u8(h, NVS_KEY_TICKET_STYLE, &ticket_style) == ESP_OK &&
+                     ticket_style < APP_TICKET_STYLE_COUNT
+        ? (app_ticket_style_t)ticket_style : APP_TICKET_STYLE_STAMP_CLASSIC;
+    uint8_t off_ticket_style = APP_TICKET_STYLE_STAMP_CLASSIC;
+    s_off_ticket_style = nvs_get_u8(h, NVS_KEY_OFF_TICKET_STYLE, &off_ticket_style) == ESP_OK &&
+                         off_ticket_style < APP_TICKET_STYLE_COUNT
+        ? (app_ticket_style_t)off_ticket_style : APP_TICKET_STYLE_STAMP_CLASSIC;
     s_off_art = (app_shutdown_wallpaper_t){.show_hint = 1};
     char off_encoded[OFF_CONFIG_BYTES] = {0};
     size_t off_size = sizeof(off_encoded);
@@ -1478,6 +1492,41 @@ bool app_settings_set_ticket_background(app_ticket_background_t background) {
     if (err != ESP_OK) return false;
     s_ticket_background = background;
     return true;
+}
+app_ticket_style_t app_settings_ticket_style(void) { return s_ticket_style; }
+bool app_settings_set_ticket_style(app_ticket_style_t style) {
+    if ((unsigned)style >= APP_TICKET_STYLE_COUNT) return false;
+    if (style == s_ticket_style) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_TICKET_STYLE, (uint8_t)style);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    s_ticket_style = style;
+    return true;
+}
+app_ticket_style_t app_settings_off_ticket_style(void) { return s_off_ticket_style; }
+bool app_settings_set_off_ticket_style(app_ticket_style_t style) {
+    if ((unsigned)style >= APP_TICKET_STYLE_COUNT) return false;
+    if (style == s_off_ticket_style) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_OFF_TICKET_STYLE, (uint8_t)style);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    s_off_ticket_style = style;
+    return true;
+}
+const char *app_settings_ticket_style_name(app_ticket_style_t style) {
+    static const char *const names[APP_TICKET_STYLE_COUNT] = {
+        "典藏邮票", "小型张", "手撕联票",
+        "火漆信封",
+        "经典横腰", "双色横腰", "极简横腰",
+        "题签竖腰", "中轴竖腰", "撞色竖腰",
+    };
+    return (unsigned)style < APP_TICKET_STYLE_COUNT ? names[style] : names[0];
 }
 app_calendar_style_t app_settings_calendar_style(void) { return s_calendar_style; }
 bool app_settings_set_calendar_style(app_calendar_style_t style) {
@@ -2913,6 +2962,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == '/') return 66;
     if (c == ':') return 67;
     if (c == ';') return 68;
+    if (c == '<') return 69;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3129,7 +3179,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET;" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET<" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3434,6 +3484,12 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {s_book_compact_punct, (uint8_t)~(uint8_t)s_book_compact_punct};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    // v69 追加待机与关机票根样式编号和反码。/ V69 appends standby and shutdown ticket styles with complements.
+    if (ok && portable_format) {
+        const uint8_t styles[4] = {(uint8_t)s_ticket_style, (uint8_t)~(uint8_t)s_ticket_style,
+                                   (uint8_t)s_off_ticket_style, (uint8_t)~(uint8_t)s_off_ticket_style};
+        ok = fwrite(styles, 1, sizeof(styles), file) == sizeof(styles);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3560,7 +3616,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_VOLUME_REVERSE,0}, {NVS_KEY_LANDSCAPE_NOTICE,0}, {NVS_KEY_SHAKE_TURN,0}, {NVS_KEY_AUTO_TURN,APP_READER_AUTO_TURN_DEFAULT_SEC},
         {NVS_KEY_CHROME_HEADER_H,APP_READER_HEADER_HEIGHT_DEFAULT}, {NVS_KEY_CHROME_FOOTER_H,APP_READER_FOOTER_HEIGHT_DEFAULT},
         {NVS_KEY_READER_PROGRESS,1}, {NVS_KEY_UP_ACTION,APP_READER_KEY_NONE}, {NVS_KEY_BOOK_FONTS,1}, {NVS_KEY_BOOK_VERTICAL,0},
-        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_COMPACT_PUNCT,0}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
+        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_COMPACT_PUNCT,0}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_OFF_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
         {NVS_KEY_CELLULAR,0}, {NVS_KEY_NETWORK_ROUTE,NETWORK_ROUTE_AUTO}, {NVS_KEY_NETWORK_PRIORITY,NETWORK_AUTO_WIFI_FIRST},
         {NVS_KEY_HOME_FULL,0}, {NVS_KEY_WALLPAPER_MODE,APP_WALLPAPER_MODE_CROP}, {NVS_KEY_LOCK_ART_FAST,0}, {NVS_KEY_OFF_ART_FAST,0}, {NVS_KEY_MAIN_REFRESH,APP_MAIN_REFRESH_WATER},
         {NVS_KEY_HOME_COMPONENT,APP_HOME_FOLDER}, {NVS_KEY_HOME_GOAL,30}, {NVS_KEY_HIDE_IMAGES,0}, {NVS_KEY_SHELF_RECENT,0},
@@ -3872,6 +3928,11 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t compact[2] = {0};
     if (ok && version >= 68) ok = fread(compact, 1, sizeof(compact), file) == sizeof(compact) &&
         compact[0] <= 1 && (compact[0] ^ compact[1]) == 255;
+    uint8_t ticket_styles[4] = {APP_TICKET_STYLE_STAMP_CLASSIC, (uint8_t)~(uint8_t)APP_TICKET_STYLE_STAMP_CLASSIC,
+                                APP_TICKET_STYLE_STAMP_CLASSIC, (uint8_t)~(uint8_t)APP_TICKET_STYLE_STAMP_CLASSIC};
+    if (ok && version >= 69) ok = fread(ticket_styles, 1, sizeof(ticket_styles), file) == sizeof(ticket_styles) &&
+        ticket_styles[0] < APP_TICKET_STYLE_COUNT && (ticket_styles[0] ^ ticket_styles[1]) == 255 &&
+        ticket_styles[2] < APP_TICKET_STYLE_COUNT && (ticket_styles[2] ^ ticket_styles[3]) == 255;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -4067,6 +4128,8 @@ esp_err_t app_settings_backup_restore(void) {
     BACKUP_SET_U8(NVS_KEY_SHELF_STYLE, BK_SHELF);
     if (err == ESP_OK && version >= 67) err = PLAN_U8(NVS_KEY_ZONE, zone[0]);
     if (err == ESP_OK && version >= 68) err = PLAN_U8(NVS_KEY_BOOK_COMPACT_PUNCT, compact[0]);
+    if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_TICKET_STYLE, ticket_styles[0]);
+    if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_OFF_TICKET_STYLE, ticket_styles[2]);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
     if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
@@ -4155,6 +4218,10 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
     if (version >= 67) device_zone_apply(zone[0]);
     if (version >= 68) s_book_compact_punct = compact[0] != 0;
+    if (version >= 69) {
+        s_ticket_style = (app_ticket_style_t)ticket_styles[0];
+        s_off_ticket_style = (app_ticket_style_t)ticket_styles[2];
+    }
     if (version >= 65) s_guide = guide;
     if (version >= 64) app_home_reading_style_apply(reading_style[0]);
     if (version >= 61) {

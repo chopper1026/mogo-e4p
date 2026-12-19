@@ -19,6 +19,7 @@ def unit(assets=None):
     code+='\n#include "book/book_lock_cover.h"\n'
     settings_header=(ROOT/'main/settings/settings.h').read_text()
     code+='\n'+settings_header[settings_header.index('typedef enum {\n    APP_OFF_SYSTEM'):settings_header.index('/// 与浅睡锁屏独立')]
+    code+='\n'+settings_header[settings_header.index('typedef enum {\n    APP_TICKET_STYLE_STAMP_CLASSIC'):settings_header.index('app_ticket_style_t app_settings_ticket_style')]
     code+=r'''
 static app_shutdown_wallpaper_t off_value={.show_hint=1};
 static bool off_job,off_ready,off_result_ok=true,off_commit_failure;
@@ -76,6 +77,24 @@ static void fixture_frame(uint8_t *fb,const char *name,int gray){
  for(int y=0;y<1216;++y)for(int x=0;x<684;++x){unsigned at=y*684+x;epd_draw_pixel(x,y,((p[at/2]>>((at&1)*4))&15)*17,fb);}free(p);
 }
 static int app_settings_ticket_background(void){return ticket_choice;}
+static app_ticket_style_t ticket_style_choice,off_ticket_style_choice;
+static uint8_t last_preview_style;
+static app_ticket_style_t app_settings_ticket_style(void){return ticket_style_choice;}
+static bool app_settings_set_ticket_style(app_ticket_style_t style){
+ if((unsigned)style>=APP_TICKET_STYLE_COUNT||failed_save)return false;
+ ticket_style_choice=style;return true;
+}
+static app_ticket_style_t app_settings_off_ticket_style(void){return off_ticket_style_choice;}
+static bool app_settings_set_off_ticket_style(app_ticket_style_t style){
+ if((unsigned)style>=APP_TICKET_STYLE_COUNT||off_commit_failure)return false;
+ off_ticket_style_choice=style;return true;
+}
+static const char *app_settings_ticket_style_name(app_ticket_style_t style){
+ static const char *const k_names[APP_TICKET_STYLE_COUNT]={
+  "典藏邮票","小型张","手撕联票","火漆信封",
+  "经典横腰","双色横腰","极简横腰","题签竖腰","中轴竖腰","撞色竖腰"};
+ return (unsigned)style<APP_TICKET_STYLE_COUNT?k_names[style]:k_names[0];
+}
 static int app_settings_calendar_style(void){return calendar_choice;}
 static uint8_t app_settings_lock_style(void){return selected_style;}
 static unsigned wallpaper_mode;
@@ -151,7 +170,11 @@ static const uint8_t *lock_images_pixels(const char *p,lock_image_mode_t mode,bo
  int n=index%3;
  return large?fixture:small_fixture[mode==LOCK_IMAGE_BOOKMARK||mode==LOCK_IMAGE_BOOKMARK_CROP][n];
 }
-static bool book_ticket_preview(uint8_t *fb,bool cover){++face_prepares;if(ticket_preview_failed)return false;fixture_frame(fb,cover?"ticket-cover":"ticket-transparent",cover?0xaa:0xff);return true;}
+static unsigned ticket_cache_begins,ticket_cache_ends;static bool ticket_cache_active;
+static void book_ticket_cache_begin(void){++ticket_cache_begins;ticket_cache_active=true;}
+static void book_ticket_cache_end(void){++ticket_cache_ends;ticket_cache_active=false;}
+static bool book_ticket_preview_style(uint8_t *fb,bool cover,uint8_t style){++face_prepares;last_preview_style=style;if(ticket_preview_failed)return false;unsigned nib=cover?(5u+(style&7u)):(15u-(style&3u));fixture_frame(fb,cover?"ticket-cover":"ticket-transparent",(int)((nib<<4)|nib));return true;}
+static bool book_ticket_preview(uint8_t *fb,bool cover){return book_ticket_preview_style(fb,cover,(uint8_t)ticket_style_choice);}
 static bool book_lock_collage_preview(uint8_t *fb){++face_prepares;fixture_frame(fb,"collage-native",0xbb);return true;}
 typedef struct {bool time_synced;unsigned unix_sec;}pmu_snapshot_t;
 static const pmu_snapshot_t *device_power_get(void){static pmu_snapshot_t p={true,1794355200};return &p;}
@@ -219,6 +242,7 @@ static bool control(row_kind_t kind,int option){
 static bool album(void){return control(ROW_IMAGE,-1)&&s_album;}
 static bool style(int i){return tap_rect(style_rect(i));}
 static bool pick(int i){return tap_rect(image_rect(i));}
+static bool pick_ticket(int i){return tap_rect(ticket_card_rect(i));}
 static bool swipe(int type,int x,int y){ui_gesture_event_t e={.type=type,.x0=x,.y0=y};return ui_lock_style_gesture(&e);}
 static void check_cover_panel(uint8_t *fb,bool shutdown,bool has_cover){
  bool crop=shutdown?off_value.cover_crop:lock_cover_crop;
@@ -251,7 +275,7 @@ int main(int argc,char **argv){
  for(int b=0;b<2;++b)for(int i=0;i<3;++i){char name[64];snprintf(name,sizeof(name),b?"bookmark-%d":"wall-%d",i);if(!fixture_read(name,small_fixture[b][i],160,284))memset(small_fixture[b][i],(i+4)*17,160*284/2);}
  fixture_read("wall-0",fixture,342,608);
  for(font_percent=100;font_percent<=200;font_percent+=10){
-  ui_lock_style_open(fb);pump();assert(s_count==13&&s_catalogue_ready&&!s_album);
+  ui_lock_style_open(fb);assert(ticket_cache_active);pump();assert(s_count==13&&s_catalogue_ready&&!s_album);
   char file[1024];
   for(int tab=0;tab<STANDBY_STYLE_COUNT;++tab){
    assert(style(tab)&&s_tab==tab);pump();
@@ -280,6 +304,41 @@ int main(int argc,char **argv){
     assert(ui_lock_style_back()&&!s_rotation_open&&!s_album);
    }else assert(!control(ROW_ROTATION,-1));
    if(tab==1||tab==4)assert(control(ROW_VARIANT,0));
+   if(tab==1){
+    assert(control(ROW_TICKET_STYLE,-1)&&s_ticket_gallery&&!s_album);
+    assert(ui_lock_style_zone(120,440)==APP_HORIZONTAL_LOCAL);
+    assert(ui_lock_style_zone(120,191)==APP_HORIZONTAL_TABS);
+    pump();ui_lock_style_render(fb);
+    snprintf(file,sizeof(file),"%s/ticket-gallery-%u.raw",argv[1],font_percent);save(file,fb);
+    assert(ticket_page_count()==4&&s_ticket_scope==0&&s_ticket_page==0);
+    // 已移除重复的“切换样式”按钮；点选页码数字处不退出画廊，统一由左上角返回关闭。
+    // Redundant "Switch style" row removed; tapping the page indicator stays in the gallery and Back closes it.
+    assert(!tap(555,294)&&s_ticket_gallery);
+    assert(tap_rect(ticket_arrow_rect(0))&&s_ticket_page==3&&tap_rect(ticket_arrow_rect(1))&&s_ticket_page==0);
+    assert(swipe(UI_GESTURE_SWIPE_L,300,500)&&s_ticket_page==1);
+    assert(swipe(UI_GESTURE_SWIPE_R,300,500)&&s_ticket_page==0);
+    static const int expect_counts[5]={10,3,1,3,3};
+    static const int expect_pages[5]={4,1,1,1,1};
+    for(int sc=1;sc<=5;++sc){
+     assert(tap_rect(ticket_scope_rect())&&s_ticket_scope==(sc%5));
+     assert(ticket_scope_range(s_ticket_scope,NULL)==expect_counts[s_ticket_scope]);
+     assert(ticket_page_count()==expect_pages[s_ticket_scope]);
+     pump();ui_lock_style_render(fb);
+    }
+    assert(s_ticket_scope==0&&tap_rect(ticket_arrow_rect(1))&&s_ticket_page==1);
+    failed_save=true;assert(pick_ticket(0)&&ticket_style_choice==APP_TICKET_STYLE_STAMP_CLASSIC&&strstr(s_notice,"保存失败"));failed_save=false;
+    assert(pick_ticket(0)&&ticket_style_choice==APP_TICKET_STYLE_ENVELOPE_WAX&&selected_style==0);
+    assert(control(ROW_VARIANT,1)&&ticket_choice==1);pump();
+    assert(hold(100,450)&&s_ticket_preview==APP_TICKET_STYLE_ENVELOPE_WAX&&ui_lock_style_preview_open());
+    pump();assert(ui_lock_style_preview_ready());
+    ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/ticket-preview-%u.raw",argv[1],font_percent);save(file,fb);
+    assert(ui_lock_style_zone(100,450)==APP_HORIZONTAL_BLOCK&&!ui_lock_style_step_tab(1));
+    assert(ui_lock_style_back()&&s_ticket_preview==-1&&s_ticket_gallery);
+    assert(control(ROW_VARIANT,0)&&ticket_choice==0);
+    assert(ui_lock_style_back()&&!s_ticket_gallery);
+    assert(ticket_style_choice==APP_TICKET_STYLE_ENVELOPE_WAX);
+    ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;
+   }
    if(tab==5){
     pump();assert(!clock_landscape&&s_face_done[4]);
     failed_save=true;assert(control(ROW_VARIANT,1)&&!clock_landscape&&s_face_done[4]);failed_save=false;
@@ -317,6 +376,17 @@ int main(int argc,char **argv){
     assert(off_value.style!=off_values[mode]);
     assert(control(ROW_VARIANT,1)&&off_value.style==off_values[mode]);
     assert((mode==1?off_value.ticket_background:off_value.calendar_style)==1);
+    if(mode==1){
+     app_ticket_style_t lock_tkt_before=ticket_style_choice;
+     assert(control(ROW_TICKET_STYLE,-1)&&s_ticket_gallery);
+     assert(tap_rect(ticket_scope_rect())&&tap_rect(ticket_scope_rect())&&tap_rect(ticket_scope_rect())&&tap_rect(ticket_scope_rect())&&s_ticket_scope==4);
+     pump();ui_lock_style_render(fb);
+     off_commit_failure=true;assert(pick_ticket(2)&&off_ticket_style_choice==APP_TICKET_STYLE_STAMP_CLASSIC&&strstr(s_notice,"保存失败"));off_commit_failure=false;
+     assert(pick_ticket(2)&&off_ticket_style_choice==APP_TICKET_STYLE_OBI_V_SPLIT&&off_value.style==APP_OFF_TICKET);
+     assert(ticket_style_choice==lock_tkt_before);
+     assert(ui_lock_style_back()&&!s_ticket_gallery);
+     off_ticket_style_choice=APP_TICKET_STYLE_STAMP_CLASSIC;
+    }
    }else{
     assert(off_value.style==off_values[mode]);
     if(off_value.style==APP_OFF_BOOK_COVER){
@@ -395,8 +465,8 @@ int main(int argc,char **argv){
   assert(tap(114,382)&&image_count()==13&&tap(114,382)&&image_count()==7);
   images_ready=false;complete_during_state=true;
   request_images();assert(ui_lock_style_tick(7300));
-  ui_lock_style_media_lost();assert(!s_items&&!s_count&&s_preview==-1&&s_pending==-1&&!s_off_thumb);ui_lock_style_render(fb);
-  ui_lock_style_media_ready();ui_lock_style_tick(6000);assert(s_count==13);ui_lock_style_close();
+  ui_lock_style_media_lost();assert(!ticket_cache_active&&!s_items&&!s_count&&s_preview==-1&&s_pending==-1&&!s_off_thumb);ui_lock_style_render(fb);
+  ui_lock_style_media_ready();assert(ticket_cache_active);ui_lock_style_tick(6000);assert(s_count==13);ui_lock_style_close();assert(!ticket_cache_active);
   strcpy(wallpaper,"/sdcard/pictures/wallpapers/00 远山.jpg");selected_style=1;
  }
  // 模式独立，失败不改值；隐藏行不接受点按。/ Modes are independent, failure retains values and hidden controls are inert.
@@ -405,8 +475,8 @@ int main(int argc,char **argv){
  assert(!tap(390,1041));
  failed_save=true;assert(tap(560,1041)&&app_settings_wallpaper_fast(false,1));failed_save=false;
  assert(style(3)&&!tap(560,1041));assert(style(2)&&!tap(390,1041));
- assert(style(1)&&control(ROW_VARIANT,0)&&!tap(390,951));
- assert(control(ROW_VARIANT,1)&&tap(390,951)&&app_settings_wallpaper_fast(false,0));
+ assert(style(1)&&control(ROW_VARIANT,0)&&!tap(390,1041));
+ assert(control(ROW_VARIANT,1)&&tap(390,1041)&&app_settings_wallpaper_fast(false,0));
  assert(tap_rect(purpose_rect(1)));
  assert(style(5)&&control(ROW_REFRESH,0)&&app_settings_wallpaper_fast(true,APP_OFF_SYSTEM));
  assert(style(2)&&!control(ROW_REFRESH,0));

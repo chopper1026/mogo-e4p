@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读票根移除旧版裁纸缺口样式，全新推出 10 款可选样式（邮票：典藏邮票、小型张、手撕联票；信封：火漆信封短款；横腰封：经典横腰、双色横腰、极简横腰；竖腰封：题签竖腰、中轴竖腰、撞色竖腰），并支持优先显示真实书内书名与原生高清封面。在「壁纸 → 待机壁纸／关机壁纸 → 阅读票根 → 票根样式」中可按分类浏览三图画廊、点选即用、长按大图预览，待机与关机样式独立记忆并随 v69 配置备份迁移。/ Replaced the legacy scalloped reading ticket with 10 selectable styles (3 Stamps: Classic, Souvenir Sheet, Stub; 1 Envelope: Short Wax-Sealed; 3 Horizontal Obis: Classic, Split, Slim; 3 Vertical Obis: Spine, Centered, Split), metadata-first book titles, and native hi-res embedded covers. Pick styles in the categorized three-up Ticket Style gallery with long-press preview; standby and shutdown choices persist independently and travel in v69 backups.
+
 - 「排版 → 精排设置」新增「紧凑标点」，默认关闭。开启后按字体留白收紧横排正文中的中文标点，保留字形和阅读位置。/ The new Compact punctuation toggle under Typography → Book formatting trims whitespace around Chinese punctuation in horizontal prose without scaling glyphs or losing your place. It defaults off.
 
 - 修复部分字体下首行缩进设为 2 字却显示为 1 字或 3 字的问题。个人缩进按正文汉字宽度和字间距计算，不再取决于全角空格的宽度。/ Fixed two-character reader indents appearing as one or three characters with some fonts. Indents now use the body font’s Han advance and letter spacing rather than the width of an ideographic space.
