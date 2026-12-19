@@ -36,6 +36,16 @@ static app_redraw_t gesture(app_ctx_t *ctx, int type, int x, int y) {
 }
 static void interaction(app_ctx_t *ctx) {
     fixture(true);
+    // 未统计时只显示物理容量，查询失败与等待状态分开。/ Show only physical size while pending, distinct from failure.
+    char total[32], usage[80];
+    s_sd.space_valid = false;
+    s_scan_pending = true;
+    storage_usage(&s_sd, total, sizeof(total), usage, sizeof(usage));
+    assert(total[0] && !usage[0]);
+    s_scan_pending = false;
+    storage_usage(&s_sd, total, sizeof(total), usage, sizeof(usage));
+    assert(usage[0]);
+    s_sd.space_valid = true;
     // 主页无内嵌根目录列表与翻页器，但 6 张快捷目录卡与底部全部文件通栏严格在导航栏触控边界上方。
     // Home removes inline root rows and home paging; 6 shortcut cards + All Files banner stay above the nav bar.
     assert(file_row_index(100, 600) < 0);

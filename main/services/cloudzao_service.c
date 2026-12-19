@@ -16,7 +16,6 @@
 #include "esp_tls.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
-#include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mbedtls/platform_util.h"
@@ -270,8 +269,7 @@ cz_error_t cloudzao_start_history_clear(void) { return start_history(true); }
 
 static uint64_t free_bytes(void *context) {
     (void)context;
-    uint64_t total, available;
-    return esp_vfs_fat_info("/sdcard", &total, &available) == ESP_OK ? available : 0;
+    return board_sd_free_bytes();
 }
 
 static void book_added(void *context) { (void)context; atomic_store(&s_books_changed, true); }

@@ -575,7 +575,7 @@ static int s_reader_power = -1;
 // Fingerprint of the presented header content; unchanged content never re-presents the top band on turns.
 static uint32_t s_reader_chrome_fp;
 static bool s_reader_chrome_fp_valid;
-static char s_message[128], s_storage[128];
+static char s_message[128];
 static char s_open_error[128];
 
 typedef enum { BOOK_OPEN_FAILED, BOOK_OPEN_READY, BOOK_OPEN_PENDING } book_open_status_t;
@@ -5297,7 +5297,6 @@ static void scan_shelf(app_ctx_t* ctx) {
     nvs_handle_t hidden = 0;
     (void)nvs_open("rp_favs", NVS_READONLY, &favorites);
     (void)nvs_open(SHELF_HIDDEN_NS, NVS_READONLY, &hidden);
-    s_storage[0] = 0;
     book_shelf_scan_t scan = shelf_scan_context(ctx);
     board_sd_info_t cache_sd = {0};
     board_sd_get_info(&cache_sd);
@@ -5305,12 +5304,6 @@ static void scan_shelf(app_ctx_t* ctx) {
     scan.cache = shelf_cache;
     scan.bulk_progress = true;
     for (int i = 0; i < n; ++i) {
-        if (i == 0 || roots[i].is_flash || roots[i - 1].is_flash) {
-            char capacity[64];
-            snprintf(capacity, sizeof(capacity), "%s%s %.1f MB", s_storage[0] ? " · " : "",
-                     roots[i].is_flash ? ui_tr("内置余") : ui_tr("TF余"), book_store_free_bytes(&roots[i]) / 1048576.0);
-            strncat(s_storage, capacity, sizeof(s_storage) - strlen(s_storage) - 1);
-        }
         if (s_view == SHELF && app_poll_main_navigation(ctx)) break;
         book_shelf_scan_dir(&scan, roots[i].path, roots[i].is_flash, favorites, hidden,
                             &truncated, &unreadable, &skipped);
@@ -5346,7 +5339,6 @@ static void scan_shelf(app_ctx_t* ctx) {
             }
         }
     }
-    if (!n) copy_text(s_storage, sizeof(s_storage), "存储不可用，请检查 TF 卡");
     if (truncated) snprintf(s_shelf_warning, sizeof(s_shelf_warning), ui_tr("内存不足，仅列 %d 本；释放后重扫"), s_count);
     else if (unreadable) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "部分目录或文件不可读，请检查后重扫");
     else if (skipped) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "部分文件过大或名称过长，未列入");
@@ -5720,18 +5712,6 @@ static void return_to_cached_shelf(app_ctx_t* ctx) {
     else scan_shelf(ctx);
 }
 
-static void refresh_capacity(void) {
-    book_store_root_t roots[BOOK_STORE_ROOT_MAX];
-    int count = 0;
-    s_storage[0] = 0;
-    book_store_roots(roots, &count);
-    for (int i = 0; i < count; ++i) {
-        if (i && !roots[i].is_flash && !roots[i - 1].is_flash) continue;
-        char line[64];
-        snprintf(line, sizeof(line), "%s%s %.1f MB", s_storage[0] ? " · " : "", roots[i].is_flash ? ui_tr("内置余") : ui_tr("TF余"), book_store_free_bytes(&roots[i]) / 1048576.0);
-        strncat(s_storage, line, sizeof(s_storage) - strlen(s_storage) - 1);
-    }
-}
 static book_shelf_management_t shelf_management_context(void) {
     return (book_shelf_management_t){
         .retries = &s_delete_retries, .current_path = s_reader_session.book.path,
@@ -5742,7 +5722,6 @@ static void shelf_managed_removed(void *ctx, const char *path) {
     (void)ctx;
     for (int i = 0; i < s_count; ++i)
         if (!strcmp(s_shelf[i].path, path)) s_shelf[i].removed = true;
-    refresh_capacity();
 }
 static void manage_apply(app_ctx_t* ctx) {
     book_shelf_management_t management = shelf_management_context();
@@ -7835,7 +7814,6 @@ static void batch_apply(app_ctx_t* ctx) {
     book_shelf_batch_result_t result = book_shelf_manage_batch(&management, s_shelf, &s_count,
                                                              kind, shelf_hidden_save);
     unsigned done = result.done, failed = result.failed, pending = result.cleanup_pending;
-    refresh_capacity();
     int leaf = ctx->leaf;
     sort_shelf(ctx);
     ctx->leaf = leaf < leaves() ? leaf : leaves() - 1;
@@ -8447,7 +8425,6 @@ static void on_enter(app_ctx_t* ctx) {
     } else {
         s_count = s_visible_count = 0;
         s_message[0] = 0;
-        s_storage[0] = 0;
         invalidate_covers();
         // 已指定文件可直接打开；书架目录留到真正进入书架时再扫描。
         // Open a requested file directly; scan the shelf only when it is actually shown.
@@ -8551,7 +8528,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     s_pressed_control = -1;
     s_scan_pending = true;
     s_du_count = 0;
-    copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
     copy_text(s_message, sizeof(s_message), "TF 卡已移除");
 }
 static void book_on_media_ready(app_ctx_t* ctx) {

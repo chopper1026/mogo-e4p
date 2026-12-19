@@ -11,7 +11,12 @@ typedef struct { uint8_t fattrib; uint64_t fsize; uint16_t fdate, ftime; char fn
 static uint8_t mock_fat_attributes;
 static inline int f_stat(const char *path, FILINFO *info) { (void)path; info->fattrib=mock_fat_attributes; return FR_OK; }
 typedef uint8_t BYTE;
-typedef struct {uint32_t free_clst; BYTE ldrv;} FATFS;
+#define FS_FAT32 3
+typedef struct {
+    uint32_t free_clst, last_clst, n_fatent, fsize, fatbase, winsect;
+    BYTE ldrv, fs_type, csize, wflag, fsi_flag;
+    BYTE *win;
+} FATFS;
 typedef struct {struct {FATFS *fs;}obj; unsigned next; bool books;} FF_DIR;
 FRESULT f_opendir(FF_DIR *root,const char *path);
 FRESULT f_closedir(FF_DIR *root);

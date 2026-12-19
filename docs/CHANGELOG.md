@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复大容量 TF 卡开机慢的问题。开机和打开书架时不再主动统计整张卡的剩余空间，文件页显示后再更新余量。/ Fixed slow startup with large cards. Boot and shelf browsing skip the full free-space count. Files updates the available space after its first frame.
+
 - 浅睡锁屏可直接查看充电进度和「已满」提示。充电不延后定时关机，关机壁纸保持不变。/ Light-sleep lock screens show charging progress and confirmed full status. Shutdown timing and artwork are unchanged.
 
 - 加快阅读票根锁屏。同一本书可复用预览或上次锁屏的高清封面，三款邮票也减少了绘制计算。保留原有分辨率、裁切和刷新方式。/ Reading tickets can reuse the same book’s high-resolution cover from previews or a previous lock. All three stamp styles also draw more efficiently. Resolution, cropping and refresh settings stay unchanged.

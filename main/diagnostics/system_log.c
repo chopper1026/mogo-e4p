@@ -736,7 +736,7 @@ void system_log_log_boot_hardware(int vcom_mv, bool vcom_calibrated) {
     const pmu_snapshot_t *pmu = device_power_ready() ? device_power_get() : NULL;
     system_log_critical("BOOT_HW",
         "i2c_mask=0x%02x offline=%d vcom=%dmV(cal=%d) pclk=%dMHz fl=%d/%u/%u "
-        "batt=%dmV/%d%% chg=%d sd=%d(freq=%lukHz,att=%u,free=%lluMB) "
+        "batt=%dmV/%d%% chg=%d sd=%d(freq=%lukHz,att=%u,capacity=%lluMB) "
         "refresh=%d sleep=%d book_fonts=%d read_font=%s sys_font=%s",
         mask, c ? c->offline_n : -1, vcom_mv, (int)vcom_calibrated, board_epd_pclk_mhz(),
         (int)app_settings_frontlight_on(), (unsigned)app_settings_frontlight_brightness(),
@@ -744,7 +744,7 @@ void system_log_log_boot_hardware(int vcom_mv, bool vcom_calibrated) {
         pmu ? (int)pmu->battery_raw : -1, pmu ? pmu_battery_percent(pmu) : -1,
         pmu ? (int)pmu_battery_charging(pmu) : -1,
         (int)sd.mounted, (unsigned long)sd.freq_khz, (unsigned)sd.probe_attempts,
-        (unsigned long long)(sd.free_bytes / (1024ULL * 1024ULL)),
+        (unsigned long long)(sd.capacity_bytes / (1024ULL * 1024ULL)),
         (int)app_settings_main_refresh_mode(), (int)app_settings_shutdown_style(),
         (int)app_settings_book_fonts(),
         app_settings_font_path()[0] ? app_settings_font_path() : "builtin",

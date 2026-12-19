@@ -155,7 +155,8 @@ static void* snapshot_reader(void* arg) {
     for(int i=0;i<20000;i++) {
         board_sd_info_t info;
         int err=board_sd_get_info(&info);
-        if(err==ESP_OK) assert(info.mounted && info.capacity_bytes==1048576 && info.free_bytes==524288);
+        if(err==ESP_OK) assert(info.mounted && info.capacity_bytes==1048576 &&
+            !info.space_valid && info.space_error==ESP_ERR_NOT_FINISHED && !info.free_bytes);
     }
     return NULL;
 }

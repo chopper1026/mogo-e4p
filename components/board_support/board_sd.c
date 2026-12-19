@@ -151,6 +151,7 @@ static bool notify_log_storage(bool available, uint32_t timeout_ms) {
 static bool sd_dma_relay_check(int slot, const void* buffer, size_t size) {
     return esp_ptr_internal(buffer) && sdmmc_host_check_buffer_alignment(slot, buffer, size);
 }
+#define SD_DMA_RELAY_BYTES 4096u
 static void* sd_dma_relay;
 
 // 失效只影响快照，消费者释放句柄前不得卸载卡。/ Invalidation changes snapshots only; consumers must close handles before unmount.
@@ -284,24 +285,82 @@ static esp_err_t fill_space(board_sd_info_t *info) {
     return err;
 }
 
-// FAT32 的 FSInfo 可能仍是电脑上旧的计数。每次挂载仅一次作废它，首轮统计只读扫描 FAT。
-// Invalidate possibly stale FAT32 FSInfo once per mount; the first read-only FAT scan then counts allocations.
-static void invalidate_mount_space(void) {
+// 调用者持有探卡操作权，保证目录关闭后卷仍存活。/ The probe reservation keeps the volume alive after closing the directory.
+static FATFS *mounted_volume(void) {
     BYTE drive = ff_diskio_get_pdrv_card(card);
-    if (drive == 0xff) return;
-    char path[12]; snprintf(path,sizeof(path),"%u:",(unsigned)drive);
+    if (drive == 0xff) return NULL;
+    char path[12];
+    snprintf(path, sizeof(path), "%u:", (unsigned)drive);
     FF_DIR root;
-    if (f_opendir(&root,path) != FR_OK) return;
+    if (f_opendir(&root, path) != FR_OK) return NULL;
     FATFS *fs = root.obj.fs;
-    (void)f_closedir(&root);
-    if (!fs) return;
-#if FF_FS_REENTRANT
-    if (!ff_mutex_take(fs->ldrv)) return;
-#endif
+    return f_closedir(&root) == FR_OK ? fs : NULL;
+}
+
+// 电脑可能留下旧 FSInfo。只作废内存计数，挂载不触发 f_getfree。
+// A PC may leave stale FSInfo. Invalidate the in-memory count without calling f_getfree at mount.
+static void invalidate_mount_space(void) {
+    FATFS *fs = mounted_volume();
+    if (!fs || !ff_mutex_take(fs->ldrv)) return;
     fs->free_clst = UINT32_MAX;
-#if FF_FS_REENTRANT
     ff_mutex_give(fs->ldrv);
-#endif
+}
+
+// 卷锁保护 FAT 和共用 DMA 缓冲。只读挂载分区的主 FAT，未写回的窗口优先于卡上扇区。
+// The volume lock protects the FAT and DMA relay. Read only the mounted FAT, preferring its dirty window.
+static esp_err_t count_fat32_locked(FATFS *fs, uint64_t required, bool *enough) {
+    const uint32_t entries = fs->n_fatent;
+    const uint32_t sectors = (entries + 127u) / 128u;
+    // 每个 512 字节扇区有 128 个表项，跳过头两个保留项及末尾填充。
+    // Each 512-byte sector holds 128 entries. Skip the reserved first two and any trailing padding.
+    if (entries < 3 || entries > 0x10000000u || !fs->csize || sectors > fs->fsize ||
+        (uint64_t)fs->fatbase + sectors > card->csd.capacity ||
+        (uint64_t)(entries - 2) * fs->csize > card->csd.capacity) return ESP_FAIL;
+    if (fs->free_clst <= entries - 2) return ESP_OK;
+
+    const uint64_t cluster_bytes = (uint64_t)fs->csize * 512;
+    uint32_t free_count = 0;
+    // 小额写入从最近分配处查起，满足即停。部分计数绝不能作为精确余量。
+    // Start small write checks near the last allocation. Never cache an early result as an exact count.
+    uint32_t offset = required && fs->last_clst < entries ? fs->last_clst / 128 : 0;
+    for (uint32_t left = sectors; left; ) {
+        uint32_t n = sectors - offset;
+        if (n > left) n = left;
+        if (n > SD_DMA_RELAY_BYTES / 512) n = SD_DMA_RELAY_BYTES / 512;
+        const uint32_t start = fs->fatbase + offset;
+        esp_err_t err = sdmmc_read_sectors(card, sd_dma_relay, start, n);
+        if (err != ESP_OK) return err;
+        if (fs->wflag && fs->winsect >= start && fs->winsect - start < n)
+            memcpy((uint8_t *)sd_dma_relay + (fs->winsect - start) * 512, fs->win, 512);
+        const uint8_t *data = sd_dma_relay;
+        for (uint32_t i = offset ? 0 : 2; i < n * 128 && offset * 128 + i < entries; ++i) {
+            const uint8_t *entry = data + i * 4;
+            if (!(entry[0] | entry[1] | entry[2] | (entry[3] & 0x0f))) ++free_count;
+        }
+        if (required && free_count * cluster_bytes >= required) {
+            *enough = true;
+            return ESP_OK;
+        }
+        left -= n;
+        offset += n;
+        if (offset == sectors) offset = 0;
+    }
+    // 完整成功后才交回 FatFs，之后分配和释放由它维护。/ Only a complete count can seed FatFs allocation tracking.
+    fs->free_clst = free_count;
+    fs->fsi_flag |= 1;
+    return ESP_OK;
+}
+
+static esp_err_t prepare_space(uint64_t required, bool *enough) {
+    FATFS *fs = mounted_volume();
+    if (!fs) return ESP_FAIL;
+    if (!ff_mutex_take(fs->ldrv)) return ESP_ERR_TIMEOUT;
+    esp_err_t err = ESP_OK;
+    // 其他格式沿用 FatFs 自身统计。/ Leave other formats to FatFs.
+    if (fs->fs_type == FS_FAT32 && card->csd.sector_size == 512)
+        err = count_fat32_locked(fs, required, enough);
+    ff_mutex_give(fs->ldrv);
+    return err;
 }
 
 #define SD_FAT_PATH_CAP 320
@@ -398,9 +457,7 @@ static void fill_info(board_sd_info_t* info, esp_err_t mount_err) {
     snprintf(info->identity, sizeof(info->identity), "%02x-%04x-%08" PRIx32 "-%04x", (unsigned)card->cid.mfg_id,
              (unsigned)card->cid.oem_id, (uint32_t)card->cid.serial, (unsigned)card->cid.date);
     info->capacity_bytes = (uint64_t)card->csd.capacity * card->csd.sector_size;
-    // 空间统计失败不覆盖「挂载成功」，仍允许正常读取文件。
-    // Allocation-query failure must not turn a mounted filesystem into a mount failure.
-    (void)fill_space(info);
+    info->space_error = ESP_ERR_NOT_FINISHED;
 }
 
 static void ensure_media_dirs(void) {
@@ -491,7 +548,7 @@ static esp_err_t mount_card(bool format_if_failed) {
         size_t alignment = 0;
         if (esp_cache_get_alignment(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL, &alignment) != ESP_OK || alignment < 4)
             alignment = 4;
-        sd_dma_relay = heap_caps_aligned_alloc(alignment, 4096, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+        sd_dma_relay = heap_caps_aligned_alloc(alignment, SD_DMA_RELAY_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         if (!sd_dma_relay) {
             ESP_LOGE(TAG, "SD transfer buffer alloc failed");
             return ESP_ERR_NO_MEM;
@@ -499,7 +556,7 @@ static esp_err_t mount_card(bool format_if_failed) {
     }
     host.dma_aligned_buffer = sd_dma_relay;
     host.check_buffer_alignment = sd_dma_relay_check;
-    host.unaligned_multi_block_rw_max_chunk_size = 4096 / 512;
+    host.unaligned_multi_block_rw_max_chunk_size = SD_DMA_RELAY_BYTES / 512;
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = SD_BUS_WIDTH;
@@ -594,6 +651,8 @@ static void probe_task(void* arg) {
         return;
     }
 
+    const int64_t started_us = esp_timer_get_time();
+    (void)started_us;
     esp_err_t err = mount_card(false);
     fill_info(&info, err);
     if (err == ESP_OK) {
@@ -603,13 +662,9 @@ static void probe_task(void* arg) {
         health_absent = false;
         health_fails = 0;
         start_health_task();
-        ESP_LOGI(
-            TAG,
-            "Mounted %s, capacity=%llu MB, free=%llu MB",
-            info.name,
-            (unsigned long long)(info.capacity_bytes / (1024 * 1024)),
-            (unsigned long long)(info.free_bytes / (1024 * 1024))
-        );
+        ESP_LOGI(TAG, "Mounted %s, capacity=%llu MB, mount_and_dirs=%lld ms", info.name,
+                 (unsigned long long)(info.capacity_bytes / (1024 * 1024)),
+                 (long long)((esp_timer_get_time() - started_us) / 1000));
     }
     publish_info(&info);
     vTaskDelete(NULL);
@@ -687,14 +742,61 @@ static bool begin_operation(void) {
     return ready;
 }
 
-esp_err_t board_sd_refresh_space(void) {
+static esp_err_t query_space(uint64_t required, uint64_t *available) {
     board_sd_info_t info;
+    *available = 0;
     esp_err_t err = board_sd_get_info(&info);
     if (err != ESP_OK || !info.mounted) return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
-    if (!begin_operation()) return ESP_ERR_NOT_FINISHED;
-    err = fill_space(&info);
-    publish_info(&info);
+    portENTER_CRITICAL(&state_lock);
+    bool ready = probe_state == 2 && cached_info.mounted && !media_invalidated && card;
+    if (ready) {
+        probe_state = 1;
+        info = cached_info;
+    }
+    portEXIT_CRITICAL(&state_lock);
+    if (!ready) return ESP_ERR_NOT_FINISHED;
+
+    bool enough = false;
+    const int64_t started_us = esp_timer_get_time();
+    if (!info.space_valid) err = prepare_space(required, &enough);
+    if (err != ESP_OK) {
+        info.space_error = err;
+    } else if (!enough) {
+        err = fill_space(&info);
+    }
+    const int64_t elapsed_ms = (esp_timer_get_time() - started_us) / 1000;
+    if (elapsed_ms >= 100)
+        ESP_LOGI(TAG, "SD space check=%lld ms, exact=%d, err=%d", (long long)elapsed_ms, info.space_valid, (int)err);
+    // 统计只更新空间字段，不重复通知日志挂载，也不覆盖期间锁存的拔卡。
+    // Publish space only, without re-notifying log storage or undoing a removal latch.
+    portENTER_CRITICAL(&state_lock);
+    if (media_invalidated || !cached_info.mounted) {
+        err = ESP_ERR_NOT_FOUND;
+    } else {
+        cached_info.space_valid = info.space_valid;
+        cached_info.space_error = info.space_error;
+        cached_info.filesystem_bytes = info.filesystem_bytes;
+        cached_info.free_bytes = info.free_bytes;
+        if (err == ESP_OK) *available = enough ? required : info.free_bytes;
+    }
+    probe_state = 2;
+    portEXIT_CRITICAL(&state_lock);
     return err;
+}
+
+esp_err_t board_sd_refresh_space(void) {
+    uint64_t available;
+    return query_space(0, &available);
+}
+
+uint64_t board_sd_free_bytes(void) {
+    uint64_t available;
+    return query_space(0, &available) == ESP_OK ? available : 0;
+}
+
+bool board_sd_has_space(uint64_t required) {
+    uint64_t available;
+    return query_space(required, &available) == ESP_OK && available >= required;
 }
 
 esp_err_t board_sd_remount(void) {

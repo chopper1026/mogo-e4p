@@ -14,7 +14,6 @@
 #include "esp_timer.h"
 #ifdef ESP_PLATFORM
 #include "board_sd.h"
-#include "esp_vfs_fat.h"
 #include "book_progress.h"
 #include "settings.h"
 #include "usb_storage.h"
@@ -67,8 +66,8 @@ static int64_t wall_ms(void) {
 static bool tf_card_mounted(void) {
 #ifdef ESP_PLATFORM
     if (usb_storage_active()) return false;
-    board_sd_info_t info = {0};
-    return board_sd_get_info(&info) == ESP_OK && info.mounted;
+    // 巡检或统计期间保留未落盘记录。/ Keep pending journal records during health and space checks.
+    return board_sd_is_mounted();
 #else
     return true;
 #endif
@@ -282,15 +281,6 @@ static bool txn_stage_index(const reading_journal_model_t *model) {
 }
 
 static bool txn_has_install_space(void) {
-    uint64_t free_bytes = 0;
-#ifdef ESP_PLATFORM
-    uint64_t total_bytes = 0;
-    if (esp_vfs_fat_info("/sdcard", &total_bytes, &free_bytes) != ESP_OK || free_bytes > total_bytes) return false;
-#else
-    struct statvfs info;
-    if (statvfs(READING_STATS_ROOT, &info) != 0) return false;
-    free_bytes = (uint64_t)info.f_bavail * info.f_frsize;
-#endif
     // 不把旧正式文件能释放的空间算在内。按 512 字节扇区的最大 FAT 簇，给每个新目录项及标记预留扩容余量。
     // Do not count space freed by old targets. Budget a maximum 512-byte-sector FAT cluster for each directory entry and the flag.
     uint64_t required = (uint64_t)(s_txn_count + 1) * STATS_TXN_FAT_CLUSTER_MAX;
@@ -298,7 +288,12 @@ static bool txn_has_install_space(void) {
         uint32_t size = txn_read32(s_txn + STATS_TXN_HEADER + i * STATS_TXN_ENTRY + 4);
         required += ((size + STATS_TXN_FAT_CLUSTER_MAX - 1) / STATS_TXN_FAT_CLUSTER_MAX) * STATS_TXN_FAT_CLUSTER_MAX;
     }
-    return free_bytes >= required;
+#ifdef ESP_PLATFORM
+    return board_sd_has_space(required);
+#else
+    struct statvfs info;
+    return statvfs(READING_STATS_ROOT, &info) == 0 && (uint64_t)info.f_bavail * info.f_frsize >= required;
+#endif
 }
 
 // 同步空标记是提交点；此前已单独同步清单和数据。之后不回退 RAM，下次轮询或启动补完安装。

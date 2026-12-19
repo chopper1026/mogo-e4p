@@ -135,7 +135,7 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
 
 | 路径 / Path | 职责 / Role |
 | --- | --- |
-| `components/board_support/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡、蜂鸣器、flash HPM 与跨复位 RTC 诊断黑匣子（`board_crashlog`）。/ Board BSP, plus cross-reset RTC diagnostic black-box (`board_crashlog`). |
+| `components/board_support/` | 板级 BSP：I2C、EPD 板定义与扫描时序、TF 卡挂载与按需空间统计、蜂鸣器、flash HPM 与跨复位 RTC 诊断黑匣子（`board_crashlog`）。/ Board BSP including TF mounting, on-demand space checks and the cross-reset RTC diagnostic black-box (`board_crashlog`). |
 | `components/book_search/` | 离线拼音/首字母/英文书名匹配，设备和网页共用；字表由工具生成。/ Shared offline pinyin, initials and English matching with a generated table. |
 | `components/device_power/` | 电量、充电、RTC 与电源键接口；S31 选 Metalio 后端，旧 CW32 线格式在 `pmu_protocol.h`。/ Battery, charging, RTC and power keys; S31 selects Metalio, with the legacy CW32 wire format in `pmu_protocol.h`. |
 | `components/wifi_transfer/` | 热点与已有 WiFi 传书、TF 卡文件流式下载（`/files/download`）、阅读划线笔记浏览与下载（`/highlights`、`/highlights/content`、`/highlights/download`、`/highlights/download-all`）、配网、校时会话及只读系统日志状态与下载（`/logs`、`/logs/download`）。/ AP/STA book transfer, streaming TF file download (`/files/download`), reader highlight preview and download (`/highlights`, `/highlights/content`, `/highlights/download`, `/highlights/download-all`), provisioning, time-sync sessions and read-only system log status/download (`/logs`, `/logs/download`). |

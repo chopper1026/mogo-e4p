@@ -319,8 +319,9 @@ static esp_err_t copy_selected_item(char out_name[128]) {
         }
         if (number == 99) return ESP_ERR_INVALID_SIZE;
     }
-    board_sd_get_info(&s_sd);
-    if (!s_sd.mounted) return ESP_ERR_INVALID_STATE;
+    esp_err_t space_err = board_sd_refresh_space();
+    if (space_err != ESP_OK) return space_err;
+    if (board_sd_get_info(&s_sd) != ESP_OK || !s_sd.mounted || !s_sd.space_valid) return ESP_ERR_INVALID_STATE;
     esp_err_t err = file_tree_copy(s_selected.path, destination, s_sd.free_bytes);
     if (err != ESP_OK) return err;
     copy_utf8(out_name, 128, candidate);
@@ -851,6 +852,7 @@ static void storage_amount(char *text,size_t size,uint64_t bytes) {
 }
 static void storage_usage(const board_sd_info_t *info,char *total,size_t total_size,char *usage,size_t usage_size) {
     storage_amount(total,total_size,info->space_valid?info->filesystem_bytes:info->capacity_bytes);
+    if (!info->space_valid && s_scan_pending) { usage[0] = 0; return; }
     if (!storage_space_valid(info)) { snprintf(usage,usage_size,ui_tr("空间统计暂不可用，请重新进入此页")); return; }
     char used[24],available[24];
     storage_amount(used,sizeof(used),info->filesystem_bytes-info->free_bytes);
@@ -1027,9 +1029,8 @@ static void on_enter(app_ctx_t *ctx) {
     snprintf(s_dir, sizeof(s_dir), "/sdcard");
     s_page = 0; s_scan_pending = true;
     board_sd_start_probe();
-    if (board_sd_get_info(&s_sd)==ESP_OK && s_sd.mounted) {
-        (void)board_sd_refresh_space(); board_sd_get_info(&s_sd);
-    }
+    // 首帧只读快照，文件主页在下一轮更新余量。/ Paint the snapshot first and refresh free space on the next home tick.
+    board_sd_get_info(&s_sd);
     s_space_poll_ms=ctx->now_ms;
     s_sd_format_confirm = false;
     s_sd_notice[0] = 0;
@@ -1077,7 +1078,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (board_sd_get_info(&s_sd) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
     s_scan_pending = false;
-    if (s_sd.mounted) { (void)board_sd_refresh_space(); board_sd_get_info(&s_sd); }
+    if (s_folder < 0 && s_sd.mounted) { (void)board_sd_refresh_space(); board_sd_get_info(&s_sd); }
     s_space_poll_ms=ctx->now_ms;
     refresh_home_counts();
     if (s_folder >= 0) scan_folder(s_folder);
@@ -1249,6 +1250,7 @@ static void leave_folder(void) {
         }
     }
     s_folder = -1;
+    if (s_sd.mounted && !s_sd.space_valid) s_scan_pending = true;
     copy_utf8(s_dir, sizeof(s_dir), "/sdcard");
     s_count = s_page = 0;
     s_message[0] = 0;

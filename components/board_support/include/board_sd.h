@@ -29,7 +29,7 @@ typedef struct {
     // Physical card size is separate from the mounted filesystem's usable capacity.
     uint64_t filesystem_bytes;
     uint64_t free_bytes;
-    bool space_valid;
+    bool space_valid; ///< 挂载后按需统计，未知时不能按满卡处理。/ Count on demand after mount. Unknown does not mean full.
     esp_err_t space_error;
     esp_err_t error;
     uint32_t freq_khz;       ///< 成功挂载时协商的 SDMMC 时钟（kHz），未挂载为 0 / Negotiated SDMMC clock in kHz when mounted
@@ -55,6 +55,10 @@ bool board_sd_is_mounted(void);
 /// 更新空间快照，不重挂载、不写卡；勿在 render 中调用。
 /// Refresh allocation statistics without remounting or writing; never call from render.
 esp_err_t board_sd_refresh_space(void);
+/// 按需刷新并返回可用字节数，失败返回零。/ Refresh on demand and return available bytes, or zero on failure.
+uint64_t board_sd_free_bytes(void);
+/// 只验证写入余量，允许提前结束，不发布部分计数。/ Check write headroom without publishing partial counts.
+bool board_sd_has_space(uint64_t required);
 /// 使用 FatFs 长文件名大小写规则比较同一路径；不访问卡、不解析短名或点路径。
 /// Compare paths with FatFs long-name case folding; no I/O, short aliases, or dot-path resolution.
 bool board_sd_path_equal(const char *path, const char *other);

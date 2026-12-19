@@ -149,8 +149,12 @@ esp_err_t wl_unmount(wl_handle_t handle) {
     --partial_mounts; ++mount_cleanups;
     return ESP_OK;
 }
+uint64_t board_sd_free_bytes(void) {
+    assert(sd_mounted);
+    return fat_error ? 0 : 4321;
+}
 esp_err_t esp_vfs_fat_info(const char* path, uint64_t* total, uint64_t* free_bytes) {
-    assert(!strcmp(path, "/flash") || !strcmp(path, "/sdcard"));
+    assert(!strcmp(path, "/flash"));
     *total = 9999; *free_bytes = 1234; return fat_error;
 }
 
@@ -288,6 +292,7 @@ int main(void) {
     assert(book_store_file_limit(&roots[0]) == SIZE_MAX);
     assert(book_store_file_limit(&roots[1]) == 1024 * 1024);
     assert(book_store_free_bytes(&roots[1]) == 1234);
+    assert(book_store_free_bytes(&roots[0]) == 4321);
     fat_error = ESP_FAIL; assert(book_store_free_bytes(&roots[0]) == 0);
     mkdir_error = EEXIST;
     assert(book_store_roots(roots, &n) == ESP_OK && n == 2);

@@ -15,7 +15,8 @@ The local component is `board_support`, derived from `mindreset/read_pico`; reta
 - `board_get_status()` / `board_get_ioe_status()`：TCA9555 引脚与电源轨状态快照，供出厂检查使用。/ TCA9555 pin and rail snapshots for factory checks.
 - 电源轨：`board_rails_on()`、`board_toggle_vcomctl()`，以及 epdiy 板级钩子。/ Rails: `board_rails_on()`, `board_toggle_vcomctl()`, plus the epdiy board hooks.
 - 加速度计轴映射：芯片坐标 → 设备坐标（屏朝上为 +Z）。/ Accelerometer axis mapping: chip → device coordinates (screen up is +Z).
-- `board_sd_*`：非阻塞的探卡、挂载、格式化与容量查询。/ Non-blocking card probe, mount, format, capacity.
+- `board_sd_start_probe()` 异步探卡。挂载后即可读取文件和物理容量，`space_valid` 为假时余量未知。每次挂载作废可能过期的 FAT32 FSInfo 空闲簇计数，启动不主动重算。/ Card probing is asynchronous. Once mounted, files and physical capacity are available. Free space is unknown until `space_valid` is true. Mount invalidates potentially stale FAT32 FSInfo counts without recounting at startup.
+- `board_sd_has_space()` 检查写入所需空间，找到足够的空闲簇即可结束。`board_sd_refresh_space()` 和 `board_sd_free_bytes()` 按需精确统计。首次统计在卷锁内分批读 FAT32 表，完整成功后由 FatFs 维护计数。精确查询或接近满卡时可能耗时，勿在绘制回调中调用。/ Write checks stop once enough clusters are found. Exact queries scan the FAT32 table in batches under the volume lock on first use. FatFs maintains the completed count. Exact queries and checks on nearly full cards may take time. Keep them out of render callbacks.
 - `board_buzzer_tone()`：S31 使用 `board_buzzer_stub.c` 的静默实现。/ S31 selects the silent implementation in `board_buzzer_stub.c`.
 - `board_metalio_e4p.c`：产品板级实现，直接驱动 TPS65185 和 TCA9555。旧 S3 板级、Zbit HPM 和蜂鸣器硬件实现已移除。/ Product board implementation for TPS65185 and TCA9555; legacy S3 board, Zbit HPM and hardware buzzer implementations have been removed.
 - `buzzer_score.c` / `buzzer_duty_map.c`：仅供 `tools/buzzer_score_wav.c` 离线渲染，不参与产品构建；`buzzer_duty_map.h` 同时保留静默接口的参数类型。/ Offline rendering helpers for `tools/buzzer_score_wav.c`, outside the product build; `buzzer_duty_map.h` also retains the silent API's parameter type.

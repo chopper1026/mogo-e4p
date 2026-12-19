@@ -19,8 +19,8 @@ static esp_err_t test_mount_error = ESP_ERR_TIMEOUT;
 static int clock_history[64], delays;
 static uint64_t test_total=1024*512,test_free=768*512;
 static esp_err_t test_info_error=ESP_OK;
-static unsigned space_calls, invalidations;
-static bool fat_locked;
+static unsigned space_calls, invalidations, fat_reads, fail_read;
+static bool fat_locked, remove_during_scan;
 static bool log_available, log_gate_blocked;
 bool device_power_batt_log_storage(bool available, uint32_t timeout_ms) {
     assert(timeout_ms == 2000);
@@ -88,7 +88,11 @@ static void test_dir_metadata(void){
     assert(!test_book_dirs);
 }
 int ff_mutex_take(int drive){assert(drive==0&&!fat_locked);fat_locked=true;return 1;}
-void ff_mutex_give(int drive){assert(drive==0&&fat_locked&&test_fat.free_clst==UINT32_MAX);fat_locked=false;++invalidations;}
+void ff_mutex_give(int drive){
+    assert(drive==0 && fat_locked);
+    fat_locked=false;
+    if (test_fat.free_clst==UINT32_MAX) ++invalidations;
+}
 esp_err_t test_host_init(void){return ESP_OK;}
 esp_err_t test_host_deinit(void){return ESP_OK;}
 esp_err_t sdmmc_host_init(void){return ESP_OK;}
@@ -99,7 +103,32 @@ bool sdmmc_host_check_buffer_alignment(int slot,const void *buffer,size_t size){
 }
 esp_err_t sdmmc_host_init_slot(int slot,const sdmmc_slot_config_t *config){(void)slot;(void)config;return ESP_OK;}
 esp_err_t sdmmc_card_init(const sdmmc_host_t *host,sdmmc_card_t *out){(void)host;*out=test_card;return test_raw_error?ESP_ERR_TIMEOUT:ESP_OK;}
-esp_err_t sdmmc_read_sectors(sdmmc_card_t *c,void *buffer,size_t start,size_t count){(void)c;(void)start;assert(count==1);if(test_raw_error)return ESP_ERR_TIMEOUT;memset(buffer,0x5a,512);if(test_exfat)memcpy((char*)buffer+3,"EXFAT   ",8);return ESP_OK;}
+esp_err_t sdmmc_read_sectors(sdmmc_card_t *c,void *buffer,size_t start,size_t count){
+    if (c == &test_card) {
+        assert(fat_locked && buffer == sd_dma_relay && count && count <= 8);
+        assert(start >= test_fat.fatbase && start + count <= test_fat.fatbase + test_fat.fsize);
+        if (++fat_reads == fail_read) return ESP_ERR_TIMEOUT;
+        if (remove_during_scan) {
+            remove_during_scan = false;
+            assert(board_sd_sync()==ESP_ERR_NOT_FINISHED && board_sd_is_mounted());
+            test_present=false;
+            board_sd_info_t snapshot;
+            for (int i=0;i<3;++i) {
+                mock_us+=60000;
+                (void)board_sd_get_info(&snapshot);
+            }
+            assert(!snapshot.mounted);
+            return ESP_ERR_TIMEOUT;
+        }
+        memset(buffer, 0, count * 512);
+        return ESP_OK;
+    }
+    assert(count==1);
+    if(test_raw_error)return ESP_ERR_TIMEOUT;
+    memset(buffer,0x5a,512);
+    if(test_exfat)memcpy((char*)buffer+3,"EXFAT   ",8);
+    return ESP_OK;
+}
 bool board_sd_present(void) { return test_present; }
 // 宿主按「有 CD 脚」跑：软件卡检测的任务与 CMD13 不进入这些用例。
 // The host pretends the board has a CD pin, so the soft-detect task and CMD13 stay out of these cases.
@@ -158,9 +187,53 @@ esp_err_t esp_vfs_fat_info(const char* path, uint64_t* total, uint64_t* free_byt
     assert(!fat_locked);
     // 模拟真实 f_getfree：作废 FSInfo 后扫描，后续直接复用随写入变化的计数。
     // Like f_getfree, unknown FSInfo scans once; later counts follow allocation changes.
+    if (test_fat.fs_type==FS_FAT32) {
+        assert(test_fat.free_clst <= test_fat.n_fatent-2);
+        *total=(uint64_t)(test_fat.n_fatent-2)*test_fat.csize*512;
+        *free_bytes=(uint64_t)test_fat.free_clst*test_fat.csize*512;
+        return ESP_OK;
+    }
     if (test_fat.free_clst==UINT32_MAX) test_fat.free_clst=123;
     *total=test_total;*free_bytes=test_free;
     return test_info_error;
+}
+
+static void test_lazy_fat32(void) {
+    // 256 GiB 卡中的独立分区，末扇区有填充。窗口中一个已分配簇，另一个仅高四位非零。
+    // A partition on a 256 GiB card ends with padding. One dirty allocation and one reserved high nibble.
+    uint8_t window[512] = {1,0,0,0,0,0,0,0xf0};
+    const uint32_t clusters = 7800000, sectors = (clusters + 2 + 127) / 128;
+    const uint64_t cluster = 32768;
+    test_fat=(FATFS){.fs_type=FS_FAT32,.n_fatent=clusters+2,.csize=64,.fatbase=64,.fsize=sectors,
+        .last_clst=clusters,.free_clst=1,.wflag=1,.winsect=65,.win=window};
+    board_sd_info_t info;
+    unsigned before = space_calls;
+    assert(board_sd_remount()==ESP_ERR_NOT_FINISHED);
+    assert(board_sd_get_info(&info)==ESP_OK && info.mounted && !info.space_valid &&
+           info.space_error==ESP_ERR_NOT_FINISHED && !info.free_bytes && info.capacity_bytes==256ull*1024*1024*1024);
+    assert(space_calls==before && !fat_reads && test_fat.free_clst==UINT32_MAX);
+    assert(board_sd_has_space(cluster*100) && fat_reads==2 && space_calls==before);
+    assert(board_sd_get_info(&info)==ESP_OK && !info.space_valid && !test_fat.fsi_flag);
+    fail_read=fat_reads+2;
+    assert(board_sd_refresh_space()==ESP_ERR_TIMEOUT && !fat_locked && test_fat.free_clst==UINT32_MAX);
+    assert(board_sd_get_info(&info)==ESP_OK && info.mounted && !info.space_valid && info.space_error==ESP_ERR_TIMEOUT);
+    fail_read=fat_reads=0;
+    assert(board_sd_free_bytes()==(clusters-1)*cluster);
+    assert(fat_reads==(sectors+7)/8 && test_fat.fsi_flag==1);
+    assert(board_sd_get_info(&info)==ESP_OK && info.space_valid && info.filesystem_bytes==clusters*cluster);
+    test_fat.free_clst=1;
+    assert(board_sd_has_space(cluster) && !board_sd_has_space(cluster+1) && fat_reads==(sectors+7)/8);
+    // 满卡检查必须覆盖绕回后的全部扇区；读卡中拔卡不能重新发布旧快照。
+    // An insufficient-space check must wrap through every sector. Removal must not republish a stale snapshot.
+    assert(board_sd_remount()==ESP_ERR_NOT_FINISHED);
+    assert(!board_sd_has_space(clusters*cluster));
+    assert(board_sd_get_info(&info)==ESP_OK && info.space_valid && info.free_bytes==(clusters-1)*cluster);
+    assert(board_sd_remount()==ESP_ERR_NOT_FINISHED);
+    remove_during_scan=true;
+    assert(board_sd_refresh_space()==ESP_ERR_NOT_FOUND && !fat_locked);
+    assert(board_sd_get_info(&info)==ESP_ERR_NOT_FOUND && !info.mounted && !info.space_valid);
+    test_present=true;
+    test_fat=(FATFS){.free_clst=1};
 }
 
 int main(void) {
@@ -253,6 +326,10 @@ int main(void) {
     assert(board_sd_get_info(&info)==ESP_OK && info.mounted && info.present);
     detect_failure=false;
     assert(board_sd_get_info(&info)==ESP_OK && info.mounted);
+    assert(!info.space_valid && !space_calls && !fat_reads && info.space_error==ESP_ERR_NOT_FINISHED);
+    test_lazy_fat32();
+    assert(board_sd_remount()==ESP_ERR_NOT_FINISHED);
+    assert(board_sd_refresh_space()==ESP_OK && board_sd_get_info(&info)==ESP_OK);
     assert(info.space_valid && info.filesystem_bytes==test_total && info.free_bytes==test_free);
     assert(invalidations>0);
     // 多分区卡只统计挂载分区；256GiB卡不能截断，挂载状态与统计错误独立。
