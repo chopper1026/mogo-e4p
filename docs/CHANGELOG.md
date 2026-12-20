@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.7 · 2026-12-20
 
 - 修复大容量 TF 卡开机慢的问题。开机和打开书架时不再主动统计整张卡的剩余空间，文件页显示后再更新余量。/ Fixed slow startup with large cards. Boot and shelf browsing skip the full free-space count. Files updates the available space after its first frame.
 
