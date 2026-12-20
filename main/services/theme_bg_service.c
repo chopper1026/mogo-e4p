@@ -52,9 +52,11 @@
 #define THEME_BG_ROOT_DIR     "/sdcard/.readpico"
 #define THEME_BG_BASE_DIR     "/sdcard/.readpico/theme-backgrounds"
 #define THEME_BG_STAGING_DIR  "/sdcard/.readpico/theme-backgrounds/.staging"
-#define THEME_BG_CATALOG_PATH THEME_BG_BASE_DIR "/catalog.bin"
-#define THEME_BG_CATALOG_TMP  THEME_BG_STAGING_DIR "/catalog.part"
-#define THEME_BG_INDEX_TMP    THEME_BG_STAGING_DIR "/index.part"
+#define THEME_BG_CATALOG_PATH     THEME_BG_BASE_DIR "/catalog.bin"
+#define THEME_BG_CATALOG_TMP      THEME_BG_STAGING_DIR "/catalog.part"
+#define THEME_BG_NAV_CATALOG_PATH THEME_BG_BASE_DIR "/nav-catalog.bin"
+#define THEME_BG_NAV_CATALOG_TMP  THEME_BG_STAGING_DIR "/nav-catalog.part"
+#define THEME_BG_INDEX_TMP        THEME_BG_STAGING_DIR "/index.part"
 #define THEME_BG_DL_PART      THEME_BG_STAGING_DIR "/dl.part"
 #define THEME_BG_DL_BAK       THEME_BG_STAGING_DIR "/dl.bak"
 
@@ -137,12 +139,17 @@ static bool s_local_scanned;
 static bool s_catalog_inited;
 static theme_bg_status_t s_status;
 static req_kind_t s_req_kind;
+static bool s_req_nav;
 static char s_req_pack[THEME_BG_CODE_MAX];
 static char s_req_item[THEME_BG_CODE_MAX];
 static int64_t s_deadline;
 static network_http_session_t s_http_session;
 
 EXT_RAM_BSS_ATTR static theme_bg_catalog_file_t s_catalog;
+// 菜单栏背景拥有独立多系列目录与缓存槽，不占用顶部主题名额或修改其磁盘格式。
+// Navigation backdrops use a dedicated multi-pack catalog and index array, isolated from header themes.
+EXT_RAM_BSS_ATTR static theme_bg_catalog_file_t s_nav_catalog;
+EXT_RAM_BSS_ATTR static theme_bg_pack_index_t s_nav_packs[THEME_BG_MAX_PACKS];
 EXT_RAM_BSS_ATTR static theme_bg_pack_index_t s_packs[THEME_BG_MAX_PACKS];
 
 static void lock_take(void) {
@@ -211,7 +218,7 @@ static bool safe_replace_file(const char *src, const char *dst) {
     return true;
 }
 
-static bool verify_local_png_file(const char *path, uint32_t *size_out) {
+static bool verify_local_png_file(uint16_t expected_height, const char *path, uint32_t *size_out) {
     struct stat st;
     if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
         st.st_size < (off_t)THEME_BG_PNG_MIN_BYTES ||
@@ -223,7 +230,7 @@ static bool verify_local_png_file(const char *path, uint32_t *size_out) {
     uint8_t hdr[33];
     size_t n = fread(hdr, 1, sizeof(hdr), f);
     fclose(f);
-    if (!theme_bg_png_header_valid(hdr, n)) return false;
+    if (!theme_bg_png_valid_for_height(expected_height, hdr, n)) return false;
     if (size_out) *size_out = (uint32_t)st.st_size;
     return true;
 }
@@ -249,6 +256,19 @@ static void init_solar_pack_defaults(theme_bg_pack_index_t *idx) {
     }
 }
 
+static void init_nav_catalog_defaults_locked(theme_bg_catalog_file_t *cat) {
+    memset(cat, 0, sizeof(*cat));
+    memcpy(cat->magic, "MTBC", 4);
+    cat->version = 1u;
+    cat->pack_count = 1u;
+    snprintf(cat->packs[0].code, sizeof(cat->packs[0].code), "%s", THEME_BG_NAV_PACK);
+    snprintf(cat->packs[0].name, sizeof(cat->packs[0].name), "%s", "黑白淡墨");
+    snprintf(cat->packs[0].description, sizeof(cat->packs[0].description), "%s", "官网精选菜单栏背景，点击同步获取");
+    cat->packs[0].rotation = THEME_BG_ROTATION_DAILY;
+    cat->packs[0].enabled = true;
+    cat->packs[0].total_count = 0u;
+}
+
 static void init_catalog_defaults_locked(void) {
     if (s_catalog_inited) return;
     memset(&s_catalog, 0, sizeof(s_catalog));
@@ -263,6 +283,8 @@ static void init_catalog_defaults_locked(void) {
     s_catalog.packs[0].total_count = THEME_BG_TERM_COUNT;
     memset(s_packs, 0, sizeof(s_packs));
     init_solar_pack_defaults(&s_packs[0]);
+    init_nav_catalog_defaults_locked(&s_nav_catalog);
+    memset(s_nav_packs, 0, sizeof(s_nav_packs));
     s_catalog_inited = true;
 }
 
@@ -274,38 +296,67 @@ static int find_pack_slot_locked(const char *pack_code) {
     return -1;
 }
 
-static bool save_catalog_file(const theme_bg_catalog_file_t *cat) {
+static int find_nav_pack_slot_locked(const char *pack_code) {
+    if (!pack_code || !pack_code[0]) return -1;
+    for (uint8_t i = 0; i < s_nav_catalog.pack_count && i < THEME_BG_MAX_PACKS; ++i) {
+        if (strcmp(s_nav_catalog.packs[i].code, pack_code) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static bool save_catalog_file_at(const char *tmp_path, const char *dst_path, const theme_bg_catalog_file_t *cat) {
     if (!ensure_base_dirs()) return false;
-    FILE *f = fopen(THEME_BG_CATALOG_TMP, "wb");
+    FILE *f = fopen(tmp_path, "wb");
     if (!f) return false;
     bool ok = fwrite(cat, 1, sizeof(*cat), f) == sizeof(*cat) &&
               fflush(f) == 0 && fsync(fileno(f)) == 0;
     if (fclose(f) != 0) ok = false;
-    if (ok) ok = safe_replace_file(THEME_BG_CATALOG_TMP, THEME_BG_CATALOG_PATH);
-    if (!ok) (void)unlink(THEME_BG_CATALOG_TMP);
+    if (ok) ok = safe_replace_file(tmp_path, dst_path);
+    if (!ok) (void)unlink(tmp_path);
     return ok;
 }
 
-static bool load_catalog_file(theme_bg_catalog_file_t *out) {
-    FILE *f = fopen(THEME_BG_CATALOG_PATH, "rb");
+static bool save_catalog_file(const theme_bg_catalog_file_t *cat) {
+    return save_catalog_file_at(THEME_BG_CATALOG_TMP, THEME_BG_CATALOG_PATH, cat);
+}
+
+static bool save_nav_catalog_file(const theme_bg_catalog_file_t *cat) {
+    return save_catalog_file_at(THEME_BG_NAV_CATALOG_TMP, THEME_BG_NAV_CATALOG_PATH, cat);
+}
+
+static bool load_catalog_file_at(const char *path, bool reject_legacy_nav, theme_bg_catalog_file_t *out) {
+    FILE *f = fopen(path, "rb");
     if (!f) return false;
     theme_bg_catalog_file_t *tmp = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*tmp), 0, 0);
     if (!tmp) { fclose(f); return false; }
     bool ok = fread(tmp, 1, sizeof(*tmp), f) == sizeof(*tmp) &&
               memcmp(tmp->magic, "MTBC", 4) == 0 && tmp->version == 1u &&
-              tmp->pack_count >= 1u && tmp->pack_count <= THEME_BG_MAX_PACKS;
+              tmp->pack_count <= THEME_BG_MAX_PACKS &&
+              (reject_legacy_nav ? tmp->pack_count >= 1u : true);
     fclose(f);
     if (ok) {
         for (uint8_t i = 0; i < tmp->pack_count; ++i) {
             tmp->packs[i].code[THEME_BG_CODE_MAX - 1] = '\0';
             tmp->packs[i].name[THEME_BG_NAME_MAX - 1] = '\0';
             tmp->packs[i].description[THEME_BG_DESC_MAX - 1] = '\0';
-            if (!theme_bg_identifier_valid(tmp->packs[i].code)) { ok = false; break; }
+            if (!theme_bg_identifier_valid(tmp->packs[i].code) ||
+                (reject_legacy_nav && !strcmp(tmp->packs[i].code, THEME_BG_NAV_PACK))) {
+                ok = false;
+                break;
+            }
         }
     }
     if (ok) *out = *tmp;
     (void)mm_free(tmp);
     return ok;
+}
+
+static bool load_catalog_file(theme_bg_catalog_file_t *out) {
+    return load_catalog_file_at(THEME_BG_CATALOG_PATH, true, out);
+}
+
+static bool load_nav_catalog_file(theme_bg_catalog_file_t *out) {
+    return load_catalog_file_at(THEME_BG_NAV_CATALOG_PATH, false, out);
 }
 
 static bool save_pack_index_file(const char *pack_code, const theme_bg_pack_index_t *idx) {
@@ -398,13 +449,14 @@ static uint8_t count_pack_installed(const theme_bg_pack_index_t *idx, uint32_t *
     return n;
 }
 
-static void scan_single_pack_files(const theme_bg_catalog_pack_t *meta, theme_bg_pack_index_t *out) {
+static void scan_single_pack_files(const theme_bg_catalog_pack_t *meta, uint16_t expected_height,
+                                   theme_bg_pack_index_t *out) {
     load_pack_index_file(meta, out);
     char path[160];
     for (uint8_t i = 0; i < out->item_count && i < THEME_BG_MAX_ITEMS; ++i) {
         uint32_t fsize = 0;
         if (item_file_path(meta->code, out->items[i].key, path, sizeof(path)) &&
-            verify_local_png_file(path, &fsize)) {
+            verify_local_png_file(expected_height, path, &fsize)) {
             if (!out->items[i].present || out->items[i].size_bytes != fsize) {
                 out->items[i].size_bytes = fsize;
                 out->items[i].sha256[0] = '\0';
@@ -431,14 +483,21 @@ static void scan_local_files(void) {
                 s_packs[p].items[i].present = 0u;
             }
         }
+        for (uint8_t p = 0; p < s_nav_catalog.pack_count && p < THEME_BG_MAX_PACKS; ++p) {
+            for (uint8_t i = 0; i < s_nav_packs[p].item_count && i < THEME_BG_MAX_ITEMS; ++i) {
+                s_nav_packs[p].items[i].present = 0u;
+            }
+        }
         lock_give();
         return;
     }
 
     theme_bg_catalog_file_t *cat = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*cat), 0, 0);
+    theme_bg_catalog_file_t *nav_cat = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*nav_cat), 0, 0);
     theme_bg_pack_index_t *tmp_idx = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*tmp_idx), 0, 0);
-    if (!cat || !tmp_idx) {
+    if (!cat || !nav_cat || !tmp_idx) {
         if (cat) (void)mm_free(cat);
+        if (nav_cat) (void)mm_free(nav_cat);
         if (tmp_idx) (void)mm_free(tmp_idx);
         return;
     }
@@ -466,16 +525,21 @@ static void scan_local_files(void) {
         dst->total_count = THEME_BG_TERM_COUNT;
     }
 
+    if (!load_nav_catalog_file(nav_cat)) {
+        init_nav_catalog_defaults_locked(nav_cat);
+    }
+
     uint32_t solar_mask = 0;
     uint8_t solar_count = 0;
     lock_take();
     s_catalog = *cat;
+    s_nav_catalog = *nav_cat;
     s_catalog_inited = true;
     uint32_t prev_mask = s_status.installed_mask;
     lock_give();
 
     for (uint8_t p = 0; p < cat->pack_count && p < THEME_BG_MAX_PACKS; ++p) {
-        scan_single_pack_files(&cat->packs[p], tmp_idx);
+        scan_single_pack_files(&cat->packs[p], THEME_BG_HEIGHT, tmp_idx);
         uint32_t pmask = 0;
         uint8_t pcnt = count_pack_installed(tmp_idx, &pmask);
         if (strcmp(cat->packs[p].code, THEME_BG_DEFAULT_PACK) == 0) {
@@ -484,6 +548,19 @@ static void scan_local_files(void) {
         }
         lock_take();
         s_packs[p] = *tmp_idx;
+        lock_give();
+    }
+
+    for (uint8_t p = 0; p < nav_cat->pack_count && p < THEME_BG_MAX_PACKS; ++p) {
+        scan_single_pack_files(&nav_cat->packs[p], THEME_BG_NAV_HEIGHT, tmp_idx);
+        lock_take();
+        s_nav_packs[p] = *tmp_idx;
+        if (tmp_idx->name[0] && !s_nav_catalog.packs[p].name[0]) {
+            snprintf(s_nav_catalog.packs[p].name, sizeof(s_nav_catalog.packs[p].name), "%s", tmp_idx->name);
+        }
+        if (tmp_idx->total_count > s_nav_catalog.packs[p].total_count) {
+            s_nav_catalog.packs[p].total_count = tmp_idx->total_count;
+        }
         lock_give();
     }
 
@@ -498,13 +575,22 @@ static void scan_local_files(void) {
     lock_give();
 
     (void)mm_free(tmp_idx);
+    (void)mm_free(nav_cat);
     (void)mm_free(cat);
 }
 
 // 单下载任务独占；切换后本任务不再尝试纽约。/ Single-worker state; never bounce between origins in one job.
 static bool s_signed, s_mirror, s_ready;
+static int s_last_http_status;
 EXT_RAM_BSS_ATTR static theme_bg_release_t s_release;
 EXT_RAM_BSS_ATTR static char s_wire[THEME_RELEASE_LIMIT + 1];
+
+static const char *release_index_path(void) {
+    return s_req_nav ? NAV_RELEASE_INDEX : THEME_RELEASE_INDEX;
+}
+static const char *release_object_prefix(void) {
+    return s_req_nav ? NAV_RELEASE_OBJECT : THEME_RELEASE_OBJECT;
+}
 
 static int64_t verified_clock(void) {
     time_t now = time(NULL);
@@ -521,10 +607,11 @@ static bool mirror_configured(void) {
            strlen(CONFIG_MOGO_THEME_SIGNER_HEX) == 130;
 }
 static bool release_path(const char *path) {
-    if (!strcmp(path, THEME_RELEASE_INDEX)) return true;
-    size_t prefix = sizeof(THEME_RELEASE_OBJECT)-1;
-    return !strncmp(path, THEME_RELEASE_OBJECT, prefix) && strlen(path+prefix)==64 &&
-           strspn(path+prefix, "0123456789abcdef")==64;
+    if (!strcmp(path, release_index_path())) return true;
+    const char *obj = release_object_prefix();
+    size_t prefix = strlen(obj);
+    return !strncmp(path, obj, prefix) && strlen(path + prefix) == 64 &&
+           strspn(path + prefix, "0123456789abcdef") == 64;
 }
 static bool build_origin_url(const char *path, char *url, size_t cap) {
     if (s_mirror) {
@@ -556,6 +643,7 @@ static esp_http_client_handle_t theme_client(esp_http_client_config_t *cfg, netw
 
 static bool http_get_json_once(const char *path, char *body, size_t cap, network_bearer_t bearer, bool *retryable) {
     *retryable = false;
+    s_last_http_status = 0;
     body[0] = '\0';
     char url[512];
     if (is_cancelled() || !build_origin_url(path, url, sizeof(url))) return false;
@@ -611,6 +699,7 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
         }
         transport_err = length < 0 || esp_timer_get_time() >= until;
         int status = esp_http_client_get_status_code(client);
+        if (length >= 0) s_last_http_status = status;
         if (length >= 0 && status != 200) {
             phase = "status";
             res = status;
@@ -652,9 +741,13 @@ static bool http_get_json_once(const char *path, char *body, size_t cap, network
 
 static bool load_release(network_bearer_t bearer, bool *retryable) {
     s_ready = false;
-    if (!http_get_json_once(THEME_RELEASE_INDEX, s_wire, sizeof(s_wire), bearer, retryable)) return false;
-    if (!theme_bg_release_verify(s_wire, strlen(s_wire), CONFIG_MOGO_THEME_SIGNER_HEX, verified_clock(), &s_release) ||
-        !theme_bg_release_accept(s_release.version)) return false;
+    if (!http_get_json_once(release_index_path(), s_wire, sizeof(s_wire), bearer, retryable)) return false;
+    bool verified = s_req_nav
+        ? nav_bg_release_verify(s_wire, strlen(s_wire), CONFIG_MOGO_THEME_SIGNER_HEX, verified_clock(), &s_release)
+        : theme_bg_release_verify(s_wire, strlen(s_wire), CONFIG_MOGO_THEME_SIGNER_HEX, verified_clock(), &s_release);
+    if (!verified) return false;
+    bool accepted = s_req_nav ? nav_bg_release_accept(s_release.version) : theme_bg_release_accept(s_release.version);
+    if (!accepted) return false;
     s_ready = true;
     return true;
 }
@@ -680,14 +773,16 @@ static bool switch_to_mirror(network_bearer_t bearer) {
 
 static bool http_get_json(const char *path, char *body, size_t cap, network_bearer_t bearer) {
     const char *pack = strrchr(path, '/');
-    pack = !strcmp(path, "/api/v2/components/theme-backgrounds") ? NULL : pack + 1;
-    char expected[65] = {0}, object[96];
+    pack = (!strcmp(path, "/api/v2/components/theme-backgrounds") ||
+            !strcmp(path, "/api/v2/components/theme-backgrounds?slot=nav"))
+           ? NULL : pack + 1;
+    char expected[65] = {0}, object[128];
     if (s_signed) {
         if (!release_current()) return false;
         const char *digest = theme_bg_release_digest(&s_release, pack);
         if (!digest) return false;
         memcpy(expected, digest, sizeof(expected));
-        snprintf(object, sizeof(object), THEME_RELEASE_OBJECT "%s", expected);
+        snprintf(object, sizeof(object), "%s%s", s_req_nav ? NAV_RELEASE_OBJECT : THEME_RELEASE_OBJECT, expected);
         path = object;
     }
     const unsigned attempts = s_signed || bearer == NETWORK_BEARER_CELLULAR ? 2u : 1u;
@@ -716,8 +811,8 @@ static bool download_item_once(
     *retryable = false;
     char url[512];
     char final_path[160];
-    char object[96];
-    if (s_signed) snprintf(object, sizeof(object), THEME_RELEASE_OBJECT "%s", item->sha256);
+    char object[128];
+    if (s_signed) snprintf(object, sizeof(object), "%s%s", release_object_prefix(), item->sha256);
     if (is_cancelled() || (s_signed && !release_current()) ||
         !build_origin_url(s_signed ? object : item->url, url, sizeof(url)) ||
         !item_file_path(pack_code, item->key, final_path, sizeof(final_path))) {
@@ -831,7 +926,7 @@ static bool download_item_once(
     }
 
     if (is_cancelled() || transport_err || total != item->size_bytes ||
-        !theme_bg_png_header_valid(header, header_len)) {
+        !theme_bg_png_valid_for_height(s_req_nav ? THEME_BG_NAV_HEIGHT : THEME_BG_HEIGHT, header, header_len)) {
         goto done;
     }
 
@@ -1026,24 +1121,39 @@ static void download_worker(void *arg) {
 
     s_mirror = s_ready = false;
     memset(&s_release, 0, sizeof(s_release));
+    // 顶部主题与菜单栏背景分别走独立签名发布线路，主站不可达或 5xx 时切至国内镜像。
+    // Header and nav packs use separate signed release routes with CN mirror failover.
+    bool nav = s_req_nav;
+    uint16_t expected_height = nav ? THEME_BG_NAV_HEIGHT : THEME_BG_HEIGHT;
     s_signed = mirror_configured() && verified_clock() != 0;
     if (s_signed) {
         bool retryable = false;
-        if (!load_release(lease.bearer, &retryable) && !(retryable && switch_to_mirror(lease.bearer))) {
-            set_worker_result(is_cancelled() ? THEME_BG_STATE_CANCELLED : THEME_BG_STATE_FAILED,
-                              is_cancelled() ? "已取消下载" : "获取主题清单失败，请稍后重试");
-            goto done;
+        if (!load_release(lease.bearer, &retryable)) {
+            if (nav && !s_mirror && s_last_http_status == 404) {
+                // 主站尚未开启菜单栏签名发布（404）时，保持仅走主站 HTTPS，不降级到明文镜像。
+                // Keep official HTTPS only when official nav signed releases are not yet enabled (404).
+                s_signed = false;
+                s_ready = false;
+            } else if (!(retryable && switch_to_mirror(lease.bearer))) {
+                set_worker_result(is_cancelled() ? THEME_BG_STATE_CANCELLED : THEME_BG_STATE_FAILED,
+                                  is_cancelled() ? "已取消下载" : "获取主题清单失败，请稍后重试");
+                goto done;
+            }
         }
     }
     if (req_kind == REQ_SYNC_CATALOG) {
         // 同步目录全程静默拉取并落盘，不在 TLS/SD 期间触发中途整屏刷新，完成后由 done: 一次原子呈现。
         // Keep catalog sync silent during TLS/SD I/O; done: presents the final state in one atomic refresh.
-        if (!http_get_json("/api/v2/components/theme-backgrounds", json_buf, THEME_BG_BODY_LIMIT + 1u, lease.bearer)) {
+        const char *cat_url = nav ? "/api/v2/components/theme-backgrounds?slot=nav"
+                                  : "/api/v2/components/theme-backgrounds";
+        if (!http_get_json(cat_url, json_buf, THEME_BG_BODY_LIMIT + 1u, lease.bearer)) {
             set_worker_result(is_cancelled() ? THEME_BG_STATE_CANCELLED : THEME_BG_STATE_FAILED,
                               is_cancelled() ? "已取消同步" : "获取主题目录失败，请稍后重试");
             goto done;
         }
-        if (!theme_bg_catalog_parse(json_buf, strlen(json_buf), parsed_cat) || parsed_cat->pack_count == 0) {
+        bool parsed_ok = nav ? theme_bg_nav_catalog_parse(json_buf, strlen(json_buf), parsed_cat)
+                             : theme_bg_catalog_parse(json_buf, strlen(json_buf), parsed_cat);
+        if (!parsed_ok || (!nav && parsed_cat->pack_count == 0)) {
             set_worker_result(THEME_BG_STATE_FAILED, "主题目录格式异常");
             goto done;
         }
@@ -1055,19 +1165,20 @@ static void download_worker(void *arg) {
         cat_file->version = 1u;
         cat_file->pack_count = parsed_cat->pack_count;
         memcpy(cat_file->packs, parsed_cat->packs, sizeof(parsed_cat->packs));
-        (void)save_catalog_file(cat_file);
+        (void)(nav ? save_nav_catalog_file(cat_file) : save_catalog_file(cat_file));
         (void)mm_free(cat_file);
 
-        // 同时为已启用但尚未建立本地索引的新主题系列拉取一次元数据（不下载图片），让用户进入即见列表。
-        // Also fetch lightweight item metadata for newly discovered enabled packs so opening them shows items immediately.
+        // 同时为已启用系列拉取轻量元数据（不下载图片），让用户点进详情页即见条目清单。
+        // Fetch lightweight item metadata for enabled packs so opening a pack shows items immediately.
         for (uint8_t p = 0; p < parsed_cat->pack_count && !is_cancelled(); ++p) {
             const theme_bg_catalog_pack_t *cp = &parsed_cat->packs[p];
-            if (!cp->enabled || strcmp(cp->code, THEME_BG_DEFAULT_PACK) == 0) continue;
+            if (!cp->enabled || (!nav && strcmp(cp->code, THEME_BG_DEFAULT_PACK) == 0)) continue;
             char mpath[96];
             snprintf(mpath, sizeof(mpath), "/api/v2/components/theme-backgrounds/%s", cp->code);
             if (http_get_json(mpath, json_buf, THEME_BG_BODY_LIMIT + 1u, lease.bearer) &&
-                theme_bg_pack_manifest_parse(json_buf, strlen(json_buf), cp->code, manifest)) {
-                scan_single_pack_files(cp, local_idx);
+                (nav ? theme_bg_nav_pack_manifest_parse(json_buf, strlen(json_buf), cp->code, manifest)
+                     : theme_bg_pack_manifest_parse(json_buf, strlen(json_buf), cp->code, manifest))) {
+                scan_single_pack_files(cp, expected_height, local_idx);
                 merge_manifest_into_pack_index(manifest, local_idx);
                 (void)save_pack_index_file(cp->code, local_idx);
             }
@@ -1089,7 +1200,10 @@ static void download_worker(void *arg) {
                           is_cancelled() ? "已取消下载" : "获取主题清单失败，请稍后重试");
         goto done;
     }
-    if (!theme_bg_pack_manifest_parse(json_buf, strlen(json_buf), req_pack, manifest)) {
+    bool manifest_ok = nav
+        ? theme_bg_nav_pack_manifest_parse(json_buf, strlen(json_buf), req_pack, manifest)
+        : theme_bg_pack_manifest_parse(json_buf, strlen(json_buf), req_pack, manifest);
+    if (!manifest_ok) {
         set_worker_result(THEME_BG_STATE_FAILED, "主题清单格式异常");
         goto done;
     }
@@ -1121,9 +1235,9 @@ static void download_worker(void *arg) {
 
     lock_take();
     init_catalog_defaults_locked();
-    int pslot = find_pack_slot_locked(req_pack);
+    int pslot = nav ? find_nav_pack_slot_locked(req_pack) : find_pack_slot_locked(req_pack);
     if (pslot >= 0) {
-        *local_idx = s_packs[pslot];
+        *local_idx = nav ? s_nav_packs[pslot] : s_packs[pslot];
     } else {
         memset(local_idx, 0, sizeof(*local_idx));
         memcpy(local_idx->magic, "MTBP", 4);
@@ -1145,7 +1259,9 @@ static void download_worker(void *arg) {
         int slot_idx = find_item_in_index(local_idx, item->key);
         if (slot_idx < 0) continue;
 
-        int solar_idx = strcmp(req_pack, THEME_BG_DEFAULT_PACK) == 0 ? theme_bg_term_find_key(item->key) : -1;
+        int solar_idx = (!nav && strcmp(req_pack, THEME_BG_DEFAULT_PACK) == 0)
+                            ? theme_bg_term_find_key(item->key)
+                            : -1;
         lock_take();
         s_status.current_term = (int8_t)solar_idx;
         snprintf(s_status.current_key, sizeof(s_status.current_key), "%s", item->key);
@@ -1159,7 +1275,7 @@ static void download_worker(void *arg) {
                           local_idx->items[slot_idx].size_bytes == item->size_bytes &&
                           strcmp(local_idx->items[slot_idx].sha256, item->sha256) == 0 &&
                           item_file_path(req_pack, item->key, final_path, sizeof(final_path)) &&
-                          verify_local_png_file(final_path, &fsize) && fsize == item->size_bytes;
+                          verify_local_png_file(expected_height, final_path, &fsize) && fsize == item->size_bytes;
         if (up_to_date) {
             lock_take();
             s_status.skipped++;
@@ -1180,13 +1296,17 @@ static void download_worker(void *arg) {
             if (emit_progress) last_progress_us = now_us;
 
             lock_take();
-            int ps = find_pack_slot_locked(req_pack);
+            int ps = nav ? find_nav_pack_slot_locked(req_pack) : find_pack_slot_locked(req_pack);
             if (ps >= 0) {
-                s_packs[ps] = *local_idx;
-                if (strcmp(req_pack, THEME_BG_DEFAULT_PACK) == 0) {
-                    uint32_t smask = 0;
-                    s_status.installed_count = count_pack_installed(&s_packs[ps], &smask);
-                    s_status.installed_mask = smask;
+                if (nav) {
+                    s_nav_packs[ps] = *local_idx;
+                } else {
+                    s_packs[ps] = *local_idx;
+                    if (strcmp(req_pack, THEME_BG_DEFAULT_PACK) == 0) {
+                        uint32_t smask = 0;
+                        s_status.installed_count = count_pack_installed(&s_packs[ps], &smask);
+                        s_status.installed_mask = smask;
+                    }
                 }
             }
             s_status.downloaded++;
@@ -1203,14 +1323,28 @@ static void download_worker(void *arg) {
     }
 
     if (index_dirty) {
-        (void)save_pack_index_file(req_pack, local_idx);
+        bool saved = save_pack_index_file(req_pack, local_idx);
+        if (nav && !saved) {
+            set_worker_result(THEME_BG_STATE_FAILED, "设置保存失败，请稍后重试");
+            goto done;
+        }
         lock_take();
-        int ps = find_pack_slot_locked(req_pack);
+        int ps = nav ? find_nav_pack_slot_locked(req_pack) : find_pack_slot_locked(req_pack);
         if (ps >= 0) {
-            s_packs[ps] = *local_idx;
-            s_catalog.packs[ps].total_count = local_idx->total_count;
-            s_catalog.packs[ps].revision = local_idx->revision;
-            s_catalog.packs[ps].enabled = local_idx->enabled != 0;
+            if (nav) {
+                s_nav_packs[ps] = *local_idx;
+                if (local_idx->name[0]) snprintf(s_nav_catalog.packs[ps].name, sizeof(s_nav_catalog.packs[ps].name), "%s", local_idx->name);
+                if (local_idx->description[0]) snprintf(s_nav_catalog.packs[ps].description, sizeof(s_nav_catalog.packs[ps].description), "%s", local_idx->description);
+                s_nav_catalog.packs[ps].total_count = local_idx->total_count;
+                s_nav_catalog.packs[ps].revision = local_idx->revision;
+                s_nav_catalog.packs[ps].enabled = local_idx->enabled != 0;
+                atomic_fetch_add(&s_asset_gen, 1u);
+            } else {
+                s_packs[ps] = *local_idx;
+                s_catalog.packs[ps].total_count = local_idx->total_count;
+                s_catalog.packs[ps].revision = local_idx->revision;
+                s_catalog.packs[ps].enabled = local_idx->enabled != 0;
+            }
         }
         lock_give();
     }
@@ -1229,16 +1363,23 @@ static void download_worker(void *arg) {
     uint8_t pack_total = local_idx->total_count > 0 ? local_idx->total_count : local_idx->item_count;
 
     if (req_kind == REQ_DOWNLOAD_ITEM && failed == 0) {
-        (void)theme_bg_select(req_pack, THEME_BG_MODE_FIXED, req_item);
+        if (nav) {
+            char ref[THEME_BG_NAV_REF_MAX];
+            if (theme_bg_nav_ref_format(req_pack, req_item, ref, sizeof(ref))) {
+                (void)app_settings_set_nav_item(ref);
+            }
+        } else {
+            (void)theme_bg_select(req_pack, THEME_BG_MODE_FIXED, req_item);
+        }
         int slot_idx = find_item_in_index(local_idx, req_item);
         const char *iname = slot_idx >= 0 ? local_idx->items[slot_idx].name : req_item;
         char msg[96];
-        snprintf(msg, sizeof(msg), "%s：%s", ui_tr("已安装并固定显示"), ui_tr(iname));
+        snprintf(msg, sizeof(msg), "%s：%s", ui_tr(nav ? "已下载" : "已安装并固定显示"), ui_tr(iname));
         set_worker_result(THEME_BG_STATE_READY, msg);
     } else if (failed == 0) {
         char msg[96];
         snprintf(msg, sizeof(msg), "%s（%u/%u）",
-                 ui_tr(downloaded > 0 ? "主题背景已更新" : "本地主题背景已是最新"),
+                 ui_tr(nav ? "同步完成" : downloaded > 0 ? "主题背景已更新" : "本地主题背景已是最新"),
                  (unsigned)pack_installed, (unsigned)pack_total);
         set_worker_result(THEME_BG_STATE_READY, msg);
     } else {
@@ -1266,12 +1407,15 @@ done:
     vTaskDelete(NULL);
 }
 
-static bool start_job(req_kind_t kind, const char *pack_code, const char *item_key) {
+static bool start_job(req_kind_t kind, bool nav, const char *pack_code, const char *item_key) {
     if (!s_lock) theme_bg_service_init();
     if (atomic_load(&s_busy)) return false;
     if (kind != REQ_SYNC_CATALOG && !theme_bg_identifier_valid(pack_code)) return false;
     if (kind == REQ_DOWNLOAD_ITEM && !theme_bg_identifier_valid(item_key)) return false;
 
+    lock_take();
+    s_status.navigation = nav;
+    lock_give();
     memory_peak_token_t peak_token = 0;
     esp_err_t peak = memory_peak_try_begin(MEMORY_PEAK_WEATHER, &peak_token);
     if (peak != ESP_OK) {
@@ -1283,6 +1427,7 @@ static bool start_job(req_kind_t kind, const char *pack_code, const char *item_k
     lock_take();
     init_catalog_defaults_locked();
     s_req_kind = kind;
+    s_req_nav = nav;
     snprintf(s_req_pack, sizeof(s_req_pack), "%s", pack_code ? pack_code : "");
     snprintf(s_req_item, sizeof(s_req_item), "%s", item_key ? item_key : "");
     s_deadline = esp_timer_get_time() + THEME_BG_SESSION_US;
@@ -1290,12 +1435,13 @@ static bool start_job(req_kind_t kind, const char *pack_code, const char *item_k
     atomic_store(&s_busy, true);
     s_status.state = THEME_BG_STATE_SYNCING;
     s_status.busy = true;
+    s_status.navigation = nav;
     s_status.total = 0;
     s_status.done = 0;
     s_status.downloaded = 0;
     s_status.skipped = 0;
     s_status.failed = 0;
-    s_status.current_term = (kind == REQ_DOWNLOAD_ITEM && pack_code && strcmp(pack_code, THEME_BG_DEFAULT_PACK) == 0)
+    s_status.current_term = (!nav && kind == REQ_DOWNLOAD_ITEM && pack_code && strcmp(pack_code, THEME_BG_DEFAULT_PACK) == 0)
                                 ? (int8_t)theme_bg_term_find_key(item_key)
                                 : -1;
     snprintf(s_status.busy_pack, sizeof(s_status.busy_pack), "%s", pack_code ? pack_code : "");
@@ -1349,6 +1495,11 @@ void theme_bg_on_media_lost(void) {
     for (uint8_t p = 0; p < s_catalog.pack_count && p < THEME_BG_MAX_PACKS; ++p) {
         for (uint8_t i = 0; i < s_packs[p].item_count && i < THEME_BG_MAX_ITEMS; ++i) {
             s_packs[p].items[i].present = 0u;
+        }
+    }
+    for (uint8_t p = 0; p < s_nav_catalog.pack_count && p < THEME_BG_MAX_PACKS; ++p) {
+        for (uint8_t i = 0; i < s_nav_packs[p].item_count && i < THEME_BG_MAX_ITEMS; ++i) {
+            s_nav_packs[p].items[i].present = 0u;
         }
     }
     ++s_status.revision;
@@ -1471,9 +1622,80 @@ void theme_bg_get_catalog(theme_bg_catalog_view_t *out) {
     lock_give();
 }
 
-static void fill_pack_view_locked(int slot, theme_bg_pack_view_t *out) {
-    const theme_bg_catalog_pack_t *cat = &s_catalog.packs[slot];
-    const theme_bg_pack_index_t *idx = &s_packs[slot];
+void theme_bg_get_nav_catalog(theme_bg_catalog_view_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    char active_pack[THEME_BG_CODE_MAX] = {0};
+    char active_key[THEME_BG_CODE_MAX] = {0};
+    bool has_active = theme_bg_nav_ref_parse(app_settings_nav_item(), active_pack, sizeof(active_pack),
+                                             active_key, sizeof(active_key));
+    lock_take();
+    init_catalog_defaults_locked();
+    out->count = s_nav_catalog.pack_count;
+    for (uint8_t i = 0; i < s_nav_catalog.pack_count && i < THEME_BG_MAX_PACKS; ++i) {
+        const theme_bg_catalog_pack_t *src = &s_nav_catalog.packs[i];
+        theme_bg_pack_summary_t *dst = &out->packs[i];
+        snprintf(dst->code, sizeof(dst->code), "%s", src->code);
+        snprintf(dst->name, sizeof(dst->name), "%s", src->name);
+        snprintf(dst->description, sizeof(dst->description), "%s", src->description);
+        dst->rotation = src->rotation;
+        dst->enabled = src->enabled;
+        dst->active = has_active && strcmp(src->code, active_pack) == 0;
+        dst->installed_count = count_pack_installed(&s_nav_packs[i], NULL);
+        dst->total_count = src->total_count > 0 ? src->total_count : s_nav_packs[i].item_count;
+        if (dst->total_count < dst->installed_count) dst->total_count = dst->installed_count;
+    }
+    lock_give();
+}
+
+bool theme_bg_nav_path(const char *ref, char *path, size_t cap) {
+    char pack[THEME_BG_CODE_MAX] = {0};
+    char key[THEME_BG_CODE_MAX] = {0};
+    if (!theme_bg_nav_ref_parse(ref, pack, sizeof(pack), key, sizeof(key))) return false;
+    if (!s_lock) theme_bg_service_init();
+    lock_take();
+    bool scanned = s_local_scanned;
+    lock_give();
+    if (!scanned && !atomic_load(&s_busy)) scan_local_files();
+    lock_take();
+    int pslot = find_nav_pack_slot_locked(pack);
+    int i = pslot >= 0 ? find_item_in_index(&s_nav_packs[pslot], key) : -1;
+    bool ok = s_local_scanned && i >= 0 && s_nav_packs[pslot].items[i].present;
+    lock_give();
+    return ok && item_file_path(pack, key, path, cap);
+}
+
+static void fill_nav_pack_view_locked(const theme_bg_catalog_pack_t *cat, const theme_bg_pack_index_t *idx,
+                                      theme_bg_pack_view_t *out) {
+    char active_pack[THEME_BG_CODE_MAX] = {0};
+    char active_key[THEME_BG_CODE_MAX] = {0};
+    bool has_active = theme_bg_nav_ref_parse(app_settings_nav_item(), active_pack, sizeof(active_pack),
+                                             active_key, sizeof(active_key));
+    memset(out, 0, sizeof(*out));
+    snprintf(out->code, sizeof(out->code), "%s", cat->code);
+    snprintf(out->name, sizeof(out->name), "%s", cat->name[0] ? cat->name : idx->name);
+    snprintf(out->description, sizeof(out->description), "%s", cat->description[0] ? cat->description : idx->description);
+    out->rotation = cat->rotation;
+    out->enabled = cat->enabled;
+    out->active_pack = has_active && strcmp(cat->code, active_pack) == 0;
+    out->item_count = idx->item_count;
+    out->installed_count = count_pack_installed(idx, NULL);
+    out->total_count = cat->total_count > 0 ? cat->total_count : idx->item_count;
+    if (out->total_count < out->installed_count) out->total_count = out->installed_count;
+    out->active_index = -1;
+    for (uint8_t i = 0; i < idx->item_count && i < THEME_BG_MAX_ITEMS; ++i) {
+        snprintf(out->items[i].key, sizeof(out->items[i].key), "%s", idx->items[i].key);
+        snprintf(out->items[i].name, sizeof(out->items[i].name), "%s", idx->items[i].name);
+        snprintf(out->items[i].subtitle, sizeof(out->items[i].subtitle), "%s", idx->items[i].subtitle);
+        out->items[i].installed = idx->items[i].present != 0;
+        if (out->active_pack && out->items[i].installed && strcmp(idx->items[i].key, active_key) == 0) {
+            out->active_index = (int8_t)i;
+        }
+    }
+}
+
+static void fill_pack_view_locked(const theme_bg_catalog_pack_t *cat, const theme_bg_pack_index_t *idx,
+                                  theme_bg_pack_view_t *out) {
     const char *active_code = theme_bg_active_pack_code();
     theme_bg_mode_t mode = theme_bg_mode();
     const char *fixed_key = theme_bg_active_fixed_key();
@@ -1507,20 +1729,42 @@ static void fill_pack_view_locked(int slot, theme_bg_pack_view_t *out) {
     out->active_index = (int8_t)resolved;
 }
 
-bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
+bool theme_bg_get_nav_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
     if (!out || !pack_code || !pack_code[0]) return false;
     lock_take();
     init_catalog_defaults_locked();
-    int slot = find_pack_slot_locked(pack_code);
+    int slot = find_nav_pack_slot_locked(pack_code);
     if (slot < 0) {
         lock_give();
         memset(out, 0, sizeof(*out));
         out->active_index = -1;
         return false;
     }
-    fill_pack_view_locked(slot, out);
+    fill_nav_pack_view_locked(&s_nav_catalog.packs[slot], &s_nav_packs[slot], out);
     lock_give();
     return true;
+}
+
+bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
+    if (!out || !pack_code || !pack_code[0]) return false;
+    lock_take();
+    init_catalog_defaults_locked();
+    int slot = find_pack_slot_locked(pack_code);
+    if (slot >= 0) {
+        fill_pack_view_locked(&s_catalog.packs[slot], &s_packs[slot], out);
+        lock_give();
+        return true;
+    }
+    int nslot = find_nav_pack_slot_locked(pack_code);
+    if (nslot >= 0) {
+        fill_nav_pack_view_locked(&s_nav_catalog.packs[nslot], &s_nav_packs[nslot], out);
+        lock_give();
+        return true;
+    }
+    lock_give();
+    memset(out, 0, sizeof(*out));
+    out->active_index = -1;
+    return false;
 }
 
 bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
@@ -1541,7 +1785,7 @@ bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
     const char *active_code = theme_bg_active_pack_code();
     theme_bg_pack_view_t *view = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*view), 0, 0);
     if (!view) return false;
-    bool found = theme_bg_get_pack_view(active_code, view);
+    bool found = strcmp(active_code, THEME_BG_NAV_PACK) && theme_bg_get_pack_view(active_code, view);
     if (!found && strcmp(active_code, THEME_BG_DEFAULT_PACK) != 0) {
         found = theme_bg_get_pack_view(THEME_BG_DEFAULT_PACK, view);
     }
@@ -1590,15 +1834,29 @@ bool theme_bg_busy(void) {
 }
 
 bool theme_bg_start_sync_catalog(void) {
-    return start_job(REQ_SYNC_CATALOG, "", "");
+    return start_job(REQ_SYNC_CATALOG, false, "", "");
 }
 
 bool theme_bg_start_sync_pack(const char *pack_code) {
-    return start_job(REQ_SYNC_PACK, pack_code, "");
+    bool nav = pack_code && !strcmp(pack_code, THEME_BG_NAV_PACK);
+    return start_job(REQ_SYNC_PACK, nav, pack_code, "");
 }
 
 bool theme_bg_start_download_pack_item(const char *pack_code, const char *item_key) {
-    return start_job(REQ_DOWNLOAD_ITEM, pack_code, item_key);
+    if (pack_code && !strcmp(pack_code, THEME_BG_NAV_PACK)) return false;
+    return start_job(REQ_DOWNLOAD_ITEM, false, pack_code, item_key);
+}
+
+bool theme_bg_start_sync_nav_catalog(void) {
+    return start_job(REQ_SYNC_CATALOG, true, "", "");
+}
+
+bool theme_bg_start_sync_nav_pack(const char *pack_code) {
+    return start_job(REQ_SYNC_PACK, true, pack_code, "");
+}
+
+bool theme_bg_start_download_nav_item(const char *pack_code, const char *item_key) {
+    return start_job(REQ_DOWNLOAD_ITEM, true, pack_code, item_key);
 }
 
 bool theme_bg_start_sync_all(void) {
@@ -1678,6 +1936,62 @@ bool theme_bg_clear_pack_cache(const char *pack_code) {
         }
     }
     s_status.state = THEME_BG_STATE_IDLE;
+    s_status.navigation = false;
+    s_local_scanned = true;
+    snprintf(s_status.notice, sizeof(s_status.notice), "%s", ui_tr("已清空本地主题背景缓存"));
+    ++s_status.revision;
+    atomic_fetch_add(&s_asset_gen, 1u);
+    lock_give();
+    return true;
+}
+
+bool theme_bg_clear_nav_pack_cache(const char *pack_code) {
+    if (!s_lock) theme_bg_service_init();
+    if (atomic_load(&s_busy) || !theme_bg_identifier_valid(pack_code)) return false;
+
+    board_sd_info_t card;
+    if (board_sd_get_info(&card) != ESP_OK || !card.mounted) {
+        set_result(THEME_BG_STATE_NO_CARD, "请先插入 TF 卡");
+        return false;
+    }
+
+    lock_take();
+    init_catalog_defaults_locked();
+    int slot = find_nav_pack_slot_locked(pack_code);
+    theme_bg_pack_index_t *snapshot = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*snapshot), 0, 0);
+    if (slot >= 0 && snapshot) *snapshot = s_nav_packs[slot];
+    lock_give();
+
+    char path[160];
+    if (slot >= 0 && snapshot) {
+        for (uint8_t i = 0; i < snapshot->item_count && i < THEME_BG_MAX_ITEMS; ++i) {
+            if (item_file_path(pack_code, snapshot->items[i].key, path, sizeof(path))) {
+                (void)unlink(path);
+            }
+        }
+    }
+    if (pack_index_path(pack_code, path, sizeof(path))) (void)unlink(path);
+    (void)unlink(THEME_BG_INDEX_TMP);
+    (void)unlink(THEME_BG_DL_PART);
+    (void)unlink(THEME_BG_DL_BAK);
+    if (snapshot) (void)mm_free(snapshot);
+
+    char active_pack[THEME_BG_CODE_MAX] = {0};
+    if (theme_bg_nav_ref_parse(app_settings_nav_item(), active_pack, sizeof(active_pack), NULL, 0) &&
+        strcmp(active_pack, pack_code) == 0) {
+        (void)app_settings_set_nav_item("");
+    }
+
+    lock_take();
+    if (slot >= 0) {
+        for (uint8_t i = 0; i < s_nav_packs[slot].item_count && i < THEME_BG_MAX_ITEMS; ++i) {
+            s_nav_packs[slot].items[i].present = 0u;
+            s_nav_packs[slot].items[i].size_bytes = 0u;
+            s_nav_packs[slot].items[i].sha256[0] = '\0';
+        }
+    }
+    s_status.state = THEME_BG_STATE_IDLE;
+    s_status.navigation = true;
     s_local_scanned = true;
     snprintf(s_status.notice, sizeof(s_status.notice), "%s", ui_tr("已清空本地主题背景缓存"));
     ++s_status.revision;

@@ -15,6 +15,9 @@ def nav_source():
     source += "\nstatic const uint8_t nav_tiles[] = {" + ",".join(map(str, data)) + "};\n"
     source += """
 static const uint8_t *const nav_tiles_end = nav_tiles + sizeof(nav_tiles);
+static bool ui_nav_bg_draw(uint8_t *fb, unsigned slot, int x, int y, int w) {
+    (void)fb; (void)slot; (void)x; (void)y; (void)w; return false;
+}
 static app_nav_theme_t nav_theme;
 static app_nav_background_t nav_background;
 static app_nav_background_t app_settings_nav_background(void) { return nav_background; }

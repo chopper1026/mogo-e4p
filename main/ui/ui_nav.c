@@ -12,10 +12,13 @@
  * User revision 2026-11-03: fixed navigation starts at its actual top without clearing or protecting 24 extra content rows; icons and divider retain their positions.
  * 用户修订：状态栏签名按系统字体和内建界面字体的共同安全宽度截断，阅读页复用小型字宽表，不重载系统字体。
  * User revision: fit status signatures to widths safe for the system and built-in UI faces; reading reuses a small metrics table without reloading the system font.
+ * 用户修订：为允许官网持续增加画面，优先绘制已缓存的菜单栏下载图，缺图沿用内置选择。
+ * User revision: allow new official artwork by overlaying cached downloads, falling back to the built-in choice.
  * 冻结（用户要求加入 D/F）：经典保留横条与灰分隔线，可用页签或圆章突出当前页，按用户要求将独立背景从山景扩展到书房、星际和列车。三者均保持104像素、四栏无文字、点击不动效。
  * Frozen (requested D/F): keep the classic marker and gray rule, add tabs or seals with independently selected scenery, expanded by request to include the study, space and train. All retain four unlabeled columns, 104px and no tap animation.
  */
 #include "ui_nav.h"
+#include "ui_nav_bg.h"
 #include "../time/device_zone.h"
 #include <stdio.h>
 #include <string.h>
@@ -210,12 +213,49 @@ void ui_nav_draw_background(uint8_t *fb, unsigned background, int x, int y, int 
     nav_art(fb, 4 + (background - APP_NAV_BG_SUNSET), -1, (EpdRect){x, y, width, height});
 }
 
+void ui_nav_draw_preview(uint8_t *fb, int x, int y, int width, int active) {
+    if (!fb || width <= 0 || width > UI_LOCK_WIDTH || x < 0 || x > UI_LOCK_WIDTH - width) return;
+    const int full_h = UI_LOCK_HEIGHT - UI_NAV_TOP;
+    int height = (width * full_h + UI_LOCK_WIDTH / 2) / UI_LOCK_WIDTH;
+    if (height <= 0 || y < 0 || y > UI_LOCK_HEIGHT - height) return;
+    EpdRect bar = {x, y, width, height};
+    ui_fill_rect_fast(bar, UI_GRAY_WHITE, fb);
+    if (!ui_nav_bg_draw(fb, 0, bar.x, bar.y, bar.width))
+        ui_nav_draw_background(fb, app_settings_nav_background(), bar.x, bar.y, bar.width);
+    app_nav_theme_t theme = app_settings_nav_theme();
+    if (theme == APP_NAV_TABS) {
+        nav_art(fb, 0, active, bar);
+        return;
+    }
+    ui_fill_rect_fast((EpdRect){bar.x, bar.y, bar.width, UI_NAV_DIVIDER_H}, UI_GRAY_LIGHT, fb);
+    if (theme == APP_NAV_SEAL) {
+        nav_art(fb, 2, active, bar);
+        return;
+    }
+    int icon_px = (UI_NAV_TAB_ICON_PX * width + UI_LOCK_WIDTH / 2) / UI_LOCK_WIDTH;
+    if (icon_px < 16) icon_px = 16;
+    int marker_w = (56 * width + UI_LOCK_WIDTH / 2) / UI_LOCK_WIDTH;
+    int marker_h = UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP;
+    int marker_y = bar.y + ((UI_NAV_MARKER_TOP - UI_NAV_TOP) * height + full_h / 2) / full_h;
+    static const ui_icon_t tabs[4] = {
+        UI_ICON_HOUSE, UI_ICON_LIBRARY_BIG,
+        UI_ICON_FOLDER_OPEN, UI_ICON_SLIDERS_HORIZONTAL,
+    };
+    for (int i = 0; i < 4; ++i) {
+        int center = bar.x + (i * 2 + 1) * bar.width / 8;
+        if (i == active)
+            ui_fill_rect_fast((EpdRect){center - marker_w / 2, marker_y, marker_w, marker_h}, UI_GRAY_BLACK, fb);
+        ui_draw_icon(fb, center, bar.y + bar.height / 2, icon_px, tabs[i], UI_GRAY_BLACK);
+    }
+}
+
 void ui_nav_draw(uint8_t *fb, int active) {
     const int height = UI_LOCK_HEIGHT - UI_NAV_TOP;
     const int thickness = UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP;
     EpdRect bar = {0, UI_NAV_TOP, UI_LOCK_WIDTH, height};
     ui_fill_rect_fast(bar, UI_GRAY_WHITE, fb);
-    ui_nav_draw_background(fb, app_settings_nav_background(), bar.x, bar.y, bar.width);
+    if (!ui_nav_bg_draw(fb, 0, bar.x, bar.y, bar.width))
+        ui_nav_draw_background(fb, app_settings_nav_background(), bar.x, bar.y, bar.width);
     app_nav_theme_t theme = app_settings_nav_theme();
     if (theme == APP_NAV_TABS) {
         nav_art(fb, 0, active, bar);

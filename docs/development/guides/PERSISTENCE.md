@@ -13,7 +13,7 @@ The device has 16 MiB of flash but each OTA slot holds 5 MiB. Internal FAT and t
 
 | 数据及所有者 / Data And Owner | 实际存储 / Storage | 现有备份与恢复 / Export And Restore | 兼容与源码依据 / Contract And Source |
 | --- | --- | --- | --- |
-| 菜单栏主题与背景 / Navigation theme and backdrop | `read_pico/nav_theme` | v70 起保存组合，旧备份保留当前值 / V70 saves both choices. Earlier backups leave them unchanged. | [设置](../../../main/settings/settings.c) |
+| 菜单栏主题与背景 / Navigation theme and backdrop | `read_pico/nav_theme`、`read_pico/nav_bg_it`（`pack/key`，兼容旧裸键）、`nav_bg_rel/version`（签名水位）、TF `.readpico/theme-backgrounds/nav-catalog.bin` 及各底栏系列目录 | v70 仅备份主题与内置回退图，恢复时清除下载图选择，旧备份保留当前值。下载图引用、缓存和签名水位不导出。/ V70 saves the theme and built-in fallback. Restore clears the local download override. Older backups preserve current settings. Cached artwork, `pack/key` ref and release floor are excluded. | [设置](../../../main/settings/settings.c) |
 | 设备时区 / Device time zone | `read_pico/time_zone`，缺失或非法时默认北京 / Beijing on missing or invalid data | v67 保存城市编号或固定时差，旧备份保留本机选择 / V67 saves the city or fixed offset; older imports keep the local selection | [时区换算](../../../main/time/device_zone.c) |
 | 系统语言 / UI locale | `read_pico/setup_state` | v51 保存语言；恢复旧版备份时保留本机语言 / v51 includes locale; older imports retain it | [设置](../../../main/settings/settings.c) |
 | 开机引导步骤 / First-run step | 与语言共用本机字节。步骤码不是页面顺序：原语言/字体/首页/完成码 0–3 保持不变，Wi-Fi 使用 4 / Same local byte as locale; preserve original codes 0–3, append Wi-Fi as 4 | 不导出。恢复 v51 只替换语言位；无既有设置及启动记录才自动引导 / Never exported; restore preserves destination progress. Freshness requires neither legacy profile nor startup record | [启动](../../../main/app_main.c) |

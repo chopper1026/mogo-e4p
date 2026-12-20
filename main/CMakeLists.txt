@@ -212,6 +212,7 @@ idf_component_register(
         "ui/datamatrix.c"
         "ui/ui_menu.c"
         "ui/ui_nav.c"
+        "ui/ui_nav_bg.c"
         "ui/ui_image_dither.c"
         "ui/ui_wallpaper.c"
         "ui/ui_avatar.c"

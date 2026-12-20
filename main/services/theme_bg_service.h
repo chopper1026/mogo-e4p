@@ -33,6 +33,7 @@ typedef enum {
 typedef struct {
     theme_bg_state_t state;
     bool busy;
+    bool navigation;                      ///< 菜单栏任务及结果 / Navigation job or result
     uint8_t total;
     uint8_t done;
     uint8_t downloaded;
@@ -114,7 +115,14 @@ uint32_t theme_bg_installed_mask(void);
 uint8_t theme_bg_installed_count(void);
 uint32_t theme_bg_asset_generation(void);
 void theme_bg_get_catalog(theme_bg_catalog_view_t *out);
+/// 菜单栏多系列目录快照（独立于顶部主题）。/ Multi-pack navigation backdrop catalog snapshot.
+void theme_bg_get_nav_catalog(theme_bg_catalog_view_t *out);
+/// 菜单栏独立于顶部目录，按 "pack/key"（或兼容旧键名）定位已安装画面。
+/// Resolve installed navigation art by "pack/key" (or legacy bare key) independently of the header catalog.
+bool theme_bg_nav_path(const char *key, char *path, size_t cap);
 bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out);
+/// 读取指定菜单栏背景系列详情快照（含已装状态与当前选用下标）。/ Read a navigation backdrop pack detail snapshot.
+bool theme_bg_get_nav_pack_view(const char *pack_code, theme_bg_pack_view_t *out);
 
 /// 当前设备本地时间对应的节气序号（0..23）与本地日序；未对时返回 -1。
 /// Current local solar term (0..23) and local day number; returns -1 if clock is unsynced.
@@ -136,6 +144,9 @@ bool theme_bg_busy(void);
 bool theme_bg_start_sync_catalog(void);
 bool theme_bg_start_sync_pack(const char *pack_code);
 bool theme_bg_start_download_pack_item(const char *pack_code, const char *item_key);
+bool theme_bg_start_sync_nav_catalog(void);
+bool theme_bg_start_sync_nav_pack(const char *pack_code);
+bool theme_bg_start_download_nav_item(const char *pack_code, const char *item_key);
 bool theme_bg_start_sync_all(void);
 bool theme_bg_start_download_one(uint8_t term_index);
 
@@ -146,6 +157,8 @@ bool theme_bg_quiesce(unsigned timeout_ms);
 
 /// 清空指定主题包（或默认节气包）本地缓存（下载中拒绝）。/ Clear cached files for a pack (rejected while busy).
 bool theme_bg_clear_pack_cache(const char *pack_code);
+/// 清空指定菜单栏背景系列本地缓存（下载中拒绝）。/ Clear cached files for a navigation backdrop pack.
+bool theme_bg_clear_nav_pack_cache(const char *pack_code);
 bool theme_bg_clear_cache(void);
 
 #ifdef __cplusplus

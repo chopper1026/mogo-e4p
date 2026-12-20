@@ -145,6 +145,11 @@ static void test_model_and_manifest(void) {
         0,0,0,0
     };
     assert(theme_bg_png_header_valid(png, sizeof(png)));
+    assert(!theme_bg_pack_png_valid(THEME_BG_NAV_PACK, png, sizeof(png)));
+    png[23] = 104;
+    assert(theme_bg_pack_png_valid(THEME_BG_NAV_PACK, png, sizeof(png)));
+    assert(!theme_bg_png_header_valid(png, sizeof(png)));
+    png[23] = 200;
     png[24] = 8; assert(theme_bg_png_header_valid(png, sizeof(png)));
     png[25] = 2; assert(!theme_bg_png_header_valid(png, sizeof(png))); // RGB 拒绝
     png[25] = 0; png[23] = 240; assert(!theme_bg_png_header_valid(png, sizeof(png))); // 旧高度 240 拒绝
@@ -191,6 +196,51 @@ static void test_model_and_manifest(void) {
     assert(cman.rotation == THEME_BG_ROTATION_DAILY && cman.item_count == 2);
     assert(strcmp(cman.items[0].subtitle, "黄浦江天际线") == 0);
     assert(!theme_bg_pack_manifest_parse(city_man_json, strlen(city_man_json), "other_pack", &cman));
+
+    char nav_json[] = "{\"code\":\"mogo_nav_bar\",\"enabled\":true,\"revision\":2,\"width\":684,\"height\":104,\"items\":[]}";
+    assert(theme_bg_pack_manifest_parse(nav_json, strlen(nav_json), THEME_BG_NAV_PACK, &cman));
+    assert(cman.height == 104 && cman.width == 684);
+    assert(theme_bg_nav_pack_manifest_parse(nav_json, strlen(nav_json), THEME_BG_NAV_PACK, &cman));
+    memcpy(strstr(nav_json, "104"), "200", 3);
+    assert(!theme_bg_pack_manifest_parse(nav_json, strlen(nav_json), THEME_BG_NAV_PACK, &cman));
+    assert(!theme_bg_nav_pack_manifest_parse(nav_json, strlen(nav_json), THEME_BG_NAV_PACK, &cman));
+
+    // 多套菜单栏目录解析、自定义 104px 清单与 pack/key 引用编解码
+    const char *nav_cat_json =
+        "{\"packs\":["
+        "{\"code\":\"mogo_nav_bar\",\"name\":\"黑白淡墨\",\"description\":\"水墨底栏\","
+        "\"rotationMode\":\"daily\",\"sortOrder\":15,\"enabled\":true,\"revision\":2,"
+        "\"width\":684,\"height\":104,\"totalCount\":8,\"uploadedCount\":3},"
+        "{\"code\":\"nav_seasons\",\"name\":\"四季风物\",\"description\":\"四季底栏\","
+        "\"rotationMode\":\"daily\",\"sortOrder\":25,\"enabled\":true,\"revision\":1,"
+        "\"width\":684,\"height\":104,\"totalCount\":4,\"uploadedCount\":2},"
+        "{\"code\":\"solar_terms\",\"name\":\"二十四节气\",\"description\":\"顶部\","
+        "\"rotationMode\":\"solar_term\",\"sortOrder\":10,\"enabled\":true,\"revision\":9,"
+        "\"width\":684,\"height\":200,\"totalCount\":24,\"uploadedCount\":24}"
+        "]}";
+    theme_bg_catalog_t nav_cat;
+    assert(theme_bg_nav_catalog_parse(nav_cat_json, strlen(nav_cat_json), &nav_cat));
+    assert(nav_cat.pack_count == 2);
+    assert(strcmp(nav_cat.packs[0].code, THEME_BG_NAV_PACK) == 0);
+    assert(strcmp(nav_cat.packs[1].code, "nav_seasons") == 0);
+
+    const char *custom_nav_man =
+        "{\"code\":\"nav_seasons\",\"name\":\"四季风物\",\"enabled\":true,\"revision\":1,\"width\":684,\"height\":104,\"items\":[]}";
+    assert(theme_bg_nav_pack_manifest_parse(custom_nav_man, strlen(custom_nav_man), "nav_seasons", &cman));
+    assert(cman.height == 104);
+    assert(!theme_bg_pack_manifest_parse(custom_nav_man, strlen(custom_nav_man), "nav_seasons", &cman));
+
+    char rpack[THEME_BG_CODE_MAX], rkey[THEME_BG_CODE_MAX], rfmt[THEME_BG_NAV_REF_MAX];
+    assert(theme_bg_nav_ref_parse("mist_ferry", rpack, sizeof(rpack), rkey, sizeof(rkey)));
+    assert(!strcmp(rpack, THEME_BG_NAV_PACK) && !strcmp(rkey, "mist_ferry"));
+    assert(theme_bg_nav_ref_format("nav_seasons", "spring_breeze", rfmt, sizeof(rfmt)));
+    assert(!strcmp(rfmt, "nav_seasons/spring_breeze"));
+    assert(theme_bg_nav_ref_parse(rfmt, rpack, sizeof(rpack), rkey, sizeof(rkey)));
+    assert(!strcmp(rpack, "nav_seasons") && !strcmp(rkey, "spring_breeze"));
+    assert(!theme_bg_nav_ref_parse("", rpack, sizeof(rpack), rkey, sizeof(rkey)));
+    assert(!theme_bg_nav_ref_parse("../bad", rpack, sizeof(rpack), rkey, sizeof(rkey)));
+    assert(!theme_bg_nav_ref_parse("nav_seasons/", rpack, sizeof(rpack), rkey, sizeof(rkey)));
+    assert(!theme_bg_nav_ref_parse("a/b/c", rpack, sizeof(rpack), rkey, sizeof(rkey)));
 
     theme_bg_item_view_t city_views[3] = {
         { .key = "shanghai_bund", .name = "上海 · 外滩", .installed = false },
@@ -428,7 +478,52 @@ with tempfile.TemporaryDirectory(prefix="theme-bg-test-") as directory:
     tmp = Path(directory)
     src = tmp / "test.c"
     bin_path = tmp / "test"
-    src.write_text(UNIT)
+    # 用真实底栏缓存和绘制逻辑，替换硬件输入。/ Exercise real navigation caching and painting with host inputs.
+    nav = (ROOT / 'main/ui/ui_nav_bg.c').read_text()
+    nav = nav[nav.index('enum { W = THEME_BG_WIDTH'):]
+    stub = r'''
+#include "ui_nav_bg.h"
+#include "ui_nav_layout.h"
+#define UI_LOCK_WIDTH 684
+#define UI_LOCK_HEIGHT 1216
+#define heap_caps_malloc(bytes, caps) malloc(bytes)
+#define strlcpy(dst, src, n) snprintf(dst,n,"%s",src)
+static int reads;
+static unsigned gen = 1;
+static uint32_t theme_bg_asset_generation(void) { return gen; }
+static const char *app_settings_nav_item(void) { return "mist_ferry"; }
+static bool theme_bg_nav_path(const char *key, char *path, size_t cap) {
+    snprintf(path, cap, "%s", key);
+    return strcmp(key, "missing") != 0;
+}
+static bool book_image_file_grayscale(const char *path, bool crop, int w, int h, uint8_t *gray) {
+    assert(crop && w == 684 && h == 104);
+    ++reads;
+    memset(gray, 0, w*h);
+    return strcmp(path,"bad") != 0;
+}
+static void epd_draw_pixel(int x, int y, uint8_t g, uint8_t *fb) {
+    assert(x >= 0 && x < 684 && y >= 0 && y < 1216);
+    fb[y*684+x] = g;
+}
+static void test_nav_cache(void) {
+    static uint8_t fb[684*1216];
+    ui_nav_bg_sync();
+    ui_nav_bg_sync();
+    assert(reads == 1 && ui_nav_bg_draw(fb, 0, 0, UI_NAV_TOP, 684));
+    assert(fb[1164*684+85] == 221 && fb[1164*684+171] == 0);
+    assert(ui_nav_bg_preview(4,"mist_ferry") && ui_nav_bg_draw(fb,4,52,376,580));
+    assert(!ui_nav_bg_preview(5,"bad") && !ui_nav_bg_preview(4,"missing"));
+    assert(!ui_nav_bg_draw(fb,4,52,376,580) && !ui_nav_bg_preview(4,"bad"));
+    assert(reads == 3);
+    ++gen;
+    ui_nav_bg_sync();
+    assert(reads == 4);
+    ui_nav_bg_release();
+    assert(!ui_nav_bg_draw(fb,0,0,UI_NAV_TOP,684));
+}
+'''
+    src.write_text(UNIT.replace('int main(void) {',stub + nav + '\nint main(void) {\n    test_nav_cache();'))
     # 复用实际旋转枚举，宿主只替换几何类型。/ Reuse the real rotation enum; only stub the geometry type.
     epdiy = (ROOT / "components/epdiy/src/epdiy.h").read_text()
     rotation = epdiy[epdiy.index("enum EpdRotation {"):].split("};", 1)[0] + "};"

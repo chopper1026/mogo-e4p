@@ -119,6 +119,10 @@ bool app_settings_set_nav_theme(app_nav_theme_t theme);
 app_nav_background_t app_settings_nav_background(void);
 /// 单独更改背景并保留主题。/ Change the background while preserving the theme.
 bool app_settings_set_nav_background(app_nav_background_t background);
+/// 本机下载图引用（"pack/key" 或兼容旧单键名，空串使用内置背景）。/ Local download ref ("pack/key" or legacy key), empty for built-in art.
+const char *app_settings_nav_item(void);
+/// 保留内置回退图和主题；接受 "pack/key"、旧单键名或空串。/ Preserve built-in fallback and theme; accepts "pack/key", legacy key or empty.
+bool app_settings_set_nav_item(const char *key);
 
 /// 主页刷新模式，只控制四个主页面；默认水波纹。/ Main-tab refresh mode; water ripple by default.
 typedef enum {

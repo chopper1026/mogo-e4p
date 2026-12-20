@@ -5,7 +5,9 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
-- 首页组件可单独设置菜单栏主题，点「菜单栏背景」进入新页面看图选择。经典、索引页签、墨色圆章都能搭配远山落日、猫的书房、星际漫游、旷野列车，也可选择无背景。四个主页面共用，随 v70 设置备份保存。/ Pair Classic, Tabs or Ink seal with a backdrop from the new gallery (Sunset, Cat study, Space or Train) or leave the background blank. All four main pages share both choices, included in v70 settings backups.
+- 「菜单栏背景」升级为与主题背景一致的两级管理页，支持顶部总开关、实时底栏预览、同步官网多套 684×104 菜单栏系列（支持国内镜像主备）、整套或单张按需下载与离线选用。/ Redesigned Navigation Backdrop as a two-tier manager matching Theme Background, with a master toggle, live footer preview, multi-pack 684×104 catalog sync (with signed mirror failover), pack/item downloads and offline selection.
+
+- 首页组件可单独设置菜单栏主题，点「菜单栏背景」进入新页面看图选择。经典、索引页签、墨色圆章都能搭配远山落日、猫的书房、星际漫游、旷野列车，也可选择无背景。四个主页面共用，v70 设置备份保存主题与内置背景组合。/ Pair Classic, Tabs or Ink seal with a backdrop from the new gallery (Sunset, Cat study, Space or Train) or leave the background blank. All four main pages share both choices, with the theme and built-in fallback included in v70 backups.
 
 ## v1.3.7 · 2026-12-20
 

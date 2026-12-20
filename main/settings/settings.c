@@ -208,6 +208,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_LOCK_STYLE "lock_ui"
 #define NVS_KEY_TICKET_BACKGROUND "ticket_bg"
 #define NVS_KEY_NAV_THEME "nav_theme"
+#define NVS_KEY_NAV_ITEM "nav_bg_it"
 #define NVS_KEY_TICKET_STYLE "ticket_style"
 #define NVS_KEY_OFF_TICKET_STYLE "off_tkt_style"
 #define NVS_KEY_LOCK_FACE "lock_face"
@@ -341,6 +342,7 @@ static const struct {
 enum { NAV_STYLE_COUNT = sizeof(nav_styles) / sizeof(nav_styles[0]) };
 _Static_assert(NAV_STYLE_COUNT == APP_NAV_THEME_COUNT * APP_NAV_BG_COUNT, "navigation combinations");
 static uint8_t s_nav_style;
+static char s_nav_item[66];
 static app_main_refresh_mode_t s_main_refresh = APP_MAIN_REFRESH_WATER;
 static char s_device_name[64] = DEFAULT_DEVICE_NAME;
 static char s_avatar[288];
@@ -697,6 +699,7 @@ wallpaper_rotation_t app_settings_rotation(void) { return s_rotation; }
 
 void app_settings_init(void) {
     s_nav_style = 0;
+    s_nav_item[0] = '\0';
     device_zone_apply(ZONE_BEIJING);
     s_rotation = WALL_ROTATION_DEFAULT;
     s_lock_art_fast = s_off_art_fast = 0;
@@ -807,6 +810,9 @@ void app_settings_init(void) {
     value_len = sizeof(s_theme_bg_pack);
     if (nvs_get_str(h, NVS_KEY_THEME_BG_PACK, s_theme_bg_pack, &value_len) != ESP_OK || !s_theme_bg_pack[0])
         strlcpy(s_theme_bg_pack, "solar_terms", sizeof(s_theme_bg_pack));
+    value_len = sizeof(s_nav_item);
+    if (nvs_get_str(h, NVS_KEY_NAV_ITEM, s_nav_item, &value_len) != ESP_OK)
+        s_nav_item[0] = '\0';
     value_len = sizeof(s_theme_bg_item);
     if (nvs_get_str(h, NVS_KEY_THEME_BG_ITEM, s_theme_bg_item, &value_len) != ESP_OK)
         s_theme_bg_item[0] = '\0';
@@ -1274,11 +1280,25 @@ bool app_settings_home_full_refresh(void) { return s_home_full_refresh; }
 app_nav_theme_t app_settings_nav_theme(void) { return nav_styles[s_nav_style].theme; }
 app_nav_background_t app_settings_nav_background(void) { return nav_styles[s_nav_style].background; }
 
-static bool save_nav_style(app_nav_theme_t theme, app_nav_background_t background) {
+static bool save_nav_style(app_nav_theme_t theme, app_nav_background_t background, bool builtin) {
     for (uint8_t i = 0; i < NAV_STYLE_COUNT; ++i) {
         if (nav_styles[i].theme != theme || nav_styles[i].background != background) continue;
-        if (i == s_nav_style) return true;
-        if (preference_save_u8(NVS_KEY_NAV_THEME, i) != ESP_OK) return false;
+        if (builtin && s_nav_item[0]) {
+            // 切回内置图时一并清除下载图覆盖。/ Commit the built-in choice and clear the override together.
+            nvs_handle_t h;
+            if (settings_write_open(&h) != ESP_OK) return false;
+            esp_err_t err = i == s_nav_style ? ESP_OK : nvs_set_u8(h, NVS_KEY_NAV_THEME, i);
+            if (err == ESP_OK) {
+                err = nvs_erase_key(h, NVS_KEY_NAV_ITEM);
+                if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            }
+            if (err == ESP_OK) err = nvs_commit(h);
+            settings_write_close(h);
+            if (err != ESP_OK) return false;
+            s_nav_item[0] = 0;
+        } else if (i != s_nav_style && preference_save_u8(NVS_KEY_NAV_THEME, i) != ESP_OK) {
+            return false;
+        }
         s_nav_style = i;
         return true;
     }
@@ -1286,11 +1306,34 @@ static bool save_nav_style(app_nav_theme_t theme, app_nav_background_t backgroun
 }
 
 bool app_settings_set_nav_theme(app_nav_theme_t theme) {
-    return save_nav_style(theme, app_settings_nav_background());
+    return save_nav_style(theme, app_settings_nav_background(), false);
 }
 
 bool app_settings_set_nav_background(app_nav_background_t background) {
-    return save_nav_style(app_settings_nav_theme(), background);
+    return save_nav_style(app_settings_nav_theme(), background, true);
+}
+
+static bool nav_item_ref_valid(const char *ref) {
+    if (!ref) return false;
+    if (!ref[0]) return true;
+    const char *slash = strchr(ref, '/');
+    if (!slash) return theme_bg_id_valid(ref, false);
+    size_t plen = (size_t)(slash - ref);
+    if (plen == 0 || plen >= 33u) return false;
+    char pack[33];
+    memcpy(pack, ref, plen);
+    pack[plen] = '\0';
+    return theme_bg_id_valid(pack, false) && theme_bg_id_valid(slash + 1, false);
+}
+
+const char *app_settings_nav_item(void) { return s_nav_item; }
+
+bool app_settings_set_nav_item(const char *key) {
+    if (!nav_item_ref_valid(key)) return false;
+    if (!strcmp(s_nav_item, key)) return true;
+    if (!nvs_put_str(NVS_KEY_NAV_ITEM, key)) return false;
+    strlcpy(s_nav_item, key, sizeof(s_nav_item));
+    return true;
 }
 
 app_main_refresh_mode_t app_settings_main_refresh_mode(void) { return s_main_refresh; }
@@ -1427,7 +1470,7 @@ void app_settings_set_haptic_intensity(uint8_t intensity) {
 // Both old and new firmware interpret absence as empty for these values; never apply this to keys with legacy fallbacks.
 static bool omit_empty_text(const char *key, const char *value) {
     if (!value || *value) return false;
-    static const char *const optional[] = {NVS_KEY_AVATAR, NVS_KEY_STATUS_SIGNATURE, NVS_KEY_BOOK_BACKGROUND,
+    static const char *const optional[] = {NVS_KEY_NAV_ITEM, NVS_KEY_AVATAR, NVS_KEY_STATUS_SIGNATURE, NVS_KEY_BOOK_BACKGROUND,
         NVS_KEY_FONT, NVS_KEY_SYS_FONT, NVS_KEY_BOOKMARK, NVS_KEY_WALLPAPER, NVS_KEY_ROTATION};
     for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); ++i)
         if (!strcmp(key, optional[i])) return true;
@@ -4190,6 +4233,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 67) err = PLAN_U8(NVS_KEY_ZONE, zone[0]);
     if (err == ESP_OK && version >= 68) err = PLAN_U8(NVS_KEY_BOOK_COMPACT_PUNCT, compact[0]);
     if (err == ESP_OK && version >= 70) err = PLAN_U8(NVS_KEY_NAV_THEME, nav_style[0]);
+    if (err == ESP_OK && version >= 70) err = PLAN_STR(NVS_KEY_NAV_ITEM, "");
     if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_TICKET_STYLE, ticket_styles[0]);
     if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_OFF_TICKET_STYLE, ticket_styles[2]);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
@@ -4280,7 +4324,10 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
     if (version >= 67) device_zone_apply(zone[0]);
     if (version >= 68) s_book_compact_punct = compact[0] != 0;
-    if (version >= 70) s_nav_style = nav_style[0];
+    if (version >= 70) {
+        s_nav_style = nav_style[0];
+        s_nav_item[0] = '\0';
+    }
     if (version >= 69) {
         s_ticket_style = (app_ticket_style_t)ticket_styles[0];
         s_off_ticket_style = (app_ticket_style_t)ticket_styles[2];

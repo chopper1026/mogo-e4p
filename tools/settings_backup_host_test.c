@@ -309,8 +309,9 @@ esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) {
     assert(strcmp(key, NVS_KEY_SCREEN_OFFSET));
     return ESP_OK;
 }
-static char durable_rotation[24];
+static char durable_rotation[24], durable_nav_key[33];
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    if (!strcmp(key, NVS_KEY_NAV_ITEM) && !erase_text_error) durable_nav_key[0] = 0;
     if (!strcmp(key, NVS_KEY_ROTATION) && !erase_text_error) durable_rotation[0] = 0;
     (void)h;
     if (omit_empty_text(key, "")) {
@@ -579,6 +580,12 @@ esp_err_t backup_nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     return ESP_OK;
 }
 esp_err_t backup_nvs_get_str(nvs_handle_t h,const char *key,char *out,size_t *size) {
+    if (!strcmp(key, NVS_KEY_NAV_ITEM)) {
+        if (!durable_nav_key[0] || *size <= strlen(durable_nav_key)) return ESP_ERR_NVS_NOT_FOUND;
+        *size = strlen(durable_nav_key)+1;
+        memcpy(out, durable_nav_key, *size);
+        return ESP_OK;
+    }
     if (!strcmp(key, NVS_KEY_ROTATION)) {
         if (!durable_rotation[0] || *size < strlen(durable_rotation)+1) return ESP_ERR_NVS_NOT_FOUND;
         *size = strlen(durable_rotation)+1;
@@ -598,6 +605,10 @@ esp_err_t backup_nvs_get_str(nvs_handle_t h,const char *key,char *out,size_t *si
     *size=strlen(durable_tap)+1;memcpy(out,durable_tap,*size);return ESP_OK;
 }
 esp_err_t backup_nvs_set_str(nvs_handle_t h,const char *key,const char *value) {
+    if (!strcmp(key, NVS_KEY_NAV_ITEM)) {
+        strlcpy(durable_nav_key, value, sizeof(durable_nav_key));
+        return ESP_OK;
+    }
     if (!strcmp(key,NVS_KEY_ROTATION)) {
         strlcpy(durable_rotation,value,sizeof(durable_rotation));
         return ESP_OK;
@@ -902,6 +913,22 @@ static void test_nav_theme(void) {
         }
     }
     assert(durable_nav == 14);
+    assert(!app_settings_set_nav_item("../bad"));
+    assert(!app_settings_set_nav_item("nav_seasons/"));
+    assert(!app_settings_set_nav_item("/spring"));
+    assert(!app_settings_set_nav_item("a/b/c"));
+    assert(app_settings_set_nav_item("nav_seasons/spring_breeze"));
+    assert(!strcmp(app_settings_nav_item(), "nav_seasons/spring_breeze"));
+    assert(app_settings_set_nav_item("mist_ferry"));
+    app_settings_init();
+    assert(!strcmp(app_settings_nav_item(), "mist_ferry"));
+    assert(app_settings_set_nav_theme(APP_NAV_TABS) && !strcmp(app_settings_nav_item(), "mist_ferry"));
+    assert(app_settings_backup_restore() == ESP_OK);
+    assert(!app_settings_nav_item()[0] && app_settings_nav_background() == APP_NAV_BG_TRAIN);
+    assert(app_settings_set_nav_item("whale_song"));
+    assert(app_settings_set_nav_background(APP_NAV_BG_TRAIN));
+    app_settings_init();
+    assert(!app_settings_nav_item()[0] && app_settings_nav_background() == APP_NAV_BG_TRAIN);
     FILE *file = fopen(BACKUP_FILE, "r+b");
     assert(file && !fseek(file, journal_offset - 1, SEEK_SET) && fputc(0, file)==0 && !fclose(file));
     before = commit_count;

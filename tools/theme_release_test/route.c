@@ -5,7 +5,7 @@
 #include "theme_bg_release.h"
 typedef int network_bearer_t;
 enum { NETWORK_BEARER_CELLULAR = 2, REQ_SYNC_CATALOG = 0 };
-static bool s_signed, s_mirror, s_ready, cancel, changed, bad_hash, hard_failure;
+static bool s_signed, s_mirror, s_ready, s_req_nav, cancel, changed, bad_hash, hard_failure;
 static int s_req_kind, primary, mirror, loads;
 static const char* s_req_pack = "city";
 static theme_bg_release_t s_release;
@@ -28,9 +28,10 @@ bool theme_bg_release_hash_matches(const char* body, const char* h) {
 }
 static bool http_get_json_once(const char* p, char* body, size_t cap, int bearer, bool* retryable) {
     (void)bearer;
-    assert(!strcmp(
-        p,
-        THEME_RELEASE_OBJECT "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    const char* expect = s_req_nav
+        ? NAV_RELEASE_OBJECT "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        : THEME_RELEASE_OBJECT "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    assert(!strcmp(p, expect));
     if (s_mirror) {
         mirror++;
         snprintf(body, cap, "verified");
@@ -50,8 +51,9 @@ static bool load_release(int bearer, bool* retryable) {
     return true;
 }
 #include "route_impl.inc"
-static void reset(void) {
+static void reset(bool nav) {
     s_signed = s_ready = true;
+    s_req_nav = nav;
     s_mirror = cancel = changed = bad_hash = hard_failure = false;
     primary = mirror = loads = 0;
     s_req_kind = 1;
@@ -59,26 +61,35 @@ static void reset(void) {
     strcpy(s_release.catalog, hex);
 }
 int main(void) {
-    const char* p = "/api/v2/components/theme-backgrounds/city";
     char body[16];
-    for (int bearer = 1; bearer <= 2; bearer++) {
-        reset();
-        assert(http_get_json(p, body, sizeof(body), bearer));
-        assert(primary == 1 && mirror == 1 && loads == 1);
-        assert(http_get_json(p, body, sizeof(body), bearer));
-        assert(primary == 1 && mirror == 2 && loads == 1);
-        reset();
-        hard_failure = true;
-        assert(!http_get_json(p, body, sizeof(body), bearer) && loads == 0);
-        reset();
-        changed = true;
-        assert(!http_get_json(p, body, sizeof(body), bearer) && mirror == 0 && !s_ready);
-        reset();
-        bad_hash = true;
-        assert(!http_get_json(p, body, sizeof(body), bearer));
-        reset();
-        cancel = true;
-        assert(!http_get_json(p, body, sizeof(body), bearer) && loads == 0 && primary == 0);
+    for (int nav = 0; nav <= 1; nav++) {
+        const char* p = nav ? "/api/v2/components/theme-backgrounds/mogo_nav_bar"
+                            : "/api/v2/components/theme-backgrounds/city";
+        for (int bearer = 1; bearer <= 2; bearer++) {
+            reset(nav != 0);
+            assert(http_get_json(p, body, sizeof(body), bearer));
+            assert(primary == 1 && mirror == 1 && loads == 1);
+            assert(http_get_json(p, body, sizeof(body), bearer));
+            assert(primary == 1 && mirror == 2 && loads == 1);
+            if (nav) {
+                reset(true);
+                s_req_kind = REQ_SYNC_CATALOG;
+                assert(http_get_json("/api/v2/components/theme-backgrounds?slot=nav", body, sizeof(body), bearer));
+                assert(primary == 1 && mirror == 1 && loads == 1);
+            }
+            reset(nav != 0);
+            hard_failure = true;
+            assert(!http_get_json(p, body, sizeof(body), bearer) && loads == 0);
+            reset(nav != 0);
+            changed = true;
+            assert(!http_get_json(p, body, sizeof(body), bearer) && mirror == 0 && !s_ready);
+            reset(nav != 0);
+            bad_hash = true;
+            assert(!http_get_json(p, body, sizeof(body), bearer));
+            reset(nav != 0);
+            cancel = true;
+            assert(!http_get_json(p, body, sizeof(body), bearer) && loads == 0 && primary == 0);
+        }
     }
     puts("theme_release: Wi-Fi/cellular routing policy passed");
 }

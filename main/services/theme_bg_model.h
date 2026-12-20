@@ -25,6 +25,9 @@ extern "C" {
 #define THEME_BG_SUBTITLE_MAX 65u
 #define THEME_BG_WIDTH 684u
 #define THEME_BG_HEIGHT 200u
+#define THEME_BG_NAV_PACK "mogo_nav_bar"
+#define THEME_BG_NAV_HEIGHT 104u
+#define THEME_BG_NAV_REF_MAX (THEME_BG_CODE_MAX * 2u)
 #define THEME_BG_BODY_LIMIT 32768u
 #define THEME_BG_PNG_MIN_BYTES 128u
 #define THEME_BG_PNG_MAX_BYTES (256u * 1024u)
@@ -122,6 +125,13 @@ typedef struct {
 /// Validate pack code or item key ([a-z0-9_]{1,32}) to prevent path traversal.
 bool theme_bg_identifier_valid(const char *s);
 
+/// 解析菜单栏背景引用（"pack/key" 或旧格式单键名 "key" → 默认 mogo_nav_bar）。
+/// Parse a navigation backdrop reference ("pack/key", or legacy bare "key" mapped to mogo_nav_bar).
+bool theme_bg_nav_ref_parse(const char *ref, char *pack_out, size_t pack_cap, char *key_out, size_t key_cap);
+
+/// 格式化菜单栏背景引用为 "pack/key"。/ Format a navigation backdrop reference as "pack/key".
+bool theme_bg_nav_ref_format(const char *pack, const char *key, char *out, size_t cap);
+
 /// 获取节气元数据；越界返回 NULL。/ Fetch solar-term metadata; returns NULL if out of range.
 const theme_bg_term_info_t *theme_bg_term_at(uint8_t index);
 /// 按英文 key 查找节气序号（0..23），未找到返回 -1。/ Lookup solar-term index (0..23) by ASCII key, or -1.
@@ -152,9 +162,22 @@ int theme_bg_resolve_pack_item(
 /// Boundedly parse the public theme-background catalog JSON; accepts only valid 684x200 packs.
 bool theme_bg_catalog_parse(const char *json, size_t length, theme_bg_catalog_t *out);
 
+/// 有界解析平台菜单栏公开目录 JSON（GET /api/v2/components/theme-backgrounds?slot=nav）；仅接受 684×104 合规系列。
+/// Boundedly parse the public navigation backdrop catalog JSON; accepts only valid 684x104 packs.
+bool theme_bg_nav_catalog_parse(const char *json, size_t length, theme_bg_catalog_t *out);
+
 /// 有界解析任意主题包清单 JSON（GET /api/v2/components/theme-backgrounds/{code}）。
 /// Boundedly parse any pack manifest JSON; enforces expected_code, 684x200, SHA-256 and same-origin paths.
 bool theme_bg_pack_manifest_parse(
+    const char *json,
+    size_t length,
+    const char *expected_code,
+    theme_bg_pack_manifest_t *out
+);
+
+/// 有界解析任意菜单栏背景包清单 JSON（强制 684×104）。
+/// Boundedly parse any navigation pack manifest JSON; enforces expected_code, 684x104, SHA-256 and same-origin paths.
+bool theme_bg_nav_pack_manifest_parse(
     const char *json,
     size_t length,
     const char *expected_code,
@@ -168,6 +191,10 @@ bool theme_bg_manifest_parse(const char *json, size_t length, theme_bg_manifest_
 /// 校验 PNG 文件头与 IHDR（684×200、4/8-bit 灰度、无隔行）。
 /// Validate PNG signature and IHDR (684x200, 4/8-bit grayscale, non-interlaced).
 bool theme_bg_png_header_valid(const uint8_t *data, size_t length);
+/// 按指定高度校验 684×expected_height 4/8-bit 灰度 PNG 头。/ Validate a 684xexpected_height 4/8-bit grayscale PNG header.
+bool theme_bg_png_valid_for_height(uint16_t expected_height, const uint8_t *data, size_t length);
+/// 兼容接口：mogo_nav_bar 按 104 行、其余按 200 行校验。/ Compatibility helper: 104 rows for mogo_nav_bar, 200 otherwise.
+bool theme_bg_pack_png_valid(const char *pack, const uint8_t *data, size_t length);
 
 /// 32 字节 SHA-256 摘要转 64 位小写十六进制字符串。/ Format a 32-byte SHA-256 digest as 64 lowercase hex chars.
 void theme_bg_sha256_hex(const uint8_t digest[32], char hex_out[65]);

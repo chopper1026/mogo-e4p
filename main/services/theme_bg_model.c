@@ -7,6 +7,7 @@
  */
 #include "theme_bg_model.h"
 #include "cJSON.h"
+#include <stdio.h>
 #include <string.h>
 
 static const theme_bg_term_info_t s_terms[THEME_BG_TERM_COUNT] = {
@@ -59,6 +60,35 @@ bool theme_bg_identifier_valid(const char *s) {
         if (!ok) return false;
     }
     return true;
+}
+
+bool theme_bg_nav_ref_parse(const char *ref, char *pack_out, size_t pack_cap, char *key_out, size_t key_cap) {
+    if (!ref || !ref[0]) return false;
+    const char *slash = strchr(ref, '/');
+    char pack[THEME_BG_CODE_MAX] = {0};
+    char key[THEME_BG_CODE_MAX] = {0};
+    if (!slash) {
+        if (!theme_bg_identifier_valid(ref)) return false;
+        snprintf(pack, sizeof(pack), "%s", THEME_BG_NAV_PACK);
+        snprintf(key, sizeof(key), "%s", ref);
+    } else {
+        size_t plen = (size_t)(slash - ref);
+        if (plen == 0 || plen >= sizeof(pack)) return false;
+        memcpy(pack, ref, plen);
+        pack[plen] = '\0';
+        const char *k = slash + 1;
+        if (!theme_bg_identifier_valid(pack) || !theme_bg_identifier_valid(k)) return false;
+        snprintf(key, sizeof(key), "%s", k);
+    }
+    if (pack_out && pack_cap) snprintf(pack_out, pack_cap, "%s", pack);
+    if (key_out && key_cap) snprintf(key_out, key_cap, "%s", key);
+    return true;
+}
+
+bool theme_bg_nav_ref_format(const char *pack, const char *key, char *out, size_t cap) {
+    if (!theme_bg_identifier_valid(pack) || !theme_bg_identifier_valid(key) || !out || !cap) return false;
+    int n = snprintf(out, cap, "%s/%s", pack, key);
+    return n > 0 && (size_t)n < cap;
 }
 
 const theme_bg_term_info_t *theme_bg_term_at(uint8_t index) {
@@ -216,7 +246,8 @@ static cJSON *parse_bounded_json(const char *json, size_t length) {
     return root;
 }
 
-bool theme_bg_catalog_parse(const char *json, size_t length, theme_bg_catalog_t *out) {
+static bool catalog_parse_for_height(const char *json, size_t length, uint16_t expected_height,
+                                     bool exclude_legacy_nav, theme_bg_catalog_t *out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
     cJSON *root = parse_bounded_json(json, length);
@@ -241,9 +272,10 @@ bool theme_bg_catalog_parse(const char *json, size_t length, theme_bg_catalog_t 
         cJSON *uploaded = cJSON_GetObjectItemCaseSensitive(entry, "uploadedCount");
 
         if (!cJSON_IsString(code) || !theme_bg_identifier_valid(code->valuestring)) continue;
+        if (exclude_legacy_nav && !strcmp(code->valuestring, THEME_BG_NAV_PACK)) continue;
         if (!cJSON_IsString(name) || !name->valuestring[0] || !cJSON_IsBool(enabled)) continue;
         if (!cJSON_IsNumber(width) || (uint32_t)width->valuedouble != THEME_BG_WIDTH) continue;
-        if (!cJSON_IsNumber(height) || (uint32_t)height->valuedouble != THEME_BG_HEIGHT) continue;
+        if (!cJSON_IsNumber(height) || (uint32_t)height->valuedouble != expected_height) continue;
 
         bool dup = false;
         for (uint8_t i = 0; i < out->pack_count; ++i) {
@@ -277,10 +309,19 @@ cleanup:
     return ok;
 }
 
-bool theme_bg_pack_manifest_parse(
+bool theme_bg_catalog_parse(const char *json, size_t length, theme_bg_catalog_t *out) {
+    return catalog_parse_for_height(json, length, THEME_BG_HEIGHT, true, out);
+}
+
+bool theme_bg_nav_catalog_parse(const char *json, size_t length, theme_bg_catalog_t *out) {
+    return catalog_parse_for_height(json, length, THEME_BG_NAV_HEIGHT, false, out);
+}
+
+static bool pack_manifest_parse_for_height(
     const char *json,
     size_t length,
     const char *expected_code,
+    uint16_t expected_height,
     theme_bg_pack_manifest_t *out
 ) {
     if (!out) return false;
@@ -303,8 +344,10 @@ bool theme_bg_pack_manifest_parse(
     if (expected_code && expected_code[0] && strcmp(code->valuestring, expected_code) != 0) goto cleanup;
     if (!cJSON_IsBool(enabled)) goto cleanup;
     if (!cJSON_IsNumber(revision) || revision->valuedouble < 0.0 || revision->valuedouble > 4294967295.0) goto cleanup;
-    if (!cJSON_IsNumber(width) || (uint32_t)width->valuedouble != THEME_BG_WIDTH) goto cleanup;
-    if (!cJSON_IsNumber(height) || (uint32_t)height->valuedouble != THEME_BG_HEIGHT) goto cleanup;
+    unsigned rows = expected_height ? expected_height
+        : (!strcmp(code->valuestring, THEME_BG_NAV_PACK) ? THEME_BG_NAV_HEIGHT : THEME_BG_HEIGHT);
+    if (!cJSON_IsNumber(width) || width->valuedouble != THEME_BG_WIDTH) goto cleanup;
+    if (!cJSON_IsNumber(height) || height->valuedouble != rows) goto cleanup;
     if (!cJSON_IsArray(items)) goto cleanup;
 
     copy_utf8_bounded(out->code, sizeof(out->code), code->valuestring);
@@ -318,7 +361,7 @@ bool theme_bg_pack_manifest_parse(
     out->enabled = cJSON_IsTrue(enabled);
     out->revision = (uint32_t)revision->valuedouble;
     out->width = THEME_BG_WIDTH;
-    out->height = THEME_BG_HEIGHT;
+    out->height = (uint16_t)rows;
     int tc = cJSON_IsNumber(total) ? (int)total->valuedouble : 0;
     if (tc < 0) tc = 0;
     if (tc > (int)THEME_BG_MAX_ITEMS) tc = (int)THEME_BG_MAX_ITEMS;
@@ -372,6 +415,24 @@ cleanup:
     return ok;
 }
 
+bool theme_bg_pack_manifest_parse(
+    const char *json,
+    size_t length,
+    const char *expected_code,
+    theme_bg_pack_manifest_t *out
+) {
+    return pack_manifest_parse_for_height(json, length, expected_code, 0u, out);
+}
+
+bool theme_bg_nav_pack_manifest_parse(
+    const char *json,
+    size_t length,
+    const char *expected_code,
+    theme_bg_pack_manifest_t *out
+) {
+    return pack_manifest_parse_for_height(json, length, expected_code, THEME_BG_NAV_HEIGHT, out);
+}
+
 bool theme_bg_manifest_parse(const char *json, size_t length, theme_bg_manifest_t *out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
@@ -401,7 +462,7 @@ static uint32_t be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
-bool theme_bg_png_header_valid(const uint8_t *data, size_t length) {
+bool theme_bg_png_valid_for_height(uint16_t expected_height, const uint8_t *data, size_t length) {
     static const uint8_t sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
     if (!data || length < 33u) return false;
     if (memcmp(data, sig, sizeof(sig)) != 0) return false;
@@ -413,9 +474,18 @@ bool theme_bg_png_header_valid(const uint8_t *data, size_t length) {
     uint8_t comp = data[26];
     uint8_t filt = data[27];
     uint8_t interlace = data[28];
-    return w == THEME_BG_WIDTH && h == THEME_BG_HEIGHT &&
+    return w == THEME_BG_WIDTH && h == expected_height &&
            (depth == 4u || depth == 8u) && color == 0u &&
            comp == 0u && filt == 0u && interlace == 0u;
+}
+
+bool theme_bg_png_header_valid(const uint8_t *data, size_t length) {
+    return theme_bg_png_valid_for_height(THEME_BG_HEIGHT, data, length);
+}
+
+bool theme_bg_pack_png_valid(const char *pack, const uint8_t *data, size_t length) {
+    uint16_t rows = (pack && !strcmp(pack, THEME_BG_NAV_PACK)) ? THEME_BG_NAV_HEIGHT : THEME_BG_HEIGHT;
+    return theme_bg_png_valid_for_height(rows, data, length);
 }
 
 void theme_bg_sha256_hex(const uint8_t digest[32], char hex_out[65]) {

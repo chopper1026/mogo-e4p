@@ -39,12 +39,16 @@ with tempfile.TemporaryDirectory() as tmp:
     wire.write_bytes(signed('mogo-theme-v1', 123, b'catalog', {'city': hashlib.sha256(b'city').hexdigest()}))
     weather = Path(tmp) / 'weather-index'
     weather.write_bytes(signed('mogo-weather-bg-v1', 9, b'weather', {}))
+    nav = Path(tmp) / 'nav-index'
+    nav.write_bytes(signed('mogo-nav-bg-v1', 45, b'nav-cat', {'mogo_nav_bar': hashlib.sha256(b'mogo_nav_bar').hexdigest()}))
+    nav_empty = Path(tmp) / 'nav-empty-index'
+    nav_empty.write_bytes(signed('mogo-nav-bg-v1', 46, b'nav-empty', {}))
     cjson = ROOT / 'managed_components/espressif__cjson/cJSON'
     subprocess.run(['cc','-std=c11','-fsanitize=address,undefined','-Wno-deprecated-declarations',
                     '-I'+str(PSA/'include'),'-I'+str(PSA/'drivers/builtin/include'),'-I'+str(HERE),'-I'+str(cjson),'-Imain/services',
                     HERE/'check.c', ROOT/'main/services/theme_bg_release.c',ROOT/'main/services/theme_bg_model.c',
                     cjson/'cJSON.c',BUILD/'core/libtfpsacrypto.a','-lm','-o',Path(tmp)/'test'],cwd=ROOT,check=True)
-    subprocess.run([Path(tmp)/'test',wire, point.hex(), weather],check=True)
+    subprocess.run([Path(tmp)/'test',wire, point.hex(), weather, nav, nav_empty],check=True)
     # 只抽取纯选线边界；实际 HTTP 与硬件联网另验。/ Isolate routing decisions; transport requires separate device acceptance.
     service = (ROOT / 'main/services/theme_bg_service.c').read_text()
     (Path(tmp) / 'route_impl.inc').write_text(service[service.index('static bool switch_to_mirror('):

@@ -26,6 +26,7 @@ unit = r'''
 #include "weather_service.h"
 #include "weather_bg_service.h"
 #include "theme_bg_service.h"
+#include "ui_nav_bg.h"
 #include "home_components.h"
 
 #define EXT_RAM_BSS_ATTR
@@ -110,6 +111,25 @@ static bool app_settings_set_nav_theme(app_nav_theme_t t) {
 }
 typedef enum { APP_NAV_BG_NONE, APP_NAV_BG_SUNSET, APP_NAV_BG_CAT, APP_NAV_BG_SPACE, APP_NAV_BG_TRAIN, APP_NAV_BG_COUNT } app_nav_background_t;
 static app_nav_background_t nav_background;
+static char nav_key[THEME_BG_NAV_REF_MAX];
+static theme_bg_catalog_view_t mock_nav_catalog;
+static theme_bg_pack_view_t mock_nav_packs[4];
+static unsigned mock_nav_pack_count;
+static int tb_sync_nav_cat, tb_sync_nav_packs, tb_dl_nav_items, tb_clear_nav_packs;
+static unsigned nav_preview_draws;
+static const char *app_settings_nav_item(void) { return nav_key; }
+static bool app_settings_set_nav_item(const char *key) {
+    if (layout_save_ok) snprintf(nav_key, sizeof(nav_key), "%s", key);
+    return layout_save_ok;
+}
+void ui_nav_bg_sync(void) {}
+bool ui_nav_bg_preview(unsigned slot, const char *key) {
+    assert(slot && slot <= UI_NAV_BG_PREVIEWS);
+    return key != NULL;
+}
+bool ui_nav_bg_draw(uint8_t *fb, unsigned slot, int x, int y, int w) {
+    (void)fb; assert(slot && slot <= UI_NAV_BG_PREVIEWS && x >= 36 && x + w <= 648 && y >= 316 && w == 572); return true;
+}
 static unsigned backdrop_draws, backdrop_writes;
 static void ui_nav_draw_background(uint8_t *fb, unsigned id, int x, int y, int width) {
     (void)fb;
@@ -117,11 +137,17 @@ static void ui_nav_draw_background(uint8_t *fb, unsigned id, int x, int y, int w
     assert(y > 152 && y + width * 104 / 684 < UI_NAV_TOP);
     ++backdrop_draws;
 }
+static void ui_nav_draw_preview(uint8_t *fb, int x, int y, int width, int active) {
+    (void)fb;
+    assert(active == 0 && width > 0 && width <= 584 && x >= 50 && x + width <= 634);
+    assert(y >= 176 && y + width * 104 / 684 <= 300);
+    ++nav_preview_draws;
+}
 static app_nav_background_t app_settings_nav_background(void) { return nav_background; }
 static bool app_settings_set_nav_background(app_nav_background_t bg) {
     assert(bg < APP_NAV_BG_COUNT);
     ++backdrop_writes;
-    if (layout_save_ok) nav_background = bg;
+    if (layout_save_ok) { nav_background = bg; nav_key[0] = 0; }
     return layout_save_ok;
 }
 static uint8_t reading_style, stats_style;
@@ -228,12 +254,42 @@ bool theme_bg_select(const char *code, theme_bg_mode_t mode, const char *fixed_k
 }
 void theme_bg_get_status(theme_bg_status_t *out) { *out = s_tb_status; }
 void theme_bg_get_catalog(theme_bg_catalog_view_t *out) { sync_mock_active_flags(); *out = s_tb_catalog; }
+static void sync_mock_nav_active_flags(void) {
+    char ap[THEME_BG_CODE_MAX] = {0}, ak[THEME_BG_CODE_MAX] = {0};
+    bool has = theme_bg_nav_ref_parse(nav_key, ap, sizeof(ap), ak, sizeof(ak));
+    for (unsigned i = 0; i < mock_nav_catalog.count; ++i) {
+        mock_nav_catalog.packs[i].active = has && strcmp(mock_nav_catalog.packs[i].code, ap) == 0;
+    }
+    for (unsigned i = 0; i < mock_nav_pack_count; ++i) {
+        mock_nav_packs[i].active_pack = has && strcmp(mock_nav_packs[i].code, ap) == 0;
+        mock_nav_packs[i].active_index = -1;
+        unsigned inst = 0;
+        for (unsigned j = 0; j < mock_nav_packs[i].item_count; ++j) {
+            if (mock_nav_packs[i].items[j].installed) {
+                ++inst;
+                if (mock_nav_packs[i].active_pack && strcmp(mock_nav_packs[i].items[j].key, ak) == 0)
+                    mock_nav_packs[i].active_index = (int8_t)j;
+            }
+        }
+        mock_nav_packs[i].installed_count = (uint8_t)inst;
+        if (mock_nav_packs[i].total_count < mock_nav_packs[i].item_count)
+            mock_nav_packs[i].total_count = mock_nav_packs[i].item_count;
+    }
+}
+void theme_bg_get_nav_catalog(theme_bg_catalog_view_t *out) { sync_mock_nav_active_flags(); *out = mock_nav_catalog; }
+bool theme_bg_get_nav_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
+    sync_mock_nav_active_flags();
+    for (unsigned i = 0; i < mock_nav_pack_count; ++i) {
+        if (strcmp(mock_nav_packs[i].code, pack_code) == 0) { *out = mock_nav_packs[i]; return true; }
+    }
+    return false;
+}
 bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
     sync_mock_active_flags();
     for (unsigned i = 0; i < s_tb_pack_count; ++i) {
         if (strcmp(s_tb_packs[i].code, pack_code) == 0) { *out = s_tb_packs[i]; return true; }
     }
-    return false;
+    return theme_bg_get_nav_pack_view(pack_code, out);
 }
 bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
     memset(out, 0, sizeof(*out));
@@ -261,6 +317,7 @@ bool theme_bg_start_sync_catalog(void) {
     return true;
 }
 bool theme_bg_start_sync_pack(const char *pack_code) {
+    s_tb_status.navigation = !strcmp(pack_code, THEME_BG_NAV_PACK);
     ++tb_sync_packs;
     snprintf(tb_last_sync_pack, sizeof(tb_last_sync_pack), "%s", pack_code);
     s_tb_status.busy = true;
@@ -275,7 +332,50 @@ bool theme_bg_start_download_pack_item(const char *pack_code, const char *item_k
     ++s_tb_status.revision;
     return true;
 }
+bool theme_bg_start_sync_nav_catalog(void) {
+    s_tb_status.navigation = true;
+    ++tb_sync_nav_cat;
+    s_tb_status.busy = true;
+    s_tb_status.busy_pack[0] = 0;
+    ++s_tb_status.revision;
+    return true;
+}
+bool theme_bg_start_sync_nav_pack(const char *pack_code) {
+    s_tb_status.navigation = true;
+    ++tb_sync_nav_packs;
+    snprintf(tb_last_sync_pack, sizeof(tb_last_sync_pack), "%s", pack_code);
+    snprintf(s_tb_status.busy_pack, sizeof(s_tb_status.busy_pack), "%s", pack_code);
+    s_tb_status.busy = true;
+    ++s_tb_status.revision;
+    return true;
+}
+bool theme_bg_start_download_nav_item(const char *pack_code, const char *item_key) {
+    s_tb_status.navigation = true;
+    ++tb_dl_nav_items;
+    snprintf(tb_last_dl_pack, sizeof(tb_last_dl_pack), "%s", pack_code);
+    snprintf(tb_last_dl_key, sizeof(tb_last_dl_key), "%s", item_key);
+    snprintf(s_tb_status.busy_pack, sizeof(s_tb_status.busy_pack), "%s", pack_code);
+    snprintf(s_tb_status.current_key, sizeof(s_tb_status.current_key), "%s", item_key);
+    s_tb_status.busy = true;
+    ++s_tb_status.revision;
+    return true;
+}
 void theme_bg_cancel(void) { ++tb_cancels; s_tb_status.busy = false; }
+bool theme_bg_clear_nav_pack_cache(const char *pack_code) {
+    ++tb_clear_nav_packs;
+    for (unsigned i = 0; i < mock_nav_pack_count; ++i) {
+        if (strcmp(mock_nav_packs[i].code, pack_code) == 0) {
+            mock_nav_packs[i].installed_count = 0;
+            for (unsigned j = 0; j < mock_nav_packs[i].item_count; ++j) mock_nav_packs[i].items[j].installed = false;
+        }
+    }
+    for (unsigned i = 0; i < mock_nav_catalog.count; ++i) {
+        if (strcmp(mock_nav_catalog.packs[i].code, pack_code) == 0) mock_nav_catalog.packs[i].installed_count = 0;
+    }
+    char ap[THEME_BG_CODE_MAX] = {0};
+    if (theme_bg_nav_ref_parse(nav_key, ap, sizeof(ap), NULL, 0) && strcmp(ap, pack_code) == 0) nav_key[0] = 0;
+    return true;
+}
 bool theme_bg_clear_pack_cache(const char *pack_code) {
     ++tb_clear_packs;
     for (unsigned i = 0; i < s_tb_pack_count; ++i) {
@@ -574,27 +674,30 @@ int main(void) {
     for (unsigned i = 0; i < APP_NAV_THEME_COUNT; ++i) {
         tap_doc_rect(&ctx, nav_option_segment(nav_theme_track(), APP_NAV_THEME_COUNT, i), APP_REDRAW_PAGE);
         assert(nav_theme == i && nav_background == (i ? APP_NAV_BG_TRAIN : APP_NAV_BG_NONE) && !s_notice[0]);
-        // 外观只显示名称，进入独立页不写设置，也不切换主题。/ Opening the picker from its summary neither saves nor changes theme.
-        backdrop_draws = backdrop_writes = 0;
+        // 外观只显示名称，进入总览页不写设置，也不切换主题。/ Opening the overview neither saves nor changes theme.
+        backdrop_draws = backdrop_writes = nav_preview_draws = 0;
         render(&ctx, NULL);
-        assert(!backdrop_draws);
+        assert(!backdrop_draws && !nav_preview_draws);
         tap_doc_rect(&ctx, nav_background_row(), APP_REDRAW_PAGE);
         assert(s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0] && !backdrop_writes);
         assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_TABS);
-        assert(comp_step_tab(&ctx, -1) == APP_REDRAW_NONE && gesture(&ctx, &ev) == APP_REDRAW_NONE);
+        assert(comp_step_tab(&ctx, -1) == APP_REDRAW_NONE);
         assert(s_home_tab == COMP_HOME_TAB_APPEARANCE && !backdrop_writes);
-        tap_doc_rect(&ctx, (EpdRect){36, 250, 612, 60}, APP_REDRAW_NONE);
-        tap_doc_rect(&ctx, pager_next_rect(), APP_REDRAW_NONE);
-        for (unsigned j = 0; j < APP_NAV_BG_COUNT; ++j) {
-            EpdRect card = nav_background_card(j);
-            assert(card.y >= COMP_VIEW_TOP && card.y + card.height < pager_prev_rect().y);
-            tap_doc_rect(&ctx, (EpdRect){card.x, card.y + card.height, card.width, 8}, APP_REDRAW_NONE);
+        render(&ctx, NULL);
+        assert(nav_preview_draws == (i ? 1u : 0u));
+        // 进入内置精选详情页，四款内置底图单页展示。/ Open Built-in pack detail; all 4 built-ins render on 1 page.
+        tap_doc_rect(&ctx, nav_pack_card_rect(0), APP_REDRAW_PAGE);
+        assert(s_page == COMP_PAGE_NAV_PACK && s_nav_pack_builtin);
+        for (unsigned j = 0; j < APP_NAV_BG_COUNT - 1u; ++j) {
+            EpdRect card = nav_builtin_card_rect(j);
+            assert(card.y >= COMP_VIEW_TOP && card.y + card.height < UI_NAV_TOP);
             tap_doc_rect(&ctx, card, APP_REDRAW_PAGE);
             backdrop_draws = 0;
             render(&ctx, NULL);
-            assert(backdrop_draws == APP_NAV_BG_COUNT - 1 && backdrop_writes == j + 1);
-            assert(nav_background == j && nav_theme == i && !s_notice[0] && s_page == COMP_PAGE_NAV_BACKGROUND);
+            assert(backdrop_draws == APP_NAV_BG_COUNT - 1u && backdrop_writes == j + 1u);
+            assert(nav_background == APP_NAV_BG_SUNSET + j && nav_theme == i && !s_notice[0] && s_page == COMP_PAGE_NAV_PACK);
         }
+        assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_NAV_BACKGROUND);
         assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
         assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     }
@@ -604,18 +707,27 @@ int main(void) {
     assert(nav_theme == APP_NAV_SEAL && s_notice[0]);
     tap_doc_rect(&ctx, (EpdRect){95, nav_background_row().y, 170, 52}, APP_REDRAW_PAGE);
     assert(s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0]);
-    tap_doc_rect(&ctx, nav_background_card(APP_NAV_BG_CAT), APP_REDRAW_PAGE);
+    tap_doc_rect(&ctx, nav_hero_manage_button(), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_PACK && s_nav_pack_builtin);
+    tap_doc_rect(&ctx, nav_builtin_card_rect(1), APP_REDRAW_PAGE);
     assert(nav_background == APP_NAV_BG_TRAIN && s_notice[0]);
     render(&ctx, NULL);
+    eb = edge_back(&ctx);
+    assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0]);
     eb = edge_back(&ctx);
     assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME && !s_notice[0]);
     assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     layout_save_ok = true;
     tap_doc_rect(&ctx, nav_theme_row(), APP_REDRAW_PAGE);
     assert(nav_theme == APP_NAV_CLASSIC && nav_background == APP_NAV_BG_TRAIN && !s_notice[0]);
+    // 总开关关闭（切无背景）并记住上次选择，再次打开恢复。/ Master toggle OFF -> NONE, ON -> restores previous backdrop.
     tap_doc_rect(&ctx, (EpdRect){606, nav_background_row().y, 40, 52}, APP_REDRAW_PAGE);
-    tap_doc_rect(&ctx, nav_background_card(APP_NAV_BG_NONE), APP_REDRAW_PAGE);
-    assert(nav_background == APP_NAV_BG_NONE && !s_notice[0]);
+    EpdRect nav_mtog = theme_master_toggle_rect();
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, nav_mtog.x + 20, nav_mtog.y + 20, nav_mtog.x + 20, nav_mtog.y + 20};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && nav_background == APP_NAV_BG_NONE && !s_nav_active_enabled);
+    render(&ctx, NULL);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && nav_background == APP_NAV_BG_TRAIN && s_nav_active_enabled);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && nav_background == APP_NAV_BG_NONE && !s_nav_active_enabled);
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
     tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
     assert(!show_streak && !s_notice[0]);
@@ -720,10 +832,11 @@ int main(void) {
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST);
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
 
-    // Render all 4 redesigned pages at 200% system font size (capped at 130%) cleanly
+    // Render all redesigned pages at 200% system font size (capped at 130%) cleanly
     mock_sys_font_size = 200;
     s_page = COMP_PAGE_HOME; render(&ctx, NULL);
     s_page = COMP_PAGE_NAV_BACKGROUND; render(&ctx, NULL);
+    s_page = COMP_PAGE_NAV_PACK; s_nav_pack_builtin = true; render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_LIST; render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_PACK; render(&ctx, NULL);
     s_page = COMP_PAGE_WEATHER; render(&ctx, NULL);
@@ -826,6 +939,94 @@ int main(void) {
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && ctx.request_return);
     city_begin(); nav = -1;
     assert(key(&ctx, UI_KEY_2) == APP_REDRAW_PAGE && nav == 0);
+
+    // 菜单栏双层多系列：同步目录、跨页选系列、整套同步、单张下载、选中复用、清空缓存与离开取消。
+    // Two-tier multi-pack nav: catalog sync, pack paging, pack sync, per-item download, selection, clear cache and cancel.
+    s_page = COMP_PAGE_HOME; s_home_tab = COMP_HOME_TAB_APPEARANCE;
+    s_tb_status.busy = false;
+    tap_doc_rect(&ctx, nav_background_row(), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_BACKGROUND && nav_list_page_count() == 1);
+    tap_doc_rect(&ctx, nav_sync_catalog_button(), APP_REDRAW_PAGE);
+    assert(s_pending_job == THEME_PENDING_NAV_CATALOG && tick(&ctx) == APP_REDRAW_NONE && mock_bulk_io && tb_sync_nav_cat == 1);
+
+    // 模拟官网返回 3 套菜单栏系列（加上内置精选共 4 套 -> 2 页）。/ Mock 3 official nav packs (+ Built-in = 4 packs -> 2 pages).
+    mock_nav_catalog.count = 3;
+    snprintf(mock_nav_catalog.packs[0].code, sizeof(mock_nav_catalog.packs[0].code), "%s", THEME_BG_NAV_PACK);
+    snprintf(mock_nav_catalog.packs[0].name, sizeof(mock_nav_catalog.packs[0].name), "%s", "黑白淡墨");
+    mock_nav_catalog.packs[0].enabled = true; mock_nav_catalog.packs[0].total_count = 6;
+    snprintf(mock_nav_catalog.packs[1].code, sizeof(mock_nav_catalog.packs[1].code), "%s", "nav_seasons");
+    snprintf(mock_nav_catalog.packs[1].name, sizeof(mock_nav_catalog.packs[1].name), "%s", "四季风物");
+    mock_nav_catalog.packs[1].enabled = true; mock_nav_catalog.packs[1].total_count = 4;
+    snprintf(mock_nav_catalog.packs[2].code, sizeof(mock_nav_catalog.packs[2].code), "%s", "nav_city");
+    snprintf(mock_nav_catalog.packs[2].name, sizeof(mock_nav_catalog.packs[2].name), "%s", "城市夜色");
+    mock_nav_catalog.packs[2].enabled = true; mock_nav_catalog.packs[2].total_count = 2;
+
+    mock_nav_pack_count = 3;
+    snprintf(mock_nav_packs[0].code, sizeof(mock_nav_packs[0].code), "%s", THEME_BG_NAV_PACK);
+    snprintf(mock_nav_packs[0].name, sizeof(mock_nav_packs[0].name), "%s", "黑白淡墨");
+    mock_nav_packs[0].enabled = true; mock_nav_packs[0].total_count = 6; mock_nav_packs[0].item_count = 6;
+    for (int i = 0; i < 6; ++i) {
+        mock_nav_packs[0].items[i].installed = (i != 2);
+        snprintf(mock_nav_packs[0].items[i].key, sizeof(mock_nav_packs[0].items[i].key), "art%d", i);
+        snprintf(mock_nav_packs[0].items[i].name, sizeof(mock_nav_packs[0].items[i].name), "画%d", i);
+    }
+    snprintf(mock_nav_packs[1].code, sizeof(mock_nav_packs[1].code), "%s", "nav_seasons");
+    snprintf(mock_nav_packs[1].name, sizeof(mock_nav_packs[1].name), "%s", "四季风物");
+    mock_nav_packs[1].enabled = true; mock_nav_packs[1].total_count = 4; mock_nav_packs[1].item_count = 0;
+    snprintf(mock_nav_packs[2].code, sizeof(mock_nav_packs[2].code), "%s", "nav_city");
+    snprintf(mock_nav_packs[2].name, sizeof(mock_nav_packs[2].name), "%s", "城市夜色");
+    mock_nav_packs[2].enabled = true; mock_nav_packs[2].total_count = 2; mock_nav_packs[2].item_count = 2;
+    for (int i = 0; i < 2; ++i) {
+        mock_nav_packs[2].items[i].installed = true;
+        snprintf(mock_nav_packs[2].items[i].key, sizeof(mock_nav_packs[2].items[i].key), "city%d", i);
+        snprintf(mock_nav_packs[2].items[i].name, sizeof(mock_nav_packs[2].items[i].name), "城%d", i);
+    }
+
+    s_tb_status.busy = false; s_tb_status.state = THEME_BG_STATE_READY; ++s_tb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io && nav_list_page_count() == 2);
+    render(&ctx, NULL);
+
+    // 翻至系列列表第 2 页进入「城市夜色」并选用 city1，核验 pack/key 持久化与主卡恢复。
+    assert(comp_step_tab(&ctx, 1) == APP_REDRAW_PAGE && s_nav_list_page == 1);
+    tap_doc_rect(&ctx, nav_pack_card_rect(0), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin && !strcmp(s_nav_pack_view.code, "nav_city"));
+    render(&ctx, NULL);
+    tap_doc_rect(&ctx, nav_cloud_card_rect(1), APP_REDRAW_PAGE);
+    assert(!strcmp(nav_key, "nav_city/city1") && nav_theme == APP_NAV_CLASSIC && s_nav_active_enabled && s_nav_active_is_cloud);
+    back(&ctx);
+    assert(s_page == COMP_PAGE_NAV_BACKGROUND);
+    render(&ctx, NULL);
+    // 主卡「管理 >」应直接进入当前生效的官网系列「城市夜色」。
+    tap_doc_rect(&ctx, nav_hero_manage_button(), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin && !strcmp(s_nav_pack_view.code, "nav_city"));
+    // 二次确认清空缓存。/ Two-tap clear cache confirmation.
+    tap_doc_rect(&ctx, nav_pack_clear_button(), APP_REDRAW_PAGE);
+    assert(s_nav_clear_confirm && tb_clear_nav_packs == 0);
+    tap_doc_rect(&ctx, nav_pack_clear_button(), APP_REDRAW_PAGE);
+    assert(!s_nav_clear_confirm && tb_clear_nav_packs == 1 && !nav_key[0]);
+    back(&ctx);
+
+    // 回到第 1 页打开「黑白淡墨」：单张下载未装项 art2，跨页选用 art5，整套下载中返回取消。
+    assert(comp_step_tab(&ctx, -1) == APP_REDRAW_PAGE && s_nav_list_page == 0);
+    tap_doc_rect(&ctx, nav_pack_card_rect(1), APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_PACK && !strcmp(s_nav_pack_view.code, THEME_BG_NAV_PACK) && nav_pack_page_count() == 2);
+    render(&ctx, NULL);
+    tap_doc_rect(&ctx, nav_cloud_card_rect(2), APP_REDRAW_PAGE);
+    assert(s_pending_job == THEME_PENDING_NAV_ITEM && tick(&ctx) == APP_REDRAW_NONE && mock_bulk_io && tb_dl_nav_items == 1);
+    assert(!strcmp(tb_last_dl_pack, THEME_BG_NAV_PACK) && !strcmp(tb_last_dl_key, "art2"));
+    mock_nav_packs[0].items[2].installed = true;
+    s_tb_status.busy = false; s_tb_status.state = THEME_BG_STATE_READY; ++s_tb_status.revision;
+    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
+    assert(comp_step_tab(&ctx, 1) == APP_REDRAW_PAGE && s_nav_pack_page == 1);
+    tap_doc_rect(&ctx, nav_cloud_card_rect(1), APP_REDRAW_PAGE);
+    assert(!strcmp(nav_key, "mogo_nav_bar/art5"));
+    components_media_ready(&ctx);
+    tap_doc_rect(&ctx, nav_pack_sync_button(), APP_REDRAW_PAGE);
+    assert(s_pending_job == THEME_PENDING_NAV_PACK && tick(&ctx) == APP_REDRAW_NONE && mock_bulk_io && tb_sync_nav_packs == 1);
+    back(&ctx);
+    assert(s_page == COMP_PAGE_NAV_BACKGROUND && s_pending_job == THEME_PENDING_NONE && !mock_bulk_io);
+    back(&ctx);
+    assert(s_page == COMP_PAGE_HOME);
 
     // Lifecycle leave, area hint, menu disable & bulk_io balance
     assert(!no_menu(&ctx));

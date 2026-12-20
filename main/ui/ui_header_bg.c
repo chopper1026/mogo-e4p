@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "image_decode.h"
+#include "ui_nav_bg.h"
 #include "theme_bg_service.h"
 #include "ui_kit.h"
 #endif
@@ -370,6 +371,7 @@ static bool ensure_buffers(void) {
 }
 
 void ui_header_bg_release(void) {
+    ui_nav_bg_release();
     free_buffers();
     s_loaded_gen = 0;
 }
@@ -384,6 +386,7 @@ int ui_header_bg_loaded_term(void) {
 }
 
 void ui_header_bg_sync(void) {
+    ui_nav_bg_sync();
     theme_bg_active_detail_t detail = {0};
     bool active = theme_bg_resolve_active_detail(&detail);
     uint32_t gen = theme_bg_asset_generation();

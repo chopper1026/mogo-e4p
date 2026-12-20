@@ -2,8 +2,11 @@
 
 ## 使用 / Use
 
-长按首页上方或下方组件，进入「外观与样式」。在「菜单栏主题」选择经典（默认）、索引页签或墨色圆章。点「菜单栏背景」打开独立页面，点选远山落日、猫的书房、星际漫游或旷野列车的缩略图，也可选择「无背景」（默认）。两项可自由搭配，点选即保存，首页、书架、文件和设置共用。
-Hold either Home widget and open Appearance. Under Nav theme, select Classic (default), Tabs or Ink seal. Open Nav backdrop and tap the thumbnail for Sunset, Cat study, Space or Train, or select None (default). Each choice saves immediately and applies across Home, Bookshelf, Files and Settings.
+长按首页上方或下方组件，进入「外观与样式」。在「菜单栏主题」选择经典（默认）、索引页签或墨色圆章。点「菜单栏背景」进入与「主题背景」同款的双层管理页：顶栏右上角可一键开启或关闭（关闭即纯白无背景，重开自动恢复上次选择），主卡实时预览当前背景与菜单栏主题的叠加效果，下方列出「内置精选」与官网同步的多套菜单栏背景系列。点击「同步目录」拉取官网所有 684×104 菜单栏系列，点进任意系列可整套下载、点选单张下载、直接选用或二次确认清空该系列缓存。主题和背景可自由搭配，点选即保存，首页、书架、文件和设置共用。
+Hold either Home widget and open Appearance. Under Nav theme, select Classic (default), Tabs or Ink seal. Open Nav backdrop for the two-tier manager matching Header Themes: toggle on/off in the top-right header (off restores pure white and remembers the last selection), view the live combined backdrop + nav theme preview card, and browse Built-in plus official packs below. Tap Sync catalog to fetch official 684x104 nav packs, then open any pack to download all, download single items, select immediately, or clear pack cache with two-tap confirmation. Each choice saves immediately and applies across Home, Bookshelf, Files and Settings.
+
+菜单栏背景通过官网 HTTPS `GET /api/v2/components/theme-backgrounds?slot=nav` 同步多套 684×104 系列（最多 12 套、每套最多 32 张，不占用顶部主题目录与签名镜像名额），默认含 `mogo_nav_bar`（「黑白淡墨」）。缺卡、缺图或解码失败时沿用上次内置选择。素材用 684×104 横图，图标中心依次为 (85,52)、(256,52)、(427,52)、(598,52)，每处建议留约 68×68 的浅色区域。顶部 8 行避开放置主体。
+Nav backdrops sync multiple 684x104 packs over official HTTPS via `GET /api/v2/components/theme-backgrounds?slot=nav` (up to 12 packs, 32 items each, outside the header catalog and signed mirror), including the preset `mogo_nav_bar` pack. Missing media or decode failure falls back to the last built-in choice. Use 684x104 artwork and keep the top eight rows and roughly 68x68 around each icon center light.
 
 首页分为上下两个等高区域，可分别选择「最近阅读」「天气」「阅读手账」或「留白」。非留白组件各只能出现一次；选择已在另一区域的组件时，两区自动交换，留白可以重复。通过留白区域的设置图标、长按任一区域，或设置页「阅读背景」下方的「组件库」进入配置。天气去除外框和圆角，铺满所在区域并直接衔接底部导航。组件库底部保留返回和首页按钮。点「今日 / 明日」本地切换，不额外请求天气。旧组件、旧月阅读记录与闭环目标不恢复；新增手账的独立采集、日历和存储边界见[阅读手账](READING_JOURNAL.md)。
 
@@ -124,6 +127,8 @@ Content differences and fixed navigation share y=1112 across all pages, so ordin
 每次手动同步先访问纽约主站的官方 HTTPS 清单。仅连接、响应传输故障或 HTTP 5xx 才尝试预置的备用 IPv4；主站停用/空清单、证书校验失败、4xx、重定向、格式/校验失败、存储错误或取消不触发备用。备用使用已有主题分发的 IP、端口与公钥配置，但只请求 `/api/v2/weather-background-releases/` 下的签名索引及 SHA-256 对象。主站清单不可达时，设备必须已校时，并核验 24 小时 P-256 签名、独立版本水位、TF 已安装清单修订和清单摘要。主站清单已取到时，断线仅可切换到备用端下载同一摘要，不换清单；备用尚未同步到的图片不能用旧版本代替。两条线路同用会话时限、租约与取消/交还流程，不影响已缓存图片、预报、城市查询或 OTA。
 
 Every manual sync starts with New York's official HTTPS manifest. Only connection/response transport failures or HTTP 5xx permit the pinned IPv4 backup; disabling or an empty manifest, certificate rejection, 4xx, redirects, invalid content, storage errors or cancellation do not. The backup reuses the theme distribution address, port and public key, but fetches only weather-specific signed indexes and digest objects under `/api/v2/weather-background-releases/`. When the primary manifest is unavailable, a synchronized device clock, a fresh 24-hour P-256 signature, an independent release floor, the installed TF manifest revision and the manifest digest are checked. If the primary manifest is already trusted, failover only downloads objects matching that manifest; it never substitutes an older image. Both routes share the deadline, lease and cancellation handoff. Cached images, forecasts, city lookup and OTA are unchanged.
+
+菜单栏多系列背景（`684×104`）复用同一组镜像地址、端口与公钥，但走独立签名路径 `/api/v2/nav-background-releases/`（`schema=mogo-nav-bg-v1`，允许 0–12 套系列）与独立 NVS 单调水位 `nav_bg_rel`。主站传输失败或 5xx 时切至备用镜像并核验同一目录/系列摘要；若主站 HTTPS 尚未启用菜单栏签名发布（返回 404），固件保持仅走主站 HTTPS（`?slot=nav`），绝不降级到明文镜像。/ Multi-pack navigation backgrounds (`684×104`) reuse the same mirror address, port and public key over an independent signed route `/api/v2/nav-background-releases/` (`schema=mogo-nav-bg-v1`, 0–12 packs) with its own NVS monotonic floor `nav_bg_rel`. Transport failures or 5xx fail over to the mirror with pinned catalog/pack digests; if official HTTPS has not enabled nav signed releases yet (HTTP 404), firmware stays on official HTTPS (`?slot=nav`) and never falls back to plain HTTP mirror.
 
 ## 验证入口 / Verification
 

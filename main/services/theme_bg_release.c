@@ -73,15 +73,16 @@ static bool verify_signature(const char* wire, size_t length, size_t limit, cons
     return status == PSA_SUCCESS;
 }
 
-bool theme_bg_release_verify(
-    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* r) {
+static bool verify_pack_release(
+    const char* wire, size_t length, const char* key_hex, int64_t now,
+    const char* expected_schema, bool allow_empty, theme_bg_release_t* r) {
     if (!r || !verify_signature(wire, length, THEME_RELEASE_LIMIT, key_hex)) return false;
     cJSON* j = cJSON_ParseWithLength(wire + 129, length - 129);
     const cJSON *schema = cJSON_GetObjectItemCaseSensitive(j, "schema"),
                 *packs = cJSON_GetObjectItemCaseSensitive(j, "packs");
     int64_t version = 0;
     memset(r, 0, sizeof(*r));
-    bool ok = cJSON_IsString(schema) && !strcmp(schema->valuestring, "mogo-theme-v1") &&
+    bool ok = cJSON_IsString(schema) && !strcmp(schema->valuestring, expected_schema) &&
               number(j, "version", &version) && number(j, "issued", &r->issued) &&
               number(j, "expires", &r->expires) && r->expires - r->issued == 86400 &&
               r->issued <= now && now < r->expires &&
@@ -102,7 +103,17 @@ bool theme_bg_release_verify(
     }
     cJSON_Delete(j);
     r->version = (uint64_t)version;
-    return ok && r->count > 0;
+    return ok && (allow_empty || r->count > 0);
+}
+
+bool theme_bg_release_verify(
+    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* r) {
+    return verify_pack_release(wire, length, key_hex, now, "mogo-theme-v1", false, r);
+}
+
+bool nav_bg_release_verify(
+    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* r) {
+    return verify_pack_release(wire, length, key_hex, now, "mogo-nav-bg-v1", true, r);
 }
 static bool accept_version(const char* ns, uint64_t version) {
     nvs_handle_t h;
@@ -142,4 +153,8 @@ bool weather_bg_release_verify(const char* wire, size_t length, const char* key_
 
 bool weather_bg_release_accept(uint64_t version) {
     return accept_version("weather_bg_rel", version);
+}
+
+bool nav_bg_release_accept(uint64_t version) {
+    return accept_version("nav_bg_rel", version);
 }

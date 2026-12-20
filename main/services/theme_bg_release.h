@@ -44,3 +44,15 @@ bool weather_bg_release_verify(const char* wire, size_t length, const char* key_
                                int64_t now, weather_bg_release_t* out);
 /// 持久化天气签名版本的独立水位。/ Persist the independent weather release floor.
 bool weather_bg_release_accept(uint64_t version);
+
+#define NAV_RELEASE_ROOT "/api/v2/nav-background-releases/"
+#define NAV_RELEASE_INDEX NAV_RELEASE_ROOT "index"
+#define NAV_RELEASE_OBJECT NAV_RELEASE_ROOT "objects/"
+#define NAV_RELEASE_LIMIT 4096u
+
+/// 仅接受菜单栏背景协议，验证签名、结构与有效期（允许 0–12 套系列）。
+/// Verify signature, schema and lifetime only for nav background releases (0–12 packs).
+bool nav_bg_release_verify(
+    const char* wire, size_t length, const char* key_hex, int64_t now, theme_bg_release_t* out);
+/// 持久化菜单栏签名版本的独立水位。/ Persist the independent nav release floor.
+bool nav_bg_release_accept(uint64_t version);
