@@ -2904,6 +2904,30 @@ static bool backup_home_regions_valid(const settings_backup_home_regions_t *regi
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)regions->checksum[i] << (8 * i);
     return app_home_components_value_valid(regions->value) && stored == backup_home_regions_checksum(regions);
 }
+// v71 追加 2×4 Bento 首页网格编码、卡片边框样式与 FNV-1a 校验和；旧备份由 v33 home_regions 无损映射并默认细灰圆角。
+// V71 appends the encoded 2x4 Bento Home grid, card border style and FNV-1a checksum; older backups project from v33 and default to soft borders.
+typedef struct {
+    char encoded[APP_HOME_GRID_STR_CAP];
+    uint8_t card_style;
+    uint8_t reserved[3];
+    uint8_t checksum[4];
+} settings_backup_home_grid_t;
+static uint32_t backup_home_grid_checksum(const settings_backup_home_grid_t *grid) {
+    uint32_t hash = 2166136261u;
+    for (unsigned i = 0; i < sizeof(grid->encoded); ++i) hash = (hash ^ (uint8_t)grid->encoded[i]) * 16777619u;
+    hash = (hash ^ grid->card_style) * 16777619u;
+    for (unsigned i = 0; i < sizeof(grid->reserved); ++i) hash = (hash ^ grid->reserved[i]) * 16777619u;
+    return hash;
+}
+static bool backup_home_grid_valid(const settings_backup_home_grid_t *grid) {
+    uint32_t stored = 0;
+    for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)grid->checksum[i] << (8 * i);
+    app_home_grid_t parsed;
+    return stored == backup_home_grid_checksum(grid) &&
+           grid->encoded[APP_HOME_GRID_STR_CAP - 1] == '\0' &&
+           grid->card_style < APP_HOME_CARD_STYLE_COUNT &&
+           app_home_grid_decode(grid->encoded, &parsed);
+}
 // v34 追加进度条显隐；旧备份默认显示。/ V34 appends progress visibility; old backups show it.
 typedef struct { uint8_t on, checksum[4]; } settings_backup_progress_bar_t;
 // v36 复用布尔尾块格式，含义独立于进度条。/ V36 reuses the boolean tail layout independently of progress visibility.
@@ -3059,6 +3083,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == ';') return 68;
     if (c == '<') return 69;
     if (c == '=') return 70;
+    if (c == '>') return 71;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3275,7 +3300,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET=" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET>" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3590,6 +3615,15 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     if (ok && portable_format) {
         const uint8_t pair[2] = {s_nav_style, (uint8_t)~s_nav_style};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
+    // v71 追加 2×4 Bento 首页网格编码与校验和。/ V71 appends the 2x4 Bento Home grid string and checksum.
+    if (ok && portable_format) {
+        settings_backup_home_grid_t home_grid = {0};
+        app_home_grid_encoded_value(home_grid.encoded);
+        home_grid.card_style = app_home_card_style();
+        uint32_t grid_hash = backup_home_grid_checksum(&home_grid);
+        for (unsigned i = 0; i < 4; ++i) home_grid.checksum[i] = (uint8_t)(grid_hash >> (8 * i));
+        ok = fwrite(&home_grid, 1, sizeof(home_grid), file) == sizeof(home_grid);
     }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
@@ -4037,6 +4071,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t nav_style[2] = {0};
     if (ok && version >= 70) ok = fread(nav_style, 1, sizeof(nav_style), file) == sizeof(nav_style) &&
         nav_style[0] < NAV_STYLE_COUNT && (nav_style[0] ^ nav_style[1]) == 255;
+    settings_backup_home_grid_t home_grid = {0};
+    if (ok && version >= 71) ok = fread(&home_grid, 1, sizeof(home_grid), file) == sizeof(home_grid) &&
+        backup_home_grid_valid(&home_grid);
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -4164,6 +4201,18 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_CHROME_VISIBLE, visibility.header | (visibility.footer << 1));
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_READER_PROGRESS, progress_bar.on);
     if (err == ESP_OK && version >= 33) err = PLAN_U8("home_regions", regions.value);
+    char legacy_grid_encoded[APP_HOME_GRID_STR_CAP] = {0};
+    if (err == ESP_OK && version >= 71) {
+        err = PLAN_STR("home_grid", home_grid.encoded);
+        if (err == ESP_OK) err = PLAN_U8("home_card", home_grid.card_style);
+    } else if (err == ESP_OK && version >= 33) {
+        app_home_grid_t legacy_grid;
+        if (app_home_grid_from_legacy_value(regions.value, &legacy_grid) &&
+            app_home_grid_encode(&legacy_grid, legacy_grid_encoded)) {
+            err = PLAN_STR("home_grid", legacy_grid_encoded);
+        }
+        if (err == ESP_OK) err = PLAN_U8("home_card", APP_HOME_CARD_STYLE_SOFT);
+    }
     for (unsigned i = 0; i < EXTRA_KEYS && err == ESP_OK; ++i) err = PLAN_U8(s_extra_names[i], extra[i]);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_UP_ACTION, up_action.action);
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_FONTS, book_fonts.on);
@@ -4344,6 +4393,12 @@ esp_err_t app_settings_backup_restore(void) {
     }
     if (version >= 51) s_language = lang[0];
     if (version >= 33) app_home_components_apply(regions.value);
+    if (version >= 71) {
+        app_home_grid_apply_encoded(home_grid.encoded);
+        app_home_card_style_apply(home_grid.card_style);
+    } else if (version >= 33) {
+        app_home_card_style_apply(APP_HOME_CARD_STYLE_SOFT);
+    }
     memcpy(s_reader_keys, keys.actions, sizeof(s_reader_keys));
     s_reader_hold_action = hold.action;
     s_reader_double_action = double_action.action;

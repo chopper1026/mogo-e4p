@@ -9,7 +9,9 @@
  */
 #include "../ui/ui_locale.h"
 #include "ui_reading_journal.h"
+#include "ui_home_grid.h"
 #include "ui_kit.h"
+#include "ui_home_card.h"
 #include "ui_nav_layout.h"
 #include <math.h>
 #include <stdio.h>
@@ -727,16 +729,29 @@ static void collect_monthly_series(const reading_journal_model_t *model, const r
     }
 }
 
-/* ---- 首页组件（684×472） / Home Widget (684x472) ---- */
+/* ---- 首页组件（兼容 684×472 及 Bento 四尺寸） / Home Widget (Legacy 684x472 & Bento Sizes) ---- */
+
+static bool is_legacy_journal_region(EpdRect region) {
+    return region.x == 0 && region.width == 684 && region.height == 472 &&
+           (region.y == 168 || region.y == 640);
+}
 
 static EpdRect widget_style_pill_rect(EpdRect region) {
-    // 放大右上角三样式胶囊（204×52，单格 66×46）确保拇指精准点按。
-    // Enlarged 204x52 style switcher pill (66x46 per icon) for effortless thumb accuracy.
-    return (EpdRect){region.x + 408, region.y + 12, 204, 52};
+    if (is_legacy_journal_region(region)) {
+        // 放大右上角三样式胶囊（204×52，单格 66×46）确保拇指精准点按。
+        // Enlarged 204x52 style switcher pill (66x46 per icon) for effortless thumb accuracy.
+        return (EpdRect){region.x + 408, region.y + 12, 204, 52};
+    }
+    if (ui_home_card_size_for_rect(region) == UI_HOME_SIZE_2X2) {
+        const EpdRect face = ui_home_card_face_rect(region);
+        return (EpdRect){face.x + face.width - 248, face.y + 12, 198, 48};
+    }
+    return (EpdRect){0};
 }
 
 int ui_reading_journal_widget_style_hit(EpdRect region, int x, int y) {
     EpdRect pill = widget_style_pill_rect(region);
+    if (pill.width <= 0 || pill.height <= 0) return -1;
     // 扩大垂直容差使手指点按轻松精准。/ Generous vertical touch target around the pill.
     EpdRect hit_box = {pill.x - 6, pill.y - 8, pill.width + 12, pill.height + 16};
     if (x < hit_box.x || x >= hit_box.x + hit_box.width || y < hit_box.y || y >= hit_box.y + hit_box.height)
@@ -747,10 +762,251 @@ int ui_reading_journal_widget_style_hit(EpdRect region, int x, int y) {
     return idx;
 }
 
+static void draw_bento_journal_widget(uint8_t *fb, EpdRect region, const reading_journal_model_t *model,
+                                      const reading_journal_date_t *today, reading_stats_style_t style,
+                                      const char *notice) {
+    const ui_home_card_size_t sz = ui_home_card_size_for_rect(region);
+    if ((unsigned)style >= READING_STATS_STYLE_COUNT) style = READING_STATS_STYLE_HEATMAP;
+    const EpdRect face = ui_home_card_begin(fb, region);
+    const int left = face.x, top = face.y, w = face.width, h = face.height;
+
+    const bool has_notice_block = (notice && *notice && (!today || !today->serial || strcmp(notice, "未检测到存储卡") == 0));
+    reading_journal_totals_t today_tot = (today && today->serial && model)
+                                             ? reading_journal_totals(model, (unsigned)today->day)
+                                             : (reading_journal_totals_t){0};
+
+    if (sz == UI_HOME_SIZE_1X1) {
+        text_ink(fb, left + 20, top + 30, 24, "阅读统计", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        ui_draw_icon(fb, left + w - 26, top + 30, 20, UI_ICON_CHEVRON_RIGHT, INK_BLACK);
+
+        if (has_notice_block) {
+            fitted_ink(fb, left + w / 2, top + h / 2, 21, notice, w - 40, EPD_DRAW_ALIGN_CENTER, INK_CHARCOAL);
+        } else {
+            text_ink(fb, left + 20, top + 64, 19, "今日阅读", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+            draw_hero_duration(fb, left + 20, top + 106, today_tot.milliseconds, 44, 21, w - 40, INK_WHITE);
+            unsigned mins = (unsigned)(today_tot.milliseconds / 60000u);
+            unsigned pct = mins >= 30u ? 100u : (mins * 100u) / 30u;
+            EpdRect track = {left + 20, top + 144, w - 40, 8};
+            ui_fill_round_rect_raw(fb, track, 4, INK_TRACK);
+            if (pct > 0u) {
+                int fw = (int)((unsigned)track.width * pct / 100u);
+                if (fw < 8) fw = 8;
+                ui_fill_round_rect_raw(fb, (EpdRect){track.x, track.y, fw, track.height}, 4, INK_BLACK);
+            }
+            char foot[64] = "";
+            if (today && today->serial && model) {
+                reading_streak_view_t st = reading_journal_streak_view(model, today);
+                reading_journal_totals_t month_tot = reading_journal_totals(model, 0);
+                if (st.valid && st.days > 0) {
+                    snprintf(foot, sizeof(foot), ui_tr("连读 %u 天 · 本月 %u 天"), st.days, month_tot.days);
+                } else {
+                    snprintf(foot, sizeof(foot), ui_tr("本月已读 %u 天"), month_tot.days);
+                }
+            } else {
+                snprintf(foot, sizeof(foot), "%s", ui_tr("点击查看手账"));
+            }
+            fitted_ink(fb, left + 20, top + h - 30, 19, foot, w - 40, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        }
+        ui_home_card_end(fb, region);
+        return;
+    }
+
+    if (sz == UI_HOME_SIZE_2X1) {
+        // 左侧 KPI 摘要 (w ~ 216)，右侧紧凑图表 (w ~ 372) / Left KPI summary, right compact chart.
+        text_ink(fb, left + 22, top + 30, 25, "阅读统计", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        if (has_notice_block) {
+            fitted_ink(fb, left + w / 2, top + h / 2 + 8, 23, notice, w - 48, EPD_DRAW_ALIGN_CENTER, INK_CHARCOAL);
+            ui_home_card_end(fb, region);
+            return;
+        }
+        text_ink(fb, left + 22, top + 66, 20, "今日阅读", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        draw_hero_duration(fb, left + 22, top + 108, today_tot.milliseconds, 44, 21, 198, INK_WHITE);
+        unsigned mins = (unsigned)(today_tot.milliseconds / 60000u);
+        unsigned pct = mins >= 30u ? 100u : (mins * 100u) / 30u;
+        EpdRect track = {left + 22, top + 144, 188, 7};
+        ui_fill_round_rect_raw(fb, track, 3, INK_TRACK);
+        if (pct > 0u) {
+            int fw = (int)((unsigned)track.width * pct / 100u);
+            if (fw < 8) fw = 8;
+            ui_fill_round_rect_raw(fb, (EpdRect){track.x, track.y, fw, track.height}, 3, INK_BLACK);
+        }
+        if (today && today->serial && model) {
+            reading_journal_totals_t month_tot = reading_journal_totals(model, 0);
+            char mfoot[64];
+            snprintf(mfoot, sizeof(mfoot), ui_tr("%d月已读 %u 天"), today->month, month_tot.days);
+            fitted_ink(fb, left + 22, top + h - 30, 19, mfoot, 196, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        }
+        fill_rect(fb, left + 226, top + 20, 1, h - 40, INK_RULE);
+
+        EpdRect chart_area = {left + 240, top + 16, w - 262, h - 32};
+        if (today && today->serial && model) {
+            if (style == READING_STATS_STYLE_HEATMAP) {
+                draw_heatmap_grid(fb, chart_area, model, today, READING_STATS_METRIC_DURATION, 10u, false);
+            } else if (style == READING_STATS_STYLE_BAR) {
+                uint32_t vals[10];
+                char labels[10][16];
+                collect_daily_series(model, today, 10u, READING_STATS_METRIC_DURATION, vals, labels);
+                draw_bar_series(fb, chart_area, vals, labels, 10u, READING_STATS_METRIC_DURATION, "近10天", false);
+            } else {
+                uint32_t vals[14];
+                char labels[14][16];
+                collect_daily_series(model, today, 14u, READING_STATS_METRIC_DURATION, vals, labels);
+                draw_curve_series(fb, chart_area, vals, labels, 14u, READING_STATS_METRIC_DURATION, "近14天", false);
+            }
+        }
+        ui_home_card_end(fb, region);
+        return;
+    }
+
+    if (sz == UI_HOME_SIZE_1X2) {
+        text_ink(fb, left + 20, top + 30, 26, "阅读统计", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        ui_draw_icon(fb, left + w - 26, top + 30, 20, UI_ICON_CHEVRON_RIGHT, INK_BLACK);
+        if (has_notice_block) {
+            fitted_ink(fb, left + w / 2, top + h / 2, 22, notice, w - 40, EPD_DRAW_ALIGN_CENTER, INK_CHARCOAL);
+            ui_home_card_end(fb, region);
+            return;
+        }
+        text_ink(fb, left + 20, top + 68, 20, "今日阅读", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        draw_hero_duration(fb, left + 20, top + 110, today_tot.milliseconds, 46, 22, w - 40, INK_WHITE);
+        char kpi[64];
+        snprintf(kpi, sizeof(kpi), ui_tr("%lu 本 · %lu 翻页"),
+                 (unsigned long)today_tot.books, (unsigned long)today_tot.turns);
+        fitted_ink(fb, left + 20, top + 150, 20, kpi, w - 40, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        fill_rect(fb, left + 20, top + 174, w - 40, 1, INK_RULE);
+
+        EpdRect chart_area = {left + 18, top + 184, w - 36, 214};
+        if (today && today->serial && model) {
+            if (style == READING_STATS_STYLE_HEATMAP) {
+                draw_heatmap_grid(fb, chart_area, model, today, READING_STATS_METRIC_DURATION, 7u, false);
+            } else if (style == READING_STATS_STYLE_BAR) {
+                uint32_t vals[7];
+                char labels[7][16];
+                collect_daily_series(model, today, 7u, READING_STATS_METRIC_DURATION, vals, labels);
+                draw_bar_series(fb, chart_area, vals, labels, 7u, READING_STATS_METRIC_DURATION, "近7天", false);
+            } else {
+                uint32_t vals[14];
+                char labels[14][16];
+                collect_daily_series(model, today, 14u, READING_STATS_METRIC_DURATION, vals, labels);
+                draw_curve_series(fb, chart_area, vals, labels, 14u, READING_STATS_METRIC_DURATION, "近14天", false);
+            }
+            reading_journal_totals_t month_tot = reading_journal_totals(model, 0);
+            char dur[32], foot[64];
+            format_duration_short(month_tot.milliseconds, dur, sizeof(dur));
+            snprintf(foot, sizeof(foot), ui_tr("%d月 %u 天 · %s"), today->month, month_tot.days, dur);
+            fitted_ink(fb, left + 20, top + h - 28, 20, foot, w - 40, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        }
+        ui_home_card_end(fb, region);
+        return;
+    }
+
+    // UI_HOME_SIZE_2X2 (628x452 Bento card)
+    const int pad = 24;
+    const int inner_w = w - pad * 2;
+    text_ink(fb, left + pad, top + 36, 30, "阅读统计", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+    if (today && today->serial) {
+        char date_s[32];
+        snprintf(date_s, sizeof(date_s), "%02d.%02d %s", today->month, today->day, ui_tr(k_week_full[today->weekday]));
+        int title_w = ui_text_fixed_width_px(30, ui_tr("阅读统计"));
+        text_ink(fb, left + pad + title_w + 12, top + 38, 22, date_s, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+    }
+
+    EpdRect pill = widget_style_pill_rect(region);
+    ui_fill_round_rect_raw(fb, pill, 24, INK_WHITE);
+    ui_draw_round_rect_raw(fb, pill, 24, 0x33);
+    int seg_w = (pill.width - 6) / 3;
+    for (unsigned s = 0; s < 3u; ++s) {
+        EpdRect seg = {pill.x + 3 + (int)s * seg_w, pill.y + 3, seg_w, pill.height - 6};
+        if (style == (reading_stats_style_t)s) ui_fill_round_rect_raw(fb, seg, 21, INK_BLACK);
+        draw_micro_style_icon(fb, seg.x + seg.width / 2, seg.y + seg.height / 2,
+                              (reading_stats_style_t)s, style == (reading_stats_style_t)s);
+    }
+    ui_draw_icon(fb, left + w - pad - 4, top + 36, 22, UI_ICON_CHEVRON_RIGHT, INK_BLACK);
+
+    text_ink(fb, left + pad, top + 78, 22, "今日阅读", EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+    draw_hero_duration(fb, left + pad, top + 120, today_tot.milliseconds, 52, 24, 290, INK_WHITE);
+
+    const char *kpi_lbl[3] = {"本书", "章", "翻页"};
+    unsigned long kpi_val[3] = {today_tot.books, (unsigned long)today_tot.chapters, (unsigned long)today_tot.turns};
+    int col_x[3] = {left + w - 224, left + w - 138, left + w - 54};
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) fill_rect(fb, col_x[i] - 42, top + 82, 1, 52, INK_RULE);
+        char vbuf[24];
+        snprintf(vbuf, sizeof(vbuf), "%lu", kpi_val[i]);
+        fitted_ink(fb, col_x[i], top + 98, 30, vbuf, 74, EPD_DRAW_ALIGN_CENTER, INK_BLACK);
+        text_ink(fb, col_x[i], top + 131, 21, kpi_lbl[i], EPD_DRAW_ALIGN_CENTER, INK_BLACK);
+    }
+
+    fill_rect(fb, left + pad, top + 154, inner_w, 1, INK_RULE);
+
+    EpdRect chart_area = {left + pad, top + 162, inner_w, 224};
+    if (has_notice_block) {
+        EpdRect card = {left + pad, top + 194, inner_w, 152};
+        ui_fill_round_rect_raw(fb, card, 16, INK_TINT);
+        ui_draw_round_rect_raw(fb, card, 16, INK_RULE);
+        ui_draw_icon(fb, left + w / 2, top + 246, 36, UI_ICON_CHART_COLUMN, INK_MID);
+        fitted_ink(fb, left + w / 2, top + 300, 24, notice, inner_w - 40, EPD_DRAW_ALIGN_CENTER, INK_CHARCOAL);
+    } else if (today && today->serial && model) {
+        if (style == READING_STATS_STYLE_HEATMAP) {
+            draw_heatmap_grid(fb, chart_area, model, today, READING_STATS_METRIC_DURATION, 16u, false);
+        } else if (style == READING_STATS_STYLE_BAR) {
+            uint32_t vals[14];
+            char labels[14][16];
+            collect_daily_series(model, today, 14u, READING_STATS_METRIC_DURATION, vals, labels);
+            draw_bar_series(fb, chart_area, vals, labels, 14u, READING_STATS_METRIC_DURATION, "近14天阅读时长", false);
+        } else {
+            uint32_t vals[30];
+            char labels[30][16];
+            collect_daily_series(model, today, 30u, READING_STATS_METRIC_DURATION, vals, labels);
+            draw_curve_series(fb, chart_area, vals, labels, 30u, READING_STATS_METRIC_DURATION, "近30天阅读趋势", false);
+        }
+    }
+
+    fill_rect(fb, left + pad, top + 394, inner_w, 1, INK_TRACK);
+    if (notice && *notice) {
+        fitted_ink(fb, left + pad, top + 420, 20, notice, inner_w, EPD_DRAW_ALIGN_LEFT, INK_MID);
+    } else if (today && today->serial && model) {
+        reading_journal_totals_t month_tot = reading_journal_totals(model, 0);
+        char dur[32], left_s[96];
+        format_duration_short(month_tot.milliseconds, dur, sizeof(dur));
+        snprintf(left_s, sizeof(left_s), ui_tr("%d月已读 %u 天 · %s"), today->month, month_tot.days, dur);
+        fitted_ink(fb, left + pad, top + 420, 21, left_s, 316, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+
+        const reading_journal_record_t *latest = reading_journal_at(model, (unsigned)today->day, 0);
+        if (latest) {
+            char suffix[24] = "";
+            if (latest->end_pct != READING_STATS_PCT_UNKNOWN)
+                snprintf(suffix, sizeof(suffix), " · %u%%", (unsigned)latest->end_pct);
+            int max_rw = 250;
+            int suf_w = suffix[0] ? ui_text_fixed_width_px(21, suffix) : 0;
+            int dots_w = ui_text_fixed_width_px(21, "...");
+            char tbuf[140];
+            snprintf(tbuf, sizeof(tbuf), "%s", latest->title);
+            bool clipped = false;
+            while (*tbuf && ui_text_fixed_width_px(21, tbuf) + (clipped ? dots_w : 0) + suf_w > max_rw) {
+                size_t n = strlen(tbuf) - 1;
+                while (n && ((uint8_t)tbuf[n] & 0xC0u) == 0x80u) --n;
+                tbuf[n] = 0;
+                clipped = true;
+            }
+            char right_s[176];
+            snprintf(right_s, sizeof(right_s), "%s%s%s", tbuf, clipped ? "..." : "", suffix);
+            text_ink(fb, left + w - pad, top + 420, 21, right_s, EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
+        } else {
+            text_ink(fb, left + w - pad, top + 420, 21, "点击查看详情", EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
+        }
+    }
+    ui_home_card_end(fb, region);
+}
+
 void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journal_model_t *model,
                                const reading_journal_date_t *today, reading_stats_style_t style,
                                const char *notice) {
-    if (region.x || region.width != 684 || region.height != 472 || (region.y != 168 && region.y != 640)) return;
+    if (!fb || region.width < 200 || region.height < 160 || region.x < 0 || region.y < 0 ||
+        region.x + region.width > UI_LOCK_WIDTH || region.y + region.height > UI_LOCK_HEIGHT) return;
+    if (!is_legacy_journal_region(region)) {
+        draw_bento_journal_widget(fb, region, model, today, style, notice);
+        return;
+    }
     int top = region.y;
     if ((unsigned)style >= READING_STATS_STYLE_COUNT) style = READING_STATS_STYLE_HEATMAP;
     fill_rect(fb, 0, top, 684, 472, INK_WHITE);

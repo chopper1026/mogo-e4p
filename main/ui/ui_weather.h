@@ -4,6 +4,7 @@
  */
 #pragma once
 #include "epdiy.h"
+#include "ui_home_grid.h"
 #include "weather_service.h"
 typedef enum { UI_WEATHER_NONE, UI_WEATHER_CITY, UI_WEATHER_TODAY, UI_WEATHER_TOMORROW, UI_WEATHER_REFRESH, UI_WEATHER_SETTINGS } ui_weather_action_t;
 bool ui_weather_prepare(void);
@@ -26,8 +27,8 @@ bool ui_weather_poll(const app_weather_view_t *view, int64_t now);
 /// 宿主可测试的无硬件 8 位灰度装载接口：经 E0470 色调曲线与 4x4 有序抖动压入指定场景 4bpp 槽位。
 /// Host-testable loader: applies E0470 tone curve + 4x4 Bayer dither to a 684x472 gray8 image into the scene cache.
 bool ui_weather_set_scene_gray8(weather_scene_t scene, const uint8_t *gray, int width, int height);
-/// 绘制屏内684×472组件区；不分配暂存，不访问 TF 卡，不改变天气状态。
-/// Paint an on-screen 684x472 region without scratch allocation, TF I/O or weather-state changes.
+/// 绘制屏内天气组件区（兼容 684×472 及 Bento 2×2/2×1/1×2/1×1 四种尺寸）；不分配暂存，不访问 TF 卡，不改变天气状态。
+/// Paint an on-screen weather region (legacy 684x472 or Bento 2x2/2x1/1x2/1x1) without scratch allocation, TF I/O or weather-state changes.
 void ui_weather_draw(uint8_t *fb, EpdRect region, bool tomorrow, const app_weather_view_t *view, int64_t now);
 /// 使用与绘制一致的组件区域，边界外不命中。/ Hit-test the same region as drawing, excluding its outer boundary.
 ui_weather_action_t ui_weather_hit(EpdRect region, int x, int y);

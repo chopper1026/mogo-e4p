@@ -65,6 +65,7 @@ static void ui_clear_page(uint8_t *f){memset(f,255,684*1216/2);}
         "ui_read_pixel", "ui_text_use_builtin", "ui_text_fixed_context_width_px",
         "ui_text_fixed_width_px", "ui_text_fixed_context_vc", "ui_text_fixed_vc",
         "ui_text_fixed_context_aa_vc"))
+    code += '\nstatic uint8_t s_test_card_style = 0;\nuint8_t app_home_card_style(void){return s_test_card_style;}\n#include "ui_home_card.h"\n'
     code += r'''
 static unsigned text_checks;
 static int allowed_top=0,allowed_bottom=1216;

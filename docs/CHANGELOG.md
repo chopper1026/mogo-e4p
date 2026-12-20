@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 首页升级为 2 列 × 4 行多尺寸 Bento 自由组合网格，最近阅读、天气、阅读统计、迷你书库全部支持 `1×1 / 2×1 / 1×2 / 2×2` 四种尺寸并可同屏混排；长按首页原地进入 1:1 编辑态支持套用 4 套预设模板、调整尺寸、空位添加、移动与同尺寸互换且每步即时保存。「首页组件」外观页重组为「卡片与组件」「题头与菜单栏」两组并新增「卡片边框」切换（默认「细灰圆角」，可选「墨框纸影」），旧布局无损迁移并随 v71 设置备份保存。/ Upgraded Home to a free 2×4 multi-size Bento grid where Recent Reading, Weather, Reading Stats and Mini Library each support 1×1, 2×1, 1×2 and 2×2 sizes; long-pressing Home enters 1:1 inline edit mode with four layout presets, resizing, adding, moving and same-size swapping with instant saves. Streamlined Home Components into Cards & Widgets and Header & Navigation Bar groups with a selectable Card Border style (Soft Rounded default or Ink Paper Lift), lossless legacy migration and v71 settings backup.
+
 - 「菜单栏背景」升级为与主题背景一致的两级管理页，支持顶部总开关、实时底栏预览、同步官网多套 684×104 菜单栏系列（支持国内镜像主备）、整套或单张按需下载与离线选用。/ Redesigned Navigation Backdrop as a two-tier manager matching Theme Background, with a master toggle, live footer preview, multi-pack 684×104 catalog sync (with signed mirror failover), pack/item downloads and offline selection.
 
 - 首页组件可单独设置菜单栏主题，点「菜单栏背景」进入新页面看图选择。经典、索引页签、墨色圆章都能搭配远山落日、猫的书房、星际漫游、旷野列车，也可选择无背景。四个主页面共用，v70 设置备份保存主题与内置背景组合。/ Pair Classic, Tabs or Ink seal with a backdrop from the new gallery (Sunset, Cat study, Space or Train) or leave the background blank. All four main pages share both choices, with the theme and built-in fallback included in v70 backups.

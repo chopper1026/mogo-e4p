@@ -109,4 +109,8 @@
 - [docs/development/INDEX.md](INDEX.md)
 - [docs/ota-release-notes/README.md](../ota-release-notes/README.md)
 
+## 设计与草稿
+
+- [docs/development/designs/HOME_BENTO_GRID.md](designs/HOME_BENTO_GRID.md)
+
 本地过程记忆：`docs/local/tidy/changes/`，不在共享分类表列出。

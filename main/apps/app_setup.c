@@ -21,7 +21,7 @@
 static app_setup_mode_t mode;
 static ui_language_t preview;
 static setup_step_t step;
-static app_home_widget_t slots[2];
+static app_home_preset_t selected_preset;
 static const char* notice;
 static bool pending, returning_from_wifi;
 static bool wifi_ready;
@@ -33,10 +33,15 @@ static unsigned progress;
 static bool installed, load_slots;
 static int64_t last_meter_ms;
 static const bool full_modes[] = { true, true, false, false };
-static const char* const widgets[] = { "最近阅读", "天气", "留白", "阅读统计", "迷你书库" };
-static const app_home_widget_t choices[] = { APP_HOME_WIDGET_READING, APP_HOME_WIDGET_MINI_LIBRARY,
-                                             APP_HOME_WIDGET_WEATHER, APP_HOME_WIDGET_JOURNAL,
-                                             APP_HOME_WIDGET_EMPTY };
+static const char* const preset_names[APP_HOME_PRESET_COUNT] = {
+    "全能四件套", "错落四件套", "双栏四件套", "经典双大卡"
+};
+static const char* const preset_descs[APP_HOME_PRESET_COUNT] = {
+    "2×2 阅读 + 2×1 天气 + 1×1 统计与书库",
+    "2×2 阅读 + 1×2 天气 + 1×1 统计与书库",
+    "1×2 阅读与书库 + 2×1 天气与统计",
+    "2×2 最近阅读 + 2×2 天气预报"
+};
 const app_desc_t* app_setup_start(app_setup_mode_t requested) {
     mode = requested;
     preview = ui_language();
@@ -70,7 +75,17 @@ static void enter(app_ctx_t* ctx) {
         load_slots = false;
         app_weather_init();
         app_home_components_init(app_weather_view()->enabled);
-        for (unsigned i = 0; i < 2; i++) slots[i] = app_home_component_at(i);
+        selected_preset = APP_HOME_PRESET_ALL_IN_ONE;
+        const app_home_grid_t* cur = app_home_grid_get();
+        for (unsigned p = 0; p < APP_HOME_PRESET_COUNT; ++p) {
+            app_home_grid_t candidate;
+            app_home_grid_preset((app_home_preset_t)p, &candidate);
+            if (cur->count == candidate.count &&
+                memcmp(cur->items, candidate.items, cur->count * sizeof(cur->items[0])) == 0) {
+                selected_preset = (app_home_preset_t)p;
+                break;
+            }
+        }
     }
     if (step == SETUP_WIFI || returning_from_wifi) {
         read_wifi();
@@ -110,8 +125,8 @@ static bool has_back(void) {
 static EpdRect language_row(int i) {
     return (EpdRect){ LEFT, 356 + i * 143, WIDTH, 143 };
 }
-static EpdRect widget_cell(int i, int slot) {
-    return (EpdRect){ 356 + slot * 144, ROW_Y + i * ROW_H, 144, ROW_H };
+static EpdRect preset_row(unsigned i) {
+    return (EpdRect){ LEFT, 356 + (int)i * 138, WIDTH, 122 };
 }
 static EpdRect action_rect(bool primary) {
     bool split = (step == SETUP_WIFI && !wifi_ready) ||
@@ -238,28 +253,39 @@ static void draw_meter(uint8_t* fb) {
     text_box(
         fb, (EpdRect){ 540, meter.y, 104, meter.height }, 30, pct, EPD_DRAW_ALIGN_RIGHT, false);
 }
-static EpdRect mark_rect(int row, int slot) {
-    EpdRect r = widget_cell(row, slot);
-    return (EpdRect){ r.x + r.width / 2 - 14, r.y + r.height / 2 - 14, 28, 28 };
-}
-static void draw_choice(uint8_t* fb, int row, int slot) {
-    EpdRect r = mark_rect(row, slot);
-    radio_mark(fb, r.x + 14, r.y + 14, slots[slot] == choices[row]);
+static void draw_preset_wireframe(uint8_t* fb, EpdRect box, app_home_preset_t preset) {
+    ui_fill_round_rect_raw(fb, box, 10, 0xF0);
+    ui_draw_round_rect_raw(fb, box, 10, 0x80);
+    app_home_grid_t g;
+    app_home_grid_preset(preset, &g);
+    const int pad = 6, gap = 3;
+    int cw = (box.width - pad * 2 - gap) / 2;
+    int ch = (box.height - pad * 2 - gap * 3) / 4;
+    for (unsigned i = 0; i < g.count; ++i) {
+        const app_home_grid_item_t* it = &g.items[i];
+        EpdRect cell = {
+            box.x + pad + (int)it->col * (cw + gap),
+            box.y + pad + (int)it->row * (ch + gap),
+            (int)it->w * cw + ((int)it->w - 1) * gap,
+            (int)it->h * ch + ((int)it->h - 1) * gap,
+        };
+        ui_fill_round_rect_raw(fb, cell, 4, it->widget == APP_HOME_WIDGET_READING ? 0x30 : 0xFF);
+        ui_draw_round_rect_raw(fb, cell, 4, 0x30);
+    }
 }
 static void draw_layout(uint8_t* fb) {
-    for (int slot = 0; slot < 2; ++slot) {
-        EpdRect r = widget_cell(0, slot);
-        text_box(
-            fb, (EpdRect){ r.x + 4, ROW_Y - 84, r.width - 8, 80 }, 25,
-            slot ? "下方区域" : "上方区域", EPD_DRAW_ALIGN_CENTER, false);
+    for (unsigned p = 0; p < APP_HOME_PRESET_COUNT; ++p) {
+        EpdRect r = preset_row(p);
+        bool on = selected_preset == (app_home_preset_t)p;
+        ui_draw_round_rect_raw(fb, r, 16, on ? 0 : 0x90);
+        if (on) ui_draw_round_rect_raw(fb, ui_inset_rect(r, 1), 15, 0);
+        draw_preset_wireframe(fb, (EpdRect){ r.x + 16, r.y + 15, 62, 92 }, (app_home_preset_t)p);
+        left(fb, (EpdRect){ r.x + 96, r.y + 16, r.width - 156, 44 }, 28, preset_names[p]);
+        left(fb, (EpdRect){ r.x + 96, r.y + 62, r.width - 156, 44 }, 21, preset_descs[p]);
+        radio_mark(fb, r.x + r.width - 34, r.y + r.height / 2, on);
     }
-    for (int i = 0; i < 5; ++i) {
-        EpdRect r = widget_cell(i, 0);
-        rule(fb, r.y);
-        left(fb, (EpdRect){ LEFT + 4, r.y + 4, 300, r.height - 8 }, 33, widgets[choices[i]]);
-        for (int slot = 0; slot < 2; ++slot) draw_choice(fb, i, slot);
-    }
-    rule(fb, widget_cell(5, 0).y);
+    text_box(fb, (EpdRect){ LEFT, 916, WIDTH, 48 }, 22, "进入首页后，长按组件区可随时自由拼接",
+             EPD_DRAW_ALIGN_CENTER, false);
 }
 static bool download_is_primary(void) {
     return mode == APP_SETUP_FONT_ONLY || preview != UI_LANG_EN;
@@ -369,23 +395,11 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
         return APP_REDRAW_PAGE;
     }
     if (step == SETUP_HOME) {
-        for (int s = 0; s < 2; ++s) {
-            for (int i = 0; i < 5; ++i) {
-                if (!ui_rect_hit(widget_cell(i, s), x, y) || choices[i] == slots[s]) continue;
-                app_home_widget_t before[] = { slots[0], slots[1] };
-                if (choices[i] != APP_HOME_WIDGET_EMPTY && choices[i] == slots[1 - s])
-                    slots[1 - s] = slots[s];
-                slots[s] = choices[i];
-                dirty = mark_rect(i, s);
-                for (int col = 0; col < 2; ++col) {
-                    for (int row = 0; row < 5; ++row) {
-                        if ((before[col] == choices[row]) == (slots[col] == choices[row])) continue;
-                        draw_choice(ctx->fb, row, col);
-                        dirty = ui_rect_union(dirty, mark_rect(row, col));
-                    }
-                }
-                return APP_REDRAW_AREA;
-            }
+        for (unsigned p = 0; p < APP_HOME_PRESET_COUNT; ++p) {
+            if (!ui_rect_hit(preset_row(p), x, y) || selected_preset == (app_home_preset_t)p) continue;
+            selected_preset = (app_home_preset_t)p;
+            notice = NULL;
+            return APP_REDRAW_PAGE;
         }
     }
     bool skip = step == SETUP_FONT && !installed;
@@ -402,7 +416,7 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
             ctx->request_app = app_at(3);
         else
             advance(SETUP_HOME);
-    } else if (!app_home_components_save_pair(slots[0], slots[1]))
+    } else if (!app_home_grid_apply_preset(selected_preset))
         notice = "保存失败，请重试";
     else if (advance(SETUP_DONE))
         ctx->request_app = app_home_page();

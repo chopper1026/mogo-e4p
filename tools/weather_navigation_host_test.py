@@ -32,6 +32,7 @@ unit = r'''
 #define EXT_RAM_BSS_ATTR
 #define ui_tr(s) (s)
 typedef struct {int x,y,width,height;} EpdRect;
+#include "ui_home_grid.h"
 typedef struct {bool touched;int count,x,y;} touch_t;
 typedef struct {uint8_t *fb;int64_t now_ms;bool request_return,consumed,released;touch_t *touch;const int *request_app;void *hl;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
@@ -52,7 +53,7 @@ enum {
     UI_ICON_HOUSE, UI_ICON_CHEVRON_LEFT, UI_ICON_CHEVRON_RIGHT, UI_ICON_RADIO_TOWER,
     UI_ICON_BOOK_OPEN, UI_ICON_LIBRARY_BIG, UI_ICON_SUN, UI_ICON_EYE_CLOSED,
     UI_ICON_BOOKMARK, UI_ICON_CHART_COLUMN, UI_ICON_CHECK, UI_ICON_REFRESH_CW,
-    UI_ICON_DOWNLOAD, UI_ICON_ROTATE_CW,
+    UI_ICON_DOWNLOAD, UI_ICON_ROTATE_CW, UI_ICON_SLIDERS_HORIZONTAL,
 };
 enum {UI_KEY_1,UI_KEY_2,UI_KEY_3};
 #define UI_NAV_TOP 1112
@@ -150,11 +151,17 @@ static bool app_settings_set_nav_background(app_nav_background_t bg) {
     if (layout_save_ok) { nav_background = bg; nav_key[0] = 0; }
     return layout_save_ok;
 }
-static uint8_t reading_style, stats_style;
+static uint8_t reading_style, stats_style, card_style;
 uint8_t app_home_reading_style(void) { return reading_style; }
 bool app_home_set_reading_style(uint8_t style) {
     assert(style < APP_HOME_READING_STYLE_COUNT);
     if (layout_save_ok) reading_style = style;
+    return layout_save_ok;
+}
+uint8_t app_home_card_style(void) { return card_style; }
+bool app_home_set_card_style(uint8_t style) {
+    assert(style < APP_HOME_CARD_STYLE_COUNT);
+    if (layout_save_ok) card_style = style;
     return layout_save_ok;
 }
 uint8_t app_home_stats_style(void) { return stats_style; }
@@ -177,6 +184,18 @@ bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bott
     if (layout_save_ok) { slots[0] = top; slots[1] = bottom; }
     return layout_save_ok;
 }
+static app_home_grid_t mock_grid = {
+    .count = 4,
+    .items = {
+        {APP_HOME_WIDGET_READING, 0, 0, 2, 2},
+        {APP_HOME_WIDGET_WEATHER, 0, 2, 2, 1},
+        {APP_HOME_WIDGET_JOURNAL, 0, 3, 1, 1},
+        {APP_HOME_WIDGET_MINI_LIBRARY, 1, 3, 1, 1},
+    },
+};
+static int edit_home_opens;
+const app_home_grid_t *app_home_grid_get(void) { return &mock_grid; }
+void app_dashboard_open_edit(app_ctx_t *ctx) { (void)ctx; ++edit_home_opens; }
 bool app_home_has_widget(app_home_widget_t widget) { return slots[0] == widget || slots[1] == widget; }
 
 static weather_bg_status_t s_wb_status = {0};
@@ -457,7 +476,7 @@ static int ui_text_fit_px(int px,int width,int height,const char *value){
     while(px>0 && (px>height || ui_text_fixed_width_px(px,value)>width)) --px;
     return px;
 }
-static void ui_text_title_bold_vc(uint8_t *fb,int x,int y,int px,const char *value,const char *sample,enum EpdFontFlags align){
+static void __attribute__((unused)) ui_text_title_bold_vc(uint8_t *fb,int x,int y,int px,const char *value,const char *sample,enum EpdFontFlags align){
     (void)sample;ui_text_fixed_vc(fb,x,y,px,value,align,false);
 }
 static void ui_text_title_ink_vc(uint8_t *fb,int x,int y,int px,const char *value,const char *sample,enum EpdFontFlags align,uint8_t ink,uint8_t paper){
@@ -467,9 +486,14 @@ static bool ui_rect_hit(EpdRect r,uint16_t x,uint16_t y){return x>=r.x&&x<r.x+r.
 static void ui_text_input_draw(uint8_t *fb,int *edit,EpdRect rect,int px,bool masked,void *suffix){(void)fb;(void)edit;(void)rect;(void)px;(void)masked;(void)suffix;++fields;}
 static void ui_keyboard_draw(uint8_t *fb,int top){(void)fb;assert(top==560);++draws;}
 void ui_weather_draw(uint8_t *fb,EpdRect region,bool tomorrow,const app_weather_view_t *v,int64_t now){(void)fb;assert(region.x==0&&region.y==168&&region.width==684&&region.height==472);(void)tomorrow;(void)v;assert(now==1793579400);}
+static inline EpdRect ui_home_card_face_rect(EpdRect r){return ui_home_card_face_rect_for(r,app_home_card_style());}
 '''
 
-for name, path in (("valid_region", ROOT / "main/ui/ui_weather.c"),
+for name, path in (("is_bento_card_size", ROOT / "main/ui/ui_weather.c"),
+                   ("valid_region", ROOT / "main/ui/ui_weather.c"),
+                   ("is_legacy_full_region", ROOT / "main/ui/ui_weather.c"),
+                   ("bento_refresh_button", ROOT / "main/ui/ui_weather.c"),
+                   ("bento_tabs_rect", ROOT / "main/ui/ui_weather.c"),
                    ("refresh_button", ROOT / "main/ui/ui_weather.c"),
                    ("ui_weather_hit", ROOT / "main/ui/ui_weather.c")):
     unit += "\n" + function(name, path)
@@ -584,13 +608,15 @@ int main(void) {
     assert(keyboard_paint(&ctx, false) == APP_REDRAW_AREA && present(&ctx, APP_REDRAW_AREA));
     assert(refresh_intent == DISPLAY_REFRESH_FEEDBACK && refreshes == 3 && !present(&ctx, APP_REDRAW_PAGE));
 
-    // 3. Opening from Home slot honors requested slot
-    app_components_open_home(&ctx, APP_HOME_SLOT_COUNT); assert(!ctx.request_app);
+    // 3. Opening from Home slot forwards directly to Home 1:1 edit mode; app_components_open opens Appearance.
+    app_components_open_home(&ctx, APP_HOME_SLOT_COUNT); assert(!ctx.request_app && edit_home_opens == 0);
     view.enabled = true;
     app_components_open_home(&ctx, APP_HOME_SLOT_BOTTOM);
+    assert(edit_home_opens == 1);
+    app_components_open(&ctx, false);
     assert(ctx.request_app == &app_components);
     enter(&ctx);
-    assert(s_page == COMP_PAGE_HOME && s_editing_slot == APP_HOME_SLOT_BOTTOM && !s_tomorrow && s_home_tab == COMP_HOME_TAB_LAYOUT);
+    assert(s_page == COMP_PAGE_HOME && !s_tomorrow);
     assert(layout_inits == 1 && weather_inits == 1 && prepares == 1);
 
     // Opening directly to city picker
@@ -624,49 +650,27 @@ int main(void) {
         }
     }
 
-    // 横滑切换布局与外观，纵滑不翻页。/ Horizontal swipes switch tabs; vertical gestures stay put.
-    s_page = COMP_PAGE_HOME; s_editing_slot = APP_HOME_SLOT_TOP; s_home_tab = COMP_HOME_TAB_LAYOUT;
+    // 首页外观单页直接呈现，顶部「编辑首页布局」入口直跳首页编辑态。
+    // Home Appearance renders directly as one page with top Edit Home Layout entry jumping into Home edit mode.
+    s_page = COMP_PAGE_HOME;
     slots[0] = APP_HOME_WIDGET_READING; slots[1] = APP_HOME_WIDGET_WEATHER;
     render(&ctx, NULL);
-    assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_TABS);
-    assert(comp_horizontal_zone(&ctx, 340, UI_NAV_TOP) == APP_HORIZONTAL_DEFAULT);
+    assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_DEFAULT);
     ui_gesture_event_t ev = {UI_GESTURE_SWIPE_U, 340, 800, 340, 500};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_home_tab == COMP_HOME_TAB_LAYOUT);
-    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_L, 540, 500, 140, 500};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_home_tab == COMP_HOME_TAB_APPEARANCE);
-    render(&ctx, NULL);
-    assert(comp_step_tab(&ctx, -1) == APP_REDRAW_PAGE && s_home_tab == COMP_HOME_TAB_LAYOUT);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE);
+    assert(comp_step_tab(&ctx, -1) == APP_REDRAW_NONE);
+    int before_edit_opens = edit_home_opens;
+    tap_doc_rect(&ctx, edit_home_layout_row(), APP_REDRAW_NONE);
+    assert(edit_home_opens == before_edit_opens + 1);
 
-    // Tap bottom mini wireframe slot -> switches editing slot to BOTTOM
-    tap_doc_rect(&ctx, mini_slot_rect(APP_HOME_SLOT_BOTTOM), APP_REDRAW_PAGE);
-    assert(s_editing_slot == APP_HOME_SLOT_BOTTOM);
-
-    // Tap top slot selector card -> switches editing slot back to TOP
-    tap_doc_rect(&ctx, slot_card_rect(APP_HOME_SLOT_TOP), APP_REDRAW_PAGE);
-    assert(s_editing_slot == APP_HOME_SLOT_TOP);
-
-    // Tap swap button -> swaps top and bottom slots atomically
-    tap_doc_rect(&ctx, swap_slots_button(), APP_REDRAW_PAGE);
-    assert(slots[0] == APP_HOME_WIDGET_WEATHER && slots[1] == APP_HOME_WIDGET_READING);
-
-    // Tap each widget card for active slot (including EMPTY)
-    for (unsigned i = 0; i < 5; ++i) {
-        tap_doc_rect(&ctx, widget_card_rect(i), APP_REDRAW_PAGE);
-        assert(slots[s_editing_slot] == s_choices[i]);
+    // 两种卡片边框样式切换并回到默认细灰圆角。/ Toggle both card border styles back to default Soft Border.
+    assert(card_style == APP_HOME_CARD_STYLE_SOFT);
+    for (unsigned i = 1; i <= APP_HOME_CARD_STYLE_COUNT; ++i) {
+        tap_doc_rect(&ctx, card_style_row(), APP_REDRAW_PAGE);
+        assert(card_style == i % APP_HOME_CARD_STYLE_COUNT);
     }
-    assert(slots[0] == APP_HOME_WIDGET_EMPTY);
-
-    // Layout save failure displays notice and preserves slot
-    layout_save_ok = false;
-    tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
-    assert(slots[0] == APP_HOME_WIDGET_EMPTY && s_notice[0]);
-    layout_save_ok = true;
-    tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
-    assert(slots[0] == APP_HOME_WIDGET_WEATHER && !s_notice[0]);
 
     // 三种续读样式循环后回到书刊。/ Cycle through all reading styles back to Editorial.
-    tap_doc_rect(&ctx, home_seg_tab_rect(COMP_HOME_TAB_APPEARANCE), APP_REDRAW_PAGE);
-    assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     for (unsigned i = 1; i <= APP_HOME_READING_STYLE_COUNT; ++i) {
         tap_doc_rect(&ctx, reading_style_row(), APP_REDRAW_PAGE);
         assert(reading_style == i % APP_HOME_READING_STYLE_COUNT);
@@ -682,7 +686,7 @@ int main(void) {
         assert(s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0] && !backdrop_writes);
         assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_TABS);
         assert(comp_step_tab(&ctx, -1) == APP_REDRAW_NONE);
-        assert(s_home_tab == COMP_HOME_TAB_APPEARANCE && !backdrop_writes);
+        assert(!backdrop_writes);
         render(&ctx, NULL);
         assert(nav_preview_draws == (i ? 1u : 0u));
         // 进入内置精选详情页，四款内置底图单页展示。/ Open Built-in pack detail; all 4 built-ins render on 1 page.
@@ -699,9 +703,8 @@ int main(void) {
         }
         assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_NAV_BACKGROUND);
         assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
-        assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     }
-    tap_doc_rect(&ctx, (EpdRect){171, 1000, 171, 50}, APP_REDRAW_NONE);
+    tap_doc_rect(&ctx, (EpdRect){171, nav_background_row().y + nav_background_row().height + 8, 171, 40}, APP_REDRAW_NONE);
     layout_save_ok = false;
     tap_doc_rect(&ctx, nav_theme_row(), APP_REDRAW_PAGE);
     assert(nav_theme == APP_NAV_SEAL && s_notice[0]);
@@ -716,7 +719,6 @@ int main(void) {
     assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0]);
     eb = edge_back(&ctx);
     assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME && !s_notice[0]);
-    assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     layout_save_ok = true;
     tap_doc_rect(&ctx, nav_theme_row(), APP_REDRAW_PAGE);
     assert(nav_theme == APP_NAV_CLASSIC && nav_background == APP_NAV_BG_TRAIN && !s_notice[0]);
@@ -942,7 +944,7 @@ int main(void) {
 
     // 菜单栏双层多系列：同步目录、跨页选系列、整套同步、单张下载、选中复用、清空缓存与离开取消。
     // Two-tier multi-pack nav: catalog sync, pack paging, pack sync, per-item download, selection, clear cache and cancel.
-    s_page = COMP_PAGE_HOME; s_home_tab = COMP_HOME_TAB_APPEARANCE;
+    s_page = COMP_PAGE_HOME;
     s_tb_status.busy = false;
     tap_doc_rect(&ctx, nav_background_row(), APP_REDRAW_PAGE);
     assert(s_page == COMP_PAGE_NAV_BACKGROUND && nav_list_page_count() == 1);
@@ -1043,6 +1045,7 @@ int main(void) {
 
 with tempfile.TemporaryDirectory(prefix="weather-nav-") as directory:
     work = Path(directory)
+    (work / "epdiy.h").write_text("#pragma once\n", encoding="utf-8")
     source, binary = work / "test.c", work / "test"
     source.write_text(unit, encoding="utf-8")
     cjson_obj = work / "cJSON.o"
@@ -1050,7 +1053,7 @@ with tempfile.TemporaryDirectory(prefix="weather-nav-") as directory:
                     "-c", str(ROOT / "managed_components/espressif__cjson/cJSON/cJSON.c"), "-o", str(cjson_obj)],
                    cwd=ROOT, check=True)
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                    "-Imain/services", "-Imain/settings", "-Imain/ui", "-Imanaged_components/espressif__cjson/cJSON",
+                    "-I" + str(work), "-Imain/services", "-Imain/settings", "-Imain/ui", "-Imanaged_components/espressif__cjson/cJSON",
                     str(source), str(ROOT / "main/services/theme_bg_model.c"),
                     str(cjson_obj), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary)], check=True)

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 mindreset
 # SPDX-License-Identifier: Apache-2.0
 """Run the real home-entry cache decision against changing last-read paths."""
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -46,7 +47,11 @@ static bool s_manual_refresh_pending;
 static char s_pending_open_path[BOOK_STORE_PATH_MAX];
 static bool s_clock_pending,s_press_pending,s_cover_waiting;
 static int64_t s_mini_after_ms;
-static bool s_streak_pending,s_weather_tomorrow[2];
+static bool s_streak_pending,s_weather_tomorrow;
+static bool s_edit_mode,s_edit_open_requested,s_edit_moving;
+static int s_edit_selected;
+enum {HOME_EDIT_SHEET_NONE=0};
+static int s_edit_sheet;
 static unsigned s_widget_dirty;
 static int s_streak;
 typedef struct {bool enabled;} weather_t;
@@ -94,7 +99,7 @@ static void restore_cover_cache(void){}
 static void board_sd_start_probe(void){++probes;}
 static void ui_header_bg_sync(void){}
 '''
-UNIT += function("remember_scan_state") + "\n" + function("refresh_excerpt") + "\n" + function("on_enter")
+UNIT += function("remember_scan_state") + "\n" + function("refresh_excerpt") + "\n" + function("home_sync_reading_books") + "\n" + function("edit_exit") + "\n" + function("on_enter")
 UNIT += r'''
 int main(void){
     app_ctx_t ctx={0};
@@ -121,5 +126,5 @@ with tempfile.TemporaryDirectory(prefix="home-recent-") as temp:
     source = Path(temp) / "test.c"
     binary = Path(temp) / "test"
     source.write_text(UNIT, encoding="utf-8")
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(source), "-o", str(binary)], check=True)
+    subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

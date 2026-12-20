@@ -105,6 +105,7 @@ unit += "\n".join(host.function(name, KIT) for name in (
     "clamp_radius", "draw_arc", "ui_draw_round_rect_raw", "ui_draw_round_rect",
     "ui_fill_round_rect_raw", "ui_fill_round_rect", "ui_inset_rect", "icon_row_decode", "icon_nibble",
     "ui_draw_icon", "ui_read_pixel"))
+unit += '\nstatic uint8_t s_test_card_style = 0;\nuint8_t app_home_card_style(void){return s_test_card_style;}\n#include "ui_home_card.h"\n'
 unit += r"""
 static unsigned temperature_labels;
 static unsigned loading_labels,cached_labels,failed_labels,clock_labels,city_labels,refresh_labels;

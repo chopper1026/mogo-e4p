@@ -5,6 +5,7 @@
  * English: Pure fan-deck drawing and shared hit geometry, without allocation or source IO. */
 #pragma once
 #include "epdiy.h"
+#include "ui_home_grid.h"
 #include "home_library.h"
 
 typedef struct {

@@ -7,6 +7,7 @@
  */
 #pragma once
 #include "epdiy.h"
+#include "ui_home_grid.h"
 #include "reading_journal_model.h"
 
 typedef enum {
@@ -70,8 +71,8 @@ typedef struct {
     uint64_t book_id;
 } ui_reading_stats_hit_t;
 
-/// 首页半屏组件（684×472）纯绘制，支持热力图/柱状图/趋势曲线三种风格。
-/// Pure Home widget (684x472) supporting heatmap, bar chart and trend curve styles.
+/// 首页阅读统计组件纯绘制（兼容 684×472 及 Bento 2×2/2×1/1×2/1×1 四种尺寸），支持热力图/柱状图/趋势曲线三种风格。
+/// Pure Home widget (legacy 684x472 or Bento 2x2/2x1/1x2/1x1) supporting heatmap, bar chart and trend curve styles.
 void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journal_model_t *model,
                                const reading_journal_date_t *today, reading_stats_style_t style,
                                const char *notice);

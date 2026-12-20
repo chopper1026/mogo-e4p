@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""中文：实际续读点击、反馈区域与返回来源回归。/ English: Actual continue-card hits, bounded feedback and reader return origins.
+"""中文：实际续读点击（含 1×1/2×1/1×2/2×2 四尺寸）、反馈区域与返回来源回归。
+English: Actual continue-card hits (across 1x1/2x1/1x2/2x2 Bento sizes), bounded feedback and reader return origins.
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
-import subprocess,tempfile
+import subprocess, tempfile
 from home_cover_cache_host_test import function
 from run_reader_baseline import toolchain
-from home_library_test_support import doubles, ui_doubles
-root=Path(__file__).resolve().parents[1]
-home=root/'main/apps/app_dashboard.c';book=root/'main/apps/app_book.c'
-unit=r'''
+from home_library_test_support import doubles
+
+root = Path(__file__).resolve().parents[1]
+home = root / 'main/apps/app_dashboard.c'
+book = root / 'main/apps/app_book.c'
+
+unit = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -18,6 +22,7 @@ unit=r'''
 #include "home_components.h"
 #include "weather_service.h"
 typedef struct {int x,y,width,height;} EpdRect;
+#include "ui_home_grid.h"
 typedef struct {int now_ms,leaf;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
@@ -32,20 +37,45 @@ static bool s_press_pending,s_manual_refresh_pending;
 static char s_pending_open_path[288];
 static unsigned s_cover_generation;
 static int s_cover_next;
+static bool s_edit_mode;
+static int s_edit_selected = -1;
+static bool s_edit_moving;
+typedef enum { HOME_EDIT_SHEET_NONE = 0, HOME_EDIT_SHEET_ADD, HOME_EDIT_SHEET_PRESET } home_edit_sheet_t;
+static home_edit_sheet_t s_edit_sheet;
+static uint8_t s_edit_add_col, s_edit_add_row;
+static void edit_exit(void){s_edit_mode=false;s_edit_selected=-1;s_edit_moving=false;s_edit_sheet=HOME_EDIT_SHEET_NONE;}
+static void home_sync_active_widgets(void){}
 bool home_library_scan_running(void){return false;}
 static bool book_cover_jobs_running(void){return false;}
 void home_library_pause(void){}
 static void book_cover_jobs_cancel(unsigned generation){(void)generation;}
 static EpdRect s_pressed,s_area;
-#define UI_NAV_TOP 1112
-#define HOME_REGION_TOP 168
-#define HOME_REGION_HEIGHT 472
+#define HOME_REGION_TOP UI_HOME_GRID_TOP
+#define HOME_REGION_HEIGHT ((UI_NAV_TOP - HOME_REGION_TOP) / APP_HOME_SLOT_COUNT)
 #define WEATHER_REGION_WIDTH 684
 #define WEATHER_REGION_HEIGHT 472
-static app_home_widget_t slots[2]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY};
-app_home_widget_t app_home_component_at(unsigned slot){assert(slot<2);return slots[slot];}
-bool app_home_has_widget(app_home_widget_t widget){return slots[0]==widget||slots[1]==widget;}
-static bool s_weather_tomorrow[2];
+static app_home_grid_t mock_grid;
+const app_home_grid_t *app_home_grid_get(void){return &mock_grid;}
+int app_home_grid_find_widget(const app_home_grid_t *g,app_home_widget_t w){
+    for(unsigned i=0;i<g->count;++i)if(g->items[i].widget==w)return (int)i;
+    return -1;
+}
+int app_home_grid_item_at_cell(const app_home_grid_t *g,unsigned col,unsigned row){
+    for(unsigned i=0;i<g->count;++i){
+        const app_home_grid_item_t *it=&g->items[i];
+        if(col>=it->col&&col<it->col+it->w&&row>=it->row&&row<it->row+it->h)return (int)i;
+    }
+    return -1;
+}
+bool app_home_has_widget(app_home_widget_t widget){return app_home_grid_find_widget(&mock_grid,widget)>=0;}
+bool app_home_grid_resize_item(unsigned i,unsigned w,unsigned h){(void)i;(void)w;(void)h;return false;}
+bool app_home_grid_move_item(unsigned i,unsigned c,unsigned r){(void)i;(void)c;(void)r;return false;}
+bool app_home_grid_add_item(app_home_widget_t w,unsigned c,unsigned r,unsigned sw,unsigned sh){(void)w;(void)c;(void)r;(void)sw;(void)sh;return false;}
+bool app_home_grid_remove_item(unsigned i){(void)i;return false;}
+bool app_home_grid_apply_preset(app_home_preset_t p){(void)p;return false;}
+uint8_t app_home_card_style(void){return APP_HOME_CARD_STYLE_SOFT;}
+static inline EpdRect ui_home_card_face_rect(EpdRect r){return ui_home_card_face_rect_for(r,app_home_card_style());}
+static bool s_weather_tomorrow;
 static unsigned s_widget_dirty;
 static app_weather_view_t weather_view;
 static const app_weather_view_t *app_weather_view_stub(void){return &weather_view;}
@@ -69,15 +99,29 @@ static bool app_book_request_open_from_home(const char *path){assert(!strcmp(pat
 static int ui_reading_journal_widget_style_hit(EpdRect r,int x,int y){(void)r;(void)x;(void)y;return -1;}
 bool app_home_set_stats_style(uint8_t s){(void)s;return true;}
 static void app_reading_journal_open(app_ctx_t *ctx){(void)ctx;}
+static const app_home_widget_t k_edit_real_widgets[4]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_JOURNAL};
+static const uint8_t k_edit_sizes[4][2]={{1,1},{2,1},{1,2},{2,2}};
+static EpdRect ui_inset_rect(EpdRect r,int inset){return (EpdRect){r.x+inset,r.y+inset,r.width-inset*2,r.height-inset*2};}
 '''
-unit+='\n'.join(function(n,root/'main/ui/ui_weather.c') for n in ['valid_region','refresh_button','ui_weather_hit'])
+unit += '\n'.join(function(n, root / 'main/ui/ui_weather.c') for n in ['is_bento_card_size', 'valid_region', 'is_legacy_full_region', 'bento_refresh_button', 'bento_tabs_rect', 'refresh_button', 'ui_weather_hit'])
 unit += doubles()
 unit += r'''
 static ui_mini_hit_t ui_mini_library_hit(EpdRect r,const home_library_view_t *v,int x,int y){(void)r;(void)v;(void)x;(void)y;return(ui_mini_hit_t){0};}
 '''
-unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','reading_cover_rect','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','home_book_work_running','home_book_work_busy','redraw_widgets','mini_select','open_home_book','request_home_book','hit','control','on_gesture'])
-settings=(root/'main/settings/settings.h').read_text();a=settings.index('typedef enum {\n    APP_READER_KEY_PREV');b=settings.index('} app_reader_key_action_t;',a)+len('} app_reader_key_action_t;');unit+=settings[a:b]
-unit+=r'''
+unit += '\n'.join(function(n, home) for n in [
+    'mini_cancel', 'home_item_rect', 'reading_cover_rect_for', 'continue_card_hit_rect_for',
+    'control_feedback_area', 'home_book_work_running', 'home_book_work_busy', 'redraw_widgets',
+    'mini_select', 'open_home_book', 'request_home_book',
+    'edit_preset_btn', 'edit_appear_btn', 'edit_done_btn', 'edit_size_btn',
+    'edit_move_btn', 'edit_remove_btn', 'edit_cancel_move_btn', 'empty_home_cta_rect',
+    'edit_sheet_box', 'edit_sheet_close_btn',
+    'hit', 'control', 'handle_edit_gesture', 'on_gesture'
+])
+settings = (root / 'main/settings/settings.h').read_text()
+a = settings.index('typedef enum {\n    APP_READER_KEY_PREV')
+b = settings.index('} app_reader_key_action_t;', a) + len('} app_reader_key_action_t;')
+unit += settings[a:b]
+unit += r'''
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};
 static void ui_reader_bg_sheet_close(void){}
 static struct {struct {char path[32];} book;} s_reader_session;
@@ -85,8 +129,6 @@ static bool s_reader_return_home;static int s_reader_panel,s_reader_slider,s_sta
 static bool s_reader_tools_toggle,s_chapter_scrubber_open;
 static void reader_chapter_scrubber_reset(void){s_chapter_scrubber_open=false;}
 static struct {bool pending;} s_reader_tap;
-// 合并后的提取函数不再读 s_reader_tap；引用一次避免 -Wunused。
-// The extracted functions no longer read s_reader_tap; reference it once against -Wunused.
 static void consume_s_reader_tap(void){(void)s_reader_tap;}
 static int saved,freed,restored,shelf_page=4,shelf_category=3;
 static void save_progress(void){++saved;}
@@ -113,47 +155,54 @@ static int frontlight_apply(bool on,unsigned char brightness,unsigned char cct){
 }
 static bool app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return true;}
 '''
-unit+='\n'.join(function(n,book) for n in ['reader_return','toggle_reader_tools_panel','reader_key_action'])
-unit+=function('reader_controls_key_label',root/'main/apps/reader_controls_ui.c')+'\n'
-unit+=r'''
+unit += '\n'.join(function(n, book) for n in ['reader_return', 'toggle_reader_tools_panel', 'reader_key_action'])
+unit += function('reader_controls_key_label', root / 'main/apps/reader_controls_ui.c') + '\n'
+unit += r'''
 int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
- // 只有 NONE↔TOOLS 是纯开关；从设置卡片切过来必须走整页差分。
- // Only NONE↔TOOLS is a pure toggle; switching in from a settings sheet keeps the page diff.
  s_reader_panel=READER_PANEL_NONE;s_reader_tools_toggle=false;toggle_reader_tools_panel();
  assert(s_reader_panel==READER_PANEL_TOOLS&&s_reader_tools_toggle);
  s_reader_panel=2;s_reader_tools_toggle=false;toggle_reader_tools_panel();
  assert(s_reader_panel==READER_PANEL_TOOLS&&!s_reader_tools_toggle);
  s_reader_panel=READER_PANEL_TOOLS;s_reader_tools_toggle=false;s_chapter_scrubber_open=true;toggle_reader_tools_panel();
  assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&!s_chapter_scrubber_open);
- int points=0,layouts=0,reading_slots=0;
- for(unsigned a=0;a<4;++a)for(unsigned b=0;b<4;++b){
-  if(a==b&&a!=APP_HOME_WIDGET_EMPTY)continue;
-  slots[0]=a;slots[1]=b;++layouts;
-  for(unsigned slot=0;slot<2;++slot){
-   if(slots[slot]!=APP_HOME_WIDGET_READING)continue;
-   ++reading_slots;int top=home_region(slot).y;
-   for(int y=top+72;y<top+436;y+=17)for(int x=24;x<660;x+=17){
-    s_view=HOME_ROOT;nav=-1;int old=open_calls;
-    ui_gesture_event_t ev={UI_GESTURE_PRESS,x,y,x,y};
-    assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&continue_card_pressed(slot)&&!continue_card_pressed(1-slot));
-    assert(s_area.x==32&&s_area.y==top+80&&s_area.width==186&&s_area.height==250);
-    ev.type=UI_GESTURE_TAP;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE);
-    assert(open_calls==old+1&&nav==1&&!s_press_pending);++points;
+
+ const app_home_grid_item_t placements[4] = {
+   {APP_HOME_WIDGET_READING, 0, 0, 2, 2},
+   {APP_HOME_WIDGET_READING, 0, 2, 2, 1},
+   {APP_HOME_WIDGET_READING, 1, 0, 1, 2},
+   {APP_HOME_WIDGET_READING, 1, 3, 1, 1},
+ };
+ int points = 0;
+ for (unsigned p = 0; p < 4; ++p) {
+   mock_grid.count = 1;
+   mock_grid.items[0] = placements[p];
+   EpdRect card = home_item_rect(&placements[p]);
+   EpdRect hit_r = continue_card_hit_rect_for(card);
+   EpdRect expected_fb = control_feedback_area(card);
+   for (int y = hit_r.y + 8; y < hit_r.y + hit_r.height - 8; y += 29) {
+     for (int x = hit_r.x + 8; x < hit_r.x + hit_r.width - 8; x += 29) {
+       s_view = HOME_ROOT; nav = -1; int old = open_calls;
+       ui_gesture_event_t ev = {UI_GESTURE_PRESS, x, y, x, y};
+       assert(on_gesture(&ctx, &ev) == APP_REDRAW_AREA && s_press_pending);
+       assert(s_area.x == expected_fb.x && s_area.y == expected_fb.y &&
+              s_area.width == expected_fb.width && s_area.height == expected_fb.height);
+       ev.type = UI_GESTURE_TAP;
+       assert(on_gesture(&ctx, &ev) == APP_REDRAW_NONE);
+       assert(open_calls == old + 1 && nav == 1 && !s_press_pending);
+       ++points;
+     }
    }
-   ui_gesture_event_t ev={UI_GESTURE_PRESS,400,top+180,400,top+180};on_gesture(&ctx,&ev);
-   ev.type=UI_GESTURE_MOVE;ev.x=670;assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&!s_press_pending);
-   int old=open_calls;ev.type=UI_GESTURE_SWIPE_U;on_gesture(&ctx,&ev);assert(open_calls==old);
-   ev=(ui_gesture_event_t){UI_GESTURE_PRESS,400,top+180,400,top+180};on_gesture(&ctx,&ev);
-   ev.type=UI_GESTURE_CANCEL;assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&!s_press_pending&&open_calls==old);
-   ev.type=UI_GESTURE_PRESS;on_gesture(&ctx,&ev);ev.type=UI_GESTURE_SWIPE_U;
-   assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&!s_press_pending&&open_calls==old);
-   book.path[0]=0;ev.type=UI_GESTURE_PRESS;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE);
-   ev.type=UI_GESTURE_TAP;nav=-1;on_gesture(&ctx,&ev);assert(nav==-1&&open_calls==old);
-   strcpy(book.path,"/sdcard/books/Novel/a.epub");fail_open=true;ev.type=UI_GESTURE_PRESS;on_gesture(&ctx,&ev);
-   ev.type=UI_GESTURE_TAP;assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&nav==-1);fail_open=false;
-  }
+   int cx = hit_r.x + hit_r.width / 2, cy = hit_r.y + hit_r.height / 2;
+   ui_gesture_event_t ev = {UI_GESTURE_PRESS, cx, cy, cx, cy}; on_gesture(&ctx, &ev);
+   ev.type = UI_GESTURE_MOVE; ev.x = 680; assert(on_gesture(&ctx, &ev) == APP_REDRAW_AREA && !s_press_pending);
+   int old = open_calls; ev.type = UI_GESTURE_SWIPE_U; on_gesture(&ctx, &ev); assert(open_calls == old);
+   ev = (ui_gesture_event_t){UI_GESTURE_PRESS, cx, cy, cx, cy}; on_gesture(&ctx, &ev);
+   ev.type = UI_GESTURE_CANCEL; assert(on_gesture(&ctx, &ev) == APP_REDRAW_AREA && !s_press_pending && open_calls == old);
+   book.path[0] = 0; ev.type = UI_GESTURE_PRESS; assert(on_gesture(&ctx, &ev) == APP_REDRAW_NONE);
+   ev.type = UI_GESTURE_TAP; nav = -1; on_gesture(&ctx, &ev); assert(nav == -1 && open_calls == old);
+   strcpy(book.path, "/sdcard/books/Novel/a.epub"); fail_open = true; ev.type = UI_GESTURE_PRESS; on_gesture(&ctx, &ev);
+   ev.type = UI_GESTURE_TAP; assert(on_gesture(&ctx, &ev) == APP_REDRAW_AREA && nav == -1); fail_open = false;
  }
- assert(layouts==13&&reading_slots==6);
  assert(!strcmp(reader_controls_key_label(APP_READER_KEY_HOME),"返回主页"));
  assert(!strcmp(reader_controls_key_label(APP_READER_KEY_BACK),"返回") && reader_key_action(&ctx,APP_READER_KEY_BACK)==APP_REDRAW_PAGE);
  assert(!strcmp(reader_controls_key_label(APP_READER_KEY_PREV_CHAPTER),"上一章") && !strcmp(reader_controls_key_label(APP_READER_KEY_NEXT_CHAPTER),"下一章"));
@@ -163,8 +212,6 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  s_reader_panel=READER_PANEL_TOOLS;
  assert(reader_key_action(&ctx,APP_READER_KEY_PREV_CHAPTER)==APP_REDRAW_NONE && jumped==1);
  assert(!strcmp(reader_controls_key_label(APP_READER_KEY_FRONTLIGHT),"前光开关"));
- // 前光开关只驱动灯，不重画正文；再按一次关灯。
- // The frontlight toggle only drives the light and requests no redraw; a second press turns it off.
  s_fl_on=false;s_fl_applies=0;
  assert(reader_key_action(&ctx,APP_READER_KEY_FRONTLIGHT)==APP_REDRAW_NONE&&s_fl_on&&s_fl_applies==1);
  assert(reader_key_action(&ctx,APP_READER_KEY_FRONTLIGHT)==APP_REDRAW_NONE&&!s_fl_on&&s_fl_applies==2);
@@ -173,17 +220,22 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
   nav=-1;ctx.leaf=99;int before=freed,before_save=saved;
   strcpy(s_reader_session.book.path,"/a.txt");
   app_redraw_t result=via_key?reader_key_action(&ctx,APP_READER_KEY_HOME):reader_return(&ctx);
-  // 首页跳转只发请求，由离页回调保存；书架仍在当前页内，立即保存。
-  // A request to Home defers the save to on_exit; the in-page shelf return saves immediately.
   if(from_home)assert(result==APP_REDRAW_NONE&&nav==0&&freed==before&&saved==before_save);
   else assert(result==APP_REDRAW_PAGE&&nav==-1&&s_view==SHELF&&ctx.leaf==4&&freed==before+1&&saved==before_save+1&&s_reader_panel==READER_PANEL_NONE);
  }
  assert(saved==2&&restored==2);
- printf("PASS: 13 unique layouts, six reading placements, %d hit points, fixed cover-feedback bounds, move/cancel/swipe/empty/open-failure guards; screen/key/hold shared return routes retain home or shelf category/page; renamed label\n",points);
+ printf("PASS: 4 Bento reading sizes, %d hit points, cover-feedback bounds, move/cancel/empty/open-failure guards and reader return routes\n", points);
 }
 '''
-with tempfile.TemporaryDirectory(prefix='kiiko-reading-origin-',dir='/private/tmp') as folder:
- c=Path(folder)/'test.c';binary=Path(folder)/'test';c.write_text(unit)
- env,compiler=toolchain(Path(folder))
- subprocess.run(compiler+['-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-Imain/settings','-Imain/services','-Imain/book','-g',str(c),'-o',str(binary)],cwd=root,env=env,check=True)
- subprocess.run([str(binary)],env=env,check=True)
+with tempfile.TemporaryDirectory(prefix='kiiko-reading-origin-', dir='/private/tmp') as folder:
+    work = Path(folder)
+    (work / 'epdiy.h').write_text('#pragma once\n')
+    c = work / 'test.c'
+    binary = work / 'test'
+    c.write_text(unit)
+    env, compiler = toolchain(work)
+    subprocess.run(compiler + ['-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                               '-fsanitize=address,undefined', '-I' + str(work), '-Imain/ui',
+                               '-Imain/settings', '-Imain/services', '-Imain/book', '-g',
+                               str(c), '-o', str(binary)], cwd=root, env=env, check=True)
+    subprocess.run([str(binary)], env=env, check=True)

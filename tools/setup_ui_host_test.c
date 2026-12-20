@@ -8,7 +8,8 @@
 void (*test_observe_pixel)(int x, int y, uint8_t gray);
 static ui_language_t saved;
 static setup_step_t saved_step;
-static app_home_widget_t actual[2];
+static app_home_preset_t actual_preset;
+static app_home_grid_t actual_grid;
 static int writes, downloads;
 static font_job_state_t job;
 static bool wifi_success, save_failed;
@@ -41,12 +42,18 @@ const char* ui_language_name(ui_language_t l) {
 void app_home_components_init(bool b) {
     (void)b;
 }
-app_home_widget_t app_home_component_at(unsigned i) {
-    return actual[i];
+void app_home_grid_preset(app_home_preset_t p, app_home_grid_t* out) {
+    memset(out, 0, sizeof(*out));
+    out->count = (uint8_t)(p == APP_HOME_PRESET_CLASSIC ? 2 : 4);
+    out->items[0] = (app_home_grid_item_t){ APP_HOME_WIDGET_READING, 0, 0, (uint8_t)(p == APP_HOME_PRESET_DUAL_COL ? 1 : 2), 2 };
+    out->items[1] = (app_home_grid_item_t){ APP_HOME_WIDGET_WEATHER, 0, 2, (uint8_t)(p == APP_HOME_PRESET_STAGGERED ? 1 : 2), (uint8_t)(p == APP_HOME_PRESET_CLASSIC || p == APP_HOME_PRESET_STAGGERED ? 2 : 1) };
 }
-bool app_home_components_save_pair(app_home_widget_t a, app_home_widget_t b) {
-    actual[0] = a;
-    actual[1] = b;
+const app_home_grid_t* app_home_grid_get(void) {
+    return &actual_grid;
+}
+bool app_home_grid_apply_preset(app_home_preset_t p) {
+    actual_preset = p;
+    app_home_grid_preset(p, &actual_grid);
     ++writes;
     return true;
 }
@@ -121,6 +128,9 @@ static void ui_setup_text_box(
     if (r.y == 182) snprintf(heading, sizeof(heading), "%s", text);
 }
 #define ui_draw_control_frame(...) ((void)0)
+#define ui_draw_round_rect_raw(...) ((void)0)
+#define ui_fill_round_rect_raw(...) ((void)0)
+#define ui_inset_rect(r, d) (r)
 #define epd_fill_circle(...) ((void)0)
 #include "setup_page.inc"
 static app_redraw_t hit(app_ctx_t* c, int x, int y) {
@@ -147,8 +157,8 @@ int main(void) {
         app_ctx_t c = { 0 };
         saved = UI_LANG_CN;
         saved_step = SETUP_LANGUAGE;
-        actual[0] = APP_HOME_WIDGET_READING;
-        actual[1] = APP_HOME_WIDGET_WEATHER;
+        actual_preset = APP_HOME_PRESET_CLASSIC;
+        app_home_grid_preset(actual_preset, &actual_grid);
         test_status = (wifi_transfer_status_t){0};
         boot(&c);
         hit(&c, 55, language_row(l).y + 25);
@@ -237,19 +247,18 @@ int main(void) {
         assert(saved_step == SETUP_HOME);
         boot(&c);
         int old = writes;
-        assert(hit(&c, widget_cell(2, 0).x + 40, widget_cell(2, 0).y + 40) == APP_REDRAW_AREA);
-        assert(
-            slots[0] == APP_HOME_WIDGET_WEATHER && slots[1] == APP_HOME_WIDGET_READING &&
-            writes == old);
-        hit(&c, widget_cell(4, 0).x + 40, widget_cell(4, 0).y + 40);
-        hit(&c, widget_cell(4, 1).x + 40, widget_cell(4, 1).y + 40);
+        assert(selected_preset == APP_HOME_PRESET_CLASSIC);
+        assert(hit(&c, preset_row(APP_HOME_PRESET_DUAL_COL).x + 80, preset_row(APP_HOME_PRESET_DUAL_COL).y + 40) == APP_REDRAW_PAGE);
+        assert(selected_preset == APP_HOME_PRESET_DUAL_COL && writes == old);
+        hit(&c, preset_row(APP_HOME_PRESET_STAGGERED).x + 80, preset_row(APP_HOME_PRESET_STAGGERED).y + 40);
+        assert(selected_preset == APP_HOME_PRESET_STAGGERED);
         hit(&c, 64, 64);
         assert(step == SETUP_FONT && saved_step == SETUP_FONT);
         hit(&c, action_rect(!download_is_primary()).x + 32, 1064);
         assert(step == SETUP_HOME);
         hit(&c, 55, 1040);
         assert(
-            actual[0] == APP_HOME_WIDGET_EMPTY && actual[1] == APP_HOME_WIDGET_EMPTY &&
+            actual_preset == APP_HOME_PRESET_STAGGERED &&
             writes == old + 1 && c.request_app == &home && saved_step == SETUP_DONE);
         app_setup_start(APP_SETUP_LANGUAGE_ONLY);
         app_setup.on_enter(&c);
@@ -259,7 +268,7 @@ int main(void) {
         app_setup_start(APP_SETUP_REPLAY);
         assert((int)preview == l);
         app_setup.on_enter(&c);
-        assert(slots[0] == actual[0] && slots[1] == actual[1]);
+        assert(selected_preset == actual_preset);
         c.request_app = NULL; saved_step = SETUP_WIFI; save_failed = true;
         back = app_setup.edge_back(&c);
         assert(!back.accepted && back.redraw == APP_REDRAW_PAGE && notice && !c.request_app);

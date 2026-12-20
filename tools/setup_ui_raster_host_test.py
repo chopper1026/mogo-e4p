@@ -30,6 +30,7 @@ def unit():
     code += 'static uint32_t font_download_bytes(void){return 7666968;}\n'
     code += 'static void ui_clear_rect_fast(uint8_t* f,EpdRect r){ui_fill_rect_fast(r,255,f);}\n'
     code += host.function('ui_setup_text_box', native.KIT)
+    code += host.function('app_home_grid_preset', ROOT / 'main/settings/home_components.c')
     code += '\n#undef ui_tr\n#define ui_tr(key) ui_tr_for(preview,key)\n'
     code += host.function('draw_system_font_sample', ROOT / 'main/apps/app_device_settings.c')
     code += source[source.index('/* ---- 纸页'):source.index('static display_rect_t area_hint')]
@@ -38,7 +39,7 @@ int main(int argc,char **argv){
     assert(argc==2 && ttf_font_open_builtin()==ESP_OK);
     const size_t bytes=684*1216/2; uint8_t *fb=malloc(bytes),*partial=malloc(bytes);assert(fb&&partial);
     char path[1024];mode=APP_SETUP_RESUME;
-    slots[0]=APP_HOME_WIDGET_READING; slots[1]=APP_HOME_WIDGET_WEATHER;
+    selected_preset=APP_HOME_PRESET_ALL_IN_ONE;
     for(int l=0;l<UI_LANG_COUNT;l++)for(int i=0;i<PAGE_COUNT;i++)for(int scale=100;scale<=200;scale+=100){
         preview=l;step=pages[i];wifi_ready=false;font_percent=scale;pending=step==SETUP_FONT;progress=35;render(NULL,fb);
         if(pending){

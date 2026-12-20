@@ -6,7 +6,9 @@
  */
 #include "../ui/ui_locale.h"
 #include "ui_weather.h"
+#include "ui_home_grid.h"
 #include "ui_kit.h"
+#include "ui_home_card.h"
 #include "ui_image_dither.h"
 #include "esp_heap_caps.h"
 #include "zlib.h"
@@ -875,11 +877,400 @@ static void composite_4bpp_soft_halo(uint8_t *f, EpdRect region, const uint8_t *
     }
 }
 
-static bool valid_region(EpdRect region) {
-    return region.width==WEATHER_REGION_WIDTH&&region.height==WEATHER_REGION_HEIGHT&&
-        region.x>=0&&region.y>=0&&region.x<=epd_rotated_display_width()-region.width&&
-        region.y<=epd_rotated_display_height()-region.height;
+static bool is_bento_card_size(int w, int h) {
+    const int w1 = UI_HOME_GRID_CELL_W;
+    const int w2 = UI_HOME_GRID_CELL_W * 2 + UI_HOME_GRID_GAP;
+    const int h1 = UI_HOME_GRID_CELL_H;
+    const int h2 = UI_HOME_GRID_CELL_H * 2 + UI_HOME_GRID_GAP;
+    return (w == w1 || w == w2) && (h == h1 || h == h2);
 }
+
+static bool valid_region(EpdRect region) {
+    const bool size_ok = (region.width == WEATHER_REGION_WIDTH && region.height == WEATHER_REGION_HEIGHT) ||
+                         is_bento_card_size(region.width, region.height);
+    return size_ok &&
+        region.x >= 0 && region.y >= 0 &&
+        region.x <= epd_rotated_display_width() - region.width &&
+        region.y <= epd_rotated_display_height() - region.height;
+}
+
+static bool is_legacy_full_region(EpdRect region) {
+    return region.width == WEATHER_REGION_WIDTH && region.height == WEATHER_REGION_HEIGHT;
+}
+
+static void draw_weather_emblem(uint8_t *f, int cx, int cy, weather_scene_t scene) {
+    switch (scene) {
+    case WEATHER_SCENE_SUN:
+        epd_draw_circle(cx, cy, 13, 0, f);
+        epd_draw_circle(cx, cy, 12, 0, f);
+        for (int i = 0; i < 8; ++i) {
+            static const int dx[8] = {0, 14, 20, 14, 0, -14, -20, -14};
+            static const int dy[8] = {-20, -14, 0, 14, 20, 14, 0, -14};
+            static const int ix[8] = {0, 10, 15, 10, 0, -10, -15, -10};
+            static const int iy[8] = {-15, -10, 0, 10, 15, 10, 0, -10};
+            stroke(f, cx + ix[i], cy + iy[i], cx + dx[i], cy + dy[i], 2, 0);
+        }
+        break;
+    case WEATHER_SCENE_RAIN:
+    case WEATHER_SCENE_STORM:
+        epd_fill_circle(cx - 10, cy - 2, 11, 0, f);
+        epd_fill_circle(cx + 2, cy - 9, 14, 0, f);
+        epd_fill_circle(cx + 15, cy - 1, 10, 0, f);
+        epd_fill_rect((EpdRect){cx - 10, cy - 3, 25, 12}, 0, f);
+        epd_fill_circle(cx - 10, cy - 2, 8, 255, f);
+        epd_fill_circle(cx + 2, cy - 9, 11, 255, f);
+        epd_fill_circle(cx + 15, cy - 1, 7, 255, f);
+        epd_fill_rect((EpdRect){cx - 10, cy - 3, 25, 9}, 255, f);
+        if (scene == WEATHER_SCENE_STORM) {
+            stroke(f, cx + 2, cy + 9, cx - 5, cy + 19, 3, 0);
+            stroke(f, cx - 5, cy + 19, cx + 3, cy + 19, 3, 0);
+            stroke(f, cx + 3, cy + 19, cx - 3, cy + 29, 3, 0);
+        } else {
+            stroke(f, cx - 10, cy + 13, cx - 14, cy + 23, 2, 0);
+            stroke(f, cx, cy + 13, cx - 4, cy + 25, 2, 0);
+            stroke(f, cx + 10, cy + 13, cx + 6, cy + 23, 2, 0);
+        }
+        break;
+    case WEATHER_SCENE_SNOW:
+        stroke(f, cx - 16, cy, cx + 16, cy, 2, 0);
+        stroke(f, cx, cy - 16, cx, cy + 16, 2, 0);
+        stroke(f, cx - 11, cy - 11, cx + 11, cy + 11, 2, 0);
+        stroke(f, cx - 11, cy + 11, cx + 11, cy - 11, 2, 0);
+        epd_fill_circle(cx, cy, 4, 0, f);
+        break;
+    case WEATHER_SCENE_FOG:
+        for (int r = -1; r <= 1; ++r) {
+            int y = cy + r * 11;
+            int w = r == 0 ? 34 : 26;
+            ui_fill_round_rect_raw(f, (EpdRect){cx - w / 2, y - 2, w, 4}, 2, r == 0 ? 0 : 0x50);
+        }
+        break;
+    case WEATHER_SCENE_CLOUD:
+    default:
+        epd_fill_circle(cx - 11, cy + 2, 11, 0, f);
+        epd_fill_circle(cx + 2, cy - 6, 14, 0, f);
+        epd_fill_circle(cx + 15, cy + 3, 10, 0, f);
+        epd_fill_rect((EpdRect){cx - 11, cy + 1, 26, 12}, 0, f);
+        epd_fill_circle(cx - 11, cy + 2, 8, 255, f);
+        epd_fill_circle(cx + 2, cy - 6, 11, 255, f);
+        epd_fill_circle(cx + 15, cy + 3, 7, 255, f);
+        epd_fill_rect((EpdRect){cx - 11, cy + 1, 26, 9}, 255, f);
+        break;
+    }
+}
+
+static void draw_bento_crop_1bpp(uint8_t *f, EpdRect region, weather_scene_t scene) {
+    const uint8_t *cursor, *end;
+    if (!background_scene(weather_backgrounds_packed, (size_t)(weather_backgrounds_end - weather_backgrounds_packed),
+                          scene, &cursor, &end)) return;
+    weather_bg_reader_t reader;
+    if (!background_open(&reader, cursor, end)) return;
+    uint8_t row[WEATHER_BACKGROUND_ROW_BYTES];
+    int source_y = -1;
+    const int off_x = (WEATHER_REGION_WIDTH - region.width) / 2;
+    const int off_y = (WEATHER_REGION_HEIGHT - region.height) / 2;
+    const int radius = ui_home_card_radius();
+    for (int ly = 0; ly < region.height; ++ly) {
+        int gy = off_y + ly;
+        int sy = gy * WEATHER_HEIGHT / WEATHER_REGION_HEIGHT;
+        if (sy < 0) sy = 0;
+        if (sy >= WEATHER_HEIGHT) sy = WEATHER_HEIGHT - 1;
+        while (source_y < sy) {
+            if (!background_row(&reader, row)) { background_close(&reader); return; }
+            ++source_y;
+        }
+        for (int lx = 0; lx < region.width; ++lx) {
+            if (!ui_home_card_in_round_rect(lx, ly, region.width, region.height, radius)) continue;
+            int gx = off_x + lx;
+            int sx = gx * WEATHER_WIDTH / WEATHER_REGION_WIDTH;
+            if (sx < 0) sx = 0;
+            if (sx >= WEATHER_WIDTH) sx = WEATHER_WIDTH - 1;
+            if (row[sx >> 3] & (1u << (sx & 7))) epd_draw_pixel(region.x + lx, region.y + ly, WEATHER_BACKGROUND_INK, f);
+        }
+    }
+    background_close(&reader);
+}
+
+static void composite_bento_background(uint8_t *f, EpdRect region, weather_scene_t scene,
+                                       const uint8_t *bg_4bpp, EpdRect tabs_rect) {
+    if (!s_scratch) return;
+    const int left = region.x, top = region.y, w = region.width, h = region.height;
+    const int radius = ui_home_card_radius();
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; x += 2) {
+            uint8_t p0 = ui_home_card_in_round_rect(x, y, w, h, radius)
+                ? ui_read_pixel(f, left + x, top + y) : 15u;
+            uint8_t p1 = (x + 1 < w && ui_home_card_in_round_rect(x + 1, y, w, h, radius))
+                ? ui_read_pixel(f, left + x + 1, top + y) : 15u;
+            s_scratch[((size_t)y * WEATHER_REGION_WIDTH + (size_t)x) / 2u] = (uint8_t)(p0 | (p1 << 4));
+        }
+    }
+    ui_home_card_fill_face(f, region, 255);
+    if (bg_4bpp) {
+        const int off_x = (WEATHER_REGION_WIDTH - w) / 2;
+        const int off_y = (WEATHER_REGION_HEIGHT - h) / 2;
+        for (int lx = 0; lx < w; ++lx) {
+            int sx = off_x + lx;
+            if (sx < 0 || sx >= WEATHER_REGION_WIDTH) continue;
+            const uint8_t *col = bg_4bpp + (size_t)sx * WEATHER_4BPP_COL_BYTES;
+            for (int ly = 0; ly < h; ++ly) {
+                if (!ui_home_card_in_round_rect(lx, ly, w, h, radius)) continue;
+                int sy = off_y + ly;
+                if (sy < 0 || sy >= WEATHER_REGION_HEIGHT) continue;
+                uint8_t b = col[sy >> 1];
+                uint8_t nib = (sy & 1) ? (uint8_t)(b >> 4) : (uint8_t)(b & 0x0Fu);
+                if (nib < 15u) epd_draw_pixel(left + lx, top + ly, (uint8_t)(nib * 17u), f);
+            }
+        }
+    } else {
+        draw_bento_crop_1bpp(f, region, scene);
+    }
+    if (tabs_rect.width > 0 && tabs_rect.height > 0) {
+        ui_fill_round_rect_raw(f, tabs_rect, 10, 255);
+    }
+    clear_foreground_halo(f, region);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; x += 2) {
+            uint8_t packed = s_scratch[((size_t)y * WEATHER_REGION_WIDTH + (size_t)x) / 2u];
+            if (packed == 255u) continue;
+            uint8_t low = (uint8_t)((packed & 15u) << 4);
+            uint8_t high = (uint8_t)(packed & 240u);
+            if (low < 240u) epd_draw_pixel(left + x, top + y, low, f);
+            if (x + 1 < w && high < 240u) epd_draw_pixel(left + x + 1, top + y, high, f);
+        }
+    }
+}
+
+static EpdRect bento_refresh_button(EpdRect region) {
+    ui_home_card_size_t sz = ui_home_card_size_for_rect(region);
+    if (sz == UI_HOME_SIZE_1X1) return (EpdRect){region.x + region.width - 54, region.y + 10, 44, 44};
+    if (sz == UI_HOME_SIZE_2X1) return (EpdRect){region.x + region.width - 62, region.y + region.height - 58, 48, 48};
+    if (sz == UI_HOME_SIZE_1X2) return (EpdRect){region.x + region.width - 60, region.y + region.height - 58, 48, 48};
+    return (EpdRect){region.x + region.width - 68, region.y + region.height - 64, 52, 52};
+}
+
+static EpdRect bento_tabs_rect(EpdRect region) {
+    ui_home_card_size_t sz = ui_home_card_size_for_rect(region);
+    if (sz == UI_HOME_SIZE_2X2) return (EpdRect){region.x + region.width - 212, region.y + 16, 192, 42};
+    if (sz == UI_HOME_SIZE_2X1) return (EpdRect){region.x + region.width - 196, region.y + 14, 176, 38};
+    if (sz == UI_HOME_SIZE_1X2) return (EpdRect){region.x + 20, region.y + 62, region.width - 40, 38};
+    return (EpdRect){0};
+}
+
+static void draw_bento_tabs(uint8_t *f, EpdRect tabs, bool tomorrow) {
+    if (tabs.width <= 0 || tabs.height <= 0) return;
+    int half = (tabs.width - 4) / 2;
+    ui_fill_round_rect_raw(f, tabs, 10, 255);
+    ui_draw_round_rect_raw(f, tabs, 10, 0x50);
+    EpdRect active = {tabs.x + 2 + (tomorrow ? half : 0), tabs.y + 2, half, tabs.height - 4};
+    ui_fill_round_rect_raw(f, active, 8, 0);
+    int tab_px = ui_text_fit_px(ui_text_fit_px(22, half - 8, tabs.height - 8, "今日"),
+                                half - 8, tabs.height - 8, "明日");
+    int cy = tabs.y + tabs.height / 2;
+    text(f, tabs.x + 2 + half / 2, cy, tab_px, "今日", EPD_DRAW_ALIGN_CENTER, tomorrow ? 0 : 15, tomorrow ? 15 : 0);
+    text(f, tabs.x + 2 + half + half / 2, cy, tab_px, "明日", EPD_DRAW_ALIGN_CENTER, tomorrow ? 15 : 0, tomorrow ? 0 : 15);
+}
+
+static void draw_bento_weather(uint8_t *f, EpdRect region, bool tomorrow, const app_weather_view_t *view, int64_t now) {
+    const ui_home_card_size_t sz = ui_home_card_size_for_rect(region);
+    const EpdRect face = ui_home_card_begin(f, region);
+    const int left = face.x, top = face.y, w = face.width, h = face.height;
+    const weather_day_t *day = view->has_forecast ? weather_day_for(&view->forecast, now, tomorrow) : NULL;
+    const EpdRect tabs = bento_tabs_rect(face);
+    const EpdRect refresh = bento_refresh_button(face);
+    char value[128];
+
+    if (sz == UI_HOME_SIZE_1X1) {
+        // 1×1 纯白高对比极简天气卡，不叠加风景底图。/ 1x1 pure-white high-contrast weather card without scenery bg.
+        snprintf(value, sizeof(value), "%s", view->has_city ? view->city.name : ui_tr("选择城市"));
+        fit_label(value, 24, w - 74);
+        tx(f, left + 20, top + 32, 24, value);
+        ui_draw_icon(f, refresh.x + refresh.width / 2, refresh.y + refresh.height / 2, 24, UI_ICON_REFRESH_CW, 0);
+
+        weather_scene_t scene = day ? weather_scene(day->code) : WEATHER_SCENE_CLOUD;
+        draw_weather_emblem(f, left + 56, top + 108, scene);
+        if (day) {
+            snprintf(value, sizeof(value), "%.0f°", day->max_c);
+            tx(f, left + 112, top + 96, 46, value);
+            snprintf(value, sizeof(value), "%.0f° / %.0f°", day->min_c, day->max_c);
+            fit_label(value, 20, w - 128);
+            tx(f, left + 112, top + 136, 20, value);
+            snprintf(value, sizeof(value), "%s · %d%%", day->condition, day->humidity);
+            fit_label(value, 20, w - 40);
+            tx(f, left + 20, top + h - 32, 20, value);
+        } else {
+            tx(f, left + 112, top + 104, 42, "--°");
+            const char *msg = view->state == APP_WEATHER_LOADING ? "正在获取…" :
+                !view->has_city ? "点击选城" : "点击刷新";
+            snprintf(value, sizeof(value), "%s", ui_tr(msg));
+            fit_label(value, 20, w - 40);
+            tx(f, left + 20, top + h - 32, 20, value);
+        }
+        ui_home_card_end(f, region);
+        return;
+    }
+
+    if (sz == UI_HOME_SIZE_2X1) {
+        snprintf(value, sizeof(value), "%s", view->has_city ? view->city.name : ui_tr("选择城市"));
+        fit_label(value, 26, w - 252);
+        tx(f, left + 24, top + 34, 26, value);
+        int arrow = left + 34 + ui_text_fixed_width_px(26, value);
+        ui_draw_icon(f, arrow, top + 34, 20, UI_ICON_CHEVRON_RIGHT, 0);
+        draw_bento_tabs(f, tabs, tomorrow);
+
+        if (day) {
+            snprintf(value, sizeof(value), "%.0f / %.0f°", day->min_c, day->max_c);
+            int px = 56;
+            while (px > 40 && ui_text_fixed_width_px(px, value) > 320) --px;
+            tx(f, left + 22, top + 110, px, value);
+            snprintf(value, sizeof(value), "%s · %s %d%%", day->condition, ui_tr("湿度"), day->humidity);
+            fit_label(value, 22, 350);
+            tx(f, left + 24, top + h - 34, 22, value);
+        } else {
+            tx(f, left + 22, top + 110, 56, "--°");
+            const char *msg = view->state == APP_WEATHER_LOADING ? "正在获取天气…" :
+                view->notice[0] ? view->notice : !view->has_city ? "自动识别或手动选择城市" : "暂无预报";
+            snprintf(value, sizeof(value), "%s", ui_tr(msg));
+            fit_label(value, 22, 350);
+            tx(f, left + 24, top + h - 34, 22, value);
+        }
+
+        if (weather_clock_valid(now)) weather_date_text(weather_local_day(now) + tomorrow, value, sizeof(value));
+        else snprintf(value, sizeof(value), "%s", ui_tr("待校准时间"));
+        fit_label(value, 20, 210);
+        text(f, left + w - 24, top + 88, 20, value, EPD_DRAW_ALIGN_RIGHT, 0, 15);
+        if (day) {
+            char sr[16], ss[16];
+            weather_time_text(day->sunrise, sr, sizeof(sr));
+            weather_time_text(day->sunset, ss, sizeof(ss));
+            snprintf(value, sizeof(value), "%s / %s", sr, ss);
+            text(f, left + w - 24, top + 124, 21, value, EPD_DRAW_ALIGN_RIGHT, 0, 15);
+        }
+        ui_draw_icon(f, refresh.x + refresh.width / 2, refresh.y + refresh.height / 2, 28, UI_ICON_REFRESH_CW, 0);
+    } else if (sz == UI_HOME_SIZE_1X2) {
+        snprintf(value, sizeof(value), "%s", view->has_city ? view->city.name : ui_tr("选择城市"));
+        fit_label(value, 26, w - 62);
+        tx(f, left + 20, top + 34, 26, value);
+        int arrow = left + 28 + ui_text_fixed_width_px(26, value);
+        ui_draw_icon(f, arrow, top + 34, 20, UI_ICON_CHEVRON_RIGHT, 0);
+        draw_bento_tabs(f, tabs, tomorrow);
+
+        if (weather_clock_valid(now)) weather_date_text(weather_local_day(now) + tomorrow, value, sizeof(value));
+        else snprintf(value, sizeof(value), "%s", ui_tr("请先校准时间"));
+        fit_label(value, 20, w - 40);
+        tx(f, left + 20, top + 124, 20, value);
+
+        if (day) {
+            snprintf(value, sizeof(value), "%.0f / %.0f°", day->min_c, day->max_c);
+            int px = 54;
+            while (px > 36 && ui_text_fixed_width_px(px, value) > w - 36) --px;
+            tx(f, left + 18, top + 190, px, value);
+            snprintf(value, sizeof(value), "%s", day->condition);
+            fit_label(value, 24, w - 40);
+            tx(f, left + 20, top + 244, 24, value);
+        } else {
+            tx(f, left + 18, top + 190, 54, "--°");
+            const char *msg = view->state == APP_WEATHER_LOADING ? "正在获取…" :
+                view->notice[0] ? view->notice : !view->has_city ? "点击选城" : "暂无预报";
+            snprintf(value, sizeof(value), "%s", ui_tr(msg));
+            fit_label(value, 22, w - 40);
+            tx(f, left + 20, top + 244, 22, value);
+        }
+
+        ui_fill_rect_fast((EpdRect){left + 20, top + 280, w - 40, 1}, 0x90, f);
+        tc(f, left + w / 4 + 8, top + 312, 20, "湿度");
+        tc(f, left + (w * 3) / 4 - 8, top + 312, 20, "日出/日落");
+        if (day) snprintf(value, sizeof(value), "%d%%", day->humidity);
+        else snprintf(value, sizeof(value), "--%%");
+        tc(f, left + w / 4 + 8, top + 350, 28, value);
+        if (day) {
+            char sr[16], ss[16];
+            weather_time_text(day->sunrise, sr, sizeof(sr));
+            weather_time_text(day->sunset, ss, sizeof(ss));
+            snprintf(value, sizeof(value), "%s", sr);
+            tc(f, left + (w * 3) / 4 - 8, top + 342, 22, value);
+            snprintf(value, sizeof(value), "%s", ss);
+            tc(f, left + (w * 3) / 4 - 8, top + 368, 22, value);
+        } else {
+            tc(f, left + (w * 3) / 4 - 8, top + 350, 24, "--:--");
+        }
+        if (view->state == APP_WEATHER_LOADING) snprintf(value, sizeof(value), "%s", ui_tr("正在更新…"));
+        else if (day) {
+            char upd[16];
+            weather_time_text(view->forecast.fetched, upd, sizeof(upd));
+            snprintf(value, sizeof(value), ui_tr("%s 更新"), upd);
+        } else snprintf(value, sizeof(value), "%s", ui_tr("点击刷新"));
+        fit_label(value, 19, w - 84);
+        tx(f, left + 20, refresh.y + refresh.height / 2, 19, value);
+        ui_draw_icon(f, refresh.x + refresh.width / 2, refresh.y + refresh.height / 2, 28, UI_ICON_REFRESH_CW, 0);
+    } else {
+        // UI_HOME_SIZE_2X2 (628x452 Bento card)
+        snprintf(value, sizeof(value), "%s", view->has_city ? view->city.name : ui_tr("选择城市"));
+        fit_label(value, 28, w - 268);
+        tx(f, left + 24, top + 36, 28, value);
+        int arrow = left + 34 + ui_text_fixed_width_px(28, value);
+        ui_draw_icon(f, arrow, top + 36, 22, UI_ICON_CHEVRON_RIGHT, 0);
+        draw_bento_tabs(f, tabs, tomorrow);
+
+        if (weather_clock_valid(now)) weather_date_text(weather_local_day(now) + tomorrow, value, sizeof(value));
+        else snprintf(value, sizeof(value), "%s", ui_tr("请先校准日期与时间"));
+        tx(f, left + 24, top + 90, 22, value);
+
+        if (day) {
+            snprintf(value, sizeof(value), "%.0f / %.0f°", day->min_c, day->max_c);
+            int px = 78;
+            while (px > 54 && ui_text_fixed_width_px(px, value) > w - 48) --px;
+            tx(f, left + 22, top + 164, px, value);
+            snprintf(value, sizeof(value), "%s", day->condition);
+            fit_label(value, 26, w - 48);
+            tx(f, left + 24, top + 226, 26, value);
+        } else {
+            tx(f, left + 22, top + 164, 78, "--°");
+            const char *message = view->state == APP_WEATHER_LOADING ? "正在获取天气…" :
+                view->notice[0] ? view->notice : !view->has_city ? "自动识别或手动选择城市" : "暂无这一天的有效预报";
+            snprintf(value, sizeof(value), "%s", ui_tr(message));
+            fit_label(value, 23, w - 48);
+            tx(f, left + 24, top + 226, 23, value);
+        }
+        tx(f, left + 24, top + 264, 20, "最低 / 最高 · °C");
+        int c0 = left + w / 6, c1 = left + w / 2, c2 = left + (w * 5) / 6;
+        tc(f, c0, top + 308, 21, "白天湿度");
+        solar_event(f, c1, top + 310, true);
+        solar_event(f, c2, top + 310, false);
+        if (day) snprintf(value, sizeof(value), "%d%%", day->humidity);
+        else snprintf(value, sizeof(value), "--%%");
+        tc(f, c0, top + 350, 32, value);
+        weather_time_text(day ? day->sunrise : 0, value, sizeof(value));
+        tc(f, c1, top + 350, 32, value);
+        weather_time_text(day ? day->sunset : 0, value, sizeof(value));
+        tc(f, c2, top + 350, 32, value);
+
+        if (view->state == APP_WEATHER_LOADING) snprintf(value, sizeof(value), "%s", ui_tr("正在更新…"));
+        else if (view->notice[0]) {
+            const bool cached = day && (view->forecast.stale || now >= view->forecast.fresh);
+            snprintf(value, sizeof(value), "%s%s", cached ? ui_tr("缓存 · ") : "", view->notice);
+        } else if (day) {
+            char updated[16];
+            weather_time_text(view->forecast.fetched, updated, sizeof(updated));
+            snprintf(value, sizeof(value), ui_tr("%s 更新%s"), updated,
+                     view->forecast.stale || now >= view->forecast.fresh ? ui_tr(" · 缓存") : "");
+        } else {
+            snprintf(value, sizeof(value), "%s", ui_tr("点城市名称设置，或重试刷新"));
+        }
+        const int footer = refresh.y + refresh.height / 2;
+        fit_label(value, 20, w - 104);
+        tx(f, left + 24, footer, 20, value);
+        ui_draw_icon(f, refresh.x + refresh.width / 2, footer, 32, UI_ICON_REFRESH_CW, 0);
+    }
+
+    if (day) {
+        weather_scene_t scene = weather_scene(day->code);
+        composite_bento_background(f, face, scene, find_cached_scene(scene), tabs);
+        draw_bento_tabs(f, tabs, tomorrow);
+    }
+    ui_home_card_end(f, region);
+}
+
 static EpdRect refresh_button(EpdRect region) {
     // 底部预留16px，放大后的点击范围不进入导航扩展热区。
     // Keep 16px below the enlarged hit area so it stays outside navigation's expanded touch zone.
@@ -887,6 +1278,10 @@ static EpdRect refresh_button(EpdRect region) {
 }
 void ui_weather_draw(uint8_t *f, EpdRect region, bool tomorrow, const app_weather_view_t *view, int64_t now) {
     if (!f || !view || !valid_region(region)) return;
+    if (!is_legacy_full_region(region)) {
+        draw_bento_weather(f, region, tomorrow, view, now);
+        return;
+    }
     const int left=region.x,top=region.y;
     const weather_day_t *day = view->has_forecast ? weather_day_for(&view->forecast, now, tomorrow) : NULL;
     EpdRect tabs = {left+448,top+20,200,44};
@@ -967,6 +1362,27 @@ void ui_weather_draw(uint8_t *f, EpdRect region, bool tomorrow, const app_weathe
 ui_weather_action_t ui_weather_hit(EpdRect region, int x, int y) {
     if (!valid_region(region)||x<region.x||x>=region.x+region.width||
         y<region.y||y>=region.y+region.height) return UI_WEATHER_NONE;
+    if (!is_legacy_full_region(region)) {
+        const EpdRect face = ui_home_card_face_rect(region);
+        EpdRect refresh = bento_refresh_button(face);
+        if (x >= refresh.x - 6 && x < refresh.x + refresh.width + 6 &&
+            y >= refresh.y - 6 && y < refresh.y + refresh.height + 6)
+            return UI_WEATHER_REFRESH;
+        EpdRect tabs = bento_tabs_rect(face);
+        if (tabs.width > 0 && x >= tabs.x && x < tabs.x + tabs.width &&
+            y >= tabs.y - 6 && y < tabs.y + tabs.height + 6) {
+            return x < tabs.x + tabs.width / 2 ? UI_WEATHER_TODAY : UI_WEATHER_TOMORROW;
+        }
+        int lx = x - face.x, ly = y - face.y;
+        ui_home_card_size_t sz = ui_home_card_size_for_rect(region);
+        if (sz == UI_HOME_SIZE_1X1) {
+            return ly < 64 ? UI_WEATHER_CITY : UI_WEATHER_SETTINGS;
+        }
+        if (ly >= 8 && ly < 62 && lx >= 12 && lx < face.width - (sz == UI_HOME_SIZE_1X2 ? 20 : 216)) {
+            return UI_WEATHER_CITY;
+        }
+        return UI_WEATHER_NONE;
+    }
     EpdRect refresh=refresh_button(region);
     if(x>=refresh.x&&x<refresh.x+refresh.width&&y>=refresh.y&&y<refresh.y+refresh.height)
         return UI_WEATHER_REFRESH;
