@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 首页组件可单独设置菜单栏主题，点「菜单栏背景」进入新页面看图选择。经典、索引页签、墨色圆章都能搭配远山落日、猫的书房、星际漫游、旷野列车，也可选择无背景。四个主页面共用，随 v70 设置备份保存。/ Pair Classic, Tabs or Ink seal with a backdrop from the new gallery (Sunset, Cat study, Space or Train) or leave the background blank. All four main pages share both choices, included in v70 settings backups.
+
 ## v1.3.7 · 2026-12-20
 
 - 修复大容量 TF 卡开机慢的问题。开机和打开书架时不再主动统计整张卡的剩余空间，文件页显示后再更新余量。/ Fixed slow startup with large cards. Boot and shelf browsing skip the full free-space count. Files updates the available space after its first frame.

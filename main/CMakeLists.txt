@@ -369,6 +369,7 @@ idf_component_register(
     EMBED_FILES
         "${builtin_image_dir}/lock_4bpp.kbz"
         "assets/avatar_4bpp.bin"
+        "assets/nav_themes.bin"
         "${builtin_font_pack}"
         "${builtin_image_dir}/weather_backgrounds.wbr"
         "assets/ui-hanzi.bin"

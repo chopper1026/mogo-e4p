@@ -130,8 +130,11 @@ On daytime prose turns and chapter jumps, each decoded picture qualifies when it
 
 ## 界面三色 / UI palette
 
-界面底色和控件目标统一为白、黑及固定灰（`UI_GRAY_LIGHT=0x90`，4 位灰阶第 9 档），不随系统对比度漂移。卡片和导航以白底为主，文字使用黑色或明确的反白；固定灰用于进度底槽、未启用控件及活动状态。边框使用黑色，底栏分隔线使用固定灰0x90。共享底栏只有四枚图标与选中横条，高104像素，图标垂直居中；内容扫描止于1088，2像素0x90灰分隔线位于1112，保留24行白色保护带。
-UI surfaces and controls target white, black and one fixed gray (`UI_GRAY_LIGHT=0x90`, level 9 in the 4-bit framebuffer), independent of system contrast. Cards and navigation favor white, text uses black or explicit white, and fixed gray marks tracks, disabled controls and active states. Frames are black and the footer divider uses fixed gray 0x90. The shared footer contains four icons and a selection marker in 104 pixels with vertically centered icons; content scans end at 1088, and a two-pixel 0x90 gray divider at 1112 retains a 24-row white guard.
+界面底色和控件目标统一为白、黑及固定灰（`UI_GRAY_LIGHT=0x90`，4 位灰阶第 9 档），不随系统对比度漂移。卡片和导航以白底为主，文字使用黑色或明确的反白；固定灰用于进度底槽、未启用控件及活动状态。经典底栏使用 2 像素灰分隔线和 5 行选中横条。索引页签、墨色圆章和四款可选背景保留图案的 16 级灰阶。三种主题共用同一套背景，切页时背景不动。
+UI surfaces target black, white and fixed gray. The classic footer uses a two-pixel gray divider and a five-row marker. Tabs, Ink seal and the four optional backdrops preserve the artwork’s 16 gray levels. The backdrop stays fixed across page changes for all three themes.
+
+四栏无文字，覆盖 y=1112–1215。跨页时经典主题仅更新横条，另两种主题随普通灰阶、分区或水波纹一起更新底栏差异。同页局部操作保留已显示的底栏。普通内容差分覆盖至 y=1111，全像素整理向内对齐至 y=1088，末 24 行和变化的底栏以灰阶差分输出。
+Four unlabeled columns occupy y=1112–1215. Main transitions change only the classic marker or include themed differences in the ordinary, regional or ripple scan. Local operations retain the displayed footer. Body differences reach y=1111. Full-pixel cleanup stops before y=1088 and uses a gray differential pass for the last 24 rows and changed navigation pixels.
 
 三色约束发生在控件绘制入口，不对整帧量化。封面、图片、头像、时钟图像、阅读正文背景及字体和图标抗锯齿保留原路径；书架亚克力挡板保留原来的模糊、灰阶与透明合成，快刷模式原有的点阵处理继续生效。需要保留灰阶的绘制使用原始接口，不能经过控件调色板。
 Apply the palette at control drawing entry points rather than quantizing the finished frame. Covers, artwork, avatars, clock artwork, reading backgrounds and font/icon antialiasing retain their existing paths. Acrylic shelf guards retain blur, tones and translucency, including the existing fast-mode dither. Drawing that must retain gray uses raw interfaces rather than the control palette.

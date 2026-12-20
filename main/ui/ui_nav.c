@@ -12,8 +12,8 @@
  * User revision 2026-11-03: fixed navigation starts at its actual top without clearing or protecting 24 extra content rows; icons and divider retain their positions.
  * 用户修订：状态栏签名按系统字体和内建界面字体的共同安全宽度截断，阅读页复用小型字宽表，不重载系统字体。
  * User revision: fit status signatures to widths safe for the system and built-in UI faces; reading reuses a small metrics table without reloading the system font.
- * 用户修订：底栏去掉文字，只保留四枚图标和选中横条，高104像素，分隔线使用0x90灰。
- * User revision: keep only four icons and the selection marker in a 104-pixel footer, without labels, using a 0x90 gray divider.
+ * 冻结（用户要求加入 D/F）：经典保留横条与灰分隔线，可用页签或圆章突出当前页，按用户要求将独立背景从山景扩展到书房、星际和列车。三者均保持104像素、四栏无文字、点击不动效。
+ * Frozen (requested D/F): keep the classic marker and gray rule, add tabs or seals with independently selected scenery, expanded by request to include the study, space and train. All retain four unlabeled columns, 104px and no tap animation.
  */
 #include "ui_nav.h"
 #include "../time/device_zone.h"
@@ -158,19 +158,81 @@ static void icon(uint8_t *fb, int tab, int cx, int y) {
     ui_draw_icon(fb, cx, y + UI_NAV_TAB_ICON_PX / 2, UI_NAV_TAB_ICON_PX, tabs[tab], UI_GRAY_BLACK);
 }
 
-void ui_nav_draw(uint8_t *fb, int active) {
-    ui_fill_rect_fast((EpdRect){0, UI_NAV_TOP, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - UI_NAV_TOP}, UI_GRAY_WHITE, fb);
-    ui_fill_rect_fast((EpdRect){0, UI_NAV_TOP, UI_LOCK_WIDTH, UI_NAV_DIVIDER_H}, UI_GRAY_LIGHT, fb);
-    if (app_settings_main_refresh_mode() != APP_MAIN_REFRESH_NORMAL) {
-        // 快刷内容边界预留空白；横条在白底上单独短刷，图标保持固定。
-        // Reserve a blank fast-refresh boundary; short-update the marker on white while retaining icons.
-        ui_fill_rect_fast((EpdRect){0, UI_NAV_MARKER_TOP, UI_LOCK_WIDTH, UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP}, UI_GRAY_WHITE, fb);
+// 前四排为页签和圆章的普通与选中图块，后续各排为共用背景。行程编码见 tools/pack_nav_themes.py。
+// Two rows per theme (idle, selected), then one row per shared background. See tools/pack_nav_themes.py.
+extern const uint8_t nav_tiles[] asm("_binary_nav_themes_bin_start");
+extern const uint8_t nav_tiles_end[] asm("_binary_nav_themes_bin_end");
+
+static void nav_art(uint8_t *fb, int row, int active, EpdRect area) {
+    const uint8_t *start = nav_tiles, *end = nav_tiles_end;
+    enum { WIDTH = 171, HEIGHT = 104, ROWS = 4 + APP_NAV_BG_COUNT - 1, TABLE = (ROWS * 4 + 1) * 2 };
+    _Static_assert(WIDTH * 4 == UI_LOCK_WIDTH && HEIGHT == UI_LOCK_HEIGHT - UI_NAV_TOP, "navigation tiles");
+    if (end - start < TABLE) return;
+    const bool full_size = area.width == UI_LOCK_WIDTH;
+    const uint8_t *data = start + TABLE;
+    for (int tab = 0; tab < 4; ++tab) {
+        int tile = row * 4 + (tab == active ? 4 : 0) + tab;
+        const uint8_t *entry = start + tile * 2;
+        unsigned pos = entry[0] | (entry[1] << 8);
+        unsigned limit = entry[2] | (entry[3] << 8);
+        if (limit > (unsigned)(end - data)) return;
+        for (int y = 0; y < HEIGHT; ++y) {
+            int dy = full_size ? y : y * area.height / HEIGHT;
+            bool visible = full_size || dy != (y + 1) * area.height / HEIGHT;
+            for (int x = 0; x < WIDTH;) {
+                if (pos >= limit) return;
+                uint8_t run = data[pos++];
+                int length = run & 15;
+                if (!length && pos < limit) length = data[pos++];
+                if (!length || length > WIDTH - x) return;
+                uint8_t ink = run & 0xf0;
+                if (ink != 0xf0 && visible) {
+                    // 按整幅图映射行程两端，避免四块缩图接缝。/ Map run endpoints across the entire image to avoid tile seams.
+                    int left = tab * WIDTH + x;
+                    int right = left + length;
+                    if (!full_size) {
+                        left = left * area.width / UI_LOCK_WIDTH;
+                        right = right * area.width / UI_LOCK_WIDTH;
+                    }
+                    if (right > left) epd_draw_hline(area.x + left, area.y + dy, right - left, ink, fb);
+                }
+                x += length;
+            }
+        }
     }
+}
+
+void ui_nav_draw_background(uint8_t *fb, unsigned background, int x, int y, int width) {
+    if (background == APP_NAV_BG_NONE || background >= APP_NAV_BG_COUNT ||
+        width <= 0 || width > UI_LOCK_WIDTH || x < 0 || x > UI_LOCK_WIDTH - width) return;
+    int height = (width * (UI_LOCK_HEIGHT - UI_NAV_TOP) + UI_LOCK_WIDTH / 2) / UI_LOCK_WIDTH;
+    if (height <= 0 || y < 0 || y > UI_LOCK_HEIGHT - height) return;
+    nav_art(fb, 4 + (background - APP_NAV_BG_SUNSET), -1, (EpdRect){x, y, width, height});
+}
+
+void ui_nav_draw(uint8_t *fb, int active) {
+    const int height = UI_LOCK_HEIGHT - UI_NAV_TOP;
+    const int thickness = UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP;
+    EpdRect bar = {0, UI_NAV_TOP, UI_LOCK_WIDTH, height};
+    ui_fill_rect_fast(bar, UI_GRAY_WHITE, fb);
+    ui_nav_draw_background(fb, app_settings_nav_background(), bar.x, bar.y, bar.width);
+    app_nav_theme_t theme = app_settings_nav_theme();
+    if (theme == APP_NAV_TABS) {
+        nav_art(fb, 0, active, bar);
+        return;
+    }
+    ui_fill_rect_fast((EpdRect){0, UI_NAV_TOP, UI_LOCK_WIDTH, UI_NAV_DIVIDER_H}, UI_GRAY_LIGHT, fb);
+    if (theme == APP_NAV_SEAL) {
+        nav_art(fb, 2, active, bar);
+        return;
+    }
+    if (app_settings_main_refresh_mode() != APP_MAIN_REFRESH_NORMAL)
+        ui_fill_rect_fast((EpdRect){0, UI_NAV_MARKER_TOP, UI_LOCK_WIDTH, thickness}, UI_GRAY_WHITE, fb);
     for (int i = 0; i < 4; ++i) {
         int center = (i * 2 + 1) * UI_LOCK_WIDTH / 8;
-        if (i == active) ui_fill_rect_fast((EpdRect){center - 28, UI_NAV_MARKER_TOP, 56,
-            UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP}, UI_GRAY_BLACK, fb);
-        icon(fb, i, center, UI_NAV_TOP + (UI_LOCK_HEIGHT - UI_NAV_TOP - UI_NAV_TAB_ICON_PX) / 2);
+        if (i == active)
+            ui_fill_rect_fast((EpdRect){center - 28, UI_NAV_MARKER_TOP, 56, thickness}, UI_GRAY_BLACK, fb);
+        icon(fb, i, center, UI_NAV_TOP + (height - UI_NAV_TAB_ICON_PX) / 2);
     }
 }
 

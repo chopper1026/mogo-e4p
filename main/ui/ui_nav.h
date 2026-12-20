@@ -15,6 +15,9 @@
 #define UI_STATUS_TIME_PX 28
 
 void ui_nav_draw(uint8_t *fb, int active);
+/// 在白底上按宽度等比绘制内置背景，不叠加菜单图标；宽度不超过屏宽。
+/// Paint the built-in backdrop alone on white, preserving aspect ratio up to screen width.
+void ui_nav_draw_background(uint8_t *fb, unsigned background, int x, int y, int width);
 void ui_nav_status(uint8_t *fb);
 /// 电量、联网或蓝牙标志是否与上次绘制的状态栏不同；调用方负责可见性及推屏。
 /// Whether power, network, or Bluetooth marks differ from the last painted status bar; callers own visibility and presentation.

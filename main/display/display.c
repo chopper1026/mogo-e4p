@@ -8,8 +8,10 @@
  * underrun.
  * 用户继续优化快刷响应：无灰阶条带时按32位并行归一八像素，已为黑白的字不重复写PSRAM；不删相位、不增加缓存或改变清残影和底栏边界。
  * User continues fast responsiveness tuning: normalize eight pixels per 32-bit word when no gray bands exist and avoid rewriting binary PSRAM words; retain phases, cleanup and navigation bounds without extra caches.
- * 用户修订：三种主页模式均固定底栏，仅局部移动横条；普通切页复用柔和灰阶表，黑白端点单向驱动、等灰保持，中灰保留校准相位。取消每三次全像素整理，仍每十二次完整清残影。快刷棋盘格输出、首次进入、解锁及手动全刷不变，不得伪造back。
- * User revision: all main modes retain navigation with local markers; ordinary transitions reuse soft grays with directional BW endpoints, held equal grays and calibrated changed midgrays. Remove third-page full-pixel settling but retain twelfth-page cleanup. Fast checkerboards, initial entry, unlock and manual full output remain; never fabricate back.
+ * 冻结（用户要求加入 D/F）：跨页需更新页签和圆章的完整选中态，使用灰阶差分，避免 DU 破坏灰边。局部重绘仍冻结底栏。
+ * Frozen (requested D/F): switch tab and seal selections with grayscale differences to retain gray edges. Local repaints still freeze navigation.
+ * 用户修订：三种主页模式的经典底栏均仅局部移动横条；普通切页复用柔和灰阶表，黑白端点单向驱动、等灰保持，中灰保留校准相位。取消每三次全像素整理，仍每十二次完整清残影。快刷棋盘格输出、首次进入、解锁及手动全刷不变，不得伪造back。
+ * User revision: all main modes retain classic navigation with local markers; ordinary transitions reuse soft grays with directional BW endpoints, held equal grays and calibrated changed midgrays. Remove third-page full-pixel settling but retain twelfth-page cleanup. Fast checkerboards, initial entry, unlock and manual full output remain; never fabricate back.
  * 用户继续优化设置跟手：只缩短预览的差分准备，保持短 DU 脉冲、抬手 GL16 和故障恢复不变。
  * User continues Settings drag tuning: shorten preview preparation only; retain short DU pulses, release GL16 and recovery.
  * 冻结（用户修订）：设置列表用 6 相 DU，成功的预览沿用既有空闲关电期限；仅在空闲 GL16 定稿内定向补白，不改其他页面与全刷策略。
@@ -25,8 +27,8 @@
  * 用户修订：书架顶部文字、框线与封面/亚克力一起使用水波纹，不再拆分顶部差分刷新；底栏仍固定。
  * User revision: shelf headers, frames, covers and acrylic share one ripple instead of a separate header differential; navigation remains fixed.
 
- * 用户修订：普通书架上下文字区和中间书架区同一轮逐相输出，外侧柔和、封面/材质保留校准灰阶，留白仅向白擦除；不串行呈现分区。仅横条可变，底栏图标固定，保留统一故障恢复。
- * User revision: ordinary shelf chrome and art share each scan phase, with soft outer text, calibrated covers/furniture and directional whitespace erasure; never reveal regions serially. Only the marker may change within frozen navigation; retain common fault recovery.
+ * 用户修订：普通书架上下文字区和中间书架区同一轮逐相输出，外侧柔和、封面/材质保留校准灰阶，留白仅向白擦除；不串行呈现分区。经典底栏仅横条可变，图标固定，保留统一故障恢复。
+ * User revision: ordinary shelf chrome and art share each scan phase, with soft outer text, calibrated covers/furniture and directional whitespace erasure; never reveal regions serially. Only the marker may change within classic navigation; retain common fault recovery.
  * 用户2026-11-03修订：固定区缩到实际导航顶部，所有页面内容差分直接覆盖原先多保留的24行；仅全像素整理向内对齐，避免驱动固定导航。
  * User revision 2026-11-03: shrink the fixed region to the actual navigation top, including the formerly protected 24 rows in every page's content differences; only full-pixel cleanup aligns inward to avoid driving fixed navigation.
  * 同帧保墨只给已显示的纯黑像素补黑，可以覆盖固定导航；导航内容仍不回写，白底与灰分隔线不驱动。
@@ -468,9 +470,8 @@ static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError
     return result;
 }
 
-static enum EpdDrawError main_update_edge(EpdiyHighlevelState* hl) {
-    // 末24行与横条共用32列裁剪，保留灰阶差分；固定导航已从真实back恢复，不做全像素整理。
-    // Share the marker's aligned crop for the final 24 content rows using grayscale differences; fixed navigation is restored from real back, without full-pixel cleanup.
+static enum EpdDrawError main_update_edge(EpdiyHighlevelState* hl, int scan_end) {
+    // 末24行与导航共用对齐裁剪，只驱动差异。/ Share an aligned differential crop for the last 24 body rows and navigation.
     const EpdWaveform* wave = app_settings_main_refresh_mode() == APP_MAIN_REFRESH_NORMAL
         ? display_main_normal_waveform() : display_main_gray_waveform();
     use_scan_for(wave, MODE_GL16);
@@ -478,7 +479,7 @@ static enum EpdDrawError main_update_edge(EpdiyHighlevelState* hl) {
     epd_hl_waveform(hl, wave);
     return epd_hl_update_area_padded(hl, MODE_GL16, 25,
         (EpdRect){0, UI_NAV_CLEAN_END, epd_rotated_display_width(),
-                  UI_NAV_MARKER_SCAN_END - UI_NAV_CLEAN_END}, 1, 1);
+                  scan_end - UI_NAV_CLEAN_END}, 1, 1);
 }
 
 static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
@@ -502,7 +503,10 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
     // pages with gray acrylic. Black endpoints used the full 20-phase DU; since
     // 2026-10-24 the water black endpoint takes the vendor erase sequence with 18
     // restored pushes, fixing undersaturated gray-start text.
-    main_freeze_navigation(hl, true);
+    const bool classic = app_settings_nav_theme() == APP_NAV_CLASSIC;
+    const bool themed_turn = !classic && changing_page;
+    const int scan_end = themed_turn ? epd_width() : UI_NAV_MARKER_SCAN_END;
+    if (!themed_turn) main_freeze_navigation(hl, classic);
     if (fast) main_normalize_body(hl);
     const bool changed = main_body_changed(hl);
     uint8_t *cache = fast && changed && s_main_band_count
@@ -512,9 +516,9 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
     // The BW/exit tables hold every equal pair. Include only the changing marker
     // in this scan; frozen divider/labels/icons receive no drive. This removes
     // an additional comparison and eight-frame serial marker update.
-    bool marker_with_body=fast&&changed&&!cache&&!gray_fallback;
+    bool nav_with_body = classic && fast && changed && !cache && !gray_fallback;
     EpdRect body_area=main_body_area();
-    if(marker_with_body)body_area.height=UI_NAV_MARKER_SCAN_END;
+    if (nav_with_body) body_area.height = UI_NAV_MARKER_SCAN_END;
     if (cache) main_band_copy(hl, cache, false);
     const EpdWaveform* body_wave = normal ? display_main_normal_waveform() : gray_fallback ? display_main_gray_waveform()
         : shelf_exit ? display_main_shelf_exit_waveform() : display_main_bw_waveform();
@@ -533,7 +537,13 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
     }
     const bool shelf_regions=normal&&changed&&s_main_band_count&&(changing_page||body_full);
     if(body_full)body_area.height=UI_NAV_CLEAN_END;
-    if(shelf_regions){marker_with_body=true;body_area.height=UI_NAV_MARKER_SCAN_END;}
+    // 普通差分同帧更新主题；DU 与周期全像素清理必须在对齐边界停下，末段另走灰阶差分。
+    // Include themed navigation in gray scans. Stop DU and periodic full-pixel cleanup at the aligned edge.
+    if (themed_turn && body_mode == MODE_DU) body_area.height = UI_NAV_CLEAN_END;
+    if (shelf_regions || (themed_turn && changed && body_mode == MODE_GL16)) {
+        nav_with_body = true;
+        body_area.height = scan_end;
+    }
     use_scan_for(body_wave, body_mode);
     if (!display_power_ready()) {
         if (cache) {
@@ -575,8 +585,8 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         board_epd_use_scan(BOARD_EPD_SCAN_FAST);
         epd_lcd_set_prefill_lines(DISPLAY_PREFILL_BULK_IO_LINES);
         EpdRect ripple = main_body_area();
-        ripple.height = UI_NAV_MARKER_SCAN_END;
-        marker_with_body = true;
+        ripple.height = scan_end;
+        nav_with_body = true;
         const int prior_tick=e0470_page_turn_tick_us();
         e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
         *result = e0470_page_turn_with_waveform_compact(hl, ripple, E0470_TURN_RTL,
@@ -612,8 +622,8 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         }
     }
     s_main_band_count = 0;
-    if (*result == EPD_DRAW_SUCCESS && !marker_with_body) {
-        if (main_edge_changed(hl)) *result = main_update_edge(hl);
+    if (*result == EPD_DRAW_SUCCESS && !nav_with_body) {
+        if (themed_turn || main_edge_changed(hl)) *result = main_update_edge(hl, scan_end);
         else {
             const EpdRect marker = {0, UI_NAV_MARKER_TOP, epd_rotated_display_width(),
                                    UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP};
@@ -745,7 +755,7 @@ static enum EpdDrawError hl_update_padded(
         if (full_gc16) ++s_full_refresh_count;
     }
     if (result == EPD_DRAW_SUCCESS && update_edge) {
-        result = main_update_edge(hl);
+        result = main_update_edge(hl, UI_NAV_MARKER_SCAN_END);
         epd_hl_waveform(hl, waveform);
         use_scan_for(waveform, mode);
     }

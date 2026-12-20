@@ -9,13 +9,13 @@ from pathlib import Path
 
 from PIL import Image
 import reader_title_style_preview as host
+from nav_test_support import nav_source
 from run_reader_baseline import toolchain
 from reader_progress_test_code import checkpoint_types
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "main/ui/ui_kit.c"
 BOOK = ROOT / "main/apps/app_book.c"
-NAV = ROOT / "main/ui/ui_nav.c"
 SETTINGS = ROOT / "main/apps/app_device_settings.c"
 
 
@@ -354,7 +354,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     for name in ("ui_content_width", "ui_text_fit_px", "ui_text_box", "ui_pager_area", "ui_pager_rect", "ui_pager_hit", "ui_pager_target", "ui_pager_draw"):
         code += host.function(name, KIT) + "\n"
     code += host.function("book_cover_crop", ROOT / "main/image/image_decode.c") + "\n"
-    code += host.function("icon", NAV) + host.function("ui_nav_draw", NAV) + host.function("ui_nav_hit", NAV)
+    code += nav_source()
     for name in ("fit_text", "fit_fixed_text", "shelf_label", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
                  "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "shelf_corner_tab_inside", "draw_shelf_progress_badge", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",

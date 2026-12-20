@@ -89,8 +89,8 @@ enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *hl, const EpdW
 #endif
 /// 系统页切换：普通模式柔和16灰阶差分，等灰保持、黑白端点单向推动，周期GC16清残影；不安排二次刷新。
 /// System transitions: ordinary soft 16-gray differences hold equal grays and drive BW endpoints directionally, with periodic GC16 cleanup and no second pass.
-/// 四主页面固定底栏，仅横条局部更新；普通保留灰阶与内容区整理，快刷用完整黑白表及棋盘格亚克力。
-/// All main screens retain navigation with local markers; ordinary uses soft gray differences and periodic body cleanup, fast uses monochrome/checkerboard acrylic.
+/// 跨主页面时经典底栏只更新横条，其他主题更新灰阶差异；同页局部操作保护底栏。
+/// Main transitions update the classic marker or themed gray differences. Local operations protect the footer.
 enum EpdDrawError update_display_fast_page(EpdiyHighlevelState* hl);
 /// 保留目标帧，先向白擦除覆盖区再重绘灰阶；复用已有波形，两步共持有显示互斥。
 /// Preserve the target, whiten the covered area and redraw its grays with existing waveforms under one display lock.

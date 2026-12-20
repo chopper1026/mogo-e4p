@@ -95,6 +95,31 @@ app_home_component_t app_settings_home_component(void);
 esp_err_t app_settings_set_home_component(app_home_component_t component);
 uint8_t app_settings_home_goal_minutes(void);
 esp_err_t app_settings_set_home_goal_minutes(uint8_t minutes);
+/// 四个主页面共享的底栏主题。/ Navigation theme shared by the four main pages.
+typedef enum {
+    APP_NAV_CLASSIC,   ///< 经典横条 / Classic marker
+    APP_NAV_TABS,      ///< 索引页签 / Index tabs
+    APP_NAV_SEAL,      ///< 墨色圆章 / Ink seal
+    APP_NAV_THEME_COUNT
+} app_nav_theme_t;
+/// 菜单栏背景独立于主题。/ Navigation backgrounds are independent of the theme.
+typedef enum {
+    APP_NAV_BG_NONE,   ///< 无背景 / None
+    APP_NAV_BG_SUNSET, ///< 远山落日 / Sunset
+    APP_NAV_BG_CAT,    ///< 猫的书房 / Cat study
+    APP_NAV_BG_SPACE,  ///< 星际漫游 / Space
+    APP_NAV_BG_TRAIN,  ///< 旷野列车 / Prairie train
+    APP_NAV_BG_COUNT
+} app_nav_background_t;
+/// 只读取启动时加载的偏好。/ Read the cached startup preference.
+app_nav_theme_t app_settings_nav_theme(void);
+/// 提交成功后才更改当前主题。/ Publish the theme only after a successful commit.
+bool app_settings_set_nav_theme(app_nav_theme_t theme);
+/// 读取四个主页面共用的菜单栏背景。/ Read the shared navigation background.
+app_nav_background_t app_settings_nav_background(void);
+/// 单独更改背景并保留主题。/ Change the background while preserving the theme.
+bool app_settings_set_nav_background(app_nav_background_t background);
+
 /// 主页刷新模式，只控制四个主页面；默认水波纹。/ Main-tab refresh mode; water ripple by default.
 typedef enum {
     APP_MAIN_REFRESH_NORMAL = 0, ///< 普通灰阶 / Ordinary grayscale

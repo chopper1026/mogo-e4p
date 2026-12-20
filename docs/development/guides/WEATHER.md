@@ -2,11 +2,14 @@
 
 ## 使用 / Use
 
-首页分为上下两个等高区域，可分别选择「最近阅读」「天气」「阅读手账」或「留白」。非留白组件各只能出现一次；选择已在另一区域的组件时，两区自动交换，留白可以重复。通过留白区域的设置图标、长按任一区域，或设置页「阅读背景」下方的「组件库」进入配置。天气去除外框和圆角，铺满所在区域并直接衔接底部导航。组件库、天气设置及城市页底栏均仅保留中间的首页按钮，两侧无隐藏返回热区。点「今日 / 明日」本地切换，不额外请求天气。旧组件、旧月阅读记录与闭环目标不恢复；新增手账的独立采集、日历和存储边界见[阅读手账](READING_JOURNAL.md)。
+长按首页上方或下方组件，进入「外观与样式」。在「菜单栏主题」选择经典（默认）、索引页签或墨色圆章。点「菜单栏背景」打开独立页面，点选远山落日、猫的书房、星际漫游或旷野列车的缩略图，也可选择「无背景」（默认）。两项可自由搭配，点选即保存，首页、书架、文件和设置共用。
+Hold either Home widget and open Appearance. Under Nav theme, select Classic (default), Tabs or Ink seal. Open Nav backdrop and tap the thumbnail for Sunset, Cat study, Space or Train, or select None (default). Each choice saves immediately and applies across Home, Bookshelf, Files and Settings.
+
+首页分为上下两个等高区域，可分别选择「最近阅读」「天气」「阅读手账」或「留白」。非留白组件各只能出现一次；选择已在另一区域的组件时，两区自动交换，留白可以重复。通过留白区域的设置图标、长按任一区域，或设置页「阅读背景」下方的「组件库」进入配置。天气去除外框和圆角，铺满所在区域并直接衔接底部导航。组件库底部保留返回和首页按钮。点「今日 / 明日」本地切换，不额外请求天气。旧组件、旧月阅读记录与闭环目标不恢复；新增手账的独立采集、日历和存储边界见[阅读手账](READING_JOURNAL.md)。
 
 天气底部只保留36像素的刷新图标，不再显示「刷新」文字；图标中心位于区域左侧632像素处，点击范围为64×64像素，避开导航栏的扩展热区；最近阅读右上角的设置图标及点击入口也已移除，天气设置通过长按区域或设置页组件库进入，原底部设置图标及其独立热区移除。
 
-Home has two equal regions, each choosing Reading, Weather, Reading journal or Empty. Real widgets are unique: selecting one already in the other region swaps both choices; Empty may repeat. Open configuration using the settings icon in Empty, a hold on either region, or the library below Reading background in Settings. Weather is rectangular, borderless and edge-to-edge, meeting the footer directly. Configuration, weather settings and city footers retain only Home, without hidden side hit areas. Day switching is local and never submits a weather request. Retired widgets, old monthly records and goals remain removed; the journal guide defines the new independent recording/calendar/storage contract.
+Home has two equal regions, each choosing Reading, Weather, Reading journal or Empty. Real widgets are unique: selecting one already in the other region swaps both choices; Empty may repeat. Open configuration using the settings icon in Empty, a hold on either region, or the library below Reading background in Settings. Weather is rectangular, borderless and edge-to-edge, meeting the footer directly. The widget library keeps its Back and Home buttons. Day switching is local and never submits a weather request. Retired widgets, old monthly records and goals remain removed; the journal guide defines the new independent recording/calendar/storage contract.
 
 The weather footer shows only a 36-pixel refresh icon centered at x=632 within the region, with a 64×64-pixel hit area outside the navigation touch margin. The Refresh label and the Reading settings icon/tap target are removed. Open weather settings with a hold or through the component library in Settings; the old footer settings icon and its independent hit area are removed.
 
@@ -106,7 +109,7 @@ Preference schema 3 stores official IDs, administrative metadata and the automat
 
 `ui_weather_draw()` 纯绘制，无联网、持久化或动态分配，显式接收684×472区域。首页两区从y=168开始，于y=1112直接接导航；公共导航仅绘制y=1112以下区域，不额外清白或保护上方24px内容。进入页面时准备684×472的4bpp暂存（161424字节PSRAM，用于1bpp兜底路径），离页释放该暂存，不另分配整屏缓冲。内存不足则保留清晰白底内容、略去装饰。复用系统字体，不增加内建字库。云端精印天气背景由 `weather_bg_service` 优先从官方 HTTPS `/api/v2/components/weather/backgrounds` 获取清单，按下文主备规则下载并校验 SHA-256 与 684×472 4/8-bit 灰度 PNG 头后缓存于 TF 卡 `/sdcard/.readpico/weather-backgrounds/`；页面在非绘制路径通过 `ui_weather_sync()` / `ui_weather_ensure_day()` / `ui_weather_prefetch()` / `ui_weather_poll()` 将今日/明日最多两景按列优先解码至 PSRAM 4bpp 槽位并跨页常驻（仅在失卡、移出天气组件或清空缓存时释放），绘制时在显存上原位沿竖屏物理行连续合成柔和护边（11.1 KiB 环缓冲、无除法对称 4-tap 柔化与空列整列拷贝）；无卡、未下载、失卡或内存不足时自动回退至内置 9 景 1bpp 兜底资源（构建时按场景无损 zlib-9 压缩为 23198 字节 Flash，雾霾共图）。天气设置页顶部直接呈现 y=168 实时预览带，下方以统一圆角分组卡提供「所在城市」「自动刷新」「天气背景」（含同步与二次确认清空入口），同步期间启用 bulk I/O 扫描余量，休眠/锁屏/USB 前经 `weather_bg_quiesce()` 交还网络与存储。首页切日只重画并呈现天气所在区域，不重画页眉或最近阅读。分钟时钟仍独立局部更新，不改变波形或电源策略。
 
-内容刷新截止与固定导航起点统一为y=1112，所有页面普通整页/局部差分直接覆盖y=1088–1111，不再把这24px作为固定区或另留白带。32列物理对齐仍由底层处理，固定导航取真实已显示像素。仅全像素清理向内对齐到y=1088并对余下内容补差分，避免驱动固定导航；导航图标及横条位置不变。
+内容刷新截止与固定导航起点统一为y=1112，所有页面普通整页/局部差分直接覆盖y=1088–1111，不再把这24px作为固定区或另留白带。32列物理对齐仍由底层处理，固定导航取真实已显示像素。仅全像素清理向内对齐到y=1088并对余下内容补差分，避免驱动固定导航；经典主题的导航图标及横条位置不变。
 
 Content differences and fixed navigation share y=1112 across all pages, so ordinary page and area updates directly include y=1088–1111. Only full-pixel cleanup aligns inward to y=1088 and completes the remaining content with differences, preserving fixed navigation pixels and icon positions.
 

@@ -13,12 +13,12 @@ import tempfile
 from PIL import Image
 import reading_journal_ui_host_test as journal
 import reader_title_style_preview as host
+from nav_test_support import nav_source
 from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "main/ui/ui_kit.c"
 FILES = ROOT / "main/apps/app_files.c"
-NAV = ROOT / "main/ui/ui_nav.c"
 
 
 def unit(cloudzao_configured=False):
@@ -52,8 +52,7 @@ static int app_settings_main_refresh_mode(void){return APP_MAIN_REFRESH_NORMAL;}
     code += host.function("ui_text_box", KIT).replace("ui_text_fixed_vc(fb,x,", "box_text(fb,box,x,") + "\n"
     for name in ("ui_pager_area", "ui_pager_rect", "ui_pager_hit", "ui_pager_target", "ui_pager_draw"):
         code += host.function(name, KIT) + "\n"
-    for name in ("icon", "ui_nav_draw", "ui_nav_hit"):
-        code += host.function(name, NAV) + "\n"
+    code += nav_source()
     code += r'''
 static void ui_nav_status(uint8_t *fb){
     checked_text(fb,36,40,28,"08:30",EPD_DRAW_ALIGN_LEFT,false);

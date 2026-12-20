@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from nav_test_support import nav_source
 from reader_progress_test_code import CONTROLLER, checkpoint_types
 
 root = Path(__file__).resolve().parents[1]
@@ -865,11 +866,19 @@ enum {APP_MAIN_REFRESH_NORMAL,APP_MAIN_REFRESH_FAST,APP_MAIN_REFRESH_WATER};
 static int main_choice;
 static int app_settings_main_refresh_mode(void){return main_choice;}
 static int first_ink, last_ink, markers, tracks, guards, dividers;
-static uint8_t ui_read_pixel(const uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;return 14;}
+static void epd_draw_hline(int x, int y, int len, uint8_t ink, uint8_t *fb) {
+    assert(x>=0 && x+len<=684 && y>=UI_NAV_TOP && y<UI_LOCK_HEIGHT);
+    memset(fb+(y-UI_NAV_TOP)*684+x, ink>>4, len);
+}
+static uint8_t ui_read_pixel(const uint8_t *fb,int x,int y){return fb[(y-UI_NAV_TOP)*684+x];}
 static uint8_t ui_control_gray(uint8_t value){return value;}
-static void epd_draw_pixel(int x,int y,uint8_t value,uint8_t *fb){(void)x;(void)value;(void)fb;assert(y<UI_LOCK_HEIGHT);if(y<first_ink)first_ink=y;if(y>last_ink)last_ink=y;}
+static void epd_draw_pixel(int x,int y,uint8_t value,uint8_t *fb){
+ epd_draw_hline(x,y,1,value,fb);
+ if(y<first_ink)first_ink=y;
+ if(y>last_ink)last_ink=y;
+}
 static void epd_fill_rect(EpdRect area,int gray,uint8_t *fb){
- (void)fb;
+ for(int y=area.y;y<area.y+area.height;y++)epd_draw_hline(area.x,y,area.width,gray,fb);
  if(area.y==UI_NAV_MARKER_TOP){assert(area.height==5);if(gray==UI_GRAY_BLACK){assert(area.width==56);++markers;}
  else {assert(gray==UI_GRAY_WHITE&&area.width==UI_LOCK_WIDTH);++tracks;}}
  if(area.y==UI_NAV_TOP&&area.height==UI_NAV_DIVIDER_H){assert(gray==UI_GRAY_LIGHT&&area.width==UI_LOCK_WIDTH&&area.height==2);++dividers;}
@@ -878,12 +887,12 @@ static void epd_fill_rect(EpdRect area,int gray,uint8_t *fb){
 
 '''
 navigation += 'static void ui_fill_rect_fast(EpdRect r,uint8_t gray,uint8_t *fb){epd_fill_rect(r,gray,fb);}'
-for path, name in (("main/ui/ui_kit.c", "icon_row_decode"), ("main/ui/ui_kit.c", "icon_nibble"), ("main/ui/ui_kit.c", "ui_draw_icon"),
-                   ("main/ui/ui_nav.c", "icon"), ("main/ui/ui_nav.c", "ui_nav_draw"), ("main/ui/ui_nav.c", "ui_nav_hit")):
+for path, name in (("main/ui/ui_kit.c", "icon_row_decode"), ("main/ui/ui_kit.c", "icon_nibble"), ("main/ui/ui_kit.c", "ui_draw_icon")):
     navigation += function(path, name) + "\n"
+navigation += nav_source()
 navigation += r'''
 int main(void){
- uint8_t fb=0;
+ static uint8_t fb[684*104];
  for(int x=0;x<684;++x){
    assert(ui_nav_hit(x,UI_NAV_TOUCH_TOP-1)==-1);
    for(int y=UI_NAV_TOUCH_TOP;y<1216;++y)assert(ui_nav_hit(x,y)==x/171);
@@ -893,7 +902,7 @@ int main(void){
  assert(UI_NAV_TOUCH_TOP==1096&&UI_NAV_TOP==1112&&UI_NAV_REFRESH_END==UI_NAV_TOP&&UI_NAV_CLEAN_END==1088);
  assert(UI_LOCK_HEIGHT-UI_NAV_TOP==104);
  for(main_choice=0;main_choice<3;++main_choice)for(int active=0;active<4;++active){
-   first_ink=2000;last_ink=0;markers=tracks=guards=dividers=0;ui_nav_draw(&fb,active);
+   first_ink=2000;last_ink=0;markers=tracks=guards=dividers=0;ui_nav_draw(fb,active);
    assert(markers==1&&tracks==(main_choice!=0)&&guards==0&&dividers==1);
    assert(abs((first_ink+last_ink)-(UI_NAV_TOP+UI_LOCK_HEIGHT))<=2);
    // 验证真实图标掩模的第一笔，单次刷新32列对齐后不能触碰图标。
@@ -901,6 +910,28 @@ int main(void){
    assert(first_ink>=UI_NAV_MARKER_SCAN_END);
    assert(UI_NAV_CLEAN_END%32==0&&UI_NAV_REFRESH_END==UI_NAV_TOP);
  }
+ // 比对整幅背景和缩图，留白区不得越界着墨。/ Compare scaled art with the original, including untouched margins.
+ static uint8_t original[684*104];
+ for(unsigned bg=APP_NAV_BG_NONE;bg<APP_NAV_BG_COUNT;++bg){
+   memset(original,15,sizeof original);
+   memset(fb,15,sizeof fb);
+   ui_nav_draw_background(original,bg,0,UI_NAV_TOP,684);
+   ui_nav_draw_background(fb,bg,52,UI_NAV_TOP+8,580);
+   for(int y=0;y<104;y++)for(int x=0;x<684;x++){
+     int gray=15;
+     if(x>=52 && x<632 && y>=8 && y<96){
+       int sx=((x-52+1)*684-1)/580, sy=((y-8+1)*104-1)/88;
+       gray=original[sy*684+sx];
+     }
+     assert(fb[y*684+x]==gray);
+   }
+ }
+ for(nav_background=APP_NAV_BG_NONE;nav_background<APP_NAV_BG_COUNT;++nav_background)
+   for(nav_theme=APP_NAV_CLASSIC;nav_theme<APP_NAV_THEME_COUNT;++nav_theme)
+     for(int i=0;i<4;++i){
+       ui_nav_draw(fb,i);
+       assert(fwrite(fb,1,sizeof fb,stdout)==sizeof fb);
+     }
  puts("PASS: aligned content refresh stops above marker and actual navigation masks; fixed region starts at actual footer, no extra cleared rows, icon layout retained");
 }
 '''
@@ -976,4 +1007,38 @@ with tempfile.TemporaryDirectory() as folder:
                         "-fsanitize=address,undefined", "-g",
                         "-I" + str(root),
                         str(source), *extras, "-o", str(binary)], check=True, env=env)
-        subprocess.run([str(binary)], check=True, env=env)
+        if name == "nav-modes":
+            from PIL import Image
+            from pack_nav_themes import pack_themes
+            assert pack_themes() == (root / "main/assets/nav_themes.bin").read_bytes()
+            sheet = Image.open(root / "tools/icons/nav_themes.png")
+            result = subprocess.run([str(binary)], check=True, env=env, stdout=subprocess.PIPE).stdout
+            from PIL import ImageChops
+            plain = {}
+            for bg in range(5):
+                if bg:
+                    y = (3 + bg) * 104
+                    backdrop = sheet.crop((0, y, 684, y+104)).point(lambda v: v//17)
+                    assert backdrop.getextrema()[0] < 15
+                for theme in range(3):
+                    for active in range(4):
+                        pixels, result = result[:684*104], result[684*104:]
+                        if bg:
+                            base = plain[theme, active]
+                            target = ImageChops.darker(base, backdrop)
+                            assert ImageChops.difference(target, base) == backdrop.point(lambda v: 15-v)
+                        else:
+                            target = Image.frombytes("L", (684, 104), pixels)
+                            if theme:
+                                top = (theme-1)*208
+                                tile = sheet.crop((0, top, 684, top+104))
+                                x, y = active*171, top+104
+                                tile.paste(sheet.crop((x, y, x+171, y+104)), (x, 0))
+                                target = tile.point(lambda v: v//17)
+                                if theme == 2:
+                                    target.paste(9, (0, 0, 684, 2))
+                            plain[theme, active] = target
+                        assert pixels == target.tobytes()
+            print(result.decode().strip())
+        else:
+            subprocess.run([str(binary)], check=True, env=env)

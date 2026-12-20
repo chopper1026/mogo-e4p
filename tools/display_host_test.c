@@ -19,6 +19,7 @@
 #include "app_config.h"
 #include "settings.h"
 #include "e0470_epaper_waveform.h"
+app_nav_theme_t app_settings_nav_theme(void) {return APP_NAV_CLASSIC;}
 app_main_refresh_mode_t app_settings_main_refresh_mode(void) {return APP_MAIN_REFRESH_NORMAL;}
 // 所有真实推屏和欠载恢复都必须持有 OTA 互斥锁，包括递归兜底。
 // Every physical scan and underrun recovery must hold OTA exclusion, including recursive fallback.

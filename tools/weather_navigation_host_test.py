@@ -100,6 +100,30 @@ static void display_set_bulk_io(bool active) {
 }
 
 void app_home_components_init(bool legacy) { assert(legacy == view.enabled); ++layout_inits; }
+typedef enum { APP_NAV_CLASSIC, APP_NAV_TABS, APP_NAV_SEAL, APP_NAV_THEME_COUNT } app_nav_theme_t;
+static app_nav_theme_t nav_theme;
+static app_nav_theme_t app_settings_nav_theme(void) { return nav_theme; }
+static bool app_settings_set_nav_theme(app_nav_theme_t t) {
+    assert(t < APP_NAV_THEME_COUNT);
+    if (layout_save_ok) nav_theme = t;
+    return layout_save_ok;
+}
+typedef enum { APP_NAV_BG_NONE, APP_NAV_BG_SUNSET, APP_NAV_BG_CAT, APP_NAV_BG_SPACE, APP_NAV_BG_TRAIN, APP_NAV_BG_COUNT } app_nav_background_t;
+static app_nav_background_t nav_background;
+static unsigned backdrop_draws, backdrop_writes;
+static void ui_nav_draw_background(uint8_t *fb, unsigned id, int x, int y, int width) {
+    (void)fb;
+    assert(id > APP_NAV_BG_NONE && id < APP_NAV_BG_COUNT && x >= 36 && x + width <= 648);
+    assert(y > 152 && y + width * 104 / 684 < UI_NAV_TOP);
+    ++backdrop_draws;
+}
+static app_nav_background_t app_settings_nav_background(void) { return nav_background; }
+static bool app_settings_set_nav_background(app_nav_background_t bg) {
+    assert(bg < APP_NAV_BG_COUNT);
+    ++backdrop_writes;
+    if (layout_save_ok) nav_background = bg;
+    return layout_save_ok;
+}
 static uint8_t reading_style, stats_style;
 uint8_t app_home_reading_style(void) { return reading_style; }
 bool app_home_set_reading_style(uint8_t style) {
@@ -475,11 +499,11 @@ int main(void) {
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_WEATHER);
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
 
-    // 4. Option-1 Dual-Capsule Footer across all 5 subpages (Left = Back, Right = Home, margins/gap = dead zone)
-    const comp_page_t all_pages[5] = {
-        COMP_PAGE_HOME, COMP_PAGE_WEATHER, COMP_PAGE_CITY, COMP_PAGE_THEME_LIST, COMP_PAGE_THEME_PACK
+    // 所有子页共用双按钮底栏，边距与间隙不响应。/ Shared Back and Home buttons exclude margins and gaps.
+    const comp_page_t all_pages[] = {
+        COMP_PAGE_HOME, COMP_PAGE_WEATHER, COMP_PAGE_CITY, COMP_PAGE_THEME_LIST, COMP_PAGE_THEME_PACK, COMP_PAGE_NAV_BACKGROUND
     };
-    for (unsigned pi = 0; pi < 5; ++pi) {
+    for (unsigned pi = 0; pi < sizeof(all_pages) / sizeof(all_pages[0]); ++pi) {
         s_page = all_pages[pi]; s_keyboard_visible = false;
         footer_back_icons = footer_home_icons = 0;
         system_nav(NULL);
@@ -547,6 +571,52 @@ int main(void) {
         tap_doc_rect(&ctx, reading_style_row(), APP_REDRAW_PAGE);
         assert(reading_style == i % APP_HOME_READING_STYLE_COUNT);
     }
+    for (unsigned i = 0; i < APP_NAV_THEME_COUNT; ++i) {
+        tap_doc_rect(&ctx, nav_option_segment(nav_theme_track(), APP_NAV_THEME_COUNT, i), APP_REDRAW_PAGE);
+        assert(nav_theme == i && nav_background == (i ? APP_NAV_BG_TRAIN : APP_NAV_BG_NONE) && !s_notice[0]);
+        // 外观只显示名称，进入独立页不写设置，也不切换主题。/ Opening the picker from its summary neither saves nor changes theme.
+        backdrop_draws = backdrop_writes = 0;
+        render(&ctx, NULL);
+        assert(!backdrop_draws);
+        tap_doc_rect(&ctx, nav_background_row(), APP_REDRAW_PAGE);
+        assert(s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0] && !backdrop_writes);
+        assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_TABS);
+        assert(comp_step_tab(&ctx, -1) == APP_REDRAW_NONE && gesture(&ctx, &ev) == APP_REDRAW_NONE);
+        assert(s_home_tab == COMP_HOME_TAB_APPEARANCE && !backdrop_writes);
+        tap_doc_rect(&ctx, (EpdRect){36, 250, 612, 60}, APP_REDRAW_NONE);
+        tap_doc_rect(&ctx, pager_next_rect(), APP_REDRAW_NONE);
+        for (unsigned j = 0; j < APP_NAV_BG_COUNT; ++j) {
+            EpdRect card = nav_background_card(j);
+            assert(card.y >= COMP_VIEW_TOP && card.y + card.height < pager_prev_rect().y);
+            tap_doc_rect(&ctx, (EpdRect){card.x, card.y + card.height, card.width, 8}, APP_REDRAW_NONE);
+            tap_doc_rect(&ctx, card, APP_REDRAW_PAGE);
+            backdrop_draws = 0;
+            render(&ctx, NULL);
+            assert(backdrop_draws == APP_NAV_BG_COUNT - 1 && backdrop_writes == j + 1);
+            assert(nav_background == j && nav_theme == i && !s_notice[0] && s_page == COMP_PAGE_NAV_BACKGROUND);
+        }
+        assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
+        assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
+    }
+    tap_doc_rect(&ctx, (EpdRect){171, 1000, 171, 50}, APP_REDRAW_NONE);
+    layout_save_ok = false;
+    tap_doc_rect(&ctx, nav_theme_row(), APP_REDRAW_PAGE);
+    assert(nav_theme == APP_NAV_SEAL && s_notice[0]);
+    tap_doc_rect(&ctx, (EpdRect){95, nav_background_row().y, 170, 52}, APP_REDRAW_PAGE);
+    assert(s_page == COMP_PAGE_NAV_BACKGROUND && !s_notice[0]);
+    tap_doc_rect(&ctx, nav_background_card(APP_NAV_BG_CAT), APP_REDRAW_PAGE);
+    assert(nav_background == APP_NAV_BG_TRAIN && s_notice[0]);
+    render(&ctx, NULL);
+    eb = edge_back(&ctx);
+    assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME && !s_notice[0]);
+    assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
+    layout_save_ok = true;
+    tap_doc_rect(&ctx, nav_theme_row(), APP_REDRAW_PAGE);
+    assert(nav_theme == APP_NAV_CLASSIC && nav_background == APP_NAV_BG_TRAIN && !s_notice[0]);
+    tap_doc_rect(&ctx, (EpdRect){606, nav_background_row().y, 40, 52}, APP_REDRAW_PAGE);
+    tap_doc_rect(&ctx, nav_background_card(APP_NAV_BG_NONE), APP_REDRAW_PAGE);
+    assert(nav_background == APP_NAV_BG_NONE && !s_notice[0]);
+    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
     tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
     assert(!show_streak && !s_notice[0]);
     layout_save_ok = false;
@@ -653,6 +723,7 @@ int main(void) {
     // Render all 4 redesigned pages at 200% system font size (capped at 130%) cleanly
     mock_sys_font_size = 200;
     s_page = COMP_PAGE_HOME; render(&ctx, NULL);
+    s_page = COMP_PAGE_NAV_BACKGROUND; render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_LIST; render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_PACK; render(&ctx, NULL);
     s_page = COMP_PAGE_WEATHER; render(&ctx, NULL);

@@ -207,6 +207,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_SYS_CONTRAST "sys_contrast"
 #define NVS_KEY_LOCK_STYLE "lock_ui"
 #define NVS_KEY_TICKET_BACKGROUND "ticket_bg"
+#define NVS_KEY_NAV_THEME "nav_theme"
 #define NVS_KEY_TICKET_STYLE "ticket_style"
 #define NVS_KEY_OFF_TICKET_STYLE "off_tkt_style"
 #define NVS_KEY_LOCK_FACE "lock_face"
@@ -315,6 +316,31 @@ static app_shutdown_style_t s_shutdown_style = APP_SHUTDOWN_LIGHT;
 static bool s_home_full_refresh;
 static app_home_component_t s_home_component = APP_HOME_FOLDER;
 static uint8_t s_home_goal_minutes = 30;
+// 保留 v70 已有编号 0–5，新增背景按经典、页签和圆章的顺序追加。两项选择合并为一次原子写入。
+// Keep v70 IDs 0–5. Append each background in Classic, Tabs and Seal order. Commit both choices atomically.
+static const struct {
+    app_nav_theme_t theme;
+    app_nav_background_t background;
+} nav_styles[] = {
+    {APP_NAV_CLASSIC, APP_NAV_BG_NONE},
+    {APP_NAV_TABS, APP_NAV_BG_NONE},
+    {APP_NAV_SEAL, APP_NAV_BG_SUNSET},
+    {APP_NAV_CLASSIC, APP_NAV_BG_SUNSET},
+    {APP_NAV_TABS, APP_NAV_BG_SUNSET},
+    {APP_NAV_SEAL, APP_NAV_BG_NONE},
+    {APP_NAV_CLASSIC, APP_NAV_BG_CAT},
+    {APP_NAV_TABS, APP_NAV_BG_CAT},
+    {APP_NAV_SEAL, APP_NAV_BG_CAT},
+    {APP_NAV_CLASSIC, APP_NAV_BG_SPACE},
+    {APP_NAV_TABS, APP_NAV_BG_SPACE},
+    {APP_NAV_SEAL, APP_NAV_BG_SPACE},
+    {APP_NAV_CLASSIC, APP_NAV_BG_TRAIN},
+    {APP_NAV_TABS, APP_NAV_BG_TRAIN},
+    {APP_NAV_SEAL, APP_NAV_BG_TRAIN},
+};
+enum { NAV_STYLE_COUNT = sizeof(nav_styles) / sizeof(nav_styles[0]) };
+_Static_assert(NAV_STYLE_COUNT == APP_NAV_THEME_COUNT * APP_NAV_BG_COUNT, "navigation combinations");
+static uint8_t s_nav_style;
 static app_main_refresh_mode_t s_main_refresh = APP_MAIN_REFRESH_WATER;
 static char s_device_name[64] = DEFAULT_DEVICE_NAME;
 static char s_avatar[288];
@@ -670,6 +696,7 @@ static void rotation_load(nvs_handle_t h) {
 wallpaper_rotation_t app_settings_rotation(void) { return s_rotation; }
 
 void app_settings_init(void) {
+    s_nav_style = 0;
     device_zone_apply(ZONE_BEIJING);
     s_rotation = WALL_ROTATION_DEFAULT;
     s_lock_art_fast = s_off_art_fast = 0;
@@ -707,6 +734,9 @@ void app_settings_init(void) {
         (quick_size == APP_QUICK_ITEM_COUNT + 2 || quick_size == APP_QUICK_V45_ITEMS + 2) &&
         quick_encoded[quick_size - 1] == 0)
         (void)quick_layout_decode(quick_encoded, &s_quick_layout);
+    uint8_t nav_style;
+    if (nvs_get_u8(h, NVS_KEY_NAV_THEME, &nav_style) == ESP_OK && nav_style < NAV_STYLE_COUNT)
+        s_nav_style = nav_style;
     uint8_t raw = APP_SLEEP_DEEP;
     if (nvs_get_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
         s_sleep = (app_sleep_mode_t)raw;
@@ -1241,6 +1271,28 @@ esp_err_t app_settings_set_home_goal_minutes(uint8_t minutes) {
 }
 
 bool app_settings_home_full_refresh(void) { return s_home_full_refresh; }
+app_nav_theme_t app_settings_nav_theme(void) { return nav_styles[s_nav_style].theme; }
+app_nav_background_t app_settings_nav_background(void) { return nav_styles[s_nav_style].background; }
+
+static bool save_nav_style(app_nav_theme_t theme, app_nav_background_t background) {
+    for (uint8_t i = 0; i < NAV_STYLE_COUNT; ++i) {
+        if (nav_styles[i].theme != theme || nav_styles[i].background != background) continue;
+        if (i == s_nav_style) return true;
+        if (preference_save_u8(NVS_KEY_NAV_THEME, i) != ESP_OK) return false;
+        s_nav_style = i;
+        return true;
+    }
+    return false;
+}
+
+bool app_settings_set_nav_theme(app_nav_theme_t theme) {
+    return save_nav_style(theme, app_settings_nav_background());
+}
+
+bool app_settings_set_nav_background(app_nav_background_t background) {
+    return save_nav_style(app_settings_nav_theme(), background);
+}
+
 app_main_refresh_mode_t app_settings_main_refresh_mode(void) { return s_main_refresh; }
 bool app_settings_main_fast_refresh(void) { return s_main_refresh == APP_MAIN_REFRESH_FAST; }
 void app_settings_set_main_refresh_mode(app_main_refresh_mode_t mode) {
@@ -2963,6 +3015,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == ':') return 67;
     if (c == ';') return 68;
     if (c == '<') return 69;
+    if (c == '=') return 70;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3179,7 +3232,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET<" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET=" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3490,6 +3543,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
                                    (uint8_t)s_off_ticket_style, (uint8_t)~(uint8_t)s_off_ticket_style};
         ok = fwrite(styles, 1, sizeof(styles), file) == sizeof(styles);
     }
+    // v70 追加菜单栏组合编号及反码。/ V70 appends the navigation style ID and its complement.
+    if (ok && portable_format) {
+        const uint8_t pair[2] = {s_nav_style, (uint8_t)~s_nav_style};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3616,7 +3674,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_VOLUME_REVERSE,0}, {NVS_KEY_LANDSCAPE_NOTICE,0}, {NVS_KEY_SHAKE_TURN,0}, {NVS_KEY_AUTO_TURN,APP_READER_AUTO_TURN_DEFAULT_SEC},
         {NVS_KEY_CHROME_HEADER_H,APP_READER_HEADER_HEIGHT_DEFAULT}, {NVS_KEY_CHROME_FOOTER_H,APP_READER_FOOTER_HEIGHT_DEFAULT},
         {NVS_KEY_READER_PROGRESS,1}, {NVS_KEY_UP_ACTION,APP_READER_KEY_NONE}, {NVS_KEY_BOOK_FONTS,1}, {NVS_KEY_BOOK_VERTICAL,0},
-        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_COMPACT_PUNCT,0}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_OFF_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
+        {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_COMPACT_PUNCT,0}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_NAV_THEME,0}, {NVS_KEY_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_OFF_TICKET_STYLE,APP_TICKET_STYLE_STAMP_CLASSIC}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
         {NVS_KEY_CELLULAR,0}, {NVS_KEY_NETWORK_ROUTE,NETWORK_ROUTE_AUTO}, {NVS_KEY_NETWORK_PRIORITY,NETWORK_AUTO_WIFI_FIRST},
         {NVS_KEY_HOME_FULL,0}, {NVS_KEY_WALLPAPER_MODE,APP_WALLPAPER_MODE_CROP}, {NVS_KEY_LOCK_ART_FAST,0}, {NVS_KEY_OFF_ART_FAST,0}, {NVS_KEY_MAIN_REFRESH,APP_MAIN_REFRESH_WATER},
         {NVS_KEY_HOME_COMPONENT,APP_HOME_FOLDER}, {NVS_KEY_HOME_GOAL,30}, {NVS_KEY_HIDE_IMAGES,0}, {NVS_KEY_SHELF_RECENT,0},
@@ -3933,6 +3991,9 @@ esp_err_t app_settings_backup_restore(void) {
     if (ok && version >= 69) ok = fread(ticket_styles, 1, sizeof(ticket_styles), file) == sizeof(ticket_styles) &&
         ticket_styles[0] < APP_TICKET_STYLE_COUNT && (ticket_styles[0] ^ ticket_styles[1]) == 255 &&
         ticket_styles[2] < APP_TICKET_STYLE_COUNT && (ticket_styles[2] ^ ticket_styles[3]) == 255;
+    uint8_t nav_style[2] = {0};
+    if (ok && version >= 70) ok = fread(nav_style, 1, sizeof(nav_style), file) == sizeof(nav_style) &&
+        nav_style[0] < NAV_STYLE_COUNT && (nav_style[0] ^ nav_style[1]) == 255;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -4128,6 +4189,7 @@ esp_err_t app_settings_backup_restore(void) {
     BACKUP_SET_U8(NVS_KEY_SHELF_STYLE, BK_SHELF);
     if (err == ESP_OK && version >= 67) err = PLAN_U8(NVS_KEY_ZONE, zone[0]);
     if (err == ESP_OK && version >= 68) err = PLAN_U8(NVS_KEY_BOOK_COMPACT_PUNCT, compact[0]);
+    if (err == ESP_OK && version >= 70) err = PLAN_U8(NVS_KEY_NAV_THEME, nav_style[0]);
     if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_TICKET_STYLE, ticket_styles[0]);
     if (err == ESP_OK && version >= 69) err = PLAN_U8(NVS_KEY_OFF_TICKET_STYLE, ticket_styles[2]);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
@@ -4218,6 +4280,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
     if (version >= 67) device_zone_apply(zone[0]);
     if (version >= 68) s_book_compact_punct = compact[0] != 0;
+    if (version >= 70) s_nav_style = nav_style[0];
     if (version >= 69) {
         s_ticket_style = (app_ticket_style_t)ticket_styles[0];
         s_off_ticket_style = (app_ticket_style_t)ticket_styles[2];

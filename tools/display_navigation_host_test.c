@@ -24,6 +24,8 @@ static const EpdWaveform main_gray = {.num_modes=4}, main_exit = {.num_modes=5},
 static const EpdWaveform reader_soft = {.num_modes=10}, reader_water = {.num_modes=11};
 const EpdWaveform* display_reader_text_waveform(void) {return &reader_soft;}
 const EpdWaveform* display_reader_water_waveform(void) {return &reader_water;}
+static app_nav_theme_t theme;
+app_nav_theme_t app_settings_nav_theme(void) {return theme;}
 static app_main_refresh_mode_t main_mode=APP_MAIN_REFRESH_FAST;
 app_main_refresh_mode_t app_settings_main_refresh_mode(void) {return main_mode;}
 static int exit_calls;
@@ -129,7 +131,7 @@ enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* state, EpdRect area, e047
     assert(ota_display_depth);
     (void)dir; ++water_calls;
     last_water_area=area;
-    assert(area.y>=0 && area.y%32==0 && (area.y+area.height==UI_NAV_CLEAN_END || area.y+area.height==UI_NAV_MARKER_SCAN_END) && scan==BOARD_EPD_SCAN_FAST);
+    assert(area.y>=0 && area.y%32==0 && (area.y+area.height==UI_NAV_CLEAN_END || area.y+area.height==UI_NAV_MARKER_SCAN_END || (theme!=APP_NAV_CLASSIC && area.y+area.height==W)) && scan==BOARD_EPD_SCAN_FAST);
     if(water_fails)return (enum EpdDrawError)water_fails;
     const size_t stride=W/2;
     for(int y=0;y<H;++y){memcpy(panel+y*stride+area.y/2,state->front_fb+y*stride+area.y/2,area.height/2);memcpy(state->back_fb+y*stride+area.y/2,state->front_fb+y*stride+area.y/2,area.height/2);}
@@ -253,7 +255,7 @@ enum EpdDrawError e0470_update_regions(EpdiyHighlevelState* state, EpdRect area,
     enum EpdDrawMode strong_mode) {
     assert(ota_display_depth && scan==BOARD_EPD_SCAN_FULL);
     assert(soft==&main_water && calibrated==&main_acrylic);
-    assert(area.y==0 && area.height==UI_NAV_MARKER_SCAN_END);
+    assert(area.y==0 && area.height==(theme == APP_NAV_CLASSIC ? UI_NAV_MARKER_SCAN_END : W));
     assert(strong.y>=0 && strong.y+strong.height<=UI_NAV_CLEAN_END && !(strong.y&31) && !(strong.height&31));
     if(protect_shelf_chrome)assert(strong.y==192 && strong.height==800);
     ++region_calls;last_strong_area=strong;
@@ -387,7 +389,35 @@ static void home_edge_cases(void) {
     puts("PASS: Home weather edge enters/exits across normal/ripple/fast, tail-only repaint, partial/full-area clipping and failure recovery");
 }
 
+static void test_nav_theme(void) {
+    for (theme = APP_NAV_TABS; theme < APP_NAV_THEME_COUNT; ++theme) {
+        for (unsigned mode = 0; mode <= APP_MAIN_REFRESH_WATER; ++mode) {
+            reset();
+            main_mode = (app_main_refresh_mode_t)mode;
+            for (int step = 0; step < 14; ++step) {
+                if (step != 1) target(step);
+                // 连续切页、仅底栏变化、周期清理与书架条带。/ Exercise turns, footer-only changes, cleanup and shelf bands.
+                for (int y = 0; y < H; ++y) {
+                    size_t base = y * W / 2;
+                    if (step != 1) front[base + UI_NAV_TOP / 2 - 1] = final[base + UI_NAV_TOP / 2 - 1] = (step & 1) ? 0 : 255;
+                    for (int x = UI_NAV_TOP / 2; x < W / 2; ++x)
+                        front[base+x] = final[base+x] = (y / 171 == step % 4) ? 0x39 : 0xfc;
+                }
+                display_main_transition_arm(&owner_a, false, true);
+                if (step == 3) display_main_transition_gray_bands(acrylic, 3);
+                assert(update_display_fast_page(&hl) == EPD_DRAW_SUCCESS);
+                assert_final();
+            }
+            front[W/2-1] = 0;
+            begin(&owner_a);
+            assert_final();
+        }
+    }
+    theme = APP_NAV_CLASSIC;
+}
+
 int main(void) {
+    test_nav_theme();
     assert(UI_NAV_REFRESH_END==UI_NAV_TOP && UI_NAV_TOP==1112);
     home_edge_cases();
     // 所有256种双半字节都走真实批量规整；不同字节并排验证乘法不会串位，底栏保持原像素。
