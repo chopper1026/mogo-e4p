@@ -141,6 +141,7 @@ unit+=function('paint_reading',book)+'\n'
 files=ROOT/'main/apps/app_files.c'
 unit+=r'''
 typedef struct {bool mounted,space_valid;uint64_t filesystem_bytes,free_bytes,capacity_bytes;}board_sd_info_t;
+static bool s_scan_pending;
 '''
 for name in ('storage_space_valid','storage_amount','storage_usage'):unit+=function(name,files)+'\n'
 unit+=r'''
@@ -261,7 +262,9 @@ int main(void){
  info.free_bytes=info.filesystem_bytes-1024*1024;
  storage_usage(&info,total,sizeof(total),usage,sizeof(usage));assert(strstr(usage,"1.0 MB"));
  info.free_bytes=info.filesystem_bytes+1;assert(!storage_space_valid(&info));
- info.space_valid=false;storage_usage(&info,total,sizeof(total),usage,sizeof(usage));assert(strstr(usage,"暂不可用")&&!strstr(usage,"256.00 GB"));
+ info.space_valid=false;s_scan_pending=true;
+ storage_usage(&info,total,sizeof(total),usage,sizeof(usage));assert(!strcmp(total,"256.00 GB")&&!usage[0]);
+ s_scan_pending=false;storage_usage(&info,total,sizeof(total),usage,sizeof(usage));assert(strstr(usage,"暂不可用")&&!strstr(usage,"256.00 GB"));
  info.space_valid=true;info.free_bytes=0;assert(storage_space_valid(&info));
  puts("PASS: visible-only settings glyph work, missing-chevron fonts, 11 scales, turn-coupled status/no idle paint/statusbar/background/error retry, fresh prefetch, large partition/small-file/invalid-space display");
 }
