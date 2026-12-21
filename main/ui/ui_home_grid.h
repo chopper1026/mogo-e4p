@@ -33,7 +33,8 @@ enum {
 typedef enum {
     UI_HOME_CARD_STYLE_SOFT = 0,  ///< 细灰圆角（默认：R=20 + 1px 淡灰细边框）/ Soft rounded border (default)
     UI_HOME_CARD_STYLE_PAPER = 1, ///< 纸雕浮影（R=10 + 2px 实线墨框 + 6px 渐淡纸影）/ Tactile paper lift
-    UI_HOME_CARD_STYLE_COUNT = 2,
+    UI_HOME_CARD_STYLE_NONE = 2,  ///< 无边框（纯白圆角卡面，无描边、无阴影）/ Borderless (no stroke, no shadow)
+    UI_HOME_CARD_STYLE_COUNT = 3,
 } ui_home_card_style_t;
 
 _Static_assert(UI_HOME_GRID_MARGIN_X * 2 + UI_HOME_GRID_COLS * UI_HOME_GRID_CELL_W +

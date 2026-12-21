@@ -663,10 +663,17 @@ int main(void) {
     tap_doc_rect(&ctx, edit_home_layout_row(), APP_REDRAW_NONE);
     assert(edit_home_opens == before_edit_opens + 1);
 
-    // 两种卡片边框样式切换并回到默认细灰圆角。/ Toggle both card border styles back to default Soft Border.
+    // 三种卡片边框样式分段直达与行左侧循环切换并回到默认细灰圆角。/ Select all three card border segments directly and cycle via row label back to Soft Border.
+    assert(card_style == APP_HOME_CARD_STYLE_SOFT);
+    for (unsigned i = 0; i < APP_HOME_CARD_STYLE_COUNT; ++i) {
+        tap_doc_rect(&ctx, nav_option_segment(card_style_track(), APP_HOME_CARD_STYLE_COUNT, i), APP_REDRAW_PAGE);
+        assert(card_style == i && !s_notice[0]);
+    }
+    EpdRect card_label_hit = {card_style_row().x + 20, card_style_row().y + 10, 120, card_style_row().height - 20};
+    tap_doc_rect(&ctx, card_label_hit, APP_REDRAW_PAGE);
     assert(card_style == APP_HOME_CARD_STYLE_SOFT);
     for (unsigned i = 1; i <= APP_HOME_CARD_STYLE_COUNT; ++i) {
-        tap_doc_rect(&ctx, card_style_row(), APP_REDRAW_PAGE);
+        tap_doc_rect(&ctx, card_label_hit, APP_REDRAW_PAGE);
         assert(card_style == i % APP_HOME_CARD_STYLE_COUNT);
     }
 

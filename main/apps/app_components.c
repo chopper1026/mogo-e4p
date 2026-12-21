@@ -373,6 +373,10 @@ static int home_group_row_h(void) { return 84; }
 static int home_sec1_title_y(void) { return 262; }
 static int home_group1_top(void) { return 284; }
 static EpdRect card_style_row(void) { return (EpdRect){36, home_group1_top(), 612, home_group_row_h()}; }
+static EpdRect card_style_track(void) {
+    EpdRect row = card_style_row();
+    return (EpdRect){285, row.y + row.height / 2 - 22, 345, 44};
+}
 static EpdRect reading_style_row(void) { return (EpdRect){36, home_group1_top() + home_group_row_h(), 612, home_group_row_h()}; }
 static EpdRect stats_style_row(void) { return (EpdRect){36, home_group1_top() + home_group_row_h() * 2, 612, home_group_row_h()}; }
 static EpdRect weather_settings_row(void) { return (EpdRect){36, home_group1_top() + home_group_row_h() * 3, 612, home_group_row_h()}; }
@@ -899,20 +903,22 @@ static void render_home_appearance_tab(uint8_t *fb, const app_weather_view_t *v)
     EpdRect rc = card_style_row();
     int cy = rc.y + rc.height / 2;
     draw_card_frame_icon(fb, 70, cy);
-    text(fb, 106, cy, row_lbl_px, "卡片边框", EPD_DRAW_ALIGN_LEFT);
-    EpdRect card_box = {372, cy - 22, 258, 44};
+    text(fb, 106, cy, ui_text_fit_px(row_lbl_px, 168, 44, "卡片边框"), "卡片边框", EPD_DRAW_ALIGN_LEFT);
+    EpdRect card_box = card_style_track();
     ui_fill_round_rect_raw(fb, card_box, 22, 0xCC);
     ui_draw_round_rect_raw(fb, card_box, 22, 0x90);
-    static const char *const k_card_styles[APP_HOME_CARD_STYLE_COUNT] = {"细灰圆角", "墨框纸影"};
+    static const char *const k_card_styles[APP_HOME_CARD_STYLE_COUNT] = {"细灰圆角", "墨框纸影", "无边框"};
     uint8_t cur_cstyle = app_home_card_style();
     for (unsigned s = 0; s < APP_HOME_CARD_STYLE_COUNT; ++s) {
-        EpdRect pill = {card_box.x + 3 + (int)s * 126, card_box.y + 3, 126, 38};
+        EpdRect pill = nav_option_segment(card_box, APP_HOME_CARD_STYLE_COUNT, s);
+        const char *title = ui_tr(k_card_styles[s]);
+        int px = ui_text_fit_px(seg_px, pill.width - 8, 36, title);
         if (cur_cstyle == s) {
             ui_fill_round_rect_raw(fb, pill, 19, UI_GRAY_BLACK);
-            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_card_styles[s],
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, px, title,
                                  NULL, EPD_DRAW_ALIGN_CENTER, 15, 0);
         } else {
-            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_card_styles[s],
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, px, title,
                                  NULL, EPD_DRAW_ALIGN_CENTER, 0, 0x0C);
         }
     }
@@ -2672,10 +2678,8 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(card_style_row(), x, y)) {
-            uint8_t target = (uint8_t)((app_home_card_style() + 1u) % APP_HOME_CARD_STYLE_COUNT);
-            if (x >= 372 && x < 630) {
-                target = (x - 372) < 129 ? APP_HOME_CARD_STYLE_SOFT : APP_HOME_CARD_STYLE_PAPER;
-            }
+            uint8_t target = (uint8_t)nav_option_target(card_style_track(), APP_HOME_CARD_STYLE_COUNT,
+                                                        app_home_card_style(), x);
             if (!app_home_set_card_style(target))
                 snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
             else s_notice[0] = 0;

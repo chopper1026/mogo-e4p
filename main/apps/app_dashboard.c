@@ -10,10 +10,10 @@
  * English: Home uses real resume data and cached complete sentences; painting never reads media.
  * 冻结（用户2026-11-28修订）：为露出题头背景，连续阅读可独立隐藏，默认显示天数、七本紧贴递增书脊与状态；不移动头像或组件，不影响有效阅读统计。每日满30分钟达标，保留跨月摘要，不恢复旧月明细或旧目标组件。
  * Frozen (user revision 2026-11-28): allow hiding the streak to reveal header art. Default to days, seven ascending spines and status. Preserve the avatar, slots, tracking, thirty-minute goal and cross-month summary; do not restore old monthly details or goal widgets.
- * 冻结（用户2026-12-20修订）：首页升级为 2 列 × 4 行多尺寸 Bento 自由网格（支持 1×1 / 2×1 / 1×2 / 2×2；卡片边框样式可在外观页切换，默认细灰圆角 R=20 + 1px 0x90，可选纸雕浮影 R=10 + 2px 实线墨框 + 6px 渐淡纸影），
+ * 冻结（用户2026-12-20/2026-12-21修订）：首页升级为 2 列 × 4 行多尺寸 Bento 自由网格（支持 1×1 / 2×1 / 1×2 / 2×2；卡片边框样式可在外观页切换，默认细灰圆角 R=20 + 1px 0x90，可选纸雕浮影 R=10 + 2px 实线墨框 + 6px 渐淡纸影，2026-12-21 新增无边框纯白圆角无描边无阴影选项），
  * 现有 4 个组件（最近阅读、迷你书库、天气、阅读统计）均唯一且全量支持四种尺寸；长按首页原地进入 1:1 所见即所得编辑态并每步即时落盘，
  * 未占满格子保持纯净无框留白；天气 2×2/2×1/1×2 复用 684×472 底图裁剪进卡面、1×1 纯白极简；最近阅读三样式仅作用于 2×2。
- * Frozen (user revision 2026-12-20): Home uses a 2x4 multi-size Bento grid (1x1/2x1/1x2/2x2; selectable card border style defaulting to Soft R=20 1px 0x90 with optional Paper Lift R=10 2px 0x20 + 6px feathered shadow) with unique widgets across all four sizes,
+ * Frozen (user revision 2026-12-20/2026-12-21): Home uses a 2x4 multi-size Bento grid (1x1/2x1/1x2/2x2; selectable card border style defaulting to Soft R=20 1px 0x90 with optional Paper Lift R=10 2px 0x20 + 6px feathered shadow and 2026-12-21 Borderless with no stroke/shadow) with unique widgets across all four sizes,
  * 1:1 WYSIWYG inline edit mode with instant save per edit, and clean frameless empty space; Weather crops 684x472 art for 2x2/2x1/1x2 and uses pure white for 1x1; Recent Reading's three styles apply to 2x2.
  * 冻结（用户2026-11-30修订）：为缩短首屏等待，真实书目先独立呈现，作者和封面随后补齐；仅迷你书库提前调度，扇页交互与其他组件保持不变。
  * Frozen (user revision 2026-11-30): for faster entry, show real deck entries before enriching authors and covers. Schedule only the mini library earlier; retain fan interactions and other widgets.

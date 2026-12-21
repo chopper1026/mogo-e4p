@@ -179,13 +179,17 @@ static void test_bento_grid(void){
     assert(app_home_grid_get()->items[0].widget==APP_HOME_WIDGET_WEATHER&&app_home_grid_get()->items[0].row==0&&app_home_grid_get()->items[0].w==2&&app_home_grid_get()->items[0].h==2);
     assert(app_home_grid_get()->items[1].widget==APP_HOME_WIDGET_READING&&app_home_grid_get()->items[1].row==2&&app_home_grid_get()->items[1].w==2&&app_home_grid_get()->items[1].h==2);
 
-    // 7. Card border style defaults to SOFT (0), persists across reboot, rejects out-of-range
+    // 7. Card border style defaults to SOFT (0), persists PAPER (1) and NONE (2) across reboot, rejects out-of-range
     assert(app_home_card_style()==APP_HOME_CARD_STYLE_SOFT);
     assert(!app_home_set_card_style(APP_HOME_CARD_STYLE_COUNT));
     assert(app_home_set_card_style(APP_HOME_CARD_STYLE_PAPER));
     assert(app_home_card_style()==APP_HOME_CARD_STYLE_PAPER);
     reboot(false);
     assert(app_home_card_style()==APP_HOME_CARD_STYLE_PAPER);
+    assert(app_home_set_card_style(APP_HOME_CARD_STYLE_NONE));
+    assert(app_home_card_style()==APP_HOME_CARD_STYLE_NONE);
+    reboot(false);
+    assert(app_home_card_style()==APP_HOME_CARD_STYLE_NONE);
     assert(app_home_set_card_style(APP_HOME_CARD_STYLE_SOFT));
 }
 int main(void){

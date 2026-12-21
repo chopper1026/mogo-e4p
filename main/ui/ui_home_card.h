@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-License-Identifier: GPL-3.0-only
  *
- * 中文：首页 Bento 卡片统一边框样式渲染原语（支持默认「细灰圆角」与「纸雕浮影」两种可选样式，像素中心圆方程无缝对齐）。
- * English: Unified Home Bento card chrome supporting selectable Soft Border (default) and Paper Lift styles with pixel-center circle math.
+ * 中文：首页 Bento 卡片统一边框样式渲染原语（支持默认「细灰圆角」、「纸雕浮影」与「无边框」三种可选样式，像素中心圆方程无缝对齐）。
+ * English: Unified Home Bento card chrome supporting selectable Soft Border (default), Paper Lift and Borderless styles with pixel-center circle math.
  */
 #pragma once
 #include "ui_home_grid.h"
@@ -11,8 +11,8 @@
 
 uint8_t app_home_card_style(void);
 
-/// 返回当前生效卡片边框样式的圆角半径（细灰圆角 20 / 纸雕浮影 10）。
-/// Return active card corner radius (20 for Soft Border, 10 for Paper Lift).
+/// 返回当前生效卡片边框样式的圆角半径（细灰圆角与无边框 20 / 纸雕浮影 10）。
+/// Return active card corner radius (20 for Soft Border / Borderless, 10 for Paper Lift).
 static inline int ui_home_card_radius(void) {
     return ui_home_card_radius_for(app_home_card_style());
 }
@@ -61,8 +61,8 @@ static inline void ui_home_card_fill_face(uint8_t *fb, EpdRect face, uint8_t gra
     }
 }
 
-/// 绘制卡片底托：清空网格槽区；纸雕浮影样式在卡面外侧铺设 6px 4bpp 渐淡纸影，细灰圆角样式保持纯白无阴影。
-/// Paint card base: clear slot; Paper Lift adds a 6px 4bpp feathered exterior shadow while Soft Border stays flat white.
+/// 绘制卡片底托：清空网格槽区；纸雕浮影样式在卡面外侧铺设 6px 4bpp 渐淡纸影，细灰圆角与无边框保持纯白无阴影。
+/// Paint card base: clear slot; Paper Lift adds a 6px 4bpp feathered exterior shadow while Soft Border and Borderless stay flat white.
 static inline EpdRect ui_home_card_begin(uint8_t *fb, EpdRect region) {
     const uint8_t style = app_home_card_style();
     const EpdRect face = ui_home_card_face_rect_for(region, style);
@@ -94,10 +94,11 @@ static inline EpdRect ui_home_card_begin(uint8_t *fb, EpdRect region) {
     return face;
 }
 
-/// 绘制卡片外框：按像素中心圆方程绘制无缝圆角边框（细灰圆角 1px 0x90 / 纸雕浮影 2px 0x20）。
-/// Paint card border using the exact pixel-center circle equation (Soft: 1px 0x90, Paper Lift: 2px 0x20).
+/// 绘制卡片外框：按像素中心圆方程绘制无缝圆角边框（细灰圆角 1px 0x90 / 纸雕浮影 2px 0x20 / 无边框不绘制）。
+/// Paint card border using the exact pixel-center circle equation (Soft: 1px 0x90, Paper Lift: 2px 0x20, Borderless: none).
 static inline void ui_home_card_end(uint8_t *fb, EpdRect region) {
     const uint8_t style = app_home_card_style();
+    if (style == UI_HOME_CARD_STYLE_NONE) return;
     const EpdRect face = ui_home_card_face_rect_for(region, style);
     if (!fb || face.width <= 4 || face.height <= 4) return;
     int r = ui_home_card_radius_for(style);

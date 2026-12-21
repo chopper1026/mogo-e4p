@@ -393,7 +393,36 @@ int main(void){
     home_exit(&ctx);
     assert(!s_edit_mode&&scan_quiesces>=1&&cover_quiesces>=1);
 
-    puts("PASS: 2x4 Bento Home grid, isolated partial updates, 1:1 WYSIWYG edit mode (resize/nudge/swap/add/remove/presets/appearance/exit) and worker quiesce");
+    // 10. Card border chrome: Soft draws 0x90 stroke, Paper draws 0x20 stroke + shadow, Borderless paints zero border/shadow pixels
+    {
+        EpdRect slot = ui_home_grid_rect(0, 0, 1, 1);
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_SOFT));
+        EpdRect sf = ui_home_card_begin(framebuffer, slot);
+        ui_home_card_end(framebuffer, slot);
+        assert(sf.width == slot.width && sf.height == slot.height);
+        assert(framebuffer[slot.y * UI_LOCK_WIDTH + slot.x + slot.width / 2] == UI_HOME_CARD_BORDER_SOFT);
+
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_PAPER));
+        EpdRect pf = ui_home_card_begin(framebuffer, slot);
+        ui_home_card_end(framebuffer, slot);
+        assert(pf.width == slot.width - UI_HOME_CARD_SHADOW_PAPER);
+        assert(framebuffer[slot.y * UI_LOCK_WIDTH + slot.x + pf.width / 2] == UI_HOME_CARD_BORDER_PAPER);
+        assert(framebuffer[(slot.y + slot.height - 1) * UI_LOCK_WIDTH + slot.x + pf.width / 2] < 0xFF);
+
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_NONE));
+        EpdRect nf = ui_home_card_begin(framebuffer, slot);
+        ui_home_card_end(framebuffer, slot);
+        assert(nf.width == slot.width && nf.height == slot.height);
+        assert(ui_home_card_radius() == UI_HOME_CARD_RADIUS_SOFT);
+        for (int y = slot.y; y < slot.y + slot.height; ++y) {
+            for (int x = slot.x; x < slot.x + slot.width; ++x) {
+                assert(framebuffer[y * UI_LOCK_WIDTH + x] == 255);
+            }
+        }
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_SOFT));
+    }
+
+    puts("PASS: 2x4 Bento Home grid, isolated partial updates, 1:1 WYSIWYG edit mode (resize/nudge/swap/add/remove/presets/appearance/exit), card border styles and worker quiesce");
     return 0;
 }
 '''

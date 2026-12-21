@@ -100,12 +100,13 @@ uint8_t app_home_reading_style(void);
 bool app_home_set_reading_style(uint8_t style);
 void app_home_reading_style_apply(uint8_t style);
 
-/// 首页组件卡片边框样式（0细灰圆角默认/1纸雕浮影），独立存入 NVS read_pico/home_card。
-/// Home widget card border style (0 soft rounded default / 1 paper lift), persisted in NVS read_pico/home_card.
+/// 首页组件卡片边框样式（0细灰圆角默认/1纸雕浮影/2无边框），独立存入 NVS read_pico/home_card。
+/// Home widget card border style (0 soft rounded default / 1 paper lift / 2 borderless), persisted in NVS read_pico/home_card.
 typedef enum {
     APP_HOME_CARD_STYLE_SOFT = 0,  ///< 细灰圆角（默认：R=20 + 1px 淡灰细边框）/ Soft rounded border (default)
     APP_HOME_CARD_STYLE_PAPER = 1, ///< 纸雕浮影（R=10 + 2px 实线墨框 + 6px 渐淡纸影）/ Tactile paper lift
-    APP_HOME_CARD_STYLE_COUNT = 2,
+    APP_HOME_CARD_STYLE_NONE = 2,  ///< 无边框（纯白圆角卡面，无描边、无阴影）/ Borderless (no stroke, no shadow)
+    APP_HOME_CARD_STYLE_COUNT = 3,
 } app_home_card_style_t;
 
 uint8_t app_home_card_style(void);

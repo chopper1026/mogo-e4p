@@ -4162,6 +4162,11 @@ int main(void) {
         assert(app_home_grid_get()->count == 4u &&
                app_home_grid_get()->items[0].w == 1u && app_home_grid_get()->items[0].h == 2u &&
                app_home_card_style() == APP_HOME_CARD_STYLE_PAPER);
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_NONE));
+        assert((app_settings_backup_save)() == ESP_OK);
+        assert(app_home_set_card_style(APP_HOME_CARD_STYLE_SOFT));
+        assert(app_settings_backup_restore() == ESP_OK);
+        assert(app_home_card_style() == APP_HOME_CARD_STYLE_NONE);
         assert(app_home_set_card_style(APP_HOME_CARD_STYLE_SOFT));
     }
     return 0;

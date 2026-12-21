@@ -32,9 +32,10 @@ This document defines the `2×4` multi-size Bento widget grid, per-widget respon
 | 大主卡 / Large | `2×2` | `628 × 452` | 完整体验卡（平滑承接现有 `612×446` 内文区） |
 
 - **统一 Bento 卡片容器与可选边框样式 / Unified Bento Card Chrome & Selectable Border Styles**（[ui_home_card.h](../../../main/ui/ui_home_card.h)）：
-  - 支持在「首页组件 → 卡片边框样式」中切换两种样式（持久化至 NVS `read_pico/home_card`，均使用同一像素中心圆方程 `dx²+dy² <= r²+r`，与天气底图裁切无缝对齐）：
+  - 支持在「首页组件 → 卡片边框」中切换三种样式（持久化至 NVS `read_pico/home_card`，均使用同一像素中心圆方程 `dx²+dy² <= r²+r`，与天气底图裁切无缝对齐）：
     - **细灰圆角（默认，`APP_HOME_CARD_STYLE_SOFT = 0`）**：`radius = 20` px，白底 `0xFF`，`1 px` 淡灰实线描边 `0x90`，无阴影。
     - **墨框纸影（`APP_HOME_CARD_STYLE_PAPER = 1`）**：`radius = 10` px，白底 `0xFF`，`2 px` 深墨实线描边 `0x20`，右下槽内保留 `6 px` 6 阶 4bpp 渐淡自然纸影（`0x60 -> 0xE0`）。
+    - **无边框（`APP_HOME_CARD_STYLE_NONE = 2`）**：`radius = 20` px（用于天气底图圆角裁切与编辑态高亮），纯白底 `0xFF`，不绘制边框描边，无阴影。
   - 题头背景 `ui_header_bg` 在首页统一于 `y = 168`（`HOME_REGION_TOP`）收束淡出，避免穿透首行圆角卡片。
   - 正常浏览模式下，空白格子保持**纯净无框留白**；仅当 8 格全部为空时在画布中央显示轻量配置引导提示。
 
@@ -167,7 +168,7 @@ typedef struct {
   - 末尾 NUL 结尾，最长 18 可见字符 + NUL（19 字节）。
 - **合法性校验**：版本号匹配、`count <= 8`、每个 `widget` 合法且非空且全局唯一、`(col + w <= 2)` 且 `(row + h <= 4)`、占用掩码 `8-bit` 无任何重叠。
 - **NVS 存储与旧版无损迁移**：
-  - 新增 NVS 字符串键 `read_pico/home_grid`（`APP_HOME_GRID_STR_CAP = 20` 字节）与 `u8` 键 `read_pico/home_card`（`0` 细灰圆角默认 / `1` 墨框纸影）。
+  - 新增 NVS 字符串键 `read_pico/home_grid`（`APP_HOME_GRID_STR_CAP = 20` 字节）与 `u8` 键 `read_pico/home_card`（`0` 细灰圆角默认 / `1` 墨框纸影 / `2` 无边框）。
   - 仍保留 `read_pico/home_regions` 用于保存 `streak_hidden`、`library_recent` 及兼容投影。
   - **启动加载顺序**：
     1. 读取 `read_pico/home_regions`（恢复题头打卡显隐、迷你书库最近/随机模式，以及旧上下槽信息）。
