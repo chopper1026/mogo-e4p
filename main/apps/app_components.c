@@ -2942,7 +2942,17 @@ static app_back_result_t edge_back(app_ctx_t *ctx) {
     return (app_back_result_t){ctx->request_return ? APP_REDRAW_NONE : APP_REDRAW_PAGE, true};
 }
 
+static uint32_t touch_scope(void) {
+    return (uint32_t)s_page | (s_keyboard_visible << 12) | (s_nav_clear_confirm << 13) |
+           (s_theme_clear_confirm << 14) | (s_weather_bg_clear_confirm << 15);
+}
+
+static int keyboard_top(void) {
+    return s_page == COMP_PAGE_CITY && s_keyboard_visible ? 560 : 0;
+}
+
 const app_desc_t app_components = {
+    .touch_scope = touch_scope, .keyboard_top = keyboard_top,
     .edge_back = edge_back,
     .horizontal_zone = comp_horizontal_zone,
     .step_tab = comp_step_tab,

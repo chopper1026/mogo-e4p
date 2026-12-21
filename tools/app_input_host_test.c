@@ -454,7 +454,33 @@ static void early_root_drag(void) {
     assert(nav_taps==taps+2 && nav_releases==releases+1 && root_target==-1);
     is_root=false;
 }
+static void input_gate_cases(void) {
+    const int64_t now = INT64_C(4294967296) + 500;
+    const int delays[] = {100, 101, 300, 301};
+    for (unsigned i=0; i<4; ++i) {
+        app_input_gate_t gate = {0};
+        const int64_t t = now - delays[i];
+        assert(app_input_reject(&gate,true,true,false,t,now,APP_INPUT_NORMAL) == (i==3));
+        assert(app_input_reject(&gate,false,false,false,t+35,now,APP_INPUT_NORMAL) == (i==3));
+        assert(app_input_reject(&gate,false,true,false,now-10,now,APP_INPUT_NORMAL) == (i==1 || i==2));
+    }
+    app_input_gate_t gate = {0};
+    assert(!app_input_reject(&gate,true,true,false,now-150,now,APP_INPUT_NORMAL));
+    assert(!app_input_reject(&gate,false,false,false,now-100,now,APP_INPUT_NORMAL));
+    assert(!app_input_reject(&gate,false,true,false,now-50,now,APP_INPUT_ORDERED));
+    app_input_boundary(&gate,now,false);
+    assert(app_input_reject(&gate,true,true,false,now+1,now+2,APP_INPUT_ORDERED));
+    assert(app_input_reject(&gate,false,false,false,now+2,now+2,APP_INPUT_NORMAL));
+    assert(!app_input_reject(&gate,false,true,false,now+3,now+3,APP_INPUT_NORMAL));
+    assert(app_input_reject(&gate,false,true,true,now+4,now+4,APP_INPUT_NORMAL));
+    assert(app_input_reject(&gate,false,false,false,now+5,now+5,APP_INPUT_NORMAL));
+    assert(!app_input_reject(&gate,true,true,false,now+6,now+6,APP_INPUT_NORMAL));
+    app_input_boundary(&gate,now+7,true);
+    assert(!app_input_reject(&gate,false,false,false,now+8,now+8,APP_INPUT_NORMAL));
+}
+
 int main(void) {
+    input_gate_cases();
     full_screen_gestures();
     early_root_drag();
     captured_drag();

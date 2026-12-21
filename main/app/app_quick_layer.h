@@ -14,8 +14,10 @@ void app_quick_layer_reset(void);
 /// 当前是否展开；主循环据此冻结页内事件和轮询。
 /// Whether open; the loop uses this to suspend page events and ticks.
 bool app_quick_layer_is_open(void);
-/// 识别并同步执行一帧，返回是否接管输入；coalesce 只合并前光呈现。
-/// Recognize and synchronously execute a frame, returning input ownership; coalesce merges only frontlight presentation.
+/// 已显示的层高，收起时为零。/ Presented layer height, zero when closed.
+int app_quick_layer_visible_height(void);
+/// 识别并同步执行一帧，返回是否接管输入；coalesce 合并前光硬件写入与呈现。
+/// Recognize one frame and return input ownership. Coalesce batches frontlight writes and presentation.
 bool app_quick_layer_feed_frame(app_ctx_t *ctx, const app_desc_t *current,
                                 bool *lock_requested, bool coalesce);
 /// 原层开关、归一及强刷路径；失败时重置层并请求当前页全刷。

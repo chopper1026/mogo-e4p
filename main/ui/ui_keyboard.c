@@ -87,6 +87,9 @@ void ui_keyboard_begin(ui_text_edit_t *edit, bool ascii_only) {
     if (!ascii_only && !s_candidates) { s_chinese = s_nine = false; snprintf(s_notice, sizeof(s_notice), ui_tr("内存不足，暂用英文键盘")); }
     refresh();
 }
+unsigned ui_keyboard_layout_id(void) {
+    return s_edit ? 1u + (s_panel << 3) + (s_chinese << 2) + (s_nine << 1) + s_upper : 0;
+}
 bool ui_keyboard_pending(void) { return s_raw[0] != 0; }
 static bool insert(const char *text) {
     if (s_edit && ui_text_edit_insert(s_edit, text)) { s_notice[0] = 0; return true; }

@@ -11,6 +11,31 @@
 #include "ui_gesture.h"
 #include "sdkconfig.h"
 
+enum { APP_INPUT_BACKLOG_MS = 100, APP_INPUT_MAX_AGE_MS = 300 };
+
+typedef struct {
+    int64_t cutoff_ms; ///< 最近一次更换目标的时刻 / Last target change
+    bool cutoff_set; ///< 尚未切换时允许时间戳零 / Admit time zero before the first transition
+    bool down; ///< 原始触点仍在 / Physical contact in progress
+    bool discard; ///< 等待真实抬手 / Wait for physical lift
+    bool limited; ///< 当前批积压 / Delayed batch
+    bool used; ///< 本批已接纳普通操作 / Ordinary contact already admitted
+} app_input_gate_t;
+
+typedef enum {
+    APP_INPUT_NORMAL,       ///< 普通起手 / Ordinary down
+    APP_INPUT_ORDERED,      ///< 同键双击或键盘 / Same-key double press or keyboard
+    APP_INPUT_LATEST_TAB,   ///< 连续可见底栏的末次选择 / Latest choice on a continuously visible bar
+    APP_INPUT_SUPERSEDED,   ///< 已有更新触点或轨迹无效 / Superseded or invalid contact
+} app_input_order_t;
+
+/// 切换目标后隔离旧接触，快捷层可继续持有开层下拉。/ Fence old contacts, optionally preserving a quick-layer pull.
+void app_input_boundary(app_input_gate_t *gate, int64_t now_ms, bool retain_pull);
+/// 返回 true 时取消跟踪。仅在已验证可见性、时效和队尾归属后传入 APP_INPUT_LATEST_TAB。
+/// True cancels tracking. Use APP_INPUT_LATEST_TAB only after checking visibility, age and queue ownership.
+bool app_input_reject(app_input_gate_t *gate, bool first, bool touched, bool interrupted,
+                      int64_t sample_ms, int64_t now_ms, app_input_order_t order);
+
 /// 主循环提供原有呈现入口，仍在手势回调之后同步执行。
 /// The loop provides its existing presenter, called synchronously after the gesture callback.
 typedef void (*app_input_present_t)(app_ctx_t *ctx, const app_desc_t *app,

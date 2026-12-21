@@ -10,6 +10,14 @@
  * the menu handle, on_exit/on_enter, present, lock, delayed SD font load.
  * Page state and refresh cadence stay in main/apps/; gesture recognition is shared.
  *
+ * 冻结修订（2026-12-21 二轮实测）：同章翻页耗时超过普通起手时限，改按落屏前最后一次同向抬手计时，只预留一页且不递归。
+ * Frozen revision (2026-12-21, second trace): same-chapter refresh exceeds the normal down limit. Time one nonrecursive turn from the last matching lift before presentation.
+ * 冻结修订（2026-12-21 实测）：按下反馈本身会超过 300 ms，未换目标时允许已接纳的短按正常抬手。
+ * 四个主页面之间底栏一直可见，积压时仅响应最后一次明确选项，避免快切漏点和逐页补切。
+ * Frozen revision (2026-12-21, device trace): press feedback can exceed 300 ms. Finish admitted short contacts on unchanged targets.
+ * While root tabs stay visible, honor only the last queued choice to prevent lost or chained switches.
+ * 冻结修订（2026-12-21）：避免卡顿后连点和旧画面误触，按起手时效和落屏边界接纳整段接触，仅有效序列逐帧分发。
+ * Frozen revision (2026-12-21): prevent catch-up bursts and cross-screen taps by admitting contacts by age and display boundary before per-frame dispatch.
  * 冻结（用户2026-11-25修订）：为支持不靠触摸逐层退出，返回、返回主页、手动全刷和前光开关在普通页面优先于同一按键手势的原生动作。
  * 其余绑定不影响页外操作：主页面左右键循环、中键长按全刷，书架中键短按切换分页；系统覆盖层和独占流程保留输入所有权。
  * 中键长按不再补发短按；全局双击绑定时等待第二次抬手。阅读保留自己的返回来源；菜单把手按下即触发。
@@ -63,6 +71,8 @@
 #include "memory_manager.h"
 #include "platform/s31_input.h"
 #include "app_input.h"
+#include "display_orientation.h"
+#include "ui_keyboard.h"
 #include "app_media.h"
 #include "app_navigation.h"
 #include "auto_lock.h"
@@ -141,7 +151,7 @@ void touch_diag_beep(void) { }
 #endif
 void touch_diag_block(const char* src, int64_t t0_us) {
     int32_t ms = (int32_t)((esp_timer_get_time() - t0_us) / 1000);
-    if (ms > 50) TD_LOGI("BLOCK src=%s ms=%d", src, ms);
+    if (ms > 50) TD_LOGI("BLOCK src=%s ms=%d", src, (int)ms);
 }
 #endif  // CONFIG_TOUCH_DIAG
 
@@ -172,8 +182,57 @@ static void main_lock_boundary(void) {
     display_main_transition_cancel();
 }
 
+// 最近采样帧仍由主循环持有，回放逐帧同步，锁屏边界清零。
+// The loop retains the latest sampled frame, synchronizes it during replay and clears it at lock boundaries.
+static touch_frame_t s_last_frame;
+
+// 仅主任务读写。落屏边界同时约束队列、单帧与直读。
+// Only the main task owns the display boundary for queued, single and direct samples.
+static app_input_gate_t s_gate;
+static const app_desc_t *s_touch_page;
+static uint32_t s_scope;
+static unsigned s_keyboard;
+static display_orientation_t s_orientation;
+static int s_buffer_direction;
+static bool s_buffer_playing;
+static int64_t s_bar_since_ms;
+enum { ROOT_TAB_MAX_AGE_MS = 1500, READER_TURN_LIFT_MS = 200 };
+
+static void touch_boundary(bool retain_pull) {
+    s_bar_since_ms = -1;
+    app_input_boundary(&s_gate, esp_timer_get_time() / 1000, retain_pull);
+    s_buffer_direction = 0;
+}
+
+static void touch_targets_presented(app_ctx_t *ctx, const app_desc_t *app, app_redraw_t redraw) {
+    const uint32_t scope = app->touch_scope ? app->touch_scope() : 0;
+    const unsigned keyboard = app->keyboard_top && app->keyboard_top() ? ui_keyboard_layout_id() : 0;
+    const display_orientation_t orientation = display_orientation_get();
+    const bool changed = app != s_touch_page || scope != s_scope ||
+                         keyboard != s_keyboard || orientation != s_orientation;
+    if (changed || redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL || ctx->turn_direction) {
+        touch_boundary(false);
+        if (!changed && !s_buffer_playing && app->buffered_turn_direction && app->buffered_turn &&
+            (ctx->turn_direction == 1 || ctx->turn_direction == -1))
+            s_buffer_direction = ctx->turn_direction;
+    }
+    ctx->turn_direction = 0;
+    s_scope = scope;
+    s_keyboard = keyboard;
+    s_orientation = orientation;
+    s_touch_page = app;
+}
+
 static void main_present_finished(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
-    if (redraw == APP_REDRAW_DONE || !app_navigation_main_page_ready(ctx, app)) s_presented_main = NULL;
+    const int64_t since = s_bar_since_ms;
+    touch_targets_presented(ctx, app, redraw);
+    const bool root = redraw != APP_REDRAW_DONE && app_navigation_main_page_ready(ctx, app);
+    if (!root || app_quick_layer_is_open() || s_orientation != DISPLAY_ORIENTATION_PORTRAIT ||
+        (app->modal_input_owned && app->modal_input_owned(ctx)))
+        s_bar_since_ms = -1;
+    else
+        s_bar_since_ms = since >= 0 ? since : s_gate.cutoff_ms;
+    if (!root) s_presented_main = NULL;
     else if (redraw != APP_REDRAW_NONE) s_presented_main = app;
     display_main_transition_disarm();
 }
@@ -258,7 +317,7 @@ void app_present(app_ctx_t* ctx, const app_desc_t* app, app_redraw_t redraw) {
     if (ms > 100) {
         if (ms > td_max_present_ms) td_max_present_ms = ms;
         td_present_over++;
-        TD_LOGI("PRESENT ms=%d redraw=%d", ms, (int)redraw);
+        TD_LOGI("PRESENT ms=%d redraw=%d", (int)ms, (int)redraw);
     }
 }
 #endif
@@ -337,6 +396,141 @@ typedef struct {
 static void panel_key_cancel(panel_key_hold_t *hold) {
     hold->key = -1;
     hold->pending.active = false;
+}
+
+// 一次按压反馈可能比短按更长。只检查原接触到第一次抬手，不让后续连点续接。
+// Feedback can outlast a tap. Inspect the original contact only through its first lift.
+static bool resume_contact(const ui_gesture_t *gesture, const app_touch_t *touch, int64_t sample) {
+    const bool short_press = gesture->active && !gesture->long_fired && !gesture->captured_drag;
+    const int64_t deadline = gesture->t0_ms + UI_LONG_PRESS_MS;
+    if (!touch->touched) return short_press && sample < deadline;
+    if (touch->count != 1) return false;
+    const unsigned pending = touch_sampler_pending();
+    for (unsigned i = 0; i < pending; ++i) {
+        touch_frame_t f;
+        if (!touch_sampler_peek(i, &f) || f.interrupted) return false;
+        if (!f.touched) return short_press && f.t_ms < deadline;
+        if (f.count != 1) return false;
+    }
+    return true;
+}
+
+// 底栏图标跨主页面保持相同含义。只接受最后一次单指起手，拖入、多指和断帧均不能补切。
+// Root tabs retain their meaning. Only the final single-finger down can switch, never a drag-in, multi-touch or gap.
+static app_input_order_t queued_tab_order(void) {
+    bool lifted = false;
+    const unsigned pending = touch_sampler_pending();
+    for (unsigned i = 0; i < pending; ++i) {
+        touch_frame_t f;
+        if (!touch_sampler_peek(i, &f) || f.interrupted || f.count > 1 || (lifted && f.touched))
+            return APP_INPUT_SUPERSEDED;
+        if (!f.touched) lifted = true;
+    }
+    return APP_INPUT_LATEST_TAB;
+}
+
+// 双击和键盘保留顺序，底栏合并为最后一个目标。
+// Keep double presses and typing in order. Coalesce root tabs to the last target.
+static bool filter_contact(app_ctx_t *ctx, const app_desc_t *app, app_input_touch_filter_t *filter,
+                           app_touch_t *touch, esp_err_t err, int64_t sample, bool first,
+                           bool interrupted, bool covered, const pending_key_t *pending,
+                           const ui_gesture_t *gesture) {
+    const int64_t now = esp_timer_get_time() / 1000;
+    app_input_order_t order = APP_INPUT_NORMAL;
+    if (!s_gate.down && touch->touched && touch->count == 1 && !covered && !app_quick_layer_is_open()) {
+        const int key = ui_key_hit_test(touch->x, touch->y);
+        if (key >= 0 && pending->active && (unsigned)key == pending->key &&
+            sample >= pending->released_ms && sample - pending->released_ms <= KEY_DOUBLE_MS)
+            order = APP_INPUT_ORDERED;
+        if (key < 0 && app->keyboard_top) {
+            int top = app->keyboard_top();
+            uint16_t x = touch->x, y = touch->y;
+            display_orientation_touch(&x, &y);
+            if (top > 0 && ui_keyboard_contains(x, y, top)) order = APP_INPUT_ORDERED;
+        }
+        if (key < 0 && s_bar_since_ms >= 0 && sample > s_bar_since_ms &&
+            now - sample <= ROOT_TAB_MAX_AGE_MS && ui_nav_hit(touch->x, touch->y) >= 0 &&
+            touch_sampler_active() && !usb_storage_active() && !ctx->request_app && !ctx->request_return &&
+            !ctx->request_menu && display_orientation_get() == DISPLAY_ORIENTATION_PORTRAIT &&
+            app_navigation_main_page_ready(ctx, app) && (!app->modal_input_owned || !app->modal_input_owned(ctx)))
+            order = queued_tab_order();
+    }
+    if (!interrupted && first && s_gate.down && !s_gate.discard && now - sample > APP_INPUT_MAX_AGE_MS &&
+        !resume_contact(gesture, touch, sample)) {
+        interrupted = true;
+    }
+    const bool rejected = err == ESP_OK && app_input_reject(&s_gate, first, touch->touched,
+                                                            interrupted, sample, now, order);
+    if (rejected) {
+        *filter = (app_input_touch_filter_t){0};
+        *touch = (app_touch_t){0};
+        return true;
+    }
+    return app_input_filter_screen_touch(filter, touch, err,
+        app->screen_touch_disabled && app->screen_touch_disabled(ctx));
+}
+
+static bool feed_quick(app_ctx_t *ctx, const app_desc_t *app, bool *lock, bool replay) {
+    const int height = app_quick_layer_visible_height();
+    const bool owned = app_quick_layer_feed_frame(ctx, app, lock, replay);
+    if (height != app_quick_layer_visible_height()) touch_boundary(height == 0);
+    return owned;
+}
+
+// 只检查上一页同步翻页窗口里的完整手势。读到新画面即停止，不把旧坐标交给页面。
+// Inspect complete contacts during the previous turn only. Never send old coordinates to the page.
+static bool take_buffered_turn(app_ctx_t *ctx, const app_desc_t *app, ui_gesture_t *gesture) {
+    const int direction = s_buffer_direction;
+    s_buffer_direction = 0;
+    if (!direction || s_gate.down || app != s_touch_page || !touch_sampler_active() ||
+        app_quick_layer_is_open() || (app->screen_touch_disabled && app->screen_touch_disabled(ctx)))
+        return false;
+    ui_gesture_t candidate = {0};
+    app_touch_t point = {0};
+    app_ctx_t probe = {.touch = &point};
+    touch_frame_t frame;
+    int64_t last_lift_ms = -1;
+    bool cancelled = false, down = false;
+    unsigned remaining = touch_sampler_pending();
+    while (remaining-- && touch_sampler_pop_through(&frame, s_gate.cutoff_ms)) {
+        s_last_frame = frame;
+        if (frame.interrupted || frame.count > 1) cancelled = true;
+        if (!frame.touched && !down) continue;
+        probe.now_ms = frame.t_ms;
+        probe.pressed = !down && frame.touched;
+        probe.released = down && !frame.touched;
+        down = frame.touched;
+        if (down) {
+            app_input_frame_to_touch(&frame, &point);
+            if (ui_key_hit_test(point.x, point.y) >= 0) cancelled = true;
+            display_orientation_touch(&point.x, &point.y);
+            if (probe.pressed && (frame.t_ms <= ctx->turn_started_ms || point.y <= UI_QUICK_EDGE_PX ||
+                (app_settings_gestures() && (point.x < app_settings_gesture_edge_px() ||
+                 point.x >= epd_rotated_display_width() - app_settings_gesture_edge_px())))) cancelled = true;
+        } else {
+            point.touched = false;
+            point.count = 0;
+        }
+        if (cancelled) continue;
+        ui_gesture_event_t event;
+        if (!ui_gesture_feed(&candidate, &probe, &event)) continue;
+        if (probe.pressed && app->gesture_short_tap_slop)
+            candidate.short_tap_slop_px = app->gesture_short_tap_slop(ctx);
+        // 稀疏采样可能只看到按下和抬手，仍需排除已达到长按时限的接触。
+        // Sparse samples can skip the long-press event. Check duration on lift too.
+        if (event.type == UI_GESTURE_LONG_PRESS || event.hold_ms >= UI_LONG_PRESS_MS) cancelled = true;
+        else if (probe.released) {
+            if (app->buffered_turn_direction(&event) != direction) cancelled = true;
+            else last_lift_ms = frame.t_ms;
+        }
+    }
+    s_gate.down = s_gate.discard = down;
+    // 以落屏为准合并同向抬手。若落屏后主循环再次阻塞，过期的预留也不能补翻。
+    // Coalesce matching lifts at presentation. A second stall after presentation must not replay stale input.
+    if (last_lift_ms < 0 || cancelled || down || gesture->active) return false;
+    return s_gate.cutoff_ms - last_lift_ms <= READER_TURN_LIFT_MS &&
+           esp_timer_get_time() / 1000 - last_lift_ms <= APP_INPUT_MAX_AGE_MS &&
+           !touch_sampler_has_touch();
 }
 
 // 单帧与积压帧按同一起点判定底栏；从内容区划入底栏不会劫持手势。
@@ -559,10 +753,6 @@ static void navigation_present_menu(app_ctx_t *ctx, const app_desc_t *current,
     present_menu(ctx, current, leaf, menu_context);
 }
 
-// 最近采样帧仍由主循环持有，回放逐帧同步，锁屏边界清零。
-// The loop retains the latest sampled frame, synchronizes it during replay and clears it at lock boundaries.
-static touch_frame_t s_last_frame;
-
 // 电源动作先保存当前页面，再定稿一张不带时钟的静态画面；避免关机后留下会误读的冻结时间。
 // Save the current page first, then settle a clock-free static frame so shutdown never leaves a misleading frozen time.
 // 锁屏前先由页面保存进度，再持久化一次恢复上下文；不在翻页或点击时写入。
@@ -669,6 +859,8 @@ static void discard_lock_input(app_ctx_t* ctx, app_touch_t* latest, bool* was_to
     *up_key = (up_key_gesture_state_t){.wait_release = true};
     touch_frame_t frame;
     while (touch_sampler_pop(&frame)) {}
+    s_gate = (app_input_gate_t){0};
+    touch_boundary(false);
     memset(&s_last_frame, 0, sizeof(s_last_frame));
     memset(latest, 0, sizeof(*latest));
     *was_touched = false;
@@ -785,6 +977,9 @@ static bool loop_input_pending(void) {
 
 void app_loop_run(const app_loop_config_t* config) {
     s_presented_main = NULL;
+    s_touch_page = NULL;
+    s_bar_since_ms = -1;
+    s_buffer_playing = false;
     memset(&s_last_frame, 0, sizeof(s_last_frame));
     app_navigation_reset_contact();
     const app_desc_t* current = config->first_app != NULL
@@ -856,15 +1051,16 @@ void app_loop_run(const app_loop_config_t* config) {
     // The previous panic scene, when there was one: logged here, and shown on the home screen.
     crash_note_log();
 
-    // F4：主循环被刷屏等操作阻塞期间由采样任务持续读触摸，恢复后逐帧回放，边沿
-    // 不丢；任务创建失败时 active() 为假，循环内自动回退直读（原行为）。
-    // / F4: a dedicated task keeps sampling while the loop is blocked and frames
-    // are replayed on wake; if the task cannot start, the loop reads directly.
+    // 推屏期间继续采样，主循环只分发筛选后的接触。任务启动失败时回退直读。
+    // Sample through presentation and dispatch admitted contacts only. Fall back to direct reads on task failure.
+    // 采样在首屏之后才启动，首批没有前一界面的输入。
+    // Sampling starts after the first paint, so there is no preceding surface.
+    s_gate = (app_input_gate_t){0};
+    s_buffer_direction = 0;
     touch_sampler_start(config->tp);
     (void)device_power_key_sampler_start();
 
-    // 上一轮是否切过页/换过屏；只有这种残留导航才丢弃，普通刷新阻塞期间的点击必须放行。
-    // Whether the previous iteration changed screens; only such stale navigation is dropped.
+    // 残留导航请求与采样时效分别判断。/ Route cleanup is separate from contact age checks.
     bool just_transitioned = false;
     app_input_touch_filter_t touch_filter = {0};
     while (true) {
@@ -874,8 +1070,7 @@ void app_loop_run(const app_loop_config_t* config) {
 #if CONFIG_APP_LOCK_SLEEP_TRACE
         lock_sleep_trace_replay(esp_timer_get_time());
 #endif
-        // 先清旧切页请求，再摄取新帧；新页绘制期间积压的按键不能被清掉。
-        // Clear stale transition requests before ingesting new frames, not keys buffered while the new page drew.
+        // 先清请求，再按落屏时刻筛选积压触点。/ Clear requests before filtering contacts against the display boundary.
         if (just_transitioned) {
             just_transitioned = false;
             ctx.request_menu = false;
@@ -890,6 +1085,15 @@ void app_loop_run(const app_loop_config_t* config) {
         if (requested_cover_policy != cover_policy) {
             app_home_cover_mode_changed(); app_book_cover_mode_changed();
             cover_policy = requested_cover_policy;
+        }
+        if (s_buffer_direction && !power_dialog_open && !menu_open) {
+            const int direction = s_buffer_direction;
+            if (take_buffered_turn(&ctx, current, &gesture)) {
+                ctx.now_ms = esp_timer_get_time() / 1000;
+                s_buffer_playing = true;
+                present_page(&ctx, current, &gesture, current->buffered_turn(&ctx, direction));
+                s_buffer_playing = false;
+            }
         }
         app_touch_t touch = { 0 };
         esp_err_t err = ESP_OK;
@@ -909,17 +1113,20 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
         if (touch_sampler_active()) {
             touch_frame_t f;
-            if (touch_sampler_pending() > 1) {
-                // 从阻塞中恢复：一次性排空积压，逐帧走摄取+手势管线（回放）。
+            const unsigned pending = touch_sampler_pending();
+            if (pending > 1) {
+                // 有效接触保留完整轨迹。/ Retain every sample of admitted contacts.
                 // 回放期间 ctx.now_ms 取帧时间戳（队列内单调，不触发手势机倒退
-                // 保护），排空后恢复真实时间；必须回放全部帧而非只回放边沿——
+                // 保护），排空后恢复真实时间；有效序列不能只回放边沿——
                 // 手势 moved 判定依赖中间点轨迹（方案 §3.2）。出现页面切换请求
-                // 即停止排空：剩余帧留待切页后下一轮，避免旧页多吃输入。
+                // 即停止排空，剩余旧起手将在新页被拦截。/ Stop at navigation and reject stale starts on the destination.
 #if CONFIG_TOUCH_DIAG
                 uint32_t n = 0;
                 int64_t first_ms = 0, last_ms = 0;
 #endif
-                while (touch_sampler_pop(&f)) {
+                // 回调阻塞期间新到的采样留到下一批，避免边刷边追加。
+                // Bound the drain to its initial snapshot, excluding arrivals during callbacks.
+                for (unsigned i = 0; i < pending && touch_sampler_pop(&f); ++i) {
                     // 回放必须同步最近帧：复用路径的「边沿天然无变化」前提依赖
                     // s_last_frame 与 was_touched 同步；否则阻塞前残留的按下帧
                     // 会在回放排空后制造假按下沿（实测工具栏连点链，根因）。
@@ -928,8 +1135,8 @@ void app_loop_run(const app_loop_config_t* config) {
                     // still holds a stale press frame (measured toolbar chain).
                     s_last_frame = f;
                     app_input_frame_to_touch(&f, &touch);
-                    touch_blocked = app_input_filter_screen_touch(&touch_filter, &touch, ESP_OK,
-                        current->screen_touch_disabled && current->screen_touch_disabled(&ctx));
+                    touch_blocked = filter_contact(&ctx, current, &touch_filter, &touch, ESP_OK,
+                        f.t_ms, i == 0, f.interrupted, power_dialog_open || menu_open, &key_hold.pending, &gesture);
                     if (touch_blocked) {
                         panel_key_cancel(&key_hold);
                         last_input_ms = (int64_t)f.t_ms;
@@ -940,10 +1147,6 @@ void app_loop_run(const app_loop_config_t* config) {
                     }
                     app_input_ingest_touch_frame(&ctx, &latest, &touch, ESP_OK, &was_touched,
                                        (int64_t)f.t_ms, &last_input_ms, &pressed, &released);
-                    // 缺帧后的抬手不能提交连续调节。/ A lift after a sample gap must not commit a continuous adjustment.
-                    if (f.interrupted) panel_key_cancel(&key_hold);
-                    if (f.interrupted && gesture.captured_drag)
-                        app_input_cancel_gesture(&ctx, current, &gesture);
                     // 快捷层与电源弹窗都按帧回放：只在排空后喂最后一帧会丢掉按下沿，
                     // 快速点按需要再点一次才生效。弹窗动作留到本 tick 的弹窗分支执行。
                     // Replay the quick layer and the power dialog frame by frame: feeding
@@ -951,14 +1154,15 @@ void app_loop_run(const app_loop_config_t* config) {
                     // click. A dialog action runs in this tick's dialog branch.
                     if (power_dialog_open) {
                         if (replay_power_action == UI_POWER_ACTION_NONE) {
-                            if (f.interrupted) ui_power_dialog_reset(&power_dialog, true);
-                            ctx.consumed = touch_blocked;
+                            if (touch_blocked) ui_power_dialog_reset(&power_dialog, s_gate.down);
+                            ctx.consumed = touch_blocked && s_gate.down;
                             replay_power_action = ui_power_dialog_feed(&power_dialog, &ctx);
                         }
                         ctx.consumed = true;
                     } else if (!menu_open) {
-                        quick_input_owned = touch_blocked ? app_quick_layer_cancel_input()
-                            : app_quick_layer_feed_frame(&ctx, current, &quick_lock_requested, true);
+                        if (touch_blocked) quick_input_owned = app_quick_layer_cancel_input();
+                        if (!touch_blocked || !s_gate.down)
+                            quick_input_owned = feed_quick(&ctx, current, &quick_lock_requested, true);
                         if (quick_input_owned) {
                             panel_key_cancel(&key_hold);
                             app_input_cancel_gesture(&ctx, current, &gesture);
@@ -982,10 +1186,10 @@ void app_loop_run(const app_loop_config_t* config) {
                     if (n == 1) first_ms = (int64_t)f.t_ms;
                     last_ms = (int64_t)f.t_ms;
 #endif
-                    if (ctx.request_app || ctx.request_menu || ctx.request_return) break;
+                    if (ctx.request_app || ctx.request_menu || ctx.request_return || s_buffer_direction) break;
                 }
-                // 回放期间只写硬件；这里按最终值刷新一次前光行，页面切换请求则丢弃这一行。
-                // Replay only drove hardware; paint the final frontlight row once, or drop it when a page switch is queued.
+                // 回放批末只应用最后的前光值，切页时不重绘旧层。
+                // Apply the last frontlight value once and skip stale layer paints on navigation.
                 if (!ctx.request_app && !ctx.request_menu && !ctx.request_return) {
                     app_quick_layer_flush_frontlight(&ctx, current);
                 } else {
@@ -1000,7 +1204,6 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
             } else if (touch_sampler_pop(&f)) {
                 s_last_frame = f;
-                key_frame_ms = f.t_ms;
                 sample_interrupted = f.interrupted;
                 app_input_frame_to_touch(&s_last_frame, &touch);
             } else {
@@ -1008,7 +1211,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 // / No new frame: reuse the last one; edges are unchanged by construction.
                 app_input_frame_to_touch(&s_last_frame, &touch);
             }
-            sample_ms = s_last_frame.t_ms;
+            key_frame_ms = sample_ms = s_last_frame.t_ms;
         } else {
             sample_ms = esp_timer_get_time() / 1000;
             err = s31_input_read_touch(config->tp, &touch);
@@ -1044,8 +1247,8 @@ void app_loop_run(const app_loop_config_t* config) {
         }
 #endif
         if (!replayed) {
-            touch_blocked = app_input_filter_screen_touch(&touch_filter, &touch, err,
-                current->screen_touch_disabled && current->screen_touch_disabled(&ctx));
+            touch_blocked = filter_contact(&ctx, current, &touch_filter, &touch, err,
+                sample_ms, true, sample_interrupted, power_dialog_open || menu_open, &key_hold.pending, &gesture);
             if (touch_blocked) {
                 panel_key_cancel(&key_hold);
                 if (err == ESP_OK) last_input_ms = frame_ms;
@@ -1056,9 +1259,6 @@ void app_loop_run(const app_loop_config_t* config) {
             }
             app_input_ingest_touch_frame(&ctx, &latest, &touch, err, &was_touched,
                                frame_ms, &last_input_ms, &pressed, &released);
-            if (sample_interrupted) panel_key_cancel(&key_hold);
-            if (sample_interrupted && gesture.captured_drag)
-                app_input_cancel_gesture(&ctx, current, &gesture);
             // 单指按下沿给一记短震；回放帧不重复，多点、读错与读卡模式不震。
             // / One short pulse per single-finger press edge; replayed frames never repeat and multitouch, read errors and USB storage stay silent.
             if (err == ESP_OK && pressed && touch.count == 1 && !usb_storage_active()) haptics_pulse();
@@ -1111,15 +1311,15 @@ void app_loop_run(const app_loop_config_t* config) {
         }
 
         if (!power_input_owned && !menu_open) {
-            if (err != ESP_OK || touch_blocked) {
+            if (!replayed && (err != ESP_OK || touch_blocked)) {
                 quick_input_owned = app_quick_layer_cancel_input();
             }
-            else if (!replayed) {
+            if (!replayed && err == ESP_OK && (!touch_blocked || !s_gate.down)) {
                 // 与回放共用采样时钟；已回放的末帧不再喂第二次。
                 // Use the replay clock for live samples too, and never feed the last replay frame twice.
                 const int64_t now_ms = ctx.now_ms;
                 ctx.now_ms = sample_ms;
-                quick_input_owned = app_quick_layer_feed_frame(&ctx, current, &quick_lock_requested, false);
+                quick_input_owned = feed_quick(&ctx, current, &quick_lock_requested, false);
                 ctx.now_ms = now_ms;
             }
             if (quick_input_owned) {
@@ -1133,10 +1333,10 @@ void app_loop_run(const app_loop_config_t* config) {
         if (power_input_owned && err == ESP_OK) {
             ui_power_action_t action = replay_power_action;
             if (!replayed) {
-                if (sample_interrupted) ui_power_dialog_reset(&power_dialog, true);
+                if (touch_blocked) ui_power_dialog_reset(&power_dialog, s_gate.down);
                 const int64_t now_ms = ctx.now_ms;
                 ctx.now_ms = sample_ms;
-                ctx.consumed = touch_blocked;
+                ctx.consumed = touch_blocked && s_gate.down;
                 action = ui_power_dialog_feed(&power_dialog, &ctx);
                 ctx.now_ms = now_ms;
             }
@@ -1328,6 +1528,7 @@ void app_loop_run(const app_loop_config_t* config) {
                             : ui_power_dialog_rect();
                         enum EpdDrawError result = display_refresh_area(ctx.hl, DISPLAY_REFRESH_LAYOUT, dialog_area, DISPLAY_REFRESH_DEFAULT);
                         guard_draw_result(ctx.hl, result);
+                        touch_boundary(false);
                         if (result != EPD_DRAW_SUCCESS) {
                             power_dialog_open = false;
                             power_shown_pressed = UI_POWER_ACTION_NONE;
@@ -1624,6 +1825,11 @@ void app_loop_run(const app_loop_config_t* config) {
             app_navigation_apply_request(&ctx, &current, &menu_open, &menu_leaf,
                 &navigation, (app_navigation_request_t){next, go_back, selected_from_menu},
                 navigation_present_menu, &feedback);
+            // 切页后的第二道边界沿用呈现时确认的底栏可见区间。
+            // Carry the verified root-bar interval across the post-navigation fence.
+            const int64_t bar_since = s_bar_since_ms;
+            touch_boundary(false);
+            s_bar_since_ms = bar_since;
             system_log_set_context(current->title, "loop");
         }
         system_log_heartbeat_tick(ctx.now_ms, current->title);
@@ -1633,7 +1839,7 @@ void app_loop_run(const app_loop_config_t* config) {
             const app_input_diag_counts_t input_counts = app_input_diag_counts();
             TD_LOGI("STATS press=%u tap=%u swipe=%u long=%u cancel=%u err=%u kill=%u multi=%u stall=%u maxstall=%dms present>100ms=%u maxpresent=%dms replay_evt=%u replay_frames=%u",
                     input_counts.press, input_counts.tap, input_counts.swipe, input_counts.longp, input_counts.cancel, td_read_err, td_kill_err,
-                    input_counts.multi, td_stall, td_max_stall_ms, td_present_over, td_max_present_ms,
+                    input_counts.multi, td_stall, (int)td_max_stall_ms, td_present_over, (int)td_max_present_ms,
                     td_replays, td_replay_frames);
         }
 #endif

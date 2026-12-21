@@ -5,6 +5,8 @@
  * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
  * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
  *
+ * 冻结修订（2026-12-21）：为避免预留翻页越过章界或触发额外加载，预留目标必须是当前排版内相邻的可见页。
+ * Frozen revision (2026-12-21): require a visible adjacent page in the current layout so a buffered turn cannot cross chapters or load another slice.
  * 用户2026-11-08修订：功能增多后底栏改为目录/书签/排版/设置/更多五项；排版采用整行，阅读设置按操作/页面/刷新分组，避免拥挤。
  * User revision 2026-11-08: growing controls use five tools (TOC/bookmark/typography/settings/more), full-width typography rows and input/page/refresh groups for space.
  * 用户同日反馈修订：「标题样式」移至排版主面板，紧接字体与字重，减少入口层级；返回按钮回到排版主面板。
@@ -5807,6 +5809,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     TD_LOGI("TURN dir=%d ch=%u pg=%u", dir, (unsigned)s_reader_session.position.chapter, (unsigned)s_reader_session.position.page);
     s_reader_footer_strong = false;
     if (!s_text || s_clear_confirm || s_landscape_notice_open) return APP_REDRAW_NONE;
+    const int64_t turn_started_ms = esp_timer_get_time() / 1000;
     reader_capture_jump_origin(&s_turn_origin);
     const size_t prior_chapter=s_turn_origin.layout.position.chapter;
     const int prior_pct = (int)percent(s_turn_origin.layout.position.page);
@@ -5889,6 +5892,13 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_night_turn_pending = reader_night_active();
     if (s_night_turn_pending) s_night_prep_dir = dir;
 #endif
+    // 首翻和预留都不能跨章。遇到隐藏页或切片边界，等用户在新画面主动翻页。
+    // Neither turn may cross chapters. Require fresh input at hidden pages and slice boundaries.
+    const size_t page = s_reader_session.position.page;
+    const bool adjacent = dir > 0 ? page + 1 < book_layout_page_count() : page > 0;
+    ctx->turn_started_ms = turn_started_ms;
+    ctx->turn_direction = !chapter_changed && !chrome_changed && app_book_reader_body_visible() &&
+        adjacent && !book_layout_page_is_hidden_image(dir > 0 ? page + 1 : page - 1) ? dir : 2;
     s_excerpt_forward = dir > 0;
     return chrome_changed ? APP_REDRAW_PAGE : redraw;
 }
@@ -9979,7 +9989,54 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
     return (app_back_result_t){APP_REDRAW_PAGE, true};
 }
 
+// 预输入只解析方向，不执行链接、工具栏或九格的其他动作。
+// Resolve direction only, without following links, opening tools or running other grid actions.
+static int buffered_turn_direction(const ui_gesture_event_t *ev) {
+    if (!app_book_reader_body_visible() || s_dictionary_view.open || s_scan_pending ||
+        app_settings_reader_touch_disabled()) return 0;
+    const app_reader_tap_mode_t mode = app_settings_reader_tap_mode();
+    EpdRect area = body_rect();
+    const bool tap = ev->type == UI_GESTURE_TAP;
+    if (tap && mode == APP_READER_TAP_SWIPE) return 0;
+    if (tap && mode != APP_READER_TAP_GRID && reader_image_slots(s_reader_session.position.page))
+        area = ui_rect_union(area, book_layout_image_rect());
+    const int y = mode == APP_READER_TAP_GRID || mode == APP_READER_TAP_SWIPE
+        ? book_reader_grid_tap_y_in_area(area, tap ? reader_grid_tap_area() : reader_area(), ev->y0) : ev->y0;
+    const int x = book_reader_tap_x(area, READER_WIDTH, ev->x0, y);
+    if (x < 0 || y < 0) return 0;
+    if (!tap) {
+        e0470_turn_dir_t swipe;
+        if (!reader_swipe_vector_dir(ev, true, &swipe) ||
+            (swipe == E0470_TURN_BTT && ev->y0 >= READER_HEIGHT - 120)) return 0;
+        return reader_swipe_turn_for_dir(swipe, mode);
+    }
+    if (mode == APP_READER_TAP_GRID) {
+        int cell = book_reader_grid_hit(area, x, y);
+        if (cell < 0) return 0;
+        app_reader_key_action_t action = app_settings_reader_tap_action((unsigned)cell);
+        return action == APP_READER_KEY_PREV ? -1 : action == APP_READER_KEY_NEXT ? 1 : 0;
+    }
+    return book_reader_tap_direction(area, x, ev->y0, app_settings_reader_vertical_turn(),
+                                     app_settings_book_vertical());
+}
+
+static uint32_t touch_scope(void) {
+    return (uint32_t)s_view | ((uint32_t)s_reader_panel << 8) |
+           (s_clear_confirm << 16) | (s_batch_confirm << 17) | (s_delete_confirm << 18) |
+           (s_landscape_notice_open << 19) | (s_dictionary_view.open << 20) |
+           (s_initials_open << 21) | (s_shelf_selecting << 22) | ((s_open_error[0] != 0) << 23) |
+           ((uint32_t)s_category_ui.screen << 24);
+}
+
+static int keyboard_top(void) {
+    if (s_view == HIGHLIGHT_NOTE) return UI_HL_EDITOR_KEYBOARD_TOP;
+    return s_view == EDIT || s_view == SEARCH || s_view == PRESET_RENAME ||
+           (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT) ? 560 : 0;
+}
+
 const app_desc_t app_book = {
+    .touch_scope = touch_scope, .keyboard_top = keyboard_top,
+    .buffered_turn_direction = buffered_turn_direction, .buffered_turn = turn_page,
     .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = false, .owns_keys = true,
     .defer_middle_short = true,
     .menu_handle_enabled = menu_handle_enabled,

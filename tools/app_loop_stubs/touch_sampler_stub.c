@@ -21,10 +21,21 @@ bool touch_sampler_has_touch(void) {
         if (s_test_queue[i % TEST_QUEUE_LEN].touched) return true;
     return false;
 }
+bool touch_sampler_peek(unsigned offset, touch_frame_t *out) {
+    if (offset >= s_test_wr - s_test_rd) return false;
+    *out = s_test_queue[(s_test_rd + offset) % TEST_QUEUE_LEN];
+    return true;
+}
+
 bool touch_sampler_pop(touch_frame_t* out) {
     if (s_test_rd == s_test_wr) return false;
     *out = s_test_queue[s_test_rd++ % TEST_QUEUE_LEN];
     return true;
+}
+
+bool touch_sampler_pop_through(touch_frame_t *out, int64_t cutoff_ms) {
+    return s_test_rd != s_test_wr && s_test_queue[s_test_rd % TEST_QUEUE_LEN].t_ms <= cutoff_ms &&
+           touch_sampler_pop(out);
 }
 
 // 测试钩子：启用后主循环改走队列；push 按时间递增写入一帧。

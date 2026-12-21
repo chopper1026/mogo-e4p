@@ -20,6 +20,7 @@ This page owns navigation, authority and scope, not per-task summaries. Use the 
 
 - [统一内存管理](designs/MEMORY_MANAGEMENT.md)：快捷栏与实时管理页、分池准入、部分记账、压力清理及资源所有权。/ Quick controls, live memory page, pool admission, partial accounting, pressure cleanup and resource ownership.
 - [蓝牙翻页器设置](guides/BLUETOOTH.md)：状态卡、分页扫描、设备管理、行内学习与生命周期。/ Status cards, paged discovery, peer management, inline learning and lifecycle.
+- [触摸采样与有限回放](designs/TOUCH_INPUT.md)：接触时效、落屏隔离、翻页预输入与连续调节。/ Contact age, presentation boundaries, buffered turns and continuous controls.
 - [显示刷新契约](designs/DISPLAY_REFRESH.md)：显示意图、波形出口与失败恢复。/ Refresh intents, waveform exits and failure recovery.
 - [首页多尺寸 Bento 组件设计](designs/HOME_BENTO_GRID.md)：2×4 自由网格、四尺寸组件、首页 1:1 编辑态、无损迁移与 v71 备份。/ 2x4 free grid, four widget sizes, 1:1 Home edit mode, lossless migration and v71 backups.
 - [简约时钟锁屏](guides/LOCK_CLOCK.md)：极简24小时制、浅睡分钟刷新、RTC与密码/定时关机边界。/ Minimal clock, light-sleep minute updates, RTC and PIN/shutdown boundaries.

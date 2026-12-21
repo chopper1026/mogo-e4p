@@ -1,10 +1,8 @@
 #pragma once
 // F4 触摸采样任务：主循环被刷屏等阻塞期间持续采样 CST836U，帧入 SPSC 环形队列；
-// 主循环恢复后排空回放，触摸边沿不丢。设计与验证规程见
-// docs/local/2026-10-14-f4-touch-sampler-plan.md。
-// / F4 touch sampler task: keeps sampling the CST836U while the main loop is
-// blocked (refresh etc.), pushing frames into an SPSC ring; the loop drains and
-// replays them on wake so press/release edges survive. See the F4 plan doc.
+// 主循环按起手时效和落屏边界筛选后，逐帧回放有效接触。
+// F4 samples the CST836U into an SPSC ring during stalls. The loop replays
+// admitted contacts after checking age and presentation boundaries.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -40,6 +38,12 @@ unsigned touch_sampler_pending(void);
 // 积压帧中是否存在实际触碰（忽略未接触的周期空帧）。/ True if any buffered frame has active touch contact (ignores untouched periodic frames).
 bool touch_sampler_has_touch(void);
 
+/// 单读者预览未消费帧，越界或溢出时失败。/ Single-reader lookahead fails on overrun or out-of-range offset.
+bool touch_sampler_peek(unsigned offset, touch_frame_t *out);
+
 // 非阻塞弹出一帧；false = 队列空。仅主循环（唯一读者）调用。
 // / Non-blocking pop; false when empty. Main loop is the only reader.
 bool touch_sampler_pop(touch_frame_t* out);
+
+/// 只取截止时刻内的下一帧，之后的新接触留给正常路由。/ Leave samples newer than the cutoff to normal routing.
+bool touch_sampler_pop_through(touch_frame_t *out, int64_t cutoff_ms);

@@ -87,6 +87,10 @@ typedef struct {
     /// 输入适配器借用的设备上下文，页面不得释放。/ Borrowed input context; pages must not free it.
     void *touch_context;
     int64_t now_ms;
+    /// 本次正文翻页方向，跨章或禁止预输入用 2；呈现后由主循环清零。/ Body turn direction, 2 disables buffering. Cleared on presentation.
+    int turn_direction;
+    /// 同步翻页开始时间，隔离更早的积压。/ Synchronous turn start, excluding earlier backlog.
+    int64_t turn_started_ms;
     /// 主循环给页面轮询的最近输入时刻。/ Latest input timestamp supplied to page polling.
     int64_t last_input_ms;
     /// 去抖后的触摸快照：空槽已清零，抬手后保留最后一次坐标。
@@ -199,6 +203,14 @@ struct app_desc_s {
     /// 可选：屏蔽屏幕触摸，底部三键继续分发；主循环在摄取每帧前查询。
     /// Optional: suppress screen touch while retaining panel keys; queried before ingesting each frame.
     bool (*screen_touch_disabled)(app_ctx_t* ctx);
+    /// 局刷也可能更换触摸目标，返回当前子页和确认层标识。/ Identify subviews and confirmations even across partial paints.
+    uint32_t (*touch_scope)(void);
+    /// 可见编辑键盘上沿，隐藏时为零。/ Visible keyboard top, zero when hidden.
+    int (*keyboard_top)(void);
+    /// 只解析正文翻页意图，零表示其他动作。/ Resolve only body turns, zero for any other action.
+    int (*buffered_turn_direction)(const ui_gesture_event_t *event);
+    /// 执行一次仍有效的翻页，不重放坐标。/ Execute one valid turn without replaying coordinates.
+    app_redraw_t (*buffered_turn)(app_ctx_t *ctx, int direction);
     /// 按下时纯查询局部横滑归属；不能用整页遮盖根页导航。/ Pure origin hit test; never shadow root navigation with a whole-screen control.
     app_horizontal_zone_t (*horizontal_zone)(app_ctx_t *ctx, int x, int y);
     /// 相邻标签（+1 下一项），到头停留。/ Adjacent tab (+1 for next); stop at endpoints.

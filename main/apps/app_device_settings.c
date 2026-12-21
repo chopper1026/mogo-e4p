@@ -4075,7 +4075,18 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
     return false;
 }
 
+static uint32_t touch_scope(void) {
+    return (uint32_t)s_page | ((uint32_t)s_config_confirm << 12) | ((uint32_t)s_recovery << 16) |
+           (s_batt_calibration_confirm << 24) | (s_font_sync_confirm << 25) |
+           (s_syslog_clear_confirm << 26) | (s_upgrade_confirm << 27);
+}
+
+static int keyboard_top(void) {
+    return s_page == SETTINGS_TEXT_EDIT ? 560 : 0;
+}
+
 const app_desc_t app_device_settings = {
+    .touch_scope = touch_scope, .keyboard_top = keyboard_top,
     .title = "设置 Settings", .detail = "显示、连接与设备", .enter_full = false,
     .owns_keys = true, .menu_handle_enabled = no_menu_handle, .modal_input_owned = settings_modal_input_owned,
     .edge_back = settings_edge_back, .horizontal_zone = settings_zone, .step_tab = settings_step_tab,

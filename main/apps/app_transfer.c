@@ -2578,7 +2578,21 @@ static void transfer_before_lock(app_ctx_t *ctx) {
     cloud_before_lock(ctx);
 #endif
 }
+static uint32_t touch_scope(void) {
+    uint32_t scope = (uint32_t)s_view | (s_forget_confirm << 12) |
+                     (s_saved_detail << 13) | (s_show_saved << 14);
+#ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
+    scope |= (s_cloud_history_confirm << 15) | ((uint32_t)s_cloud_panel << 16);
+#endif
+    return scope;
+}
+
+static int keyboard_top(void) {
+    return s_view == TRANSFER_PASSWORD ? 560 : 0;
+}
+
 const app_desc_t app_transfer = {
+    .touch_scope = touch_scope, .keyboard_top = keyboard_top,
     .edge_back = transfer_edge_back,
     .horizontal_zone = transfer_zone, .step_tab = transfer_step_tab,
     .modal_input_owned=transfer_modal,

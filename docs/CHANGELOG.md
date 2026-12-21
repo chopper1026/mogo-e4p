@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 减少卡顿后的重复操作，保留首页和书架按下反馈期间的短按。底栏快切以最后一次选择为准，阅读时在刷新结束前同向连点，最多额外翻一页。/ Reduce catch-up actions, preserve short taps during Home and shelf feedback, keep the last rapid tab choice and merge same-direction taps near the end of a refresh into at most one extra page turn.
+
 - 保存到 TF 卡和从 TF 卡恢复均需弹窗确认，提示覆盖范围与明文 WiFi 密码风险。/ Both SD backup and restore now require confirmation, with overwrite and password warnings.
 - 新增「电源使用情况」，可查看近 24 小时和近 7 天的电量曲线与分时耗电，充电和缺测间隔单列。/ Battery usage shows level and consumption over 24 hours or seven days, separating charging and gaps.
 

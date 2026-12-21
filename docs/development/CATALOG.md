@@ -112,5 +112,6 @@
 ## 设计与草稿
 
 - [docs/development/designs/HOME_BENTO_GRID.md](designs/HOME_BENTO_GRID.md)
+- [docs/development/designs/TOUCH_INPUT.md](designs/TOUCH_INPUT.md)
 
 本地过程记忆：`docs/local/tidy/changes/`，不在共享分类表列出。

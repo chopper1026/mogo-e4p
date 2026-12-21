@@ -42,6 +42,37 @@ app_input_diag_counts_t app_input_diag_counts(void) {
 }
 #endif
 
+void app_input_boundary(app_input_gate_t *gate, int64_t now_ms, bool retain_pull) {
+    gate->cutoff_set = true;
+    gate->cutoff_ms = now_ms;
+    if (gate->down && !retain_pull) gate->discard = true;
+    gate->limited = gate->used = false;
+}
+
+bool app_input_reject(app_input_gate_t *gate, bool first, bool touched, bool interrupted,
+                      int64_t sample_ms, int64_t now_ms, app_input_order_t order) {
+    const int64_t age = now_ms - sample_ms;
+    if (first) {
+        gate->limited = age > APP_INPUT_BACKLOG_MS;
+        gate->used = gate->down && !gate->discard;
+    }
+    // 抬手不能在断帧后补交一次点击；真实零帧也结束隔离。
+    // A gap must not commit a tap on lift. A physical zero frame ends quarantine.
+    bool reject = gate->discard || interrupted;
+    if (touched && !gate->down && !reject) {
+        gate->limited |= age > APP_INPUT_BACKLOG_MS;
+        reject = order == APP_INPUT_SUPERSEDED ||
+                 (order != APP_INPUT_LATEST_TAB &&
+                  ((gate->cutoff_set && sample_ms <= gate->cutoff_ms) ||
+                   age > APP_INPUT_MAX_AGE_MS ||
+                   (gate->limited && gate->used && order == APP_INPUT_NORMAL)));
+        if (!reject) gate->used = true;
+    }
+    gate->down = touched;
+    gate->discard = touched && reject;
+    return reject;
+}
+
 // 空槽常带着抬起事件或残留坐标，不能进页面看到的快照；抬手后保留最后一次位置。
 // Empty slots often carry lift events or stale coords; keep last position on lift.
 static void debounce_touch(

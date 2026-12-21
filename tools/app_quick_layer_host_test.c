@@ -279,14 +279,16 @@ int main(void) {
     for (unsigned boundary = 0; boundary < 4; ++boundary) {
         app_quick_layer_init();
         open_layer();
-        unsigned writes = settings_writes;
+        unsigned writes = settings_writes, applications = applies;
+        uint8_t before = saved_bri;
         (void)frame(true, true, false, 600, 424, 10, true);
-        assert(hw_on && hw_bri != saved_bri && settings_writes == writes);
+        assert(applies == applications && settings_writes == writes);
         if (boundary == 0) app_quick_layer_reset();
         else if (boundary == 1) assert(app_quick_layer_cancel_input());
         else if (boundary == 2) {usb = true; release(); usb = false;}
         else {error_once = 1;app_quick_layer_flush_frontlight(&ctx,current);}
         assert(saved_on == hw_on && saved_bri == hw_bri && saved_cct == hw_cct);
+        assert(applies == applications + 1 && hw_on && hw_bri != before);
         assert(settings_writes == writes + 1);
         (void)app_quick_layer_cancel_input();app_quick_layer_reset();
         assert(settings_writes == writes + 1);
@@ -297,8 +299,9 @@ int main(void) {
     (void)frame(true, true, false, 100, 424, 10, true);
     (void)frame(true, false, false, 600, 424, 10, true);
     (void)frame(true, false, false, 350, 424, 10, true);
+    assert(applies == a && settings_writes == w && pushes == p);
     (void)frame(false, false, true, 350, 424, 10, true);
-    assert(applies == a + 4 && settings_writes == w + 1 && pushes == p);
+    assert(applies == a + 1 && settings_writes == w + 1 && pushes == p);
     assert(saved_on == hw_on && saved_bri == hw_bri && saved_cct == hw_cct);
     app_quick_layer_flush_frontlight(&ctx, current); assert(pushes == p + 1);
     assert(last_kind == 38 && last_wave == &E0470_WAVEFORM && last_mode == MODE_DU);

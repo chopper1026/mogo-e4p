@@ -1450,7 +1450,16 @@ static void files_exit(app_ctx_t *ctx) {
     s_count = s_page = 0;
 }
 
+static uint32_t touch_scope(void) {
+    return (uint32_t)s_view | (s_delete_confirm << 8) | (s_sd_format_confirm << 9);
+}
+
+static int keyboard_top(void) {
+    return s_view == FILE_VIEW_RENAME ? 560 : 0;
+}
+
 const app_desc_t app_files = {
+    .touch_scope = touch_scope, .keyboard_top = keyboard_top,
     .title = "文件管理 Files", .detail = "TF 卡文件与传输", .enter_full = false,
     .owns_keys = true, .menu_handle_enabled = no_menu_handle,
     .horizontal_zone = horizontal_zone, .edge_back = files_back, .main_page_visible = main_page_visible,

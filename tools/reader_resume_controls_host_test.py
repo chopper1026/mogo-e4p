@@ -17,7 +17,8 @@ unit = r'''
 #include <string.h>
 #include <stdio.h>
 typedef struct {int x,y,width,height;} EpdRect;
-typedef struct {int64_t now_ms;int leaf;bool user_activity;} app_ctx_t;
+typedef struct {int64_t now_ms,turn_started_ms;int leaf,turn_direction;bool user_activity;} app_ctx_t;
+static int64_t esp_timer_get_time(void){return 123000;}
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
 enum {READING,TOC,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS};
 static void ui_reader_bg_sheet_close(void){}
@@ -149,7 +150,7 @@ unit += reflow_code("indent")
 unit += function('apply_reader_indent', BOOK) + '\n'
 unit += function("reader_controller_progress_turn", CONTROLLER) + "\n"
 for name in ('app_book_request_open', 'app_book_request_open_from_home', 'app_book_request_resume',
-             'reader_night_active', 'reader_background_path', 'reader_progress_note_turn', 'reader_turn_chrome', 'turn_page'):
+             'reader_night_active', 'reader_background_path', 'reader_progress_note_turn', 'app_book_reader_body_visible', 'reader_turn_chrome', 'turn_page'):
     if name == 'turn_page':
         unit += '#define turn_page actual_turn_page\n' + function(name, BOOK) + '\n#undef turn_page\n'
         unit += 'static app_redraw_t turn_page(app_ctx_t *ctx,int dir){app_redraw_t result=actual_turn_page(ctx,dir);assert(journal_turns==s_stats_pending_turns);return result;}\n'
@@ -250,6 +251,7 @@ int main(void){
  for(int full=0;full<2;++full)for(int tools=0;tools<2;++tools)for(int dir=-1;dir<=1;dir+=2){
   reset(full,tools,2,0);size_t destination=book_layout_page_start_offset(s_page+dir);
   app_redraw_t r=turn_page(&ctx,dir);
+  assert(ctx.turn_direction==2&&ctx.turn_started_ms==123);
   assert(s_chrome_visible[0]==!full&&s_chrome_visible[1]==!full&&s_reader_panel==READER_PANEL_NONE&&s_reader_slider==-1);
   assert(s_stats_pending_turns==1&&s_session_turns==1&&paints==1&&!s_checkpoint.frame_ms&&!saves&&s_checkpoint.unsaved==1);
   assert(s_excerpt_forward==(dir>0));
@@ -264,6 +266,16 @@ int main(void){
   assert(turn_page(&ctx,1)!=APP_REDRAW_NONE&&!s_water_turn_pending&&s_reader_cleanup);
  }
  reset(true,false,2,0);test_images=1;s_reader_slider=-1;assert(turn_page(&ctx,1)==APP_REDRAW_AREA);
+ assert(ctx.turn_direction==1&&ctx.turn_started_ms==123);
+ // 落在章首尾或下一页隐藏时，预留动作不能越界。/ Never buffer across a boundary or a hidden page.
+ for(int dir=-1;dir<=1;dir+=2){
+  reset(true,false,dir>0?4:1,0);s_reader_slider=-1;
+  assert(turn_page(&ctx,dir)==APP_REDRAW_AREA&&ctx.turn_direction==2&&!loads);
+  reset(true,false,2,0);s_reader_slider=-1;hidden_page=dir>0?4:0;
+  assert(turn_page(&ctx,dir)==APP_REDRAW_AREA&&ctx.turn_direction==2&&!loads);
+  reset(true,false,2,0);s_reader_slider=-1;
+  assert(turn_page(&ctx,dir)==APP_REDRAW_AREA&&ctx.turn_direction==dir);
+ }
  for(int comic=0;comic<=1;++comic){
   reset(true,false,2,0);s_reader_slider=-1;s_reader_image_refresh_pending=true;
   test_image.comic=comic;s_page_images=&test_image;
@@ -301,6 +313,7 @@ int main(void){
   assert(s_reader_controller.hidden.next_chapter==to&&s_reader_controller.hidden.direction==dir&&loads==130);
   assert(!paints&&!journal_turns&&!s_checkpoint.unsaved&&!saves);
   assert(turn_page(&ctx,dir)==APP_REDRAW_AREA&&s_chapter==to&&s_page==landing);
+  assert(ctx.turn_direction==2);
   assert(paints==1&&journal_turns==1&&!s_reader_controller.hidden.direction&&loads==131);
  }
  // 重新排版或反向操作会取消旧游标；扫描失败不保存隐藏章。

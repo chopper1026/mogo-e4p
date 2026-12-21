@@ -37,7 +37,9 @@ typedef enum {
 #define UI_SWIPE_MIN_PX 120
 typedef enum {UI_GESTURE_TAP,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_CANCEL} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type;uint16_t x0,y0,x,y;} ui_gesture_event_t;
-static bool s_water_turn_pending;
+static bool s_water_turn_pending, s_scan_pending;
+static struct {bool open;} s_dictionary_view;
+bool app_settings_reader_touch_disabled(void){return false;}
 static e0470_turn_dir_t s_water_turn_dir;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE,s_reader_slider;
 static int64_t s_stats_activity_ms,s_reader_notice_until;
@@ -155,7 +157,7 @@ void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choic
 # 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
 unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
 unit += function('reader_sheet_back_rect',BOOK)+'\n'
-for name in ('app_book_reader_body_visible','reader_short_tap_slop','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_chapter_scrubber_rect','reader_chapter_float_rect','reader_chapter_scrubber_reset','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
+for name in ('app_book_reader_body_visible','reader_short_tap_slop','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_chapter_scrubber_rect','reader_chapter_float_rect','reader_chapter_scrubber_reset','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir','buffered_turn_direction'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
@@ -201,6 +203,7 @@ static void test_reader_edges(app_ctx_t *ctx){
     int expected=book_reader_tap_direction(body,projected,y,mode==APP_READER_TAP_VERTICAL,rtl);
     if(mode==APP_READER_TAP_GRID){int cell=book_reader_grid_hit(body,projected,y);expected=configured[cell]==APP_READER_KEY_PREV?-1:1;}
     s_reader_panel=READER_PANEL_NONE;turns=0;assert(reader_short_tap_slop(ctx)==40);
+    assert(buffered_turn_direction(&(ui_gesture_event_t){.type=UI_GESTURE_TAP,.x0=x,.y0=y})==expected&&!turns);
     assert(reading_tap(ctx,x,y)==APP_REDRAW_PAGE&&turns==1&&last_direction==expected);++checks;
    }
    const int outside[][2]={{screen_width,y},{65535,y},{0,body.y-1},{screen_width-1,body.y+body.height}};

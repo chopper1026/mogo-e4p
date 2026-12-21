@@ -19,6 +19,7 @@ void power_history_flush(void) {}
 #include "book_store.h"
 #include "memory_manager.h"
 uint8_t app_settings_system_contrast(void) {return 100;}
+unsigned ui_keyboard_layout_id(void) { return 0; }
 void pico_boot_ready(void) {}
 void app_book_cover_mode_changed(void) {}
 void app_home_cover_mode_changed(void) {}
@@ -149,7 +150,7 @@ static ui_power_button_state_t power_last_state;
 static int power_trigger_step = -1, shutdowns, restarts;
 static bool staged_shutdown,light_only_shutdown,shutdown_draw_fails,shutdown_handoff_fails;
 int64_t esp_timer_get_time(void);
-enum { POWER_BUFFER_NONE, POWER_BUFFER_RESTART, POWER_BUFFER_OFF, POWER_BUFFER_DRAG, POWER_BUFFER_INTERRUPTED, POWER_BUFFER_FIRST, POWER_BUFFER_HOLD };
+enum { POWER_BUFFER_NONE, POWER_BUFFER_RESTART, POWER_BUFFER_OFF, POWER_BUFFER_DRAG, POWER_BUFFER_INTERRUPTED, POWER_BUFFER_FIRST, POWER_BUFFER_HOLD, POWER_BUFFER_STALE };
 static int power_buffer;
 EpdRect ui_power_dialog_rect(void) {return (EpdRect){0,0,684,1216};}
 #define POWER_BUTTON_X(r) ((r).x + (r).width / 2)
@@ -169,13 +170,17 @@ bool ui_power_dialog_draw_button(uint8_t *fb, ui_power_action_t action,
 void ui_power_dialog_draw(uint8_t* fb) {
  (void)fb;++power_open_draws;
  if(power_buffer==POWER_BUFFER_NONE)return;
- const int64_t now=esp_timer_get_time()/1000;
+ // 第三轮距开框 3 秒，构造该轮前 50ms 的新触点。/ Fresh input 50ms before the next poll, three seconds after opening.
+ const int64_t now=esp_timer_get_time()/1000+2950;
  const EpdRect off=ui_power_dialog_button_rect(UI_POWER_ACTION_SHUTDOWN);
  const EpdRect restart=ui_power_dialog_button_rect(UI_POWER_ACTION_RESTART);
  const EpdRect cancel=ui_power_dialog_button_rect(UI_POWER_ACTION_CANCEL);
  const int x=POWER_BUTTON_X(off),y=POWER_BUTTON_Y(off);
- // 在开屏刷新期间模拟积压的点按、拖动、按住和打断。/ Buffer taps, drags, holds and a sample interruption during the opening refresh.
- if(power_buffer==POWER_BUFFER_RESTART){
+ // 落屏后的点按、拖动、按住和打断。/ Buffer taps, drags, holds and interruptions after presentation.
+ if(power_buffer==POWER_BUFFER_STALE){
+    touch_sampler_test_push(now-2950,x,y,1);
+    touch_sampler_test_push(now-2945,0,0,0);
+ }else if(power_buffer==POWER_BUFFER_RESTART){
     touch_sampler_test_push(now,POWER_BUTTON_X(restart),POWER_BUTTON_Y(restart),1);
     touch_sampler_test_push(now+5,0,0,0);
  }else if(power_buffer==POWER_BUFFER_OFF){
@@ -441,7 +446,12 @@ int cst836u_read(void* h, cst836u_touch_t* t) {
 int cst836u_get_info(void* h,cst836u_info_t* i) {(void)h;(void)i;return 0;}
 const char* esp_err_to_name(int e) {(void)e;return "test";}
 int64_t esp_timer_get_time(void) {return time_offset+(int64_t)(step+1)*time_step;}
-void vTaskDelay(int ms) {(void)ms;if (++step>=sample_count) longjmp(done,1);}
+static void (*between_ticks)(void);
+void vTaskDelay(int ms) {
+    (void)ms;
+    if (++step>=sample_count) longjmp(done,1);
+    if (between_ticks) between_ticks();
+}
 void display_request_full_refresh(void) {++wake_clean_requests;}
 void guard_draw_result(EpdiyHighlevelState* h,enum EpdDrawError e) {(void)h;assert(e==0);}
 enum EpdDrawError update_display_area_with(EpdiyHighlevelState*h,const void*w,int m,EpdRect a) {(void)h;(void)w;(void)a;nav_area_draws+=nav_armed!=NULL;nav_armed=NULL;if(m==MODE_DU)du_areas++;else if(m==MODE_GL16)gl_areas++;return 0;}
@@ -739,12 +749,22 @@ static void test_panel_key_replay(void) {
         for(int i=0;i<3;++i)add(0,0,0,0);
         run();touch_sampler_test_enable(false);assert(keys[k]==2);
     }
+    // 过期起手连同后续长按、抬手一起丢弃。/ Drop expired starts together with holds and lifts.
+    for (int held=0; held<2; ++held) {
+        reset();first.owns_keys=first.defer_middle_short=true;first.on_key_long=long_key;
+        time_offset=2000000;touch_sampler_test_enable(true);
+        touch_sampler_test_push(100,240,1500,1);
+        if (held) touch_sampler_test_push(700,240,1500,1);
+        touch_sampler_test_push(held?750:150,0,0,0);
+        add(0,0,0,0);run();touch_sampler_test_enable(false);
+        assert(!keys[1]&&!long_keys&&!menus);
+    }
     // 延后到抬手的中键用采样时间区分短长按，不能把排队耗时计入按住时长。
     // Deferred middle presses use sample time, not queueing delay, to distinguish taps and holds.
     const int durations[]={50,499,500,600};
     for(unsigned i=0;i<sizeof(durations)/sizeof(durations[0]);++i) {
         reset();first.owns_keys=first.defer_middle_short=true;first.on_key_long=long_key;
-        time_offset=2000000;touch_sampler_test_enable(true);
+        time_offset=200000;touch_sampler_test_enable(true);
         touch_sampler_test_push(100,240,1500,1);
         touch_sampler_test_push(100+durations[i],0,0,0);
         add(0,0,0,0);run();touch_sampler_test_enable(false);
@@ -756,7 +776,7 @@ static void test_panel_key_replay(void) {
     for(int buffered_start=0;buffered_start<2;++buffered_start) {
         reset();first.owns_keys=first.defer_middle_short=true;first.on_key_long=long_key;
         first.on_tick=buffered_start?single_key_release_tick:buffer_key_release_tick;
-        time_offset=2000000;touch_sampler_test_enable(true);
+        time_offset=200000;touch_sampler_test_enable(true);
         touch_sampler_test_push(100,240,1500,1);
         if(buffered_start)touch_sampler_test_push(150,240,1500,1);
         for(int i=0;i<3;++i)add(0,0,0,0);
@@ -805,8 +825,7 @@ static void test_panel_key_replay(void) {
     touch_sampler_test_push(10,400,1500,1);touch_sampler_test_push(15,0,0,0);
     add(0,0,0,0);run();touch_sampler_test_enable(false);
     assert(!keys[1]&&keys[2]==1&&fulls==2&&!menus);
-    // 新页刷新期间积压的返回键属于新页，不能被上一轮切页清理抹掉。
-    // A Back key buffered while the new page draws belongs to that page, not stale transition cleanup.
+    // 落屏后的返回键不被上一轮切页清理抹掉。/ Back after presentation survives transition cleanup.
     reset();request_on_tick=true;first.on_tick=origin_tick;home_on_key=true;
     second=first;second.on_tick=NULL;second.owns_keys=true;second.on_enter=enter_with_buffered_key;
     touch_sampler_test_enable(true);
@@ -986,7 +1005,202 @@ static app_redraw_t weather_leave_on_tick(app_ctx_t *ctx) {
     if (weather_background_pending) ctx->request_app = &app_book;
     return APP_REDRAW_NONE;
 }
+static int buffered_turns;
+static const struct {
+    int duration_ms, lift_age_ms, turns;
+    enum { REPEAT, REVERSE, CHAPTER, HELD, GAP, BURST, LONG_HOLD, MULTI, NEW_TOUCH, LATE, SWIPE } input;
+} turn_cases[] = {
+    {180, 110, 2, REPEAT}, {180, 110, 1, REVERSE}, {450, 380, 1, REPEAT},
+    {1220, 30, 1, CHAPTER}, {731, 27, 1, HELD}, {731, 27, 1, GAP},
+    {731, 27, 2, BURST}, {722, 200, 2, REPEAT}, {817, 201, 1, REPEAT},
+    {817, 0, 2, REPEAT}, {731, 27, 1, LONG_HOLD}, {731, 27, 1, MULTI},
+    {731, 27, 1, NEW_TOUCH}, {731, 27, 1, LATE}, {731, 27, 2, SWIPE},
+    {731, 27, 1, REVERSE},
+};
+static unsigned turn_case;
+static unsigned layer_id;
+static uint32_t layer_scope(void) { return layer_id; }
+static int keyboard_top(void) { return 560; }
+
+static void push_tap(int64_t t, int x, int y) {
+    touch_sampler_test_push(t,x,y,1);
+    touch_sampler_test_push(t+20,0,0,0);
+}
+
+static int turn_intent(const ui_gesture_event_t *event) {
+    if (event->type == UI_GESTURE_SWIPE_L) return 1;
+    if (event->type != UI_GESTURE_TAP) return 0;
+    return event->x0 > 342 ? 1 : -1;
+}
+
+// 模拟同步刷屏。预留翻页本身也收到新点按，用来验证不会递归补翻。
+// Inject another tap during the extra refresh to check that it cannot chain.
+static app_redraw_t simulate_turn(app_ctx_t *ctx, int dir) {
+    assert(dir == 1);
+    ++buffered_turns;
+    const int64_t start = esp_timer_get_time() / 1000;
+    const int64_t end = start + turn_cases[turn_case].duration_ms;
+    const int64_t lift = end - turn_cases[turn_case].lift_age_ms;
+    const int input = turn_cases[turn_case].input;
+    ctx->turn_started_ms = start;
+    ctx->turn_direction = input == CHAPTER ? 2 : dir;
+    if (buffered_turns > 1) {
+        push_tap(end-40,510,480);
+    } else if (input == BURST) {
+        // 按真机连点间隔模拟同向短按，仅最后一次抬手在有效期内。
+        // Use measured intervals between taps. Only the last same-direction lift is fresh.
+        push_tap(end-598,510,480);
+        push_tap(end-412,510,480);
+        push_tap(end-241,510,480);
+        touch_sampler_test_push(end-72,510,480,1);
+        touch_sampler_test_push(lift,0,0,0);
+    } else {
+        push_tap(start+10,510,480);
+        if (input == GAP) touch_sampler_test_push_frame(lift-40,0,0,0,true);
+        if (input == SWIPE) touch_sampler_test_push(lift-60,620,480,1);
+        touch_sampler_test_push(lift-(input == LONG_HOLD ? 500 : 20),
+                                input == REVERSE ? 120 : input == SWIPE ? 400 : 510,480,input == MULTI ? 2 : 1);
+        if (input != HELD) touch_sampler_test_push(lift,0,0,0);
+        if (input == NEW_TOUCH) {
+            touch_sampler_test_push(end+1,300,480,1);
+            touch_sampler_test_push(end+9,0,0,0);
+        }
+    }
+    time_offset += (end - start) * 1000;
+    return APP_REDRAW_AREA;
+}
+
+static app_redraw_t turn_on_tap(app_ctx_t *ctx,const ui_gesture_event_t *event) {
+    ++events[event->type];
+    return event->type == UI_GESTURE_TAP && event->x0 > 342 ? simulate_turn(ctx,1) : APP_REDRAW_NONE;
+}
+
+static app_redraw_t confirm_on_tap(app_ctx_t *ctx,const ui_gesture_event_t *event) {
+    (void)ctx;
+    if (event->type!=UI_GESTURE_TAP) return APP_REDRAW_NONE;
+    ++layer_id;
+    return APP_REDRAW_AREA;
+}
+
+static void fresh_tap_after_discard(void) {
+    push_tap(esp_timer_get_time()/1000-30,300,420);
+}
+
+static bool still_held;
+static app_redraw_t stall_during_press(app_ctx_t *ctx) {
+    (void)ctx;
+    if (step == 0) {
+        touch_sampler_test_push(90,310,420,1);
+        touch_sampler_test_push(590,310,420,1);
+        if (!still_held) touch_sampler_test_push(620,0,0,0);
+        time_offset+=900000;
+    }
+    return APP_REDRAW_NONE;
+}
+
+// 真机首页与书架按下反馈期间已松手，后续连点不能跟随提交。
+// Release during measured Home/shelf feedback must finish the original tap without replaying repeats.
+static int feedback_ms;
+static app_redraw_t slow_press(app_ctx_t *ctx, const ui_gesture_event_t *event) {
+    ++events[event->type];
+    if (event->type != UI_GESTURE_PRESS) return APP_REDRAW_NONE;
+    const int64_t start = ctx->now_ms;
+    if (feedback_ms != 400) touch_sampler_test_push(start+8,310,420,1);
+    touch_sampler_test_push(start+70,0,0,0);
+    push_tap(start+feedback_ms-80,310,420);
+    time_offset += feedback_ms * 1000;
+    return APP_REDRAW_AREA;
+}
+
+static int queued_tab_case;
+static void enter_busy_root(app_ctx_t *ctx) {
+    enter(ctx);
+    const int64_t t = esp_timer_get_time()/1000;
+    touch_sampler_test_push(t+30,0,0,0);
+    push_tap(t+150,85,UI_NAV_TOUCH_TOP);
+    if (queued_tab_case==1) push_tap(t+700,200,UI_NAV_TOUCH_TOP);
+    if (queued_tab_case==2) push_tap(t+700,300,400);
+    if (queued_tab_case==3) main_target_visible=false;
+    if (queued_tab_case==4) touch_sampler_test_push_frame(t+700,0,0,0,true);
+    if (queued_tab_case==5) touch_sampler_test_push(t+700,85,UI_NAV_TOUCH_TOP,1);
+    if (queued_tab_case==7) touch_sampler_test_push(t+700,85,UI_NAV_TOUCH_TOP,2);
+    if (queued_tab_case==8) push_tap(t+815,85,UI_NAV_TOUCH_TOP);
+    if (queued_tab_case==9) {
+        touch_sampler_test_push(t+600,100,500,1);
+        touch_sampler_test_push(t+650,85,UI_NAV_TOUCH_TOP,1);
+        touch_sampler_test_push(t+690,0,0,0);
+    }
+    time_offset += queued_tab_case==6 ? 2100000 : 920000;
+}
+
+static void test_backlog(void) {
+    const int timings[] = {373,400,1020};
+    for (unsigned i=0;i<3;++i) {
+        reset();first.on_gesture=slow_press;feedback_ms=timings[i];
+        touch_sampler_test_enable(true);touch_sampler_test_push(10,310,420,1);
+        for(int n=0;n<4;++n)add(0,0,0,0);
+        run();touch_sampler_test_enable(false);
+        assert(events[UI_GESTURE_PRESS]==1 && events[UI_GESTURE_TAP]==1);
+        assert(!events[UI_GESTURE_LONG_PRESS] && !events[UI_GESTURE_CANCEL]);
+    }
+    for(queued_tab_case=0;queued_tab_case<10;++queued_tab_case) {
+        reset();enable_main_tabs();second.on_enter=enter_busy_root;
+        touch_sampler_test_enable(true);touch_sampler_test_push(10,200,UI_NAV_TOUCH_TOP,1);
+        for(int n=0;n<5;++n)add(0,0,0,0);
+        run();touch_sampler_test_enable(false);
+        const bool switched = queued_tab_case==0 || queued_tab_case==5 || queued_tab_case==8;
+        assert(enters==(switched?3:2));
+        assert(!touch_calls);
+    }
+    // 上批以被隔离的抬手结束时，下一批首击必须立即有效。
+    // A quarantined lift at the end of one batch must not swallow the next batch's first tap.
+    reset();first.on_gesture=gesture;between_ticks=fresh_tap_after_discard;
+    time_offset=1000000;time_step=40000;touch_sampler_test_enable(true);
+    push_tap(10,300,420);add(0,0,0,0);add(0,0,0,0);
+    run();touch_sampler_test_enable(false);between_ticks=NULL;
+    assert(events[UI_GESTURE_PRESS]==1 && events[UI_GESTURE_TAP]==1);
+    for(int keep=0;keep<2;++keep) {
+        reset();first.on_gesture=gesture;first.on_tick=stall_during_press;
+        still_held=keep;touch_sampler_test_enable(true);
+        touch_sampler_test_push(10,310,420,1);
+        add(0,0,0,0);add(0,0,0,0);run();touch_sampler_test_enable(false);
+        assert(events[UI_GESTURE_LONG_PRESS]==keep && events[UI_GESTURE_CANCEL]==!keep);
+        assert(!events[UI_GESTURE_TAP]);
+    }
+    for (int keyboard=0;keyboard<2;++keyboard) {
+        reset();first.on_gesture=gesture;time_offset=1490000;
+        if(keyboard)first.keyboard_top=keyboard_top;
+        touch_sampler_test_enable(true);
+        const int starts[]={100,600,1150,1270,1440};
+        for(unsigned i=0;i<5;++i)push_tap(starts[i],310,720);
+        for(int i=0;i<3;++i)add(0,0,0,0);
+        run();touch_sampler_test_enable(false);
+        assert(events[UI_GESTURE_TAP]==(keyboard?2:1)&&!haptic_pulses);
+    }
+    // 局刷确认层生效前起手，即使跨过边界也不能二次确认。
+    // Even a contact spanning a partial confirmation paint cannot confirm it.
+    reset();first.on_gesture=confirm_on_tap;first.touch_scope=layer_scope;
+    time_offset=90000;layer_id=0;touch_sampler_test_enable(true);
+    push_tap(10,300,420);push_tap(60,300,420);push_tap(100,300,420);
+    push_tap(121,300,420);
+    add(0,0,0,0);add(0,0,0,0);run();touch_sampler_test_enable(false);
+    assert(layer_id==2);
+    for (turn_case = 0; turn_case < sizeof(turn_cases) / sizeof(turn_cases[0]); ++turn_case) {
+        reset();buffered_turns=0;time_offset=50000;
+        if (turn_cases[turn_case].input == LATE) time_step = 310000;
+        first.on_gesture=turn_on_tap;first.buffered_turn_direction=turn_intent;
+        first.buffered_turn=simulate_turn;
+        touch_sampler_test_enable(true);push_tap(time_step / 1000,510,480);
+        for(int i=0;i<5;++i)add(0,0,0,0);
+        run();touch_sampler_test_enable(false);
+        assert(buffered_turns == turn_cases[turn_case].turns);
+        assert(events[UI_GESTURE_TAP] == 1 + (turn_cases[turn_case].input == NEW_TOUCH));
+    }
+    puts("PASS: stalled taps, ordered typing, confirmation boundaries and one nonrecursive reader turn");
+}
+
 int main(void) {
+    test_backlog();
     for (int policy=0;policy<5;++policy) {
         reset();enable_main_tabs();time_step=1000000;
         weather_widget_enabled=policy!=3;
@@ -1437,18 +1651,16 @@ int main(void) {
         assert(idle_locks==1&&before_locks==1&&fl_applies==1&&!fl_on);
     }
     puts("PASS: bound up-key turns the light off and manual/idle lock preserves the off setting");
-    // 采样回放：快捷层展开的整页刷新期间快速点按，按下沿不能丢；一次点按只切换一次。
-    // Sampler replay: a fast tap during the quick layer's opening refresh keeps its
-    // press edge and toggles exactly once.
+    // 落屏后快速点按只切换一次。/ A fresh tap after quick-layer presentation toggles once.
     reset();saved_wifi=true;first.on_gesture=gesture;
     touch_sampler_test_enable(true);
     touch_sampler_test_push(10,300,20,1);
     touch_sampler_test_push(20,300,110,1);
     tap_during_present=true;
-    run();
+    add(0,0,0,0);add(0,0,0,0);run();
     assert(wifi_starts==1&&!wifi_stops&&!touch_calls&&quick_gl==1&&quick_draws==1);
     touch_sampler_test_enable(false);tap_during_present=false;
-    puts("quick layer replay: a tap buffered during the opening refresh keeps its press edge");
+    puts("quick layer replay: a fresh tap after opening keeps its press edge");
     // 积压序列与实时序列共用起手归属，末帧不能再发一次按下。/ Queued contacts use the live origin rules; never dispatch the final press twice.
     for (int footer=0;footer<2;++footer) {
         reset();enable_main_tabs();first.on_gesture=gesture;touch_sampler_test_enable(true);
@@ -1577,7 +1789,7 @@ int main(void) {
     add(0,0,0,0);add(off_x,off_y,1,0);add(off_x,off_y,1,0);add(0,0,0,0);run();
     assert(power_open_draws==1&&!shutdowns&&!restarts&&!power_press_draws&&!power_idle_draws&&du_areas==0&&gl_areas==1);
     puts("PASS: real loop power taps, local press/snap-back/busy DU feedback, standby independence and restoration");
-    for(int buffered=POWER_BUFFER_RESTART;buffered<=POWER_BUFFER_HOLD;++buffered){
+    for(int buffered=POWER_BUFFER_RESTART;buffered<=POWER_BUFFER_STALE;++buffered){
         reset();power_trigger_step=1;time_step=3000000;
         touch_sampler_test_enable(true);power_buffer=buffered;
         add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);add(0,0,0,0);run();

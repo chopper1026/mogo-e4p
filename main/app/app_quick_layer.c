@@ -37,8 +37,9 @@ static int s_quick_pressed=-1;
 // Height last presented; closing the frontlight card erases by the old height so 224..480 cannot remain.
 static int s_quick_height;
 static int64_t s_rotation_notice_until;
-// 回放期间只更新硬件，整批结束后再按最终值刷一行；否则一次拖动会被每个积压帧各刷一遍。
-// During replay only hardware follows; one row is flushed at the end, or a single drag would present every queued frame.
+// 批内只保留最后一次硬件调整，释放或批末才应用。
+// Apply the last queued hardware adjustment on release or batch completion.
+static bool s_fl_apply_pending;
 static bool s_fl_pending;
 static bool s_fl_pending_commit;
 static ui_quick_control_t s_fl_pending_control;
@@ -48,10 +49,17 @@ static bool s_fl_shown_on;
 // 只提交本层尚未保存的调节；关闭后的旧预览不能覆盖实体键已保存的新状态。
 // Commit only unsaved changes made here; a closed layer's stale preview must not overwrite a saved key change.
 static bool s_fl_dirty;
+static void quick_frontlight_apply_pending(void) {
+    if (!s_fl_apply_pending) return;
+    s_fl_apply_pending = false;
+    (void)frontlight_apply(s_quick.fl_on, s_quick.fl_bri, s_quick.fl_cct);
+}
+
 // 落盘只发生在松手、点选或关闭/读错时，一次拖动只写一遍 NVS。
 // NVS writes happen on release, tap, close or a read error, once per drag.
 static void quick_frontlight_persist(void) {
     if (!s_quick.frontlight || !s_fl_dirty) return;
+    quick_frontlight_apply_pending();
     app_settings_set_frontlight_on(s_quick.fl_on);
     app_settings_set_frontlight_brightness(s_quick.fl_bri);
     app_settings_set_frontlight_cct(s_quick.fl_cct);
@@ -118,9 +126,7 @@ void app_quick_layer_present(app_ctx_t *ctx, const app_desc_t *current, bool ful
     display_main_transition_cancel();
     // 整层重绘会带上最新前光状态，积压的局部行刷新作废。
     // A whole-layer repaint already carries the latest frontlight state, so queued row refreshes are dropped.
-    s_fl_pending = false;
-    s_fl_pending_commit = false;
-    s_fl_pending_control = UI_QUICK_CTL_NONE;
+    app_quick_layer_discard_frontlight();
     unsigned status=quick_status();
     if(full&&s_quick.open){
         // 已合成的页面直接全刷，只还原圆键按压，不重排底页或重算玻璃。
@@ -252,13 +258,12 @@ static void quick_frontlight_present(app_ctx_t *ctx, const app_desc_t *current,
     }
 }
 
-// coalesce：回放积压帧时只更新硬件，等整批结束由 app_quick_layer_flush_frontlight 刷一次。
-// coalesce: while replaying queued frames only hardware follows; one flush paints the final row.
+// 实时跟手，回放合并硬件写入与局刷。/ Live updates follow the finger. Replay batches hardware and display updates.
 static void quick_frontlight_event(app_ctx_t *ctx, const app_desc_t *current,
                                    const ui_quick_event_t *event, bool coalesce) {
     if (!s_quick.frontlight) return;
-    s_fl_dirty = true;
-    (void)frontlight_apply(s_quick.fl_on, s_quick.fl_bri, s_quick.fl_cct);
+    s_fl_dirty = s_fl_apply_pending = true;
+    if (!coalesce) quick_frontlight_apply_pending();
     if (event->commit) quick_frontlight_persist();
     if (!coalesce) {
         quick_frontlight_present(ctx, current, event);
@@ -271,6 +276,7 @@ static void quick_frontlight_event(app_ctx_t *ctx, const app_desc_t *current,
 
 void app_quick_layer_flush_frontlight(app_ctx_t *ctx, const app_desc_t *current) {
     if (!s_fl_pending) return;
+    quick_frontlight_apply_pending();
     const ui_quick_event_t event = {
         .control = s_fl_pending_control,
         .commit = s_fl_pending_commit,
@@ -481,11 +487,16 @@ void app_quick_layer_init(void) {
     s_fl_shown_on = s_quick.fl_on;
 }
 
+int app_quick_layer_visible_height(void) {
+    return s_quick.open ? s_quick_height : 0;
+}
+
 bool app_quick_layer_is_open(void) {
     return s_quick.open;
 }
 
 void app_quick_layer_discard_frontlight(void) {
+    quick_frontlight_apply_pending();
     s_fl_pending = false;
     s_fl_pending_commit = false;
     s_fl_pending_control = UI_QUICK_CTL_NONE;
