@@ -1484,6 +1484,11 @@ static size_t pressure_image_pages(const html_text_t *chapter,size_t pages,size_
     return count;
 }
 static uint8_t product_title_style=APP_BOOK_TITLE_STYLE_ORIGINAL;
+// 紧凑封页后继续压到仅能保留索引和单页，分别覆盖原书与投影的临时空间。
+// Keep pressure below compact retention and above single-page replay scratch in both representations.
+static size_t markup_pressure_cap(bool projected,bool vertical) {
+    return (vertical?(projected?480u:768u):1280u)*1024u;
+}
 static void product_markup_pressure(const char *fixture,bool projected,bool illustrated) {
     const unsigned chapter=illustrated?(projected?19:18):projected?16:17;
     const EpdRect rect={56,64,572,1060};
@@ -1540,7 +1545,7 @@ static void product_markup_pressure(const char *fixture,bool projected,bool illu
         reader_session_release_layout(&session);assert(!psram);
         // 两方向临时页不同；限额需同时排除整章驻留、容纳降级后单页。
         // The directions have different scratch peaks; each cap rejects full retention but admits one page.
-        const size_t cap=(projected?(v?480u:2048u):(v?768u:2048u))*1024u;
+        const size_t cap=markup_pressure_cap(projected,v);
         assert(full_peak>cap);
         arena_limit=cap;arena_peak=0;probe.probes=0;
         if (illustrated) book_layout_set_image_dims(projected?pressure_projection_dimensions:NULL,&probe);
@@ -4995,7 +5000,7 @@ static void product_many_art_pressure(const char *path) {
         memset(frames[1],0xff,FRAME);book_layout_draw_page(frames[1],target,rect,px);
         assert(memchr(frames[1],0x55,FRAME));
         reader_session_release_layout(&session); assert(!psram);
-        const size_t cap=(v?480u:2048u)*1024u;
+        const size_t cap=markup_pressure_cap(true,v);
         assert(full_peak>cap);
         arena_limit=cap; arena_peak=0; probe=(many_art_probe_t){0};
         book_layout_set_image_dims(many_art_dims,&probe);
@@ -5125,7 +5130,7 @@ static void product_authored_art_pressure(const char *path) {
         assert(memchr(pixels+2*FRAME,0x55,FRAME));
         assert(book_layout_page_ready(last));
         reader_session_release_layout(&session); assert(!psram);
-        const size_t cap=(v?768u:2048u)*1024u;
+        const size_t cap=markup_pressure_cap(false,v);
         assert(full_peak>cap);
         arena_limit=cap; arena_peak=0; probe=(authored_art_probe_t){.text=&text};
         book_layout_set_image_dims(authored_art_old_dims,&probe);

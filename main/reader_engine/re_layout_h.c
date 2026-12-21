@@ -159,7 +159,10 @@ static void new_page(layout_t *l) {
             borders_close(b,b->move_top?b->start:min(bottom(l),l->y),true);
         }
         re_page_seal(l->page);
-        if(l->visual)failure(l,l->visit(l->ctx,l->pages++,l->page));
+        // 章首空行遇到分页时仍重置版心，但不发布没有指令也没有书位的首页。
+        // Reset geometry at a leading break without publishing an empty, unaddressable first page.
+        if(l->visual && (l->pages || re_page_command_count(l->page)))
+            failure(l,l->visit(l->ctx,l->pages++,l->page));
         re_arena_reset(&l->page_memory);
         l->page=NULL;
     }

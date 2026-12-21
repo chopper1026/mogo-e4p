@@ -29,6 +29,18 @@ EPUB body reading accepts single-disk ZIP64 within existing quotas (archive unde
 中央目录完整时，EPUB 正文查找先匹配准确的包内路径，再匹配唯一的归一路径（正反斜杠、点段、一次 URL 解码），最后仅在唯一时进行 ASCII 大小写回退。拒绝越过包根、外部和歧义路径。容器缺失、无效或指向不存在的 OPF 时扫描第一个安全 `.opf`；不能读出包索引时，确认是 EPUB 后按 HTML 文件名自然序准备应急正文（不写入正常索引缓存）。有效清单的单条坏路径和不存在的正文引用可跳过，但不放行重复 ID、超出配额或由截断 ZIP 恢复的书缺少已声明正文。
 With an intact directory, the EPUB reader tries exact member paths, then a unique normalized alias (separators, dot segments, one URL decode), then a unique ASCII case-folded alias. Paths that escape the root, are external, or are ambiguous are rejected. Missing or invalid container metadata, including references to absent packages, falls back to the first safe `.opf`. If that package is unreadable, an identified EPUB can use a filename-natural-order HTML spine without writing the regular index. Invalid manifest paths and unresolved spine references can be skipped, but duplicate IDs, quota violations, and missing declared content in rebuilt ZIPs remain errors.
 
+横排章首空行遇到分页时，若当前页没有绘制指令，阅读器从新页顶开始排首段，避免空页缺少书位而触发整章兼容排版。原书样式得以保留，页数可能随之改变。正文中的分页、插图和装饰仍按原规则处理。
+On a horizontal break before any paint commands, the first paragraph starts at the fresh page top. This avoids retrying the chapter in compatibility layout because of a missing first position. Keeping authored styling can change the page count. Interior breaks, illustrations and decorations keep their existing behavior.
+
+两端对齐的长章可能为每个汉字生成一条指令。封页副本把能无损表示的文字指令从 28 字节缩为 16 字节，每个混合编码段另用 8 字节位图。其他指令原样保存。重放不分配内存。普通章仍共用 4 MiB 的章树、样式和页面预算；若仍无法保留所有页面，索引模式下翻到后段仍可能需要从章首重排。测量时应分别比较进入章节、按旧书位续读和连续翻页。
+Justified prose can emit one command per ideograph. Retained pages store eligible text commands losslessly in 16 bytes instead of 28, with an 8-byte bitmap per packed block. Other records stay intact. Replay allocates no memory. The normal chapter budget remains 4 MiB shared by the DOM, styles and pages. If full retention still fails, an indexed turn may lay out the chapter from its start. Measure chapter entry, resume by legacy byte and consecutive turns separately.
+
+长章即使未达字节上限，也可能先耗尽全局 64 笔分配记录。普通整章按需扩块，详见[内存管理](../designs/MEMORY_MANAGEMENT.md)。评估时同时检查登记失败、可用内存、每页就绪状态与重排耗时。页数本身不是降级条件。
+A chapter can exhaust the shared 64 allocation records before reaching the byte limit. Whole chapters grow their blocks as described in [memory management](../designs/MEMORY_MANAGEMENT.md). Check tracking failures, available memory, page readiness and layout time together. Page count alone does not trigger fallback.
+
+EPUB 合集首次建立索引时，最多检查 64 项有序平铺总目录所指向的无锚点卷首，单页上限 64 KiB，累计最多 256 KiB。显式目录导航或有目录标识的独立列表须至少有两个有效链接，按书脊顺序落在本卷内，且不重复目标。单册校验失败不影响其他册。更新后旧 EPUB 导航缓存自动重建，重开命中缓存时免读分目录。
+On a cold EPUB index build, a flat, ordered table with up to 64 entries can be checked for unanchored volume lists. Each candidate is limited to 64 KiB and the total to 256 KiB. Explicit navigation or a marked contents page must have at least two distinct, valid destinations in spine order within the volume. Each list is validated independently. Old EPUB indexes rebuild automatically. A warm index avoids rereading these lists.
+
 超大章不按整章保留 DOM。需要切换切片时，原始章流仍完整读取并通过容器校验后才提交；在同一次读取里保留含作者样式的首片，不再为读取这些样式重复扫描正文。关联 CSS 资源在正文流结束后读取，避免重入 ZIP。单次流校验不等于随机访问，冷读耗时仍随章长度增长。
 Oversized fragments do not keep a whole DOM. Slice selection still reads and validates the entire source before committing. The same pass retains the first slice when it contains author styles, avoiding a second body scan to get them. External stylesheets are read after the body stream ends to avoid reentry into ZIP. A single validated pass is not random access; cold latency still scales with fragment length.
 

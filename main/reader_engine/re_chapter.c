@@ -118,6 +118,12 @@ static size_t work_budget(const re_chapter_options_t *opts) {
     return opts->arena_budget && opts->arena_budget<RE_ARENA_CHAPTER_BUDGET?
         opts->arena_budget:RE_ARENA_CHAPTER_BUDGET;
 }
+// 长章共用固定登记表，扩块减少登记笔数。小预算、纯索引和低水位路径沿用小块。
+// Large chapters share a fixed allocation ledger. Keep small blocks for tight budgets, indexes and recovery.
+static size_t chapter_block_size(const re_chapter_options_t *opts) {
+    return !opts->index_only && !opts->geometry.bounded_recovery && work_budget(opts)>1024u*1024u
+        ? RE_ARENA_BLOCK_LARGE : RE_ARENA_BLOCK_SMALL;
+}
 static esp_err_t paginate(const re_chapter_data_t *data,const re_layout_metrics_t *metrics,
                         re_layout_page_fn visit,void *ctx) {
     const re_dom_t *dom=data->dom;
@@ -145,6 +151,7 @@ static esp_err_t finish(re_chapter_t *chapter,re_arena_t *work,const re_doc_t *d
             // 只释放未发布的页，复用已校验的 DOM、样式和源坐标；不重新打开书源。
             // Reclaim unpublished pages only. Retry with the verified DOM, styles and coordinates without reopening the source.
             re_arena_rewind(work,before);
+            work->block_bytes=RE_ARENA_BLOCK_SMALL;
             // 次轮从第 0 页重新登记每组；只访问新 count 内的索引。
             // The next pass replaces each group from page zero; only slots below the new count are accessible.
             data->count=0;
@@ -175,7 +182,7 @@ static esp_err_t load(re_chapter_t *chapter,const re_doc_t *doc,uint16_t fragmen
         if (budget>RE_ARENA_REPLAY_CHAPTER_BUDGET) budget=RE_ARENA_REPLAY_CHAPTER_BUDGET;
     }
     re_arena_t work;
-    re_arena_init(&work,RE_ARENA_BLOCK_SMALL,budget,recovery?RE_ARENA_REPLAY_RESERVE:RE_ARENA_READER_RESERVE);
+    re_arena_init(&work,chapter_block_size(opts),budget,recovery?RE_ARENA_REPLAY_RESERVE:RE_ARENA_READER_RESERVE);
     work.bank=opts->geometry.replay_bank;
     re_html_slice_t metadata={.count=1};
     const re_dom_t *head=NULL;
@@ -222,7 +229,7 @@ esp_err_t re_chapter_build(re_chapter_t *chapter,uint16_t fragment,const re_chap
         if (!opts->index_only) return ESP_ERR_INVALID_ARG;
         if (budget>RE_ARENA_REPLAY_CHAPTER_BUDGET) budget=RE_ARENA_REPLAY_CHAPTER_BUDGET;
     }
-    re_arena_init(&work,RE_ARENA_BLOCK_SMALL,budget,recovery?RE_ARENA_REPLAY_RESERVE:RE_ARENA_READER_RESERVE);
+    re_arena_init(&work,chapter_block_size(opts),budget,recovery?RE_ARENA_REPLAY_RESERVE:RE_ARENA_READER_RESERVE);
     work.bank=opts->geometry.replay_bank;
     re_dom_t *dom=re_dom_create(&work);
     esp_err_t err=dom?populate(ctx,dom):ESP_ERR_NO_MEM;

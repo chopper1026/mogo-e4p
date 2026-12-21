@@ -80,8 +80,11 @@ void *re_arena_alloc(re_arena_t *arena, size_t bytes) {
     size_t minimum = header + bytes;
     size_t remaining = arena->budget - arena->committed;
     if (minimum > remaining) return NULL;
-    bool dedicated = minimum > arena->block_bytes;
-    size_t block_bytes = dedicated ? minimum : (arena->block_bytes < remaining ? arena->block_bytes : remaining);
+    // 大池也从小块起步，避免短章多占一倍。按已提交量决定，回滚后自动恢复。
+    // Start large arenas with small blocks too. Derive growth from committed bytes so rewinding restores it.
+    const size_t preferred = arena->committed < 16u * RE_ARENA_BLOCK_SMALL ? RE_ARENA_BLOCK_SMALL : arena->block_bytes;
+    bool dedicated = minimum > preferred;
+    size_t block_bytes = dedicated ? minimum : (preferred < remaining ? preferred : remaining);
     // 普通块可借用较小连续空间；专用块不切分单对象，预算与 PSRAM 保留量仍受账本约束。
     // Regular blocks may use smaller spans; dedicated objects stay contiguous and the ledger still enforces the PSRAM reserve.
     const size_t floor = 8u * 1024u;

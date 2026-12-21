@@ -163,6 +163,28 @@ static void reader_arena_test(void) {
     assert(re_arena_alloc(&arena, 8));
     re_arena_reset(&arena);
     assert(!used[1]);
+    // 真账本下保留其他业务名额，验证长章扩块、回滚和碎片化小块。
+    // Leave slots for other owners in the real ledger. Check growth, rewind and fragmented grants.
+    void *other[6];
+    for (size_t i=0; i<6; ++i) {
+        other[i]=mm_alloc(MM_OWNER_SYSTEM, MM_POOL_PSRAM, 16, 0, 0);
+        assert(other[i]);
+    }
+    re_arena_init(&arena, RE_ARENA_BLOCK_LARGE, RE_ARENA_CHAPTER_BUDGET, RE_ARENA_READER_RESERVE);
+    for (unsigned i=0; i<15; ++i) assert(re_arena_alloc(&arena, chunk-128));
+    const re_arena_mark_t small_mark = re_arena_mark(&arena);
+    assert(small_mark.committed == 15*chunk);
+    for (unsigned i=15; i<96; ++i) assert(re_arena_alloc(&arena, chunk-128));
+    assert(arena.committed == 96*chunk && used[1] == arena.committed + sizeof(other)/sizeof(other[0])*16);
+    re_arena_rewind(&arena, small_mark);
+    assert(re_arena_alloc(&arena, chunk-128) && arena.committed == 16*chunk);
+    largest[1] = 24u*1024u;
+    assert(re_arena_alloc(&arena, 8u*1024u));
+    assert(arena.committed == 16*chunk + largest[1] - _Alignof(max_align_t));
+    largest[1] = 0;
+    re_arena_reset(&arena);
+    for (size_t i=0; i<6; ++i) assert(mm_free(other[i]));
+    assert(!used[1]);
     puts("PASS: reader arena alignment, chunk reuse, oversized block, hard budget, PSRAM ownership, reserve, fragmentation, OOM and repeatable reset");
 }
 int main(void) {

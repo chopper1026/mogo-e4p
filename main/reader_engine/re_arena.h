@@ -41,8 +41,8 @@ typedef struct {
     re_arena_bank_t *bank; ///< 可选已登记储备；只在空 Arena 上绑定 / Optional admitted bank; attach before allocating
 } re_arena_t;
 
-/// 初始化空 Arena。block_bytes 为 32 或 64 KiB，其他值使用 32 KiB。不重新初始化活跃对象。
-/// Initialize an empty arena. Use 32 or 64 KiB blocks; other values select 32 KiB. Do not reinitialize a live arena.
+/// 初始化空 Arena。常规块从 32 KiB 起步，选择 64 KiB 时在已申请 512 KiB 后扩块。不重新初始化活跃对象。
+/// Regular blocks start at 32 KiB. Selecting 64 KiB grows them after 512 KiB committed. Do not reinitialize a live arena.
 void re_arena_init(re_arena_t *arena, size_t block_bytes, size_t budget, size_t reserve);
 /// 分配支持 max_align_t 的非零空间；地址在 reset 前稳定，失败不消耗 Arena 配额。
 /// Allocate nonzero max_align_t-aligned storage with a stable address until reset; failure consumes no arena quota.

@@ -213,6 +213,49 @@ def tree_fixture(files, kind='nav'):
         files[nav] = '<html><body><nav epub:type="toc"><ol>' + links + '</ol></nav></body></html>'
 
 
+def volume_fixture(files, variant='ncx'):
+    # 总目录只指向卷首，两册分别使用独立 HTML 和 EPUB 3 导航。/ The flat index targets volume lists in HTML and EPUB 3.
+    del files['OPS/toc/nav.xhtml']
+    opf = 'OPS/pkg/book.opf'
+    files[opf] = files[opf].replace('</manifest>', ''.join(
+        f'<item id="c{i}" href="../text/{i}.xhtml" media-type="application/xhtml+xml"/>'
+        for i in (5, 6)) + '</manifest>').replace('</spine>', '<itemref idref="c5"/><itemref idref="c6"/></spine>')
+    files['OPS/toc/book.ncx'] = '<ncx><navMap>' + ''.join(
+        f'<navPoint><navLabel><text>卷{i}</text></navLabel><content src="../text/part%20{ch}%26x.xhtml"/></navPoint>'
+        for i, ch in enumerate((1, 4), 1)) + '</navMap></ncx>'
+    first = ('<html><head><title>Contents</title></head><body><h1>甲</h1>'
+             '<div><a href="part%202%26x.xhtml#one"><b>第一</b>章</a></div>'
+             '<div><a href="part%203%26x.xhtml">第二章</a></div></body></html>')
+    if variant == 'ordinary':
+        first = first.replace('Contents', 'Prose')
+    elif variant == 'prose':
+        first = first.replace('</h1>', '</h1><p>正文中的两个引用</p>')
+    elif variant == 'nav':
+        files['OPS/toc/nav.xhtml'] = ('<html><body><nav epub:type="toc">'
+                                      '<a href="../text/part%201%26x.xhtml">卷1</a>'
+                                      '<a href="../text/part%204%26x.xhtml">卷2</a></nav></body></html>')
+    elif variant == 'external':
+        first = first.replace('part%203%26x.xhtml', 'https://invalid.example/chapter')
+    elif variant == 'outside':
+        first = first.replace('part%203%26x.xhtml', '5.xhtml')
+    elif variant == 'duplicate':
+        first = first.replace('part%203%26x.xhtml', 'part%202%26x.xhtml#one')
+    elif variant == 'broken':
+        first += '<broken>'
+    elif variant == 'huge':
+        first += ' ' * 65536
+    elif variant == 'sgc':
+        first = first.replace('Contents', '甲').replace('<div>', '<div class="sgc-toc-level-1">')
+    files['OPS/text/part 1&x.xhtml'] = first
+    files['OPS/text/part 2&x.xhtml'] = '<html><body><p>前文</p><p id="one">正文</p></body></html>'
+    files['OPS/text/part 4&x.xhtml'] = (
+        '<html><body><nav epub:type="landmarks"><a href="5.xhtml">其他</a></nav>'
+        '<nav role="doc-toc"><ol><li><a href="5.xhtml">第三章</a></li>'
+        '<li><a href="6.xhtml">第四章</a></li></ol></nav></body></html>')
+    for i in (5, 6):
+        files[f'OPS/text/{i}.xhtml'] = '<html><body><p>正文</p></body></html>'
+
+
 def test_recovered_toc_cache():
     # 仅重定向宿主构建的挂载路径，使用真实索引缓存读写。
     # Relocate only the mount in the host build; exercise the real cache I/O.
@@ -305,6 +348,11 @@ static esp_err_t count_full(re_zip_archive_t *zip, int index, void *dst, size_t 
             subprocess.run([str(exe), '--tree-cache', str(tree)], check=True)
             assert tree_cache.read_bytes() == snapshot
         tree_cache.unlink()
+        volumes = mount / 'good_tree_volumes_ncx.epub'
+        make_book(volumes, volume_fixture)
+        subprocess.run([str(exe), '--tree-cache', str(volumes)], check=True)
+        volume_cache, = index.glob('*-epub.bin')
+        volume_cache.unlink()
         run('open')
         assert list(index.glob('*-epub-rzip.bin'))
         body, = index.glob('*-epub-body.bin')
@@ -389,6 +437,8 @@ def main():
             return lambda files: files.__setitem__('OPS/pkg/book.opf', files['OPS/pkg/book.opf'].replace(old, new))
 
         case('good_paths')
+        for variant in ('ncx', 'nav', 'sgc', 'ordinary', 'prose', 'external', 'outside', 'duplicate', 'broken', 'huge'):
+            case('good_tree_volumes_' + variant, lambda files, v=variant: volume_fixture(files, v))
         for nav_format in ('nav', 'ncx', 'guide', 'legacy', 'legacy_markup', 'spine_html', 'deep'):
             case('good_tree_' + nav_format, lambda files, kind=nav_format: tree_fixture(files, kind))
 

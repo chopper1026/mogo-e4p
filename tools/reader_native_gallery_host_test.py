@@ -464,7 +464,8 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
             subprocess.run([str(exe), str(comic), 'oversized-comic'], cwd=ROOT, check=True)
             return
         if args.hybrid_pressure:
-            rows = [f'Harbor {i:02d} opens with a lantern, a letter and a line of text.'.encode() for i in range(170)]
+            # 紧凑竖排仍需让驻留峰值超过双页交接。/ Keep compact vertical retention above a two-page handoff.
+            rows = [f'Harbor {i:02d} opens with a lantern, a letter and a line of text.'.encode() for i in range(260)]
             for illustrated in (False, True):
                 mode = 'hybrid-art-pressure' if illustrated else 'hybrid-pressure'
                 fixture = work / f'{mode}.mobi'

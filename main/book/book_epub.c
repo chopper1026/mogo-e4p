@@ -29,8 +29,10 @@
  * Rationale: Fragmentation on reopen should not lose a face. Chunks must retain whole-entry validation and reserves without disk writes.
  * 目录严格按 NAV、NCX、HTML、spine 的优先级，不用正文题头覆写原书条目，不过滤书前或书末。
  * TOC precedence is NAV, NCX, HTML, then spine; never overwrite authored entries with body headings or hide front/back matter.
- * 原因：有效作者目录定义可跳转的位置和层级；正文检测只作兜底。
- * Rationale: A valid authored TOC defines order and hierarchy; body detection is fallback only.
+ * 冻结修订：平铺总目录可在卷名下补入该卷独立目录页的明确链接，保留总目录跳转与书脊坐标。
+ * Frozen amendment: Flat contents may include links from dedicated volume lists under their original targets, preserving spine coordinates.
+ * 原因：合集的作者目录可能分散在各册，正文题头仍只作兜底。
+ * Rationale: Collections can distribute authored navigation across volumes. Body headings remain a fallback.
  */
 #include "../ui/ui_locale.h"
 #include "book_source_internal.h"
@@ -73,7 +75,8 @@
 // The new payload stores coordinates, levels and strings, never pointers, runtime booleans or prefix previews.
 // 容错目录标题由统一 DOM 投影；重建旧索引而非混用两种标题语义。
 // Tolerant TOC labels now come from the shared DOM; rebuild rather than mixing the two label policies.
-#define EPUB_CACHE_VERSION 20u
+// 旧缓存只有合集总目录，需要重新读取各册目录。/ Rebuild old collection indexes to include volume links.
+#define EPUB_CACHE_VERSION 21u
 #define EPUB_META_CACHE_VERSION 2u
 #define EPUB_BODY_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
@@ -1315,6 +1318,105 @@ static esp_err_t nav_parse_legacy_html(book_epub_t *book, nav_builder_t *draft, 
     return err == ESP_OK && !draft->targets ? ESP_ERR_NOT_FOUND : err;
 }
 
+// 仅承认显式导航或独立目录页。正文、脚注和书末推荐中的普通链接不参与。
+// Accept explicit navigation or dedicated contents pages only. Ignore ordinary prose, notes and recommendations.
+static bool volume_toc_format(const char *text, size_t len, toc_format_t *format) {
+    xml_t xml;
+    xml_reader(&xml, text, len);
+    token_t t;
+    bool contents = false, other_nav = false, prose = false;
+    size_t title = 0, body = 0, link = 0;
+    while (xml_next(&xml, &t)) {
+        if (t.kind == XML_OPEN && !t.empty) {
+            if (local_name(t.name, "nav")) {
+                if (nav_is_toc(t)) { *format = TOC_NAV; return true; }
+                other_nav = true;
+            }
+            if (local_name(t.name, "body")) body = t.depth;
+            if (local_name(t.name, "a")) link = t.depth;
+            if (local_name(t.name, "title") || local_name(t.name, "h1") || local_name(t.name, "h2")) title = t.depth;
+            char classes[128];
+            if (attribute(t, "class", classes, sizeof(classes))) {
+                if (word(classes, "sgc-toc-title")) { contents = true; title = t.depth; }
+                if (word(classes, "sgc-toc-level-1")) contents = true;
+            }
+        } else if (t.kind == XML_CLOSE) {
+            if (t.depth == title) title = 0;
+            if (t.depth == link) link = 0;
+            if (t.depth == body) body = 0;
+        } else if (t.kind == XML_TEXT && (title || (body && !link))) {
+            span_t label = t.text;
+            while (label.n && space(*label.p)) { ++label.p; --label.n; }
+            while (label.n && space(label.p[label.n - 1])) --label.n;
+            if (!title && label.n) prose = true;
+            if (title && (equal(label, "目录") || equal(label, "目錄") || equal(label, "Contents") ||
+                equal(label, "Table of Contents"))) contents = true;
+        }
+    }
+    *format = TOC_HTML;
+    return contents && !prose && !other_nav && !xml.failed;
+}
+
+// 只扩展一次。每册必须有多个有效目标，且按书脊顺序落在本册范围内。
+// Expand once only. Each volume must have multiple valid destinations in spine order within its own range.
+static bool volume_links_valid(const nav_entry_t *links, size_t count, size_t start, size_t end) {
+    if (count < 2) return false;
+    for (size_t i = 0; i < count; ++i) {
+        const nav_entry_t *link = &links[i];
+        if (!link->valid || link->chapter <= start || link->chapter >= end ||
+            link->level >= RE_TOC_LEVELS - 1 || (i && links[i - 1].chapter > link->chapter)) return false;
+        for (size_t j = i; j && links[j - 1].chapter == link->chapter; --j)
+            if (!strcmp(links[j - 1].anchor, link->anchor)) return false;
+    }
+    return true;
+}
+
+static void nav_expand_volumes(book_epub_t *book, int16_t *by_zip, nav_node_t *nodes, re_arena_t *scratch) {
+    const size_t count = book->authored_count;
+    if (!count || count > 64 || book->comic || book->count <= count + 1) return;
+    for (size_t i = 0; i < count; ++i) {
+        const nav_entry_t *item = &book->navigation[i];
+        if (item->level || item->chapter == UINT16_MAX ||
+            (i && book->navigation[i - 1].chapter >= item->chapter)) return;
+    }
+    // 保留原目录的副本，扩容时不借用旧地址。限制冷开书额外读取的文件数和总量。
+    // Snapshot roots across array growth. Bound both extra reads and bytes on a cold open.
+    nav_entry_t *roots = re_arena_alloc(scratch, count * sizeof(*roots));
+    if (!roots) return;
+    memcpy(roots, book->navigation, count * sizeof(*roots));
+    size_t remaining = 256u * 1024u;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t start = roots[i].chapter, end = i + 1 < count ? roots[i + 1].chapter : book->count;
+        if (roots[i].anchor[0] || end <= start + 1) continue;
+        const int zip_index = book->chapters[start].zip_index;
+        const size_t bytes = re_zip_entry_size(book->zip, zip_index);
+        if (!bytes || bytes > 64u * 1024u || bytes > remaining) continue;
+        remaining -= bytes;
+        char *text;
+        size_t len;
+        if (load_entry(book, zip_index, &text, &len) != ESP_OK) continue;
+        toc_format_t format;
+        const size_t base = book->authored_count;
+        nav_builder_t volume = {.chapter_by_zip = by_zip, .slots = base};
+        const char *path = re_zip_entry_name(book->zip, zip_index);
+        bool parsed = path && volume_toc_format(text, len, &format) &&
+            nav_parse_xml(book, &volume, nodes, path, text, len, format) == ESP_OK;
+        free(text);
+        const size_t added = volume.slots - base;
+        if (!parsed || !volume_links_valid(book->navigation + base, added, start, end)) {
+            text_blocks_free(&volume.head, &volume.tail);
+            continue;
+        }
+        // 先在表尾校验整册，再插到对应父行，后续原始行从快照恢复。
+        // Validate the entire list at the tail before inserting it and restoring the remaining roots.
+        const size_t trailing = count - i - 1, at = base - trailing;
+        for (size_t j = base; j < volume.slots; ++j) ++book->navigation[j].level;
+        memmove(book->navigation + at, book->navigation + base, added * sizeof(*roots));
+        memcpy(book->navigation + at + added, roots + i + 1, trailing * sizeof(*roots));
+        nav_commit(book, &volume);
+    }
+}
+
 static esp_err_t navigation_parse(book_epub_t *book, const char *path, toc_format_t format) {
     int index = re_zip_find_compat(book->zip, path);
     char *text; size_t len;
@@ -1339,15 +1441,17 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, toc_forma
             err = nav_parse_legacy_html(book, &draft, nodes, path, text, len, &scratch);
         }
     }
-    if (err == ESP_OK) nav_commit(book, &draft);
-    else {
+    free(text);
+    if (err == ESP_OK) {
+        nav_commit(book, &draft);
+        nav_expand_volumes(book, draft.chapter_by_zip, nodes, &scratch);
+    } else {
         free(book->navigation);
         book->navigation = NULL;
         book->navigation_capacity = 0;
     }
     text_blocks_free(&draft.head, &draft.tail);
     re_arena_reset(&scratch);
-    free(text);
     return err;
 }
 

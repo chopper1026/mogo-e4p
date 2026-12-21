@@ -31,11 +31,12 @@
 #include <string.h>
 
 static size_t blocks, calls, fail_after = SIZE_MAX, live_bytes, peak_bytes;
+static size_t block_limit = SIZE_MAX;
 static struct { void *ptr; size_t n; } owned[256];
 void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t n, size_t align, size_t reserve) {
     assert(owner == MM_OWNER_READER && pool == MM_POOL_PSRAM && align == _Alignof(max_align_t));
     (void)reserve;
-    if (calls++ == fail_after) return NULL;
+    if (calls++ == fail_after || blocks >= block_limit) return NULL;
     void *p = malloc(n);
     if (p) {
         size_t i = 0;
@@ -1030,6 +1031,10 @@ static esp_err_t draw_test(void *ctx, const re_page_t *p, const re_paint_cmd_t *
     assert(re_page_styles(p) == NULL && re_page_dom(p));
     replay_test_t *r = ctx;
     if (r->n == r->fail && !r->failed) { r->failed = true; return ESP_ERR_NOT_SUPPORTED; }
+    if (r->n>=2) {
+        assert(c->box.w==(r->n%5?20:300) && c->flags==(r->n%3?0:RE_PAINT_VERTICAL));
+        assert(c->baseline==(c->flags?0:64));
+    }
     assert(c->aux == r->n++);
     return ESP_OK;
 }
@@ -1047,7 +1052,13 @@ static void commands(void) {
     assert(re_page_append(page,&c) == ESP_ERR_INVALID_ARG);
     c.length=3;
     assert(re_page_append(page,&c) == ESP_OK);
-    for (uint32_t i = 2; i < 200; ++i) { c.aux = (uint16_t)i; assert(re_page_append(page,&c) == ESP_OK); }
+    for (uint32_t i=2;i<200;++i) {
+        c.aux=(uint16_t)i;
+        c.box.w=i%5?20:300;
+        c.flags=i%3?0:RE_PAINT_VERTICAL;
+        c.baseline=c.flags?0:64;
+        assert(re_page_append(page,&c)==ESP_OK);
+    }
     re_xpointer_t start;
     assert(re_page_start(page,&start) && start.fragment==112 && re_xpointer_resolve(d,112,&start).node==text);
     assert(re_page_add_hit(page,small,(re_rect_t){1,5,18,18},true) == ESP_OK);
@@ -1069,6 +1080,11 @@ static void commands(void) {
     assert(re_paint_replay(&cursor,199,draw_test,&test,&done) == ESP_ERR_NOT_SUPPORTED && !done && test.n == 77);
     while (!done) assert(re_paint_replay(&cursor,5,draw_test,&test,&done) == ESP_OK);
     assert(test.n == re_page_command_count(page) && test.n==200 && calls==old_calls && blocks==old_blocks);
+    // 混合段跨块暂停、重试与再次复制，源页释放后仍可绘制。/ Pause, retry and reclone mixed blocks without the original page.
+    re_arena_t retained,second;init(&retained);init(&second);
+    const re_page_t *packed=NULL,*again=NULL;
+    assert(re_page_clone(&retained,page,&packed)==ESP_OK && re_page_clone(&second,packed,&again)==ESP_OK);
+    reset(&retained);
     // 单命令与热区在 512 字节内驻留；更小的配额失败时完整回卷。
     // A small retained page fits within 512 bytes; a smaller budget rolls back on failure.
     re_page_t *short_page=re_page_create(&render,d,NULL,112,684,1216);
@@ -1083,6 +1099,12 @@ static void commands(void) {
     assert(re_page_clone(&small_storage,page,&copy)==ESP_ERR_NO_MEM && copy==page && !small_storage.committed);
     assert(re_page_clone(&small_storage,short_page,&copy)==ESP_OK && copy!=short_page);
     reset(&render);
+    re_paint_begin(again,&cursor);test=(replay_test_t){.fail=77};done=false;
+    old_calls=calls;
+    assert(re_paint_replay(&cursor,200,draw_test,&test,&done)==ESP_ERR_NOT_SUPPORTED && test.n==77 && !done);
+    while (!done) assert(re_paint_replay(&cursor,7,draw_test,&test,&done)==ESP_OK);
+    assert(test.n==200 && calls==old_calls && re_page_hit(again,21,10)==large);
+    reset(&second);
     assert(re_page_hit(copy,3,24)==small && re_page_hit_count(copy)==1);
     assert(re_page_start(copy,&start) && re_xpointer_resolve(d,112,&start).node==text);
     re_paint_begin(copy,&cursor);test=(replay_test_t){.fail=UINT32_MAX};
@@ -2110,6 +2132,51 @@ static uint16_t drift_advance(void *ctx,const re_style_t *style,uint32_t cp) {
     (void)ctx;(void)style;(void)cp;
     return 44;
 }
+static void long_justified_chapter(void) {
+    static const char line[]="雨后沿着河岸散步远处的灯一盏盏亮起来";
+    char row[512];
+    int n=snprintf(row,sizeof(row),"<p>%s%s%s%s%s%s%s</p>",line,line,line,line,line,line,line);
+    assert(n>0 && (size_t)n<sizeof(row));
+    large_book_t src={.head="<style>p{text-align:justify}</style><body><p><br/></p>"
+        "<div style='page-break-after:always'></div><h2 id=first style='page-break-before:always'>题头</h2>",
+        .row=row,.tail="<p id=end style='page-break-before:always'>最后一行</p></body>",.count=320,.step=127};
+    static const re_doc_ops_t ops={.count=fake_count,.kind=fake_kind,.stream=huge_stream};
+    re_doc_t doc={.ops=&ops,.state=&src,.format=RE_DOC_EPUB};
+    re_chapter_options_t options={.style={.book_style=true,.font_px=20},
+        .geometry={.width=337,.height=540,.reading_guides=true},.arena_budget=1024u*1024u,.index_on_pressure=true};
+    re_chapter_t chapter={0};
+    assert(re_chapter_load(&chapter,&doc,0,RE_CHAPTER_WHOLE,&options)==ESP_OK);
+    const re_dom_t *dom=re_chapter_dom(&chapter);
+    const uint32_t count=re_chapter_page_count(&chapter);
+    assert(count>80 && src.streams==1);
+    size_t commands=0;
+    for (uint32_t i=0;i<count;++i) {
+        const re_page_t *page=re_chapter_page(&chapter,i);
+        re_xpointer_t start;
+        assert(page && re_page_start(page,&start));
+        if (!i || i+1==count)
+            assert(re_xpointer_resolve(dom,0,&start).node==node(dom,anchor(dom,i?"end":"first"))->first_child);
+        commands+=re_page_command_count(page);
+    }
+    // 同一预算放不下展开的指令。逐页与现场排版比对，包含导读线和末页强制分页。
+    // Expanded commands alone exceed the budget. Compare every page with live layout, including guides and the final break.
+    assert(commands*sizeof(re_paint_cmd_t)>options.arena_budget && chapter.storage.committed<=options.arena_budget);
+    replay_fixture_t replay={.full=&chapter};
+    assert(re_chapter_replay_index(&chapter,&options.metrics,verify_replay_page,&replay)==ESP_OK && replay.seen==count);
+    re_chapter_reset(&chapter);assert(!blocks);
+    // 限制同时在用的登记位，留出预绘和其他服务的位置。/ Limit live grants and leave slots for prefetch and services.
+    block_limit=MM_TRACKED_ALLOCS-4u;
+    src.count=960;
+    options.arena_budget=RE_ARENA_CHAPTER_BUDGET;
+    options.geometry.height=230;
+    assert(re_chapter_load(&chapter,&doc,0,RE_CHAPTER_WHOLE,&options)==ESP_OK);
+    const uint32_t pages=re_chapter_page_count(&chapter);
+    assert(pages>600 && chapter.storage.committed>MM_TRACKED_ALLOCS*RE_ARENA_BLOCK_SMALL);
+    for (uint32_t i=0;i<pages;++i) assert(re_chapter_page(&chapter,i));
+    re_chapter_reset(&chapter);assert(!blocks);
+    block_limit=SIZE_MAX;
+    puts("PASS: leading empty break skipped, dense chapter retained under budget with identical commands and an authored final break");
+}
 static void bounded_page_index(void) {
     static char text[16u*1024u+1];
     static const char prose[]="Thirty-seven letters were found under the old bridge. ";
@@ -3131,5 +3198,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); compact_punctuation(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); compact_punctuation(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); long_justified_chapter(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

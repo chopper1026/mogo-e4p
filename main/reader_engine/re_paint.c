@@ -12,8 +12,9 @@
 #define HIT_CHUNK 24u
 struct re_paint_cmd_block {
     re_paint_cmd_block_t *next;
-    uint32_t used;
-    re_paint_cmd_t cmd[];
+    uint16_t used, packed_bytes;
+    // 可写段直接存指令，封页后也可存位图与混合记录。/ Mutable blocks hold commands, sealed blocks may hold a bitmap and mixed records.
+    _Alignas(re_paint_cmd_t) uint8_t data[];
 };
 typedef struct { re_rect_t visual; uint32_t node; bool icon; } hit_t;
 typedef struct hit_block { struct hit_block *next; uint32_t used; hit_t hit[]; } hit_block_t;
@@ -54,14 +55,15 @@ esp_err_t re_page_append_placeholder(re_page_t *p, const re_paint_cmd_t *c, re_r
     }
     if (p->commands == RE_PAINT_COMMAND_LIMIT) return ESP_ERR_INVALID_SIZE;
     if (!p->last || p->last->used == CMD_CHUNK) {
-        re_paint_cmd_block_t *b = re_arena_alloc(p->arena, offsetof(re_paint_cmd_block_t,cmd)+CMD_CHUNK*sizeof(b->cmd[0]));
+        re_paint_cmd_block_t *b = re_arena_alloc(p->arena, offsetof(re_paint_cmd_block_t,data)+CMD_CHUNK*sizeof(re_paint_cmd_t));
         if (!b) return ESP_ERR_NO_MEM;
-        b->next = NULL; b->used = 0;
+        b->next = NULL; b->used = b->packed_bytes = 0;
         if (p->last) p->last->next = b;
         else p->first = b;
         p->last = b;
     }
-    re_paint_cmd_t *record = &p->last->cmd[p->last->used++];
+    re_paint_cmd_t *records=(re_paint_cmd_t *)p->last->data;
+    re_paint_cmd_t *record=&records[p->last->used++];
     *record = *c;
     if (box) *box = &record->box;
     ++p->commands;
@@ -102,6 +104,65 @@ esp_err_t re_page_add_hit(re_page_t *p, uint32_t link, re_rect_t box, bool icon)
     return ESP_OK;
 }
 void re_page_seal(re_page_t *p) { if (p) p->arena = NULL; }
+
+// 两端对齐的正文常按单字封页。仅在驻留时缩窄可无损表示的字段，布局占位符仍可原地调整。
+// Justification often emits one command per glyph. Narrow only lossless retained copies, never mutable placeholders.
+typedef struct {
+    int16_t x, y;
+    uint16_t node, offset;
+    uint8_t w, h, length, ascent, aux, flags, gray, pattern;
+} compact_text_t;
+// 位图按整字对齐，避免混合段中的完整指令从半字地址复制。/ Pad the bitmap to keep full commands word-aligned.
+enum { MASK_BYTES = ((CMD_CHUNK+31)/32)*4 };
+_Static_assert(sizeof(compact_text_t)==16 && CMD_CHUNK*sizeof(re_paint_cmd_t)<=UINT16_MAX,"packed command bounds");
+
+static bool fits_text(const re_paint_cmd_t *c) {
+    return c->kind==RE_PAINT_TEXT_RUN && c->node<=UINT16_MAX && c->offset<=UINT16_MAX &&
+        c->length<=UINT8_MAX && c->aux<=UINT8_MAX && c->box.w<=UINT8_MAX && c->box.h<=UINT8_MAX &&
+        ((c->flags&RE_PAINT_VERTICAL)?c->baseline==0:(unsigned)(c->baseline-c->box.y)<=UINT8_MAX);
+}
+
+static re_paint_cmd_block_t *clone_commands(re_arena_t *arena,const re_paint_cmd_block_t *src) {
+    // 每段前置位图，超范围文字、图片和装饰按原样混存。已压紧的副本可直接再次复制。
+    // A block bitmap lets wide text, images and decorations stay verbatim. Already packed clones copy directly.
+    const re_paint_cmd_t *commands=(const re_paint_cmd_t *)src->data;
+    uint8_t mask[MASK_BYTES]={0};
+    size_t compact=0;
+    if (!src->packed_bytes) for (unsigned i=0;i<src->used;++i) {
+        if (!fits_text(&commands[i])) continue;
+        mask[i/8]|=1u<<(i%8);
+        ++compact;
+    }
+    size_t bytes=src->packed_bytes?src->packed_bytes:src->used*sizeof(re_paint_cmd_t);
+    if (compact) bytes=MASK_BYTES+compact*sizeof(compact_text_t)+(src->used-compact)*sizeof(re_paint_cmd_t);
+    re_paint_cmd_block_t *dst=re_arena_alloc(arena,offsetof(re_paint_cmd_block_t,data)+bytes);
+    if (!dst) return NULL;
+    dst->next=NULL;
+    dst->used=src->used;
+    dst->packed_bytes=compact?(uint16_t)bytes:src->packed_bytes;
+    if (!compact) {
+        memcpy(dst->data,src->data,bytes);
+        return dst;
+    }
+    uint8_t *out=dst->data;
+    memcpy(out,mask,MASK_BYTES);
+    out+=MASK_BYTES;
+    for (unsigned i=0;i<src->used;++i) {
+        const re_paint_cmd_t *c=&commands[i];
+        if (mask[i/8]&(1u<<(i%8))) {
+            const compact_text_t t={.x=c->box.x,.y=c->box.y,.node=c->node,.offset=c->offset,
+                .w=c->box.w,.h=c->box.h,.length=c->length,.ascent=(c->flags&RE_PAINT_VERTICAL)?0:c->baseline-c->box.y,
+                .aux=c->aux,.flags=c->flags,.gray=c->gray,.pattern=c->pattern};
+            memcpy(out,&t,sizeof(t));
+            out+=sizeof(t);
+        } else {
+            memcpy(out,c,sizeof(*c));
+            out+=sizeof(*c);
+        }
+    }
+    return dst;
+}
+
 esp_err_t re_page_clone(re_arena_t *arena, const re_page_t *source, const re_page_t **out) {
     if (!arena || !source || source->arena || !out) return ESP_ERR_INVALID_ARG;
     re_arena_mark_t mark = re_arena_mark(arena);
@@ -112,11 +173,8 @@ esp_err_t re_page_clone(re_arena_t *arena, const re_page_t *source, const re_pag
     // 封页副本无需可写尾部的空槽；按已用容量驻留，不改变分块重放。
     // Sealed copies need no append slack; retain only used entries without changing chunked replay.
     for (const re_paint_cmd_block_t *at = source->first; at; at = at->next) {
-        const size_t bytes=at->used*sizeof(at->cmd[0]);
-        re_paint_cmd_block_t *copy = re_arena_alloc(arena, offsetof(re_paint_cmd_block_t,cmd)+bytes);
+        re_paint_cmd_block_t *copy=clone_commands(arena,at);
         if (!copy) goto nomem;
-        copy->next = NULL; copy->used = at->used;
-        memcpy(copy->cmd,at->cmd,bytes);
         if (page->last) page->last->next = copy;
         else page->first = copy;
         page->last = copy;
@@ -181,9 +239,27 @@ esp_err_t re_paint_replay(re_paint_cursor_t *c, uint32_t budget, re_paint_emit_f
     const re_paint_cmd_block_t *b = c->block;
     for (; b && budget; --budget) {
         if (c->index >= b->used) return ESP_ERR_INVALID_ARG;
-        esp_err_t err = fn(ctx, c->page, &b->cmd[c->index]);
+        re_paint_cmd_t decoded;
+        size_t bytes=0;
+        if (b->packed_bytes) {
+            const uint8_t *mask=b->data;
+            const bool compact=mask[c->index/8]&(1u<<(c->index%8));
+            bytes=compact?sizeof(compact_text_t):sizeof(decoded);
+            if (MASK_BYTES+c->offset+bytes>b->packed_bytes) return ESP_ERR_INVALID_ARG;
+            const uint8_t *at=mask+MASK_BYTES+c->offset;
+            if (compact) {
+                compact_text_t t;
+                memcpy(&t,at,sizeof(t));
+                decoded=(re_paint_cmd_t){.kind=RE_PAINT_TEXT_RUN,.node=t.node,.offset=t.offset,.length=t.length,
+                    .box={t.x,t.y,t.w,t.h},.baseline=(t.flags&RE_PAINT_VERTICAL)?0:t.y+t.ascent,
+                    .aux=t.aux,.flags=t.flags,.gray=t.gray,.pattern=t.pattern};
+            } else memcpy(&decoded,at,sizeof(decoded));
+        }
+        const re_paint_cmd_t *raw=(const re_paint_cmd_t *)b->data;
+        esp_err_t err=fn(ctx,c->page,b->packed_bytes?&decoded:&raw[c->index]);
         if (err != ESP_OK) return err;
-        if (++c->index == b->used) { b = c->block = b->next; c->index = 0; }
+        c->offset+=bytes;
+        if (++c->index == b->used) { b = c->block = b->next; c->index = c->offset = 0; }
     }
     *done = b == NULL;
     return ESP_OK;

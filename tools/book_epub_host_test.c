@@ -399,6 +399,29 @@ static void check_tree(book_epub_t *book, const char *path) {
     bool deep = strstr(path, "_deep") != NULL;
     bool legacy = strstr(path, "_legacy") != NULL;
     size_t n = book_epub_navigation_count(book);
+    if (strstr(path, "good_tree_volumes_")) {
+        const bool both = strstr(path, "_ncx") || strstr(path, "_nav") || strstr(path, "_sgc");
+        assert(book_epub_chapter_count(book) == 6 && n == (both ? 6u : 4u));
+        const char *names[] = {"卷1", "第一章", "第二章", "卷2", "第三章", "第四章"};
+        for (size_t i = 0; i < n; ++i) {
+            const size_t ch = both || !i ? i : i + 2;
+            char title[160];
+            assert(book_epub_navigation_chapter(book, i) == ch);
+            assert(book_epub_navigation_level(book, i) == (ch % 3 != 0));
+            assert(book_epub_navigation_title_cached(book, i, title, sizeof(title)) == ESP_OK);
+            assert(!strcmp(title, names[ch]));
+            const char *anchor = book_epub_navigation_anchor(book, i);
+            if (ch == 1) {
+                html_text_t text = {0};
+                size_t off = 0;
+                assert(anchor && !strcmp(anchor, "one"));
+                assert(book_epub_load_anchor(book, ch, anchor, &off, &text) == ESP_OK);
+                assert(off < text.len && !strncmp(text.utf8 + off, "正文", strlen("正文")));
+                html_text_free(&text);
+            } else assert(!anchor);
+        }
+        return;
+    }
     if (deep) {
         assert(n == 12);
         for (size_t i = 0; i < n; ++i) assert(book_epub_navigation_level(book, i) == (i < 6 ? i : 5));

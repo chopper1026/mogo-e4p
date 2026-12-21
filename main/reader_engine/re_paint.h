@@ -37,8 +37,10 @@ typedef struct re_paint_cmd_block re_paint_cmd_block_t;
 typedef struct {
     const re_page_t *page; ///< 游标所属页，借用同一 Arena / Owning page borrowed from the same arena
     const re_paint_cmd_block_t *block; ///< 当前命令段 / Current command block
-    uint32_t index; ///< 段内索引 / Index within the block
+    uint16_t index; ///< 段内索引 / Index within the block
+    uint16_t offset; ///< 紧凑段内已消费的指令字节 / Consumed command bytes in a packed block
 } re_paint_cursor_t;
+/// 指令仅在本次回调内有效。/ The command is borrowed for this callback only.
 typedef esp_err_t (*re_paint_emit_fn)(void *ctx, const re_page_t *page, const re_paint_cmd_t *command);
 
 /// 创建尚可追加的页；DOM/计算样式须活到最后一次重放或命中查询。/ Create a mutable page; keep the DOM/styles through final replay and hit checks.
