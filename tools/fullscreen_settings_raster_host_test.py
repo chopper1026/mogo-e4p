@@ -35,7 +35,8 @@ static unsigned app_settings_gesture_width(void){return preset;}
     code += '''static settings_page_t s_page;
 static recovery_view_t s_recovery;
 static bool s_recovery_automatic, s_recovery_return;
-static bool s_config_confirm,s_config_restore_pending,s_boot_pending,s_local_pending,s_upgrade_restart,s_upgrade_confirm;
+enum { CONFIG_IDLE };
+static bool s_config_confirm,s_config_pending,s_boot_pending,s_local_pending,s_upgrade_restart,s_upgrade_confirm;
 static bool s_batt_calibration_confirm,s_network_shortcut_back;
 static int64_t s_config_ignore_through_ms;
 static struct {bool busy;} s_update;
@@ -50,9 +51,9 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     code += '''int main(int argc,char **argv){
     assert(argc==2 && ttf_font_open_builtin()==ESP_OK);
     app_ctx_t ctx={0}; s_page=SETTINGS_CONFIG;s_config_confirm=true;strcpy(s_notice,"restore?");
-    s_config_restore_pending=true;
+    s_config_pending=true;
     assert(!settings_edge_back(&ctx).accepted && s_page==SETTINGS_CONFIG);
-    s_config_restore_pending=false;
+    s_config_pending=false;
     s_config_ignore_through_ms=10;
     ctx.now_ms=10;
     assert(!settings_edge_back(&ctx).accepted && s_config_confirm);

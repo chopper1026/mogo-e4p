@@ -136,6 +136,8 @@
 #include "board_crashlog.h"
 #include "system_log.h"
 #include "log_upload.h"
+#include "ui_backup_confirm.h"
+#include "ui_power_usage.h"
 
 static void fit_value(char *value, int width);
 static void settings_prepare_profile(void);
@@ -171,7 +173,7 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_NETWORK, SETTINGS_TIME,
                SETTINGS_READING_BG,
                SETTINGS_CONFIG, SETTINGS_UPGRADE, SETTINGS_BOOT,
                SETTINGS_POWER_SLEEP, SETTINGS_AUTO_LOCK, SETTINGS_HAPTIC,
-               SETTINGS_POWER_LOG, SETTINGS_BATT_CALIBRATION, SETTINGS_CHARGE_CURRENT,
+               SETTINGS_POWER_USAGE, SETTINGS_POWER_LOG, SETTINGS_BATT_CALIBRATION, SETTINGS_CHARGE_CURRENT,
                SETTINGS_PROFILE, SETTINGS_AVATAR,
                SETTINGS_BLUETOOTH,
                SETTINGS_MEMORY,
@@ -309,7 +311,7 @@ enum {
     SETTINGS_SYS_CARD1_Y = 286,
     SETTINGS_SYS_CARD2_Y = 666,
     SETTINGS_SYS_ROW_H = 78,
-    SETTINGS_SYS_VERSION_CY = 974,
+    SETTINGS_SYS_VERSION_CY = 1015,
     SETTINGS_DOT_Y = 1076,
     SETTINGS_DOT_HIT_TOP = 1052,
     SETTINGS_DOT_HIT_X = 240,
@@ -321,26 +323,54 @@ static bool s_sync_pending, s_sync_waiting;
 static time_t s_time_minute;
 static bool s_font_sync_confirm;
 static char s_font_sync_path[TTF_FONT_PATH_MAX];
-static bool s_config_confirm;
+typedef enum { CONFIG_IDLE, CONFIG_SAVE, CONFIG_RESTORE } config_action_t;
+static config_action_t s_config_confirm, s_config_pending;
+static bool s_config_visible;
 typedef enum { RECOVERY_IDLE, RECOVERY_CONFIRM, RECOVERY_PENDING, RECOVERY_RESULT } recovery_view_t;
 static recovery_view_t s_recovery;
 static bool s_recovery_automatic, s_recovery_return, s_recovery_confirm_visible;
-static bool s_config_restore_pending;
 static int64_t s_config_ignore_through_ms;
 static const EpdRect s_config_save_button = {36, 244, 612, 92};
 static const EpdRect s_config_restore_button = {36, 336, 612, 92};
-static const EpdRect s_config_restore_feedback = {36, 244, 612, 260};
+
+static void config_cancel(void) {
+    s_config_confirm = s_config_pending = CONFIG_IDLE;
+    s_config_visible = false;
+}
 
 static bool config_inputs_blocked(int64_t started_ms) {
-    return s_page == SETTINGS_CONFIG && (s_config_restore_pending || s_recovery == RECOVERY_PENDING ||
+    return s_page == SETTINGS_CONFIG && (s_config_pending || s_recovery == RECOVERY_PENDING ||
         (s_config_ignore_through_ms && started_ms <= s_config_ignore_through_ms));
 }
 
 static bool settings_modal_input_owned(app_ctx_t *ctx) {
     (void)ctx;
-    return s_page == SETTINGS_CONFIG && (s_config_restore_pending || s_recovery >= RECOVERY_CONFIRM);
+    return s_page == SETTINGS_CONFIG && (s_config_confirm || s_config_pending || s_recovery >= RECOVERY_CONFIRM);
 }
 static bool s_batt_calibration_confirm;
+static ui_power_selection_t s_usage;
+static int64_t s_usage_next_ms;
+
+static void power_usage_open(void) {
+    s_page = SETTINGS_POWER_USAGE;
+    s_usage = (ui_power_selection_t){.selected = 23};
+    s_usage_next_ms = esp_timer_get_time()/1000 + 60000;
+}
+
+static void power_usage_draw(uint8_t *fb, bool charts_only) {
+    power_view_t view;
+    power_history_view(&view, s_usage.week);
+    ui_power_usage_draw(fb, &view, s_usage.selected, charts_only);
+}
+
+static app_redraw_t power_usage_refresh(app_ctx_t *ctx, int top) {
+    EpdRect area = {32, top, 620, UI_POWER_USAGE_CONTENT_BOTTOM - top};
+    ui_fill_rect_fast(area, UI_GRAY_WHITE, ctx->fb);
+    power_usage_draw(ctx->fb, top == UI_POWER_USAGE_CHARTS_TOP);
+    enum EpdDrawError err = display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, area, DISPLAY_REFRESH_DEFAULT);
+    guard_draw_result(ctx->hl, err);
+    return err == EPD_DRAW_SUCCESS ? APP_REDRAW_DONE : APP_REDRAW_PAGE;
+}
 static device_power_batt_calibration_status_t s_batt_calibration_status;
 static int64_t s_batt_calibration_next_ms;
 static bool s_boot_pending;
@@ -531,7 +561,7 @@ static int settings_wireless_rows(void) {
 #define SETTINGS_PERS_GROUP1_ROWS 4
 #define SETTINGS_PERS_GROUP2_ROWS 5
 #define SETTINGS_SYS_GROUP1_ROWS 4
-#define SETTINGS_SYS_GROUP2_ROWS 3
+#define SETTINGS_SYS_GROUP2_ROWS 4
 // iOS 列表行图标：26 px 线性图标居中落在 46x46 浅灰圆角方底徽章内。
 // iOS row icons: 26 px line icon centered inside a 46x46 light-gray squircle badge.
 #define SETTINGS_ICON_PX 26
@@ -850,6 +880,7 @@ enum {
     SETTINGS_MARK_STANDBY = 9,       ///< 待机方式 / Standby mode
     SETTINGS_MARK_POWER_DOUBLE = 24, ///< 电源键双击锁屏／唤醒 / Double-click power to lock/wake
     SETTINGS_MARK_STARTUP_GUIDE,     ///< 开机引导 / Startup guide
+    SETTINGS_MARK_POWER_USAGE,       ///< 电源使用情况 / Battery usage
 };
 
 static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
@@ -881,6 +912,7 @@ static void setting_icon(uint8_t *fb, int index, int cx, int cy) {
         UI_ICON_MAXIMIZE_2,         // 23 手势操作 / Gesture controls
         [SETTINGS_MARK_POWER_DOUBLE] = UI_ICON_LOCK_KEYHOLE,
         [SETTINGS_MARK_STARTUP_GUIDE] = UI_ICON_SIGNPOST,
+        [SETTINGS_MARK_POWER_USAGE] = UI_ICON_CHART_COLUMN,
     };
     if (index < 0 || index >= (int)(sizeof(icons) / sizeof(icons[0]))) return;
     ui_draw_icon(fb, cx, cy, SETTINGS_ICON_PX, icons[index], SETTINGS_ICON_INK);
@@ -1949,10 +1981,10 @@ static void recovery_check(void) {
 
 static void recovery_begin_automatic(bool return_to_origin) {
     s_page = SETTINGS_CONFIG;
+    config_cancel();
     s_recovery_automatic = true;
     s_recovery_return = return_to_origin;
     s_recovery_confirm_visible = false;
-    s_config_confirm = false;
     s_recovery = RECOVERY_CONFIRM;
     s_notice[0] = 0;
 }
@@ -2047,9 +2079,9 @@ static app_redraw_t recovery_execute(void) {
 }
 
 static void config_render_controls(uint8_t *fb) {
-    if (s_config_restore_pending) {
+    if (s_config_pending) {
         ios_card(fb, (EpdRect){36, s_config_save_button.y, 612, 184}, SETTINGS_IOS_CARD_RADIUS);
-        ui_text_box(fb, s_config_restore_button, 26, "正在恢复，请稍候…", EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_box(fb, s_config_restore_button, 26, s_config_pending == CONFIG_SAVE ? "正在保存，请稍候…" : "正在恢复，请稍候…", EPD_DRAW_ALIGN_CENTER, false);
         return;
     }
     ios_card(fb, (EpdRect){36, s_config_save_button.y, 612, 184}, SETTINGS_IOS_CARD_RADIUS);
@@ -2058,7 +2090,7 @@ static void config_render_controls(uint8_t *fb) {
     ui_draw_icon(fb, 618, s_config_save_button.y + 46, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
     ios_divider(fb, s_config_restore_button.y, 62, 560);
     ui_text_box(fb, (EpdRect){62, s_config_restore_button.y + 12, 510, 40}, 26,
-                s_config_confirm ? "再次点击确认恢复" : "从 TF 卡恢复", EPD_DRAW_ALIGN_LEFT, false);
+                "从 TF 卡恢复", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){62, s_config_restore_button.y + 52, 510, 32}, 19, "覆盖设置并合并 WiFi", EPD_DRAW_ALIGN_LEFT, false);
     ui_draw_icon(fb, 618, s_config_restore_button.y + 46, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
     if (s_notice[0]) ui_text_box(fb, (EpdRect){50, 444, 584, 42}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
@@ -2465,6 +2497,12 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if (s_page == SETTINGS_BATT_CALIBRATION) { batt_calibration_render(fb); return; }
     if (s_page == SETTINGS_CHARGE_CURRENT) { charge_current_render(fb); return; }
+    if (s_page == SETTINGS_POWER_USAGE) {
+        back_header(fb, "电源使用情况");
+        power_usage_draw(fb, false);
+        ui_nav_draw(fb, 3);
+        return;
+    }
     if (s_page == SETTINGS_POWER_LOG) { power_log_render(fb); return; }
     if (s_page == SETTINGS_POWER_SLEEP) {
         back_header(fb, "待机方式");
@@ -2563,10 +2601,11 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         back_header(fb, "保存与恢复");
         ios_section_label(fb, 206, "TF 卡备份");
         config_render_controls(fb);
-        if (!s_notice[0])
+        if (!s_config_pending && !s_config_confirm && !s_notice[0])
             ui_text_box(fb, (EpdRect){50, 444, 584, 42}, 19, "含偏好、阅读记录与明文 WiFi，不含书籍与字体",
                         EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
+        if (s_config_confirm) ui_backup_confirm(fb, s_config_confirm == CONFIG_RESTORE);
         return;
     }
     if (s_page == SETTINGS_BLUETOOTH) { settings_bluetooth_render(fb); return; }
@@ -2705,8 +2744,8 @@ static void paint_main_tab(uint8_t *fb) {
         settings_ios_group(fb, 604, "交互与布局", SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H,
                            g2_icons, g2_labels, g2_values, NULL, SETTINGS_PERS_GROUP2_ROWS);
     } else {
-        // 第 4 页：系统与电源（通用与维护 4 项 + 电源管理 3 项 + 版本尾注）。
-        // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
+        // 第 4 页：系统与电源（通用与维护 4 项 + 电源管理 4 项 + 版本尾注）。
+        // Page 4: System & Power (4 general/maintenance rows + 4 power rows + version footer).
         const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复", "系统升级"};
         const char *g1_values[] = {ui_language_name(ui_language()), "", "配置", "TF 卡 / 联网"};
         const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8, 12};
@@ -2720,10 +2759,10 @@ static void paint_main_tab(uint8_t *fb) {
         const char *log_debug_value = (sys_log_on && batt_log_on) ? "系统 · 电量" :
                                       sys_log_on ? "系统" :
                                       batt_log_on ? "电量" : "关闭";
-        const char *g2_labels[] = {"自动电量校准(beta)", "日志调试", "充电档位"};
-        const char *g2_values[] = {calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭",
+        const char *g2_labels[] = {"电源使用情况", "自动电量校准(beta)", "日志调试", "充电档位"};
+        const char *g2_values[] = {"", calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭",
                                    log_debug_value, charge_current_label(device_power_charge_current())};
-        const int g2_icons[] = {20, 20, 20};
+        const int g2_icons[] = {SETTINGS_MARK_POWER_USAGE, 20, 20, 20};
         settings_ios_group(fb, 628, "电源管理", SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H,
                            g2_icons, g2_labels, g2_values, NULL, SETTINGS_SYS_GROUP2_ROWS);
 
@@ -2783,7 +2822,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_font_sync_confirm = false; s_font_sync_path[0] = 0;
     s_recovery = RECOVERY_IDLE;
     s_recovery_automatic = s_recovery_return = s_recovery_confirm_visible = false;
-    s_config_confirm = s_config_restore_pending = false;
+    config_cancel();
     s_config_ignore_through_ms = 0;
     s_batt_calibration_confirm = false;
     s_batt_calibration_next_ms = 0;
@@ -2846,7 +2885,22 @@ static void on_enter(app_ctx_t *ctx) {
 }
 
 static app_redraw_t profile_editor_paint(app_ctx_t *ctx, bool field);
-static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
+static void config_save(void) {
+    esp_err_t err = app_settings_backup_save();
+    const char *bad = app_settings_backup_bad_bookmark();
+    if (err != ESP_OK && *bad) {
+        snprintf(s_notice, sizeof(s_notice), ui_tr("书签损坏：%s"), bad);
+        return;
+    }
+    snprintf(s_notice, sizeof(s_notice), "%s",
+             err == ESP_OK ? ui_tr("已保存到 TF 卡根目录") :
+             err == ESP_ERR_INVALID_STATE ? ui_tr("未识别到 TF 卡，请插卡后重试") :
+             err == APP_BACKUP_INTERNAL_VOLUME ? ui_tr("机内阅读数据不可用，无法备份") :
+             err == APP_BACKUP_TF_WRITE ? ui_tr("保存失败，请检查 TF 卡剩余空间") :
+             ui_tr("设置保存失败，请稍后重试"));
+}
+
+static void config_restore(void) {
     esp_err_t err = app_settings_backup_restore();
     if (err == ESP_OK) {
         ttf_font_scan();
@@ -2874,7 +2928,12 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
              err == ESP_ERR_INVALID_RESPONSE ? ui_tr("配置文件损坏或版本不兼容") :
              err == ESP_ERR_INVALID_SIZE ? ui_tr("WiFi 合并超过 8 组，请先遗忘部分网络") :
              ui_tr("恢复未完成，请重试"));
-    s_config_restore_pending = false;
+}
+
+static app_redraw_t config_tick(app_ctx_t *ctx) {
+    if (s_config_pending == CONFIG_SAVE) config_save();
+    else config_restore();
+    s_config_pending = CONFIG_IDLE;
     extern const app_desc_t app_device_settings;
     app_present(ctx, &app_device_settings, APP_REDRAW_PAGE);
     // 屏幕显示结果之前按下的触点可能还在回放队列；按起手时间过滤，而不是额外禁用新触点。
@@ -2884,8 +2943,12 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t *ctx) {
-    if (s_page == SETTINGS_CONFIG && s_config_restore_pending) return config_restore_tick(ctx);
+    if (s_page == SETTINGS_CONFIG && s_config_pending) return config_tick(ctx);
     if (s_page == SETTINGS_CONFIG && s_recovery == RECOVERY_PENDING) return recovery_execute();
+    if (s_page == SETTINGS_POWER_USAGE && ctx->now_ms >= s_usage_next_ms && !(ctx->touch && ctx->touch->touched)) {
+        s_usage_next_ms = ctx->now_ms + 60000;
+        return power_usage_refresh(ctx, UI_POWER_USAGE_CONTENT_TOP);
+    }
     if (s_page == SETTINGS_BATT_CALIBRATION && ctx->now_ms >= s_batt_calibration_next_ms) {
         device_power_batt_calibration_status_t next;
         device_power_get_batt_calibration(&next);
@@ -3123,6 +3186,16 @@ static app_redraw_t settings_main_switch_tab(int next, int dir_hint) {
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (config_inputs_blocked(ctx->now_ms - ev->hold_ms)) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM) return recovery_gesture(ctx, ev);
+    if (s_page == SETTINGS_CONFIG && s_config_confirm) {
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        if (s_config_visible && ui_rect_hit(ui_backup_accept, ev->x0, ev->y0) &&
+            ui_rect_hit(ui_backup_accept, ev->x, ev->y)) {
+            s_config_pending = s_config_confirm;
+        } else if (!(ui_rect_hit(ui_backup_cancel, ev->x0, ev->y0) && ui_rect_hit(ui_backup_cancel, ev->x, ev->y)) &&
+                   !(ev->x0 < 150 && ev->y0 < 160)) return APP_REDRAW_NONE;
+        s_config_confirm = CONFIG_IDLE;
+        return APP_REDRAW_PAGE;
+    }
     if (s_page == SETTINGS_QUICK_BAR) return quick_settings_gesture(ctx, ev);
     if (s_page == SETTINGS_POWER_LOG && s_upload_open) {
         if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
@@ -3469,6 +3542,11 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return APP_REDRAW_NONE;
     }
+    if (s_page == SETTINGS_POWER_USAGE) {
+        bool week = s_usage.week;
+        if (!ui_power_usage_tap(&s_usage, ev->x0, y)) return APP_REDRAW_NONE;
+        return power_usage_refresh(ctx, week == s_usage.week ? UI_POWER_USAGE_CHARTS_TOP : UI_POWER_USAGE_CONTENT_TOP);
+    }
     if (s_page == SETTINGS_BATT_CALIBRATION) return batt_calibration_touch(ev->x0, y);
     if (s_page == SETTINGS_CHARGE_CURRENT) return charge_current_touch(ev->x0, y);
     if (s_page == SETTINGS_POWER_LOG) return power_log_touch(ev->x0, y);
@@ -3582,41 +3660,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (s_page == SETTINGS_CONFIG) {
         if (ui_rect_hit(recovery_entry, ev->x0, y)) {
-            s_config_confirm = false;
+            s_config_confirm = CONFIG_IDLE;
             s_recovery = RECOVERY_CONFIRM;
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(s_config_save_button, ev->x0, y)) {
-            s_config_confirm = false;
-            esp_err_t err = app_settings_backup_save();
-            const char *bad = app_settings_backup_bad_bookmark();
-            if (err != ESP_OK && *bad) {
-                snprintf(s_notice, sizeof(s_notice), ui_tr("书签损坏：%s"), bad);
-                return APP_REDRAW_PAGE;
-            }
-            snprintf(s_notice, sizeof(s_notice), "%s",
-                     err == ESP_OK ? ui_tr("已保存到 TF 卡根目录") :
-                     err == ESP_ERR_INVALID_STATE ? ui_tr("未识别到 TF 卡，请插卡后重试") :
-                     err == APP_BACKUP_INTERNAL_VOLUME ? ui_tr("机内阅读数据不可用，无法备份") :
-                     err == APP_BACKUP_TF_WRITE ? ui_tr("保存失败，请检查 TF 卡剩余空间") :
-                     ui_tr("设置保存失败，请稍后重试"));
-            return APP_REDRAW_PAGE;
-        }
-        if (ui_rect_hit(s_config_restore_button, ev->x0, y)) {
-            if (!s_config_confirm) {
-                s_config_confirm = true;
-                snprintf(s_notice, sizeof(s_notice), ui_tr("恢复将覆盖设置、合并 WiFi，请再次确认"));
-                return APP_REDRAW_PAGE;
-            }
-            s_config_confirm = false;
-            s_config_restore_pending = true;
+        if (ui_rect_hit(s_config_save_button, ev->x0, y) || ui_rect_hit(s_config_restore_button, ev->x0, y)) {
+            s_config_confirm = ui_rect_hit(s_config_save_button, ev->x0, y) ? CONFIG_SAVE : CONFIG_RESTORE;
+            s_config_visible = false;
             s_notice[0] = 0;
-            ui_fill_rect_fast(s_config_restore_feedback, UI_GRAY_WHITE, ctx->fb);
-            config_render_controls(ctx->fb);
-            enum EpdDrawError result = display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK,
-                s_config_restore_feedback, DISPLAY_REFRESH_DEFAULT);
-            guard_draw_result(ctx->hl, result);
-            return result == EPD_DRAW_SUCCESS ? APP_REDRAW_DONE : APP_REDRAW_PAGE;
+            return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
@@ -3717,19 +3769,21 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         int row = (y - SETTINGS_SYS_CARD1_Y) / SETTINGS_SYS_ROW_H;
         if (row == 0) { ctx->request_app = app_setup_start(APP_SETUP_LANGUAGE_ONLY); return APP_REDRAW_PAGE; }
         if (row == 1) { ctx->request_app = app_setup_start(APP_SETUP_REPLAY); return APP_REDRAW_PAGE; }
-        if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = false; recovery_check(); return APP_REDRAW_PAGE; }
+        if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = CONFIG_IDLE; recovery_check(); return APP_REDRAW_PAGE; }
         upgrade_open();
         return APP_REDRAW_PAGE;
     }
     if (y >= SETTINGS_SYS_CARD2_Y && y < SETTINGS_SYS_CARD2_Y + SETTINGS_SYS_GROUP2_ROWS * SETTINGS_SYS_ROW_H) {
         int row = (y - SETTINGS_SYS_CARD2_Y) / SETTINGS_SYS_ROW_H;
         if (row == 0) {
+            power_usage_open();
+        } else if (row == 1) {
             s_page = SETTINGS_BATT_CALIBRATION;
             s_batt_calibration_confirm = false;
             s_notice[0] = 0;
             device_power_get_batt_calibration(&s_batt_calibration_status);
             s_batt_calibration_next_ms = ctx->now_ms + 1000;
-        } else if (row == 1) {
+        } else if (row == 2) {
             s_page = SETTINGS_POWER_LOG;
             power_log_enter(ctx->now_ms);
         } else {
@@ -3742,6 +3796,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 }
 
 static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
+    if (s_page == SETTINGS_CONFIG && s_config_confirm) {
+        s_config_confirm = CONFIG_IDLE;
+        return APP_REDRAW_PAGE;
+    }
     if (s_page == SETTINGS_POWER_LOG && s_upload_open) {
         const app_redraw_t closed = upload_close();
         if (!home || closed == APP_REDRAW_NONE) return closed;
@@ -3823,7 +3881,7 @@ static void settings_exit(app_ctx_t *ctx) {
     s_tab_switch_water = false;
     s_recovery = RECOVERY_IDLE;
     s_recovery_automatic = s_recovery_return = s_recovery_confirm_visible = false;
-    s_config_restore_pending = false;
+    config_cancel();
     s_batt_calibration_confirm = false;
     ui_lock_style_close();
     ui_reader_bg_settings_close();
@@ -3839,9 +3897,8 @@ static void on_before_lock(app_ctx_t *ctx) {
     recovery_interrupt();
     s_tab_present_pending = false;
     s_tab_switch_water = false;
-    // 锁屏先于 tick 时取消尚未开始的恢复，不在解锁后补做。
-    // If locking wins before the tick, cancel the unstarted restore rather than run it on unlock.
-    s_config_restore_pending = false;
+    // 锁屏时取消尚未执行的保存和恢复。/ Cancel unstarted saves and restores on lock.
+    config_cancel();
     s_batt_calibration_confirm = false;
     if(s_page==SETTINGS_LOCK_STYLE){ui_lock_style_close();s_page=SETTINGS_MAIN;}
     if(s_page==SETTINGS_READING_BG){ui_reader_bg_settings_close();s_page=SETTINGS_MAIN;}
@@ -3853,6 +3910,7 @@ static void on_before_lock(app_ctx_t *ctx) {
 }
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
 static void settings_media_lost(app_ctx_t *ctx) {
+    config_cancel();
     (void)log_upload_quiesce(0);
     s_upload_open = false;
     recovery_interrupt();
@@ -3876,7 +3934,7 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM)
         return (app_back_result_t){recovery_dismiss(ctx), true};
     if (s_page == SETTINGS_CONFIG && s_config_confirm) {
-        s_config_confirm = false; s_notice[0] = 0;
+        s_config_confirm = CONFIG_IDLE; s_notice[0] = 0;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
     if (s_page == SETTINGS_UPGRADE && s_upgrade_confirm) {
@@ -3910,14 +3968,15 @@ static app_redraw_t settings_step_tab(app_ctx_t *ctx, int delta) {
 static bool main_page_visible(app_ctx_t *ctx) { (void)ctx; return s_page == SETTINGS_MAIN; }
 
 static bool recovery_present(app_ctx_t *ctx, app_redraw_t redraw) {
-    if (s_page == SETTINGS_CONFIG && s_recovery_automatic && s_recovery == RECOVERY_CONFIRM &&
+    if (s_page == SETTINGS_CONFIG && (s_config_confirm || (s_recovery_automatic && s_recovery == RECOVERY_CONFIRM)) &&
         (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL)) {
         render(ctx, ctx->fb);
         const enum EpdDrawError err = redraw == APP_REDRAW_FULL ? update_display_full(ctx->hl) : update_display_fast_page(ctx->hl);
         guard_draw_result(ctx->hl, err);
         // 不让弹出前或刷屏期间积压的触点授权格式化，推屏失败时也不接受确认。
         // Queued contacts from before/during the push cannot authorize formatting; failed pushes also block consent.
-        s_recovery_confirm_visible = err == EPD_DRAW_SUCCESS;
+        if (s_config_confirm) s_config_visible = err == EPD_DRAW_SUCCESS;
+        else s_recovery_confirm_visible = err == EPD_DRAW_SUCCESS;
         s_config_ignore_through_ms = esp_timer_get_time() / 1000;
         return true;
     }

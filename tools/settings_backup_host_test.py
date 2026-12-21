@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # Reuse the real page's confirmation, busy paint and tick dispatch instead of reimplementing them.
 PAGE = ROOT / "main/apps/app_device_settings.c"
 source = PAGE.read_text()
-controls = source[source.index("static bool s_config_confirm;"):
+controls = source[source.index("typedef enum { CONFIG_IDLE"):
                   source.index("static bool s_batt_calibration_confirm;")]
+for callback in ("on_before_lock", "settings_media_lost", "settings_exit"):
+    assert "config_cancel();" in function(callback, PAGE)
 touch = function("on_gesture", PAGE)
 input_gate = touch.splitlines()[1]
 assert "config_inputs_blocked(ctx->now_ms - ev->hold_ms)" in input_gate
@@ -24,7 +26,7 @@ recovery_dispatch = touch[touch.index("    if (s_page == SETTINGS_CONFIG && s_re
 config_tap = touch[touch.index("    if (s_page == SETTINGS_CONFIG) {"):
                    touch.index("    if (y < SETTINGS_CONTENT_TOP || y >= UI_NAV_TOP)")]
 tick_gate = "\n".join(function("on_tick", PAGE).splitlines()[1:3])
-assert "return config_restore_tick(ctx)" in tick_gate and "return recovery_execute()" in tick_gate
+assert "return config_tick(ctx)" in tick_gate and "return recovery_execute()" in tick_gate
 
 unit = r'''
 #include <assert.h>
@@ -49,18 +51,16 @@ const app_desc_t app_device_settings = {0};
 static int s_page = SETTINGS_CONFIG, s_enter_page = SETTINGS_MAIN;
 static char s_notice[96];
 static int64_t clock_ms;
-static int restores, saves, results, partials, busy_paints, buttons, activated, lights, books_changed;
+static int restores, saves, results, busy_paints, buttons, activated, lights, books_changed;
 static bool wifi;
 static int recovery_entries, recovery_confirms;
 static esp_err_t outcome, save_outcome;
-static enum EpdDrawError push_error, recovery_push_error;
+static enum EpdDrawError recovery_push_error;
 static int64_t esp_timer_get_time(void) {return clock_ms * 1000;}
 static bool ui_rect_hit(EpdRect r, int x, int y) {
     return x >= r.x && x < r.x+r.width && y >= r.y && y < r.y+r.height;
 }
-static void ui_fill_rect_fast(EpdRect r, int gray, uint8_t *fb) {
-    assert(fb && gray == UI_GRAY_WHITE && r.y == 244 && r.y+r.height == 504);
-}
+static const EpdRect ui_backup_accept = {347,709,242,78}, ui_backup_cancel = {95,709,232,78};
 #define SETTINGS_IOS_CARD_RADIUS 26
 #define UI_ICON_CHEVRON_RIGHT 7
 static void ios_card(uint8_t *fb, EpdRect r, int radius) {
@@ -86,7 +86,7 @@ static void ui_draw_button(uint8_t *fb, EpdRect r, const char *text, bool on) {
 static void ui_text_box(uint8_t *fb, EpdRect r, int px, const char *text, int align, bool inverted) {
     assert(fb && px > 0 && !inverted);
     if (r.y == 336 && align == EPD_DRAW_ALIGN_CENTER) {
-        assert(!strcmp(text, "正在恢复，请稍候…"));
+        assert(!strcmp(text, "正在恢复，请稍候…") || !strcmp(text, "正在保存，请稍候…"));
         ++busy_paints;
     } else if (!strcmp(text, "保存到 TF 卡") || !strcmp(text, "从 TF 卡恢复") || !strcmp(text, "再次点击确认恢复")) {
         ++buttons;
@@ -102,16 +102,11 @@ static void settings_card(uint8_t *fb, EpdRect r, int radius, int fill, int edge
 static void back_header(uint8_t *fb, const char *title) {
     assert(fb && !strcmp(title, "重建机内阅读存储"));
 }
-static enum EpdDrawError display_refresh_area(void *hl, int mode, EpdRect r, int flags) {
-    assert(hl && mode == DISPLAY_REFRESH_FEEDBACK && flags == DISPLAY_REFRESH_DEFAULT);
-    assert(r.y == 244 && r.y+r.height == 504 && busy_paints > partials);
-    assert(restores == results); ++partials; return push_error;
-}
-static void guard_draw_result(void *hl, enum EpdDrawError err) {assert(hl && (err == push_error || err == recovery_push_error));}
-static esp_err_t app_settings_backup_save(void) {++saves; return save_outcome;}
+static void guard_draw_result(void *hl, enum EpdDrawError err) {assert(hl && (err == recovery_push_error));}
+static esp_err_t app_settings_backup_save(void) {assert(busy_paints > results); ++saves; return save_outcome;}
 static const char *app_settings_backup_bad_bookmark(void) {return "";}
 static esp_err_t app_settings_backup_restore(void) {
-    assert(partials > restores && restores == results); ++restores; clock_ms += 2350; return outcome;
+    assert(busy_paints > results && restores+saves == results); ++restores; clock_ms += 2350; return outcome;
 }
 static void ttf_font_scan(void) {}
 static size_t ttf_font_preview_cache_clear(void) {return 0;}
@@ -142,7 +137,7 @@ static int pmu_battery_percent(void *p){(void)p;return percentage;}
 ''' + controls + source[source.index('static const EpdRect recovery_entry'):source.index('static void recovery_render')] + function('recovery_render', PAGE) + function('recovery_gesture', PAGE) + function('recovery_execute', PAGE) + function("config_render_controls", PAGE) + r'''
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     assert(ctx->fb == fb);
-    recovery_render(fb);
+    if (!s_config_confirm) recovery_render(fb);
 }
 static enum EpdDrawError update_display_fast_page(void *hl) {
     assert(hl); clock_ms += 200; return recovery_push_error;
@@ -151,13 +146,13 @@ static enum EpdDrawError update_display_full(void *hl) {return update_display_fa
 ''' + function('recovery_present', PAGE) + r'''
 static void app_present(app_ctx_t *ctx, const app_desc_t *app, app_redraw_t redraw) {
     assert(app == &app_device_settings && redraw == APP_REDRAW_PAGE && !settings_modal_input_owned(ctx));
-    assert(!s_config_confirm && *s_notice && restores == results+1);
+    assert(!s_config_confirm && *s_notice && restores+saves == results+1);
     int before = buttons;
     config_render_controls(ctx->fb);
     assert(buttons == before+3);
     ++results; clock_ms += 190;
 }
-''' + function("config_restore_tick", PAGE) + "\nstatic app_redraw_t tick(app_ctx_t *ctx) {\n" + tick_gate + r'''
+''' + function("config_save", PAGE) + function("config_restore", PAGE) + function("config_tick", PAGE) + "\nstatic app_redraw_t tick(app_ctx_t *ctx) {\n" + tick_gate + r'''
     return APP_REDRAW_NONE;
 }
 static app_redraw_t tap(app_ctx_t *ctx, int x, int y, int64_t started_ms, int64_t ended_ms) {
@@ -170,35 +165,45 @@ int main(void) {
     uint8_t fb = 0;
     app_ctx_t ctx = {.fb=&fb,.hl=&fb};
     assert(tap(&ctx, 2, 370, 25, 50) == APP_REDRAW_NONE && !s_config_confirm);
-    assert(tap(&ctx, 300, 370, 70, 90) == APP_REDRAW_PAGE && s_config_confirm && !partials);
-    assert(tick(&ctx) == APP_REDRAW_NONE && !restores);
-    assert(tap(&ctx, 300, 370, 130, 150) == APP_REDRAW_DONE && !s_config_confirm);
-    assert(partials == 1 && !restores && !buttons && settings_modal_input_owned(&ctx));
-    assert(tap(&ctx, 300, 370, 170, 180) == APP_REDRAW_NONE);
-    assert(tap(&ctx, 300, 280, 200, 250) == APP_REDRAW_NONE && !saves);
-    wifi = true; clock_ms = 280;
-    assert(tick(&ctx) == APP_REDRAW_DONE && restores == 1 && results == 1);
-    assert(strstr(s_notice, "WiFi 请重新连接") && activated == 1 && lights == 1 && books_changed == 1);
-    assert(!settings_modal_input_owned(&ctx) && s_config_ignore_through_ms == clock_ms);
-    assert(tap(&ctx, 300, 370, clock_ms-205, clock_ms-180) == APP_REDRAW_NONE);
-    assert(tap(&ctx, 300, 370, clock_ms-10, clock_ms+10) == APP_REDRAW_NONE);
-    assert(tap(&ctx, 300, 280, clock_ms-3, clock_ms+12) == APP_REDRAW_NONE);
-    assert(!s_config_confirm && !saves && tick(&ctx) == APP_REDRAW_NONE && restores == 1);
-    assert(tap(&ctx, 300, 370, clock_ms+1, clock_ms+25) == APP_REDRAW_PAGE && s_config_confirm);
-    push_error = EPD_DRAW_FAILED;
-    assert(tap(&ctx, 300, 370, clock_ms+50, clock_ms+60) == APP_REDRAW_PAGE && partials == 2);
-    assert(settings_modal_input_owned(&ctx) && restores == 1);
-    int before = busy_paints;
-    config_render_controls(ctx.fb);
-    assert(busy_paints == before+1);
-    outcome = APP_RESTORE_NO_CARD; clock_ms += 180;
-    assert(tick(&ctx) == APP_REDRAW_DONE && restores == 2 && results == 2);
-    assert(strstr(s_notice, "未识别到 TF 卡") && activated == 1 && lights == 1 && books_changed == 1);
-    assert(tap(&ctx, 300, 280, clock_ms+30, clock_ms+44) == APP_REDRAW_PAGE && saves == 1);
-    save_outcome = APP_BACKUP_INTERNAL_VOLUME;
-    assert(tap(&ctx, 300, 280, clock_ms+51, clock_ms+65) == APP_REDRAW_PAGE && strstr(s_notice, "机内阅读数据"));
-    save_outcome = APP_BACKUP_TF_WRITE;
-    assert(tap(&ctx, 300, 280, clock_ms+70, clock_ms+82) == APP_REDRAW_PAGE && strstr(s_notice, "TF 卡剩余空间"));
+    const int errors[] = {ESP_OK,APP_RESTORE_NO_CARD,ESP_OK,APP_BACKUP_INTERNAL_VOLUME,APP_BACKUP_TF_WRITE};
+    const char *notices[] = {"WiFi 请重新连接","未识别到 TF 卡","已保存到 TF 卡根目录","机内阅读数据","TF 卡剩余空间"};
+    wifi = true;
+    for (int i=0;i<5;++i) {
+        int y = i<2 ? 370 : 280;
+        outcome = save_outcome = errors[i];
+        assert(tap(&ctx,300,y,clock_ms+10,clock_ms+20)==APP_REDRAW_PAGE);
+        assert(s_config_confirm==(i<2?CONFIG_RESTORE:CONFIG_SAVE) && settings_modal_input_owned(&ctx));
+        assert(tick(&ctx)==APP_REDRAW_NONE && restores+saves==i);
+        assert(tap(&ctx,450,744,clock_ms+30,clock_ms+40)==APP_REDRAW_NONE);
+        recovery_push_error = EPD_DRAW_FAILED;
+        assert(recovery_present(&ctx,APP_REDRAW_PAGE) && !s_config_visible);
+        assert(tap(&ctx,450,744,clock_ms+15,clock_ms+25)==APP_REDRAW_NONE);
+        recovery_push_error = EPD_DRAW_SUCCESS;
+        assert(recovery_present(&ctx,APP_REDRAW_PAGE) && s_config_visible);
+        assert(tap(&ctx,450,744,clock_ms-10,clock_ms+5)==APP_REDRAW_NONE);
+        assert(tap(&ctx,300,y,clock_ms+8,clock_ms+14)==APP_REDRAW_NONE);
+        assert(tap(&ctx,200,744,clock_ms+15,clock_ms+25)==APP_REDRAW_PAGE && !s_config_confirm);
+        assert(!settings_modal_input_owned(&ctx) && tick(&ctx)==APP_REDRAW_NONE && restores+saves==i);
+        assert(tap(&ctx,300,y,clock_ms+30,clock_ms+50)==APP_REDRAW_PAGE);
+        assert(recovery_present(&ctx,APP_REDRAW_PAGE));
+        assert(tap(&ctx,450,744,clock_ms+10,clock_ms+20)==APP_REDRAW_PAGE && !s_config_confirm);
+        assert(settings_modal_input_owned(&ctx) && restores+saves==i);
+        config_render_controls(ctx.fb);
+        assert(busy_paints==i+1);
+        assert(tap(&ctx,450,744,clock_ms+30,clock_ms+40)==APP_REDRAW_NONE);
+        assert(tick(&ctx)==APP_REDRAW_DONE && results==i+1 && strstr(s_notice,notices[i]));
+        assert(!settings_modal_input_owned(&ctx) && s_config_ignore_through_ms==clock_ms);
+        assert(tap(&ctx,300,y,clock_ms-10,clock_ms+10)==APP_REDRAW_NONE);
+        assert(tick(&ctx)==APP_REDRAW_NONE && restores+saves==i+1);
+    }
+    assert(restores==2 && saves==3 && activated==1 && lights==1 && books_changed==1);
+    for(int y=280;y<=370;y+=90){
+        assert(tap(&ctx,300,y,clock_ms+1,clock_ms+10)==APP_REDRAW_PAGE);
+        assert(recovery_present(&ctx,APP_REDRAW_PAGE));
+        assert(tap(&ctx,450,744,clock_ms+10,clock_ms+20)==APP_REDRAW_PAGE && s_config_pending);
+        config_cancel();
+        assert(!settings_modal_input_owned(&ctx) && tick(&ctx)==APP_REDRAW_NONE && restores+saves==5);
+    }
     const int entry_y = recovery_entry.y + recovery_entry.height / 2;
     const int accept_y = recovery_accept.y + recovery_accept.height / 2;
     const int cancel_y = recovery_cancel.y + recovery_cancel.height / 2;

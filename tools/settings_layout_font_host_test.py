@@ -86,6 +86,7 @@ static int s_font_page,s_main_tab;
 static bool s_tab_present_pending,s_tab_switch_water;
 typedef enum { E0470_TURN_RTL, E0470_TURN_LTR } e0470_turn_dir_t;
 static e0470_turn_dir_t s_tab_turn_dir;
+enum { CONFIG_IDLE };
 static bool s_font_sync_confirm,s_config_confirm;
 static bool s_batt_calibration_confirm;
 static int64_t s_batt_calibration_next_ms;
@@ -136,7 +137,7 @@ unit += layout+fn('system_font_layout')+'\n'+fn('system_font_item_rect')+'\n'+fn
 unit+='static app_redraw_t font_tap(int x,int y){app_ctx_t *ctx=&font_ctx;ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
 unit+='static app_redraw_t modal_swipe(void){ui_gesture_event_t e={UI_GESTURE_SWIPE_U,400,700};const ui_gesture_event_t*ev=&e;'+modal+'return APP_REDRAW_NONE;}\n'
 unit+=fn('power_log_enter')+'\n'
-unit+='static void upgrade_open(void){s_page=SETTINGS_UPGRADE;}\n'
+unit+='static void power_usage_open(void){s_page=SETTINGS_POWER_USAGE;} static void upgrade_open(void){s_page=SETTINGS_UPGRADE;}\n'
 unit+='static app_redraw_t main_tap(app_ctx_t*ctx,int x,int y){ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+main+'}\n'
 unit+=r'''
 int main(void){
@@ -170,7 +171,7 @@ int main(void){
      {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H, 4, {SETTINGS_SHELF_STYLE, SETTINGS_LOCK_STYLE, SETTINGS_LOCK_PIN, -3, 0}},
      {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H, 5, {SETTINGS_HAPTIC, SETTINGS_GESTURES, SETTINGS_READING_BG, -5, SETTINGS_QUICK_BAR}},
      {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H, 4, {-6, -7, SETTINGS_CONFIG, SETTINGS_UPGRADE, 0}},
-     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H, 3, {SETTINGS_BATT_CALIBRATION, SETTINGS_POWER_LOG, SETTINGS_CHARGE_CURRENT, 0, 0}},
+     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H, 4, {SETTINGS_POWER_USAGE, SETTINGS_BATT_CALIBRATION, SETTINGS_POWER_LOG, SETTINGS_CHARGE_CURRENT, 0}},
    };
    for(size_t g=0;g<sizeof(groups)/sizeof(groups[0]);++g)for(int i=0;i<groups[g].count;++i){
      s_page=SETTINGS_MAIN;s_main_tab=groups[g].tab;s_quick_notice[0]='x';ctx.request_app=NULL;

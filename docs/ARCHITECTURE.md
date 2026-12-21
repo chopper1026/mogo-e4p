@@ -34,6 +34,8 @@ A scoped static review on 2026-11-17 covered build/registry and persistence owne
 蓝牙设置的子视图、可见设备快照与布局由 `main/apps/settings_bluetooth.c` 持有，`app_device_settings` 保留导航与页面回调。绘图与命中共用快照，异步采样和报告消费仅在交互／tick中进行；协议与持久化仍在 `ble_page_turner`，`app_loop` 按用户设置同步协议栈，无线独占由驱动启动边界协调。见[蓝牙设置契约](development/guides/BLUETOOTH.md)。
 The Bluetooth helper owns subviews, visible peer snapshots and layout; Device Settings retains navigation and page callbacks. Rendering/hits share snapshots, while actions/ticks sample state and consume reports. BLE retains protocol and storage. The app loop syncs the stack to the user setting; driver startup boundaries coordinate radio exclusion.
 
+主循环与浅睡按键轮询后将已有电量快照交给 [power_history](../main/services/power_history.c)。同一任务串行采集、汇总和提交，浅睡只写内存。设置子页借用只读数据，绘图不访问文件或 I2C。/ Active and sleeping key polls feed the existing snapshot into a single-owner history service. Sleep only buffers samples. Settings borrows a read-only view without file or I2C access while painting.
+
 电量学习由 `components/device_power/battery_calibration.c` 持有纯计算与记录校验，Metalio后端负责本机NVS双槽和原子电量检查点；设置页只查询/发命令，`main/power`交接锁屏边界。该数据不进入普通配置备份，不依赖TF日志，也不新增采样任务或唤醒。/ Battery learning owns pure computation and record validation in `components/device_power/battery_calibration.c`; the Metalio backend owns local NVS dual slots and atomic SOC checkpoints. Settings queries/issues commands and `main/power` hands off lock boundaries. Ordinary backups exclude this data; there is no card-log dependency, sampling task or additional wake.
 
 ### 页面回调与按键路由 / Page callbacks and key routing

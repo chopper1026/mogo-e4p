@@ -53,6 +53,7 @@
 #include "ui_builtin_image.h"
 
 #include "sleep.h"
+#include "power_history.h"
 #include "boot_state.h"
 #include "lock_pin.h"
 #include "lock_screen.h"
@@ -401,6 +402,7 @@ static bool lock_up_key_tick(up_key_gesture_state_t *state, const bool lock_gest
 static bool lock_power_key_tick(bool require_double, bool latched, int64_t *first_us, bool *held) {
     if (!require_double) {
         const bool polled = device_power_take_key_wakeup();
+        power_history_poll(true);
         return latched || polled;
     }
     // P17 的低电平仅用于诊断；双击必须有两次脱抖短按抬手，不能用共享中断或持续按住代替。
@@ -408,6 +410,7 @@ static bool lock_power_key_tick(bool require_double, bool latched, int64_t *firs
     device_power_key_releases_t releases;
     const bool tracking_pair = *first_us && esp_timer_get_time() - *first_us <= POWER_KEY_DOUBLE_US;
     const device_power_key_action_t action = device_power_sample_lock_key(&releases, held, tracking_pair);
+    power_history_poll(true);
     if (action == DEVICE_POWER_KEY_LONG) *first_us = 0;
     return action == DEVICE_POWER_KEY_SHORT && power_key_pair_feed(first_us, releases, 0);
 }
@@ -813,6 +816,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     // Quiesce background time sync and cover/avatar jobs first: pause snapshots sessions and the
     // light-sleep wake revives them, which a sync never wants.
     if (!app_lifecycle_prepare_poweroff()) return ESP_ERR_INVALID_STATE;
+    power_history_flush();
     const bool key_sampling = device_power_key_sampler_enable(false);
     (void)app_sync_time_to_pmu();
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_OFF);

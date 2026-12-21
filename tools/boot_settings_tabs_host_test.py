@@ -45,6 +45,7 @@ enum { APP_REDRAW_NONE, APP_REDRAW_PAGE };
 enum {
 ''' + geometry + '\n};\n' + rows + r'''
 static int s_page, upgrade_opens;
+enum { CONFIG_IDLE };
 static bool s_config_confirm;
 static char s_notice[96];
 static struct { int request_app; } state, *ctx = &state;

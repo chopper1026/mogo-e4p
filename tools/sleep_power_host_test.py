@@ -124,6 +124,7 @@ static int device_power_report_sleep(void) {
     return soft_supported ? pmu_result() : ESP_ERR_NOT_SUPPORTED;
 }
 static void vTaskDelay(int ms) { waits += ms; }
+static void power_history_flush(void) {}
 '''
 unit += defines + '\n'
 for name in ('ioe_write', 'p0_value', 'p0_write', 'p1_write', 'board_ioe_sleep', 'board_ioe_wake'):

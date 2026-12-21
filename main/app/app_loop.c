@@ -88,6 +88,7 @@
 #include "board_crashlog.h"
 #include "device_power.h"
 #include "power_key_pair.h"
+#include "power_history.h"
 #include "wifi_transfer.h"
 #include "settings.h"
 #include "haptics.h"
@@ -578,6 +579,7 @@ static void prepare_lock(app_ctx_t *ctx, const app_desc_t *current, bool feedbac
     // / Timers do not finish in light sleep, so cut the motor before the lock face.
     haptics_stop();
     if (feedback && lock_light_only()) app_lock_feedback(ctx->hl);
+    power_history_flush();
     if (defer_persist) app_lifecycle_begin_lock(ctx, current);
     else app_lifecycle_checkpoint(ctx, current);
     // 锁屏前落盘（阅读进度/票根统计/恢复点）或两阶段前置准备在画面之前，单独计时。
@@ -1266,6 +1268,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 key_action = DEVICE_POWER_KEY_SHORT;
             } else {
                 TD_TIME("pmu_poll", key_action = device_power_take_key_action(&releases));
+                power_history_poll(false);
             }
             if (key_action != DEVICE_POWER_KEY_NONE) last_input_ms = ctx.now_ms;
             if (key_action == DEVICE_POWER_KEY_LONG) s_power_short_first_us = 0;

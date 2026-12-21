@@ -28,6 +28,7 @@ SUITES = {
     "lock_style_images": [sys.executable, "tools/lock_style_images_host_test.py"],
     "wallpaper_cache": [sys.executable, "tools/wallpaper_cache_host_test.py"],
     "wallpaper_rotation": [sys.executable, "tools/wallpaper_rotation_host_test.py"],
+    "power_usage": [sys.executable, "tools/power_usage_host_test.py"],
     "power_dialog": [sys.executable, "tools/power_dialog_host_test.py"],
     "shutdown_wallpaper": [sys.executable, "tools/shutdown_wallpaper_host_test.py"],
     "lock_style_ui": [sys.executable, "tools/lock_style_ui_host_test.py"],

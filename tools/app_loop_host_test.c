@@ -3,6 +3,9 @@
  * English: Run the real loop with deterministic touch and task-delay exit.
  */
 #include "app_loop.h"
+#include "power_history.h"
+void power_history_poll(bool asleep) { (void)asleep; }
+void power_history_flush(void) {}
 #include "app_edge_feedback.h"
 #include "app_screenshot.h"
 #include "home_components.h"

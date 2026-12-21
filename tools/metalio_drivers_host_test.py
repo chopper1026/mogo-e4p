@@ -961,6 +961,7 @@ static int app_s31_light_sleep_start(void){
     return scenario==8?ESP_FAIL:ESP_OK;
 }
 static uint32_t esp_sleep_get_wakeup_causes(void){return wake_causes;}
+static void power_history_poll(bool asleep){assert(asleep);}
 """
     code += '#if CONFIG_APP_SLEEP_DIAGNOSTICS\n' + function('sleep_trace_log', path) + '\n#endif\n'
     for name in ['sleep_trace_replay','sleep_trace_record','sleep_trace_finish','lock_capture_power_key',
