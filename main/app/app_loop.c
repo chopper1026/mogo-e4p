@@ -10,6 +10,8 @@
  * the menu handle, on_exit/on_enter, present, lock, delayed SD font load.
  * Page state and refresh cadence stay in main/apps/; gesture recognition is shared.
  *
+ * 冻结修订（2026-12-21）：局刷积压会误取消滑杆，已捕获的连续单指在原目标保留至首次正常抬手，不受短按时限约束。
+ * Frozen revision (2026-12-21): slow previews could cancel sliders. Keep a captured single contact on the same target through its first valid lift regardless of tap duration.
  * 冻结修订（2026-12-21 二轮实测）：同章翻页耗时超过普通起手时限，改按落屏前最后一次同向抬手计时，只预留一页且不递归。
  * Frozen revision (2026-12-21, second trace): same-chapter refresh exceeds the normal down limit. Time one nonrecursive turn from the last matching lift before presentation.
  * 冻结修订（2026-12-21 实测）：按下反馈本身会超过 300 ms，未换目标时允许已接纳的短按正常抬手。
@@ -401,15 +403,15 @@ static void panel_key_cancel(panel_key_hold_t *hold) {
 // 一次按压反馈可能比短按更长。只检查原接触到第一次抬手，不让后续连点续接。
 // Feedback can outlast a tap. Inspect the original contact only through its first lift.
 static bool resume_contact(const ui_gesture_t *gesture, const app_touch_t *touch, int64_t sample) {
-    const bool short_press = gesture->active && !gesture->long_fired && !gesture->captured_drag;
+    const bool can_finish = gesture->active && !gesture->long_fired;
     const int64_t deadline = gesture->t0_ms + UI_LONG_PRESS_MS;
-    if (!touch->touched) return short_press && sample < deadline;
+    if (!touch->touched) return can_finish && (gesture->captured_drag || sample < deadline);
     if (touch->count != 1) return false;
     const unsigned pending = touch_sampler_pending();
     for (unsigned i = 0; i < pending; ++i) {
         touch_frame_t f;
         if (!touch_sampler_peek(i, &f) || f.interrupted) return false;
-        if (!f.touched) return short_press && f.t_ms < deadline;
+        if (!f.touched) return can_finish && (gesture->captured_drag || f.t_ms < deadline);
         if (f.count != 1) return false;
     }
     return true;

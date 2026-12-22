@@ -7,6 +7,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 - 部分 EPUB 合集可在目录中展开各册章节。/ Expand chapters under individual volumes in supported EPUB collections.
 
+- 修复章内进度条点按或拖动后因刷新延迟回到原页的问题，减少松手时的页码偏移。/ Fixed chapter slider taps and drags snapping back after slow refreshes and reduced page drift on release.
+
 - 缩短部分带章首空白分页的电子书加载时间，减少长章后段翻页时的重复排版。/ Speed up loading chapters with empty leading page breaks and reduce repeated layout on late pages of long chapters.
 
 - 减少卡顿后的重复操作，保留首页和书架按下反馈期间的短按。底栏快切以最后一次选择为准，阅读时在刷新结束前同向连点，最多额外翻一页。/ Reduce catch-up actions, preserve short taps during Home and shelf feedback, keep the last rapid tab choice and merge same-direction taps near the end of a refresh into at most one extra page turn.

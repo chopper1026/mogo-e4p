@@ -186,6 +186,7 @@ static bool s_chapter_scrubber_open, s_chapter_scrubber_presented;
 static bool s_chapter_scrubber_dragging, s_chapter_scrubber_preview_painted, s_chapter_scrubber_feedback_pending;
 static bool s_chapter_scrubber_feedback_settle;
 static bool s_chapter_scrubber_sliced;
+static int s_chapter_scrubber_anchor_x;
 static unsigned s_chapter_scrubber_preview, s_chapter_scrubber_shown, s_chapter_scrubber_origin;
 static size_t s_chapter_scrubber_origin_chapter, s_chapter_scrubber_origin_page;
 static int64_t s_chapter_scrubber_next_preview_ms, s_stats_activity_ms;
@@ -473,6 +474,53 @@ static void test_normal_chapter_flow(uint8_t *fb) {
     assert(s_reader_session.position.page == 29 && reader_tools_area().y == READER_CHAPTER_SCRUBBER_TOP - 2);
 }
 
+static void test_scrubber_drift(uint8_t *fb) {
+    app_touch_t touch = {.touched = true, .count = 1};
+    app_ctx_t ctx = {.fb = fb, .touch = &touch};
+    EpdRect tr = reader_controls_chapter_scrubber_track_rect(reader_chapter_scrubber_rect());
+    // 每像素一页，轻微抬手漂移也能跨多页。/ One page per pixel makes even small lift jitter visible.
+    mock_pages = tr.width + 1;
+    mock_hidden_page = SIZE_MAX;
+    s_reader_session.position.page = 0;
+    assert(reader_chapter_scrubber_open_now() == APP_REDRAW_PAGE);
+    for (int drag = 0; drag <= 1; ++drag) {
+        bool handled;
+        const int target = drag ? 220 : 90;
+        const unsigned before = mock_local_selects;
+        ui_gesture_event_t ev = {.type = UI_GESTURE_PRESS, .x0 = tr.x + 90, .y0 = tr.y + 4};
+        assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_NONE && handled);
+        ev.type = UI_GESTURE_MOVE;
+        ev.x = tr.x + target;
+        if (drag) assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_NONE);
+        ctx.now_ms += READER_SLIDER_PREVIEW_MS;
+        assert(reader_chapter_scrubber_tick(&ctx) == APP_REDRAW_AREA);
+        ev.x += drag ? -3 : 3;
+        assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_NONE);
+        ev.type = UI_GESTURE_RELEASE;
+        assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_PAGE);
+        assert(s_reader_session.position.page == (size_t)target && mock_local_selects == before + 1);
+    }
+    // 同批按下和松手，没有预览帧。慢拖可累计到阈值，最后两像素仍能到达端点。
+    // No preview tick in this batch. Slow steps accumulate, and the last two pixels reach either end.
+    for (int end = 0; end <= 1; ++end) {
+        const int dir = end ? 1 : -1;
+        const int edge = end ? tr.width : 0;
+        bool handled;
+        ui_gesture_event_t ev = {.type = UI_GESTURE_PRESS, .x0 = tr.x + edge - 6 * dir, .y0 = tr.y + 4};
+        assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_NONE && handled);
+        ev.type = UI_GESTURE_MOVE;
+        for (int i = 1; i <= 4; ++i) {
+            ev.x = ev.x0 + i * dir;
+            assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_NONE);
+        }
+        assert(s_chapter_scrubber_preview == (unsigned)(edge - 2 * dir + 1));
+        ev.x = tr.x + edge;
+        ev.type = UI_GESTURE_RELEASE;
+        assert(reader_chapter_scrubber_gesture(&ctx, &ev, &handled) == APP_REDRAW_PAGE);
+        assert(s_reader_session.position.page == (size_t)edge);
+    }
+}
+
 static void test_sliced_chapter_flow(uint8_t *fb) {
     app_touch_t touch = {.touched = true, .count = 1};
     app_ctx_t ctx = {.fb = fb, .now_ms = 2000, .touch = &touch};
@@ -513,6 +561,7 @@ int main(void) {
     assert(fb);
     test_geometry_and_paint(fb);
     test_normal_chapter_flow(fb);
+    test_scrubber_drift(fb);
     test_sliced_chapter_flow(fb);
     free(fb);
     puts("PASS: chapter scrubber geometry, hit-testing, paint, drag preview coalescing, hidden-page snap, sliced seek/rollback and origin restore");

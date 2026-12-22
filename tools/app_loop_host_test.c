@@ -1133,6 +1133,43 @@ static void enter_busy_root(app_ctx_t *ctx) {
     time_offset += queued_tab_case==6 ? 2100000 : 920000;
 }
 
+// 局刷耗时超过起手时限，覆盖点轨、长拖、断帧、多指及目标变化。
+// Stall a rail preview past the down limit for taps, long drags, gaps, multi-touch and target changes.
+static enum { RAIL_TAP, RAIL_SINGLE_LIFT, RAIL_DRAG, RAIL_GAP, RAIL_MULTI, RAIL_CHANGE } rail_case;
+static app_redraw_t slow_rail_preview(app_ctx_t *ctx) {
+    (void)ctx;
+    if (step != 0) return APP_REDRAW_NONE;
+    if (rail_case == RAIL_TAP || rail_case == RAIL_SINGLE_LIFT) {
+        touch_sampler_test_push(70,0,0,0);
+    } else {
+        touch_sampler_test_push(30,270,420,1);
+        touch_sampler_test_push_frame(530,490,420,rail_case == RAIL_MULTI ? 2 : 1,rail_case == RAIL_GAP);
+        touch_sampler_test_push(580,0,0,0);
+    }
+    if (rail_case == RAIL_CHANGE) ++layer_id;
+    if (rail_case != RAIL_SINGLE_LIFT) push_tap(650,230,420);
+    time_offset += 720000;
+    return APP_REDRAW_AREA;
+}
+static void test_slow_rail(void) {
+    for (rail_case = RAIL_TAP; rail_case <= RAIL_CHANGE; ++rail_case) {
+        reset();
+        first.on_gesture = gesture;
+        first.gesture_capture_drag = capture_test_rail;
+        first.touch_scope = layer_scope;
+        first.on_tick = slow_rail_preview;
+        touch_sampler_test_enable(true);
+        touch_sampler_test_push(10,190,420,1);
+        for (int i=0;i<3;++i) add(0,0,0,0);
+        run();
+        touch_sampler_test_enable(false);
+        const bool valid = rail_case == RAIL_TAP || rail_case == RAIL_SINGLE_LIFT || rail_case == RAIL_DRAG;
+        assert(events[UI_GESTURE_PRESS] == 1 && !events[UI_GESTURE_TAP]);
+        assert(events[UI_GESTURE_RELEASE] == valid && events[UI_GESTURE_CANCEL] == !valid);
+        if (rail_case == RAIL_DRAG) assert(events[UI_GESTURE_MOVE] == 2);
+    }
+}
+
 static void test_backlog(void) {
     const int timings[] = {373,400,1020};
     for (unsigned i=0;i<3;++i) {
@@ -1200,6 +1237,7 @@ static void test_backlog(void) {
 }
 
 int main(void) {
+    test_slow_rail();
     test_backlog();
     for (int policy=0;policy<5;++policy) {
         reset();enable_main_tabs();time_step=1000000;

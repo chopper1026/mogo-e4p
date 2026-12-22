@@ -5,6 +5,8 @@
  * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
  * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
  *
+ * 冻结修订（2026-12-21）：为避免抬手轻移跨页，章内滑杆预览和提交共用移动容差，拖到轨道两端仍能选到首尾。
+ * Frozen revision (2026-12-21): share movement slop between chapter preview and commit to avoid lift drift, keeping both track ends reachable.
  * 冻结修订（2026-12-21）：为避免预留翻页越过章界或触发额外加载，预留目标必须是当前排版内相邻的可见页。
  * Frozen revision (2026-12-21): require a visible adjacent page in the current layout so a buffered turn cannot cross chapters or load another slice.
  * 用户2026-11-08修订：功能增多后底栏改为目录/书签/排版/设置/更多五项；排版采用整行，阅读设置按操作/页面/刷新分组，避免拥挤。
@@ -659,6 +661,7 @@ static bool s_chapter_scrubber_open, s_chapter_scrubber_presented;
 static bool s_chapter_scrubber_dragging, s_chapter_scrubber_preview_painted, s_chapter_scrubber_feedback_pending;
 static bool s_chapter_scrubber_feedback_settle;
 static bool s_chapter_scrubber_sliced;
+static int s_chapter_scrubber_anchor_x;
 static unsigned s_chapter_scrubber_preview, s_chapter_scrubber_shown, s_chapter_scrubber_origin;
 static size_t s_chapter_scrubber_origin_chapter, s_chapter_scrubber_origin_page;
 static int64_t s_chapter_scrubber_next_preview_ms;
@@ -6835,6 +6838,7 @@ static app_redraw_t reader_chapter_scrubber_gesture(app_ctx_t *ctx, const ui_ges
         s_chapter_scrubber_dragging = true;
         s_chapter_scrubber_preview_painted = false;
         s_chapter_scrubber_shown = reader_chapter_scrubber_current_value();
+        s_chapter_scrubber_anchor_x = ev->x0;
         s_chapter_scrubber_preview = reader_controls_chapter_scrubber_value_at(
             reader_chapter_scrubber_rect(), ev->x0, s_chapter_scrubber_sliced, total);
         s_chapter_scrubber_next_preview_ms = 0;
@@ -6848,20 +6852,22 @@ static app_redraw_t reader_chapter_scrubber_gesture(app_ctx_t *ctx, const ui_ges
         s_chapter_scrubber_preview_painted = false;
         return APP_REDRAW_NONE;
     }
-    const unsigned total = reader_chapter_scrubber_total();
-    if (ev->type == UI_GESTURE_MOVE) {
-        s_chapter_scrubber_preview = reader_controls_chapter_scrubber_value_at(
-            reader_chapter_scrubber_rect(), ev->x, s_chapter_scrubber_sliced, total);
-        return APP_REDRAW_NONE;
-    }
-    if (ev->type == UI_GESTURE_RELEASE) {
-        const unsigned target = reader_controls_chapter_scrubber_value_at(
-            reader_chapter_scrubber_rect(), ev->x, s_chapter_scrubber_sliced, total);
+    if (ev->type == UI_GESTURE_MOVE || ev->type == UI_GESTURE_RELEASE) {
+        const EpdRect bar = reader_chapter_scrubber_rect();
+        const EpdRect track = reader_controls_chapter_scrubber_track_rect(bar);
+        // 以最近采纳的位置为准，让慢拖逐步累积位移。/ Accumulate slow motion from the last accepted position.
+        if (abs((int)ev->x - s_chapter_scrubber_anchor_x) >= READER_SLIDER_SLOP_PX ||
+            ev->x <= track.x || ev->x >= track.x + track.width) {
+            s_chapter_scrubber_anchor_x = ev->x;
+            s_chapter_scrubber_preview = reader_controls_chapter_scrubber_value_at(
+                bar, ev->x, s_chapter_scrubber_sliced, reader_chapter_scrubber_total());
+        }
+        if (ev->type == UI_GESTURE_MOVE) return APP_REDRAW_NONE;
+        const unsigned target = s_chapter_scrubber_preview;
         const unsigned current = reader_chapter_scrubber_current_value();
         const bool painted_preview = s_chapter_scrubber_preview_painted || s_chapter_scrubber_shown != current;
         s_chapter_scrubber_dragging = false;
         s_chapter_scrubber_preview_painted = false;
-        s_chapter_scrubber_preview = target;
         if (target != current) {
             const app_redraw_t redraw = reader_chapter_scrubber_commit_value(ctx, target);
             if (redraw != APP_REDRAW_NONE) return redraw;

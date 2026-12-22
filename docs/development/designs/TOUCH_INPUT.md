@@ -24,7 +24,7 @@ The sampler timestamps the start of each read in monotonic milliseconds. Its 512
 | 普通新起手延迟超过 300 ms / New down older than 300 ms | 即使后半段仍新也丢弃。/ Reject even if later samples are fresh. |
 | 批首或新起手延迟超过 100 ms / Batch head or down older than 100 ms | 同批至多接纳一次普通接触。已有有效接触优先。可见键盘区域和待判双击的同键第二次按下仍按序处理，过期与界面检查不豁免。/ Admit at most one ordinary contact, counting an existing gesture first. Visible keyboard keys and matching second presses retain order within the same age and target limits. |
 | 正常短延迟 / Short delay | 逐帧识别，保留中间位移和折返。/ Preserve the full path including reversals. |
-| 先按住再长阻塞 / Stall during an admitted hold | 批首超过 300 ms 时，允许已接纳的页面短按在原目标完成。第一段连续单指必须在 500 ms 前抬手，或仍保持按住。断帧、多指、已结束的过期长按不补发。/ Beyond 300 ms an admitted page press may finish on the same target if its first continuous contact lifted before 500 ms or remains down. Reject gaps, multiple fingers and expired completed holds. |
+| 先按住再长阻塞 / Stall during an admitted hold | 批首超过 300 ms 时，允许已接纳的页面短按在原目标完成。普通短按须在 500 ms 前抬手。已捕获的连续单指拖动可在原目标正常松手。仍按住时继续跟踪。断帧、多指、已结束的过期长按不补发。/ Beyond 300 ms an admitted page press may finish on the same target if it lifted before 500 ms. Captured single-finger drags can finish later on the same target. Continue tracking a held contact. Reject gaps, multiple fingers and expired completed holds. |
 
 100 和 300 ms 是产品初值，分别控制限量和过期，等于阈值时仍按较宽松一侧处理。手势识别、500 ms 长按和双击窗口本身不变。无新采样时沿用上帧时间。取消清理控件和跟踪状态，不伪造一次成功释放。
 
@@ -49,6 +49,10 @@ Home and shelf press feedback may stall the loop. For an admitted short page pre
 A continuous portrait root bar has stable targets. Only its latest valid down survives a transition. A newer contact, a gap, an overrun or multiple fingers invalidate the older choice. The initial 1500 ms cap reflects observed transition times and needs device validation. Subviews, overlays, lock, USB storage and drag-ins are excluded.
 
 ## 阅读与连续调节 / Reading and continuous controls
+
+已捕获的滑杆点按和拖动共用释放事件。即使局刷导致批首延迟超过 300 ms，也只跟踪原来连续的单指到首次抬手。断帧、多指或目标变化仍取消，后续起手仍受限量规则约束。[章内进度条](../../../main/apps/app_book.c)从点按处或上次采纳的位置累计横向位移，满 4 px 才更新预览值。松手沿用同一规则，拖到轨道两端可直接选中首尾。
+
+A captured rail tap or drag ends on its first valid lift, even when a preview delays the batch by over 300 ms. Gaps, multi-touch and target changes still cancel the contact. Subsequent presses remain subject to the batch limit. The chapter slider measures horizontal motion from the press or last accepted position. Preview and release both use a 4 px threshold, with direct access to either endpoint.
 
 [正文翻页](../../../main/apps/app_book.c)只在同章、正文布局稳定、同方向相邻页可见且已在当前排版内时允许预输入。越过章界、切片边界或遇到隐藏页时，需要在新画面重新操作。
 
