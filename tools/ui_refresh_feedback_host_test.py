@@ -29,7 +29,7 @@ static bool reader_orientation_sync(void){return false;}
 #include <string.h>
 #include <stddef.h>
 typedef struct {int x,y,width,height;} EpdRect;
-typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
+typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;int turn_direction;int64_t turn_started_ms;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,BULK,UI_HL_MENU_NONE=0};
 #define BOOK_BULK_ROWS 7

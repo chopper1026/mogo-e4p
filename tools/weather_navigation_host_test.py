@@ -590,7 +590,10 @@ int main(void) {
 
     // 1. Edge back with keyboard hides keyboard first without discarding query/results
     s_page = COMP_PAGE_CITY; s_keyboard_visible = true; strcpy(s_query, "杭州"); view.result_count = 1;
+    const uint32_t city_keyboard_scope = touch_scope();
+    assert(keyboard_top() == 560);
     app_back_result_t eb = edge_back(&ctx);
+    assert(keyboard_top() == 0 && touch_scope() != city_keyboard_scope);
     assert(eb.accepted && eb.redraw == APP_REDRAW_PAGE && s_page == COMP_PAGE_CITY && !s_keyboard_visible);
     assert(!strcmp(s_query, "杭州") && view.result_count == 1 && !ctx.request_return && !ends);
     eb = edge_back(&ctx);
