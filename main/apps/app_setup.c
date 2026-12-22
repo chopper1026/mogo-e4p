@@ -1,4 +1,4 @@
-/* 四步引导；配网和字体下载都可跳过。/ Four-step setup with optional Wi-Fi and font download. */
+/* 四步引导须安装推荐字体，系统与阅读共用。/ Setup requires the recommended font for both UI and reading. */
 #include "app_setup.h"
 #include <stdio.h>
 #include <string.h>
@@ -70,9 +70,20 @@ static bool read_wifi(void) {
     snprintf(wifi_ssid, sizeof(wifi_ssid), "%s", ssid);
     return changed;
 }
+static bool recommended_font_selected(void) {
+    const char* path = font_download_path();
+    return !strcmp(app_settings_system_font_path(), path) && !strcmp(app_settings_font_path(), path);
+}
 static void enter(app_ctx_t* ctx) {
     if (load_slots) {
         load_slots = false;
+        // 旧版可跳过字体后停在首页设置，恢复时须检查两项选择和实际加载结果。
+        // Older wizards could skip installation. Check both choices and the live face on resume.
+        if (step == SETUP_HOME) {
+            installed = recommended_font_selected() && ttf_font_ready() &&
+                        !strcmp(ttf_font_path(), font_download_path());
+            if (!installed) step = SETUP_FONT;
+        }
         app_weather_init();
         app_home_components_init(app_weather_view()->enabled);
         selected_preset = APP_HOME_PRESET_ALL_IN_ONE;
@@ -129,8 +140,7 @@ static EpdRect preset_row(unsigned i) {
     return (EpdRect){ LEFT, 356 + (int)i * 138, WIDTH, 122 };
 }
 static EpdRect action_rect(bool primary) {
-    bool split = (step == SETUP_WIFI && !wifi_ready) ||
-                 (step == SETUP_FONT && !installed && full_modes[mode]);
+    bool split = step == SETUP_WIFI && !wifi_ready;
     return (EpdRect){ split && primary ? 312 : LEFT, FOOT_Y, split ? (primary ? 332 : 252) : WIDTH,
                       92 };
 }
@@ -184,10 +194,9 @@ static void draw_header(uint8_t* fb) {
     left(
         fb, (EpdRect){ LEFT, 275, WIDTH, 52 }, 27,
         step == SETUP_LANGUAGE  ? "选择你想使用的语言。"
-        : step == SETUP_WIFI    ? "连接网络，或稍后在设置中连接。"
+        : step == SETUP_WIFI    ? "连接 Wi-Fi 下载推荐字体。"
         : step == SETUP_HOME    ? "为首页的上下两区各选一项。"
-        : preview == UI_LANG_EN ? "英文界面无需下载字体"
-                                : "只更改系统字体，不更改阅读字体");
+                                : "安装后自动设为系统字体和阅读字体。");
 }
 static void draw_languages(uint8_t* fb) {
     for (int i = 0; i < UI_LANG_COUNT; ++i) {
@@ -208,7 +217,7 @@ static void draw_wifi(uint8_t* fb) {
     if (wifi_ready && wifi_ssid[0])
         ui_setup_text_box(fb, detail, 30, wifi_ssid, EPD_DRAW_ALIGN_LEFT, false);
     else
-        left(fb, detail, 28, wifi_ready ? "可以继续设置系统字体。" : "无需网络也能完成引导。");
+        left(fb, detail, 28, wifi_ready ? "可以继续设置系统字体。" : "TF 卡已有推荐字体时可直接使用。");
     rule(fb, 708);
 }
 static void draw_font(uint8_t* fb) {
@@ -287,9 +296,6 @@ static void draw_layout(uint8_t* fb) {
     text_box(fb, (EpdRect){ LEFT, 916, WIDTH, 48 }, 22, "进入首页后，长按组件区可随时自由拼接",
              EPD_DRAW_ALIGN_CENTER, false);
 }
-static bool download_is_primary(void) {
-    return mode == APP_SETUP_FONT_ONLY || preview != UI_LANG_EN;
-}
 static void action(uint8_t* fb, bool primary, const char* s) {
     EpdRect r = action_rect(primary);
     if (primary)
@@ -303,7 +309,7 @@ static void action(uint8_t* fb, bool primary, const char* s) {
 static void draw_footer(uint8_t* fb) {
     if (notice) left(fb, (EpdRect){ LEFT, 936, WIDTH, 76 }, 27, notice);
     if (step == SETUP_WIFI && !wifi_ready) {
-        action(fb, false, "暂时跳过");
+        action(fb, false, "卡上已有");
         action(fb, true, "选择网络");
     } else if (step != SETUP_FONT || installed) {
         action(
@@ -312,9 +318,7 @@ static void draw_footer(uint8_t* fb) {
             : mode == APP_SETUP_LANGUAGE_ONLY                 ? "保存"
                                                               : "下一步");
     } else {
-        bool dl = download_is_primary();
-        action(fb, dl, pending ? "取消下载" : "下载并使用");
-        if (full_modes[mode]) action(fb, !dl, "暂时跳过");
+        action(fb, true, pending ? "取消下载" : "下载并使用");
     }
 }
 static void render(app_ctx_t* ctx, uint8_t* fb) {
@@ -387,7 +391,8 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
         advance(SETUP_FONT);
         return APP_REDRAW_PAGE;
     }
-    if (step == SETUP_FONT && !installed && ui_rect_hit(action_rect(download_is_primary()), x, y)) {
+    if (step == SETUP_FONT && !installed) {
+        if (!ui_rect_hit(action_rect(true), x, y)) return APP_REDRAW_NONE;
         if (pending)
             stop(ctx);
         else
@@ -402,16 +407,12 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
             return APP_REDRAW_PAGE;
         }
     }
-    bool skip = step == SETUP_FONT && !installed;
-    if ((skip && !full_modes[mode]) ||
-        !ui_rect_hit(action_rect(skip ? !download_is_primary() : true), x, y))
-        return APP_REDRAW_NONE;
+    if (!ui_rect_hit(action_rect(true), x, y)) return APP_REDRAW_NONE;
     if (step == SETUP_LANGUAGE) {
         bool language_only = mode == APP_SETUP_LANGUAGE_ONLY;
         if (advance(language_only ? SETUP_LANGUAGE : SETUP_WIFI) && language_only)
             ctx->request_app = app_at(3);
     } else if (step == SETUP_FONT) {
-        stop(ctx);
         if (mode == APP_SETUP_FONT_ONLY)
             ctx->request_app = app_at(3);
         else
@@ -421,6 +422,21 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     else if (advance(SETUP_DONE))
         ctx->request_app = app_home_page();
     return ctx->request_app ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+}
+static bool save_recommended_font(const char* path) {
+    char previous[TTF_FONT_PATH_MAX];
+    snprintf(previous, sizeof(previous), "%s", app_settings_system_font_path());
+    bool change_system = strcmp(previous, path) != 0;
+    if (change_system) {
+        app_settings_set_system_font_path(path);
+        if (strcmp(app_settings_system_font_path(), path)) return false;
+    }
+    if (strcmp(app_settings_font_path(), path)) app_settings_set_font_path(path);
+    if (recommended_font_selected()) return true;
+    // 阅读字体保存失败时尝试恢复原系统字体，仍留在本步重试。
+    // Try to restore the previous UI face if saving the reading face fails. Keep setup here for retry.
+    if (change_system) app_settings_set_system_font_path(previous);
+    return false;
 }
 static app_redraw_t tick(app_ctx_t* ctx) {
     if (step == SETUP_WIFI && ctx->now_ms - wifi_polled_ms >= 1000) {
@@ -448,14 +464,13 @@ static app_redraw_t tick(app_ctx_t* ctx) {
     if (s == FONT_READY) {
         const char* path = font_download_path();
         (void)ttf_font_preview_cache_clear();
-        bool ok = ttf_font_open_stream(path) == ESP_OK && !strcmp(ttf_font_path(), path);
-        if (ok) app_settings_set_system_font_path(path);
-        ok = ok && !strcmp(app_settings_system_font_path(), path);
+        bool loaded = ttf_font_open_stream(path) == ESP_OK && ttf_font_ready() &&
+                      !strcmp(ttf_font_path(), path);
+        installed = loaded && save_recommended_font(path);
         app_font_activate_system();
-        installed = ok;
-        notice = ok ? "字体已安装" : "字体无法加载";
+        notice = !loaded ? "字体无法加载" : installed ? "字体已安装" : "保存失败，请重试";
     } else
-        notice = s == FONT_CONFLICT    ? "同名文件已保留"
+        notice = s == FONT_CONFLICT    ? "请移走卡上同名字体后重试"
                  : s == FONT_NO_CARD   ? "请插入 TF 卡"
                  : s == FONT_NO_SPACE  ? "TF 卡空间不足"
                  : s == FONT_CANCELLED ? "下载已取消"
@@ -465,6 +480,7 @@ static app_redraw_t tick(app_ctx_t* ctx) {
 static void media_lost(app_ctx_t* ctx) {
     installed = false;
     stop(ctx);
+    if (step == SETUP_HOME) step = SETUP_FONT;
     if (step == SETUP_FONT) notice = "请插入 TF 卡";
 }
 const app_desc_t app_setup = { .title = "开机引导",

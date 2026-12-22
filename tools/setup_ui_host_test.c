@@ -1,4 +1,4 @@
-/* 离线完整引导及配网返回；只替换平台 I/O。/ Exercise the actual offline wizard and provisioning return using platform fakes. */
+/* 引导、配网返回和必装字体。/ Exercise setup, provisioning return and required font installation. */
 #include <assert.h>
 #include "../main/assets/setup_font_samples.h"
 #include "app_setup.h"
@@ -92,26 +92,28 @@ bool app_transfer_take_setup_wifi_success(void) {
     wifi_success = false;
     return result;
 }
-static int ttf_font_open(const char* p) {
-    (void)p;
-    return ESP_OK;
-}
+#define TTF_FONT_PATH_MAX 160
+static char system_face[TTF_FONT_PATH_MAX], reading_face[TTF_FONT_PATH_MAX];
+static const char* live_face;
+static bool fail_system, fail_reading, fallback;
 static int ttf_font_open_stream(const char* p) {
-    return ttf_font_open(p);
+    live_face = fallback ? "builtin" : p;
+    return ESP_OK;
 }
 static size_t ttf_font_preview_cache_clear(void) {
     return 0;
 }
-static const char* ttf_font_path(void) {
-    return "font";
-}
+static bool ttf_font_ready(void) { return live_face != NULL; }
+static const char* ttf_font_path(void) { return live_face; }
 static void app_settings_set_system_font_path(const char* p) {
-    (void)p;
+    if (!fail_system) snprintf(system_face, sizeof(system_face), "%s", p);
 }
-static const char* app_settings_system_font_path(void) {
-    return "font";
+static const char* app_settings_system_font_path(void) { return system_face; }
+static void app_settings_set_font_path(const char* p) {
+    if (!fail_reading) snprintf(reading_face, sizeof(reading_face), "%s", p);
 }
-static void app_font_activate_system(void) {}
+static const char* app_settings_font_path(void) { return reading_face; }
+static void app_font_activate_system(void) { live_face = system_face; }
 static char heading[128], counter[24];
 typedef EpdRect display_rect_t;
 #define display_rect_from_epd(r) (r)
@@ -155,7 +157,13 @@ int main(void) {
     assert(ui_tr_for(UI_LANG_EN, signature) == signature);
     for (int l = 0; l < UI_LANG_COUNT; l++) {
         app_ctx_t c = { 0 };
+        app_settings_set_system_font_path("original");
+        app_settings_set_font_path("reader");
+        app_font_activate_system();
         saved = UI_LANG_CN;
+        saved_step = SETUP_HOME;
+        boot(&c);
+        assert(step == SETUP_FONT && !installed);
         saved_step = SETUP_LANGUAGE;
         actual_preset = APP_HOME_PRESET_CLASSIC;
         app_home_grid_preset(actual_preset, &actual_grid);
@@ -213,7 +221,7 @@ int main(void) {
         boot(&c);
         app_setup.render(&c, NULL);
         assert(step == SETUP_FONT && !strcmp(counter, "03 / 04") && downloads == start);
-        hit(&c, action_rect(download_is_primary()).x + 32, 1064);
+        hit(&c, action_rect(true).x + 32, 1064);
         job = FONT_BUSY;
         received = 9;
         c.now_ms += 499;
@@ -233,7 +241,7 @@ int main(void) {
         job = FONT_NO_CARD;
         app_setup.on_tick(&c);
         assert(!c.request_app && downloads == start + 1);
-        hit(&c, action_rect(download_is_primary()).x + 32, 1064);
+        hit(&c, action_rect(true).x + 32, 1064);
         job = FONT_NEEDS_WIFI;
         app_setup.on_tick(&c);
         assert(c.request_app == &transfer);
@@ -243,7 +251,43 @@ int main(void) {
         assert(downloads == start + 2);
         boot(&c);
         assert(downloads == start + 2);
-        hit(&c, action_rect(!download_is_primary()).x + 32, 1064);
+        // 旧跳过区域也只能开始或取消安装。/ The former skip target can only start or cancel.
+        int old_skip_x = l == UI_LANG_EN ? 500 : 80;
+        hit(&c, old_skip_x, 1064);
+        assert(pending && saved_step == SETUP_FONT);
+        hit(&c, old_skip_x, 1064);
+        assert(!pending && !installed && saved_step == SETUP_FONT);
+        font_job_state_t errors[] = { FONT_NO_SPACE, FONT_CONFLICT, FONT_FAILED, FONT_CANCELLED };
+        for (unsigned i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+            hit(&c, 342, 1064);
+            job = errors[i];
+            assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && !pending && !installed);
+            assert(step == SETUP_FONT && saved_step == SETUP_FONT && !c.request_app);
+        }
+        job = FONT_READY;
+        bool* failures[] = { &fallback, &fail_system, &fail_reading };
+        for (unsigned i = 0; i < sizeof(failures) / sizeof(failures[0]); ++i) {
+            *failures[i] = true;
+            hit(&c, 342, 1064);
+            assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && !pending && !installed);
+            assert(!strcmp(notice, fallback ? "字体无法加载" : "保存失败，请重试"));
+            assert(!strcmp(system_face, "original") && !strcmp(reading_face, "reader"));
+            assert(step == SETUP_FONT && saved_step == SETUP_FONT && !c.request_app);
+            *failures[i] = false;
+        }
+        hit(&c, 342, 1064);
+        assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && installed && !pending);
+        assert(!strcmp(system_face, "font") && !strcmp(reading_face, "font"));
+        hit(&c, 342, 1064);
+        assert(saved_step == SETUP_HOME);
+        app_setup.on_media_lost(&c);
+        assert(step == SETUP_FONT && !installed);
+        live_face = "builtin";
+        boot(&c);
+        assert(step == SETUP_FONT && !installed);
+        hit(&c, 342, 1064);
+        assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && installed);
+        hit(&c, 342, 1064);
         assert(saved_step == SETUP_HOME);
         boot(&c);
         int old = writes;
@@ -254,7 +298,8 @@ int main(void) {
         assert(selected_preset == APP_HOME_PRESET_STAGGERED);
         hit(&c, 64, 64);
         assert(step == SETUP_FONT && saved_step == SETUP_FONT);
-        hit(&c, action_rect(!download_is_primary()).x + 32, 1064);
+        assert(installed);
+        hit(&c, 342, 1064);
         assert(step == SETUP_HOME);
         hit(&c, 55, 1040);
         assert(
@@ -274,11 +319,27 @@ int main(void) {
         assert(!back.accepted && back.redraw == APP_REDRAW_PAGE && notice && !c.request_app);
         save_failed = false; back = app_setup.edge_back(&c);
         assert(back.accepted && back.redraw == APP_REDRAW_NONE && c.request_app == &settings_page);
+        c.request_app = NULL;
+        app_setup_start(APP_SETUP_REPLAY);
+        app_setup.on_enter(&c);
+        hit(&c, 342, 1064);
+        assert(step == SETUP_WIFI);
+        hit(&c, action_rect(wifi_ready).x + 32, 1064);
+        assert(step == SETUP_FONT && !installed);
+        hit(&c, old_skip_x, 1064);
+        assert(step == SETUP_FONT && pending && !c.request_app);
+        app_setup.on_exit(&c);
+        saved_step = SETUP_DONE;
+        app_settings_set_system_font_path("original");
+        app_settings_set_font_path("reader");
+        c.request_app = NULL;
         app_setup_start(APP_SETUP_FONT_ONLY);
         app_setup.on_enter(&c);
         hit(&c, 342, 1064);
         job = FONT_READY;
         assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && installed && !pending);
+        assert(!strcmp(system_face, "font") && !strcmp(reading_face, "font"));
+        assert(saved_step == SETUP_DONE);
         int done = downloads;
         hit(&c, 342, 1064);
         assert(downloads == done);
@@ -299,6 +360,5 @@ int main(void) {
 
     }
     puts(
-        "PASS: three offline locales, preview/confirm, reboot after each step, no download on "
-        "resume, Wi-Fi skip/cancel/success, widget swap, dual blanks and replay");
+        "PASS: three locales, Wi-Fi return, required font, dual settings, retry, resume and replay");
 }

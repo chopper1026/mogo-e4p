@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 开机引导须安装霞鹜新晰黑屏显版。推荐字体安装成功后自动用于系统界面和阅读正文。/ Setup requires LXGW Neo XiHei Screen. Installing the recommended font applies it to both menus and reading text.
+
 ## v1.3.8 · 2026-12-22
 
 - 部分 EPUB 合集可在目录中展开各册章节。/ Expand chapters under individual volumes in supported EPUB collections.

@@ -1,4 +1,4 @@
-"""三语离线引导、格式参数和内置字体覆盖。/ Offline setup, format signatures and embedded UI coverage."""
+"""三语开机引导、格式参数和内置字体覆盖。/ First-run setup, format signatures and embedded UI coverage."""
 import json
 import re
 from fontTools.ttLib import TTFont
