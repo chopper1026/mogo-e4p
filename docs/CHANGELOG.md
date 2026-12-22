@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.8 · 2026-12-22
 
 - 部分 EPUB 合集可在目录中展开各册章节。/ Expand chapters under individual volumes in supported EPUB collections.
 
