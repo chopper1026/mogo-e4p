@@ -70,7 +70,7 @@ static void device_power_batt_log_event(int event) { assert(event == DEVICE_POWE
 static bool device_power_batt_log_flush(unsigned ms) { assert(ms == 250); return true; }
 static void system_log_critical(const char *cat, const char *fmt, ...) { (void)cat; (void)fmt; }
 static bool system_log_flush(unsigned ms) { (void)ms; return true; }
-static int off_calls, deep_calls, pauses, resumes, syncs, prepared, radio_stops;
+static int off_calls, deep_calls, pauses, resumes, clock_flushes, prepared, radio_stops;
 static int cellular_pauses, cellular_resumes;
 static int error_result, waits;
 static bool soft_supported;
@@ -112,7 +112,7 @@ static int ble_pt_stop(int timeout) { assert(timeout == 2000); ++radio_stops; re
 static int fl_pauses, fl_resumes;
 static void frontlight_suspend(void) { ++fl_pauses; }
 static void frontlight_resume(void) { ++fl_resumes; }
-static int app_sync_time_to_pmu(void) { ++syncs; return ESP_OK; }
+static void app_time_service_flush_pending(void) { ++clock_flushes; }
 static void app_weather_cancel_join(void){}
 static void app_time_service_cancel(void) {}
 static void pico_ota_auto_cancel(void) {}
@@ -165,7 +165,7 @@ static void reset(void) {
     rails_on = false; buzzer = acc_on = true; s_acc_was_on = false;
     tp_mode = CST836U_MODE_NORMAL;
     touch_wakes = acc_ups = acc_downs = off_calls = deep_calls = pauses = resumes = 0;
-    syncs = prepared = radio_stops = waits = 0; error_result = ESP_FAIL;
+    clock_flushes = prepared = radio_stops = waits = 0; error_result = ESP_FAIL;
     cellular_pauses = cellular_resumes = 0;
     transfer_ok = cellular_ok = true; ota = false; soft_supported = false;
     fl_pauses = fl_resumes = 0;
@@ -209,7 +209,7 @@ int main(void) {
         reset(); rails_on = true; error_result = ack ? ESP_OK : ESP_FAIL;
         assert(app_enter_host_sleep(mode) == (ack ? ESP_ERR_TIMEOUT : ESP_FAIL));
         assert(key_sampling);
-        assert(prepared == 1 && syncs == 1 && radio_stops == 1 && resumes == 1 && pauses == 1);
+        assert(prepared == 1 && clock_flushes == 1 && radio_stops == 1 && resumes == 1 && pauses == 1);
         assert(cellular_pauses == 1 && cellular_resumes == 1);
         assert(off_calls == 1 && deep_calls == (mode == APP_SLEEP_DEEP));
         assert(waits == (ack ? 5000 : 0) + BOARD_RAIL_SETTLE_MS);

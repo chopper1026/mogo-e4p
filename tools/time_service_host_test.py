@@ -37,31 +37,6 @@ static int64_t esp_timer_get_time(void){return mono;}
 #define time(...) wall
 static void vTaskDelay(int ms){mono+=(int64_t)ms*1000;}
 '''
-restore=common+r'''
-#define PMU_CMD_TIME_GET 7
-typedef struct {uint32_t unix_sec;uint16_t unix_millis;bool time_ok,time_synced;} pmu_snapshot_t;
-static pmu_snapshot_t pmu;
-static struct timeval current,assigned;
-static int reads,writes,pmu_error;
-static esp_err_t device_power_cmd(int cmd,void *p,size_t n){(void)cmd;(void)p;(void)n;++reads;return pmu_error;}
-static const pmu_snapshot_t *device_power_get(void){return &pmu;}
-static int fake_gettimeofday(struct timeval *tv,void *zone){(void)zone;*tv=current;return 0;}
-static int fake_settimeofday(const struct timeval *tv,void *zone){(void)zone;assigned=*tv;++writes;return 0;}
-#define gettimeofday fake_gettimeofday
-#define settimeofday fake_settimeofday
-'''+function('restore_time_from_pmu',root/'main/app_main.c')+r'''
-int main(void){
- pmu=(pmu_snapshot_t){1800000000,987,true,true};restore_time_from_pmu();
- assert(reads==1&&writes==1&&assigned.tv_sec==1800000000&&assigned.tv_usec==987000);
- current=(struct timeval){1800000001,123456};restore_time_from_pmu();assert(reads==1&&writes==1);
- current.tv_sec=0;pmu.unix_millis=1000;restore_time_from_pmu();assert(writes==1);
- pmu.unix_millis=0;pmu.time_ok=false;restore_time_from_pmu();assert(writes==1);
- pmu.time_ok=true;pmu.time_synced=false;restore_time_from_pmu();assert(writes==1);
- pmu.time_synced=true;pmu.unix_sec=1;restore_time_from_pmu();assert(writes==1);
- pmu.unix_sec=1800000000;pmu_error=ESP_FAIL;restore_time_from_pmu();assert(writes==1);
- puts("PASS: retained S3 time survives reset; cold boot uses fresh PMU milliseconds; invalid/unsynced PMU cannot overwrite it");
-}
-'''
 scheduler=common+r'''
 #include "memory_peak.h"
 #define ESP_ERR_NO_MEM 0x101
@@ -118,10 +93,23 @@ static int wifi_transfer_sync_time(uint32_t *v){event('N');*v=(uint32_t)wall-13;
 #define PMU_CMD_TIME_SYNC 8
 #define PMU_CMD_TIME_GET 7
 static int device_power_cmd(int cmd,const uint8_t *data,size_t n){
- if(cmd==PMU_CMD_TIME_SYNC){event('W');assert(data&&n==4);written_utc=(uint32_t)data[0]|(uint32_t)data[1]<<8|(uint32_t)data[2]<<16|(uint32_t)data[3]<<24;assert(written_utc==(uint32_t)wall);return write_error;}
+ if(cmd==PMU_CMD_TIME_SYNC){++pmu_syncs;event('W');assert(data&&n==4);written_utc=(uint32_t)data[0]|(uint32_t)data[1]<<8|(uint32_t)data[2]<<16|(uint32_t)data[3]<<24;assert(written_utc==(uint32_t)wall);return write_error;}
  assert(cmd==PMU_CMD_TIME_GET&&!data&&!n);event('R');return read_error;
 }
-static int app_sync_time_to_pmu(void){++pmu_syncs;return ESP_OK;}
+static uint32_t rtc;
+static int rtc_error,rtc_reads,adjustments,set_error;
+static bool s_browser_clock_pending;
+static esp_err_t device_power_read_rtc(uint32_t *out){
+ ++rtc_reads;*out=rtc;
+ if(rtc_error==ESP_ERR_TIMEOUT&&rtc_reads>1)return ESP_OK;
+ return rtc_error;
+}
+static int adjust_clock(const struct timeval *tv,void *zone){
+ assert(!zone&&!tv->tv_usec);
+ if(set_error)return -1;
+ wall=tv->tv_sec;++adjustments;return 0;
+}
+#define settimeofday adjust_clock
 static int xTaskCreate(void (*fn)(void*),const char *n,int stack,void *arg,int pri,void *handle){
  (void)n;(void)arg;(void)handle;assert(stack==6144&&pri==1);job=fn;if(task_ok)++jobs;return task_ok;
 }
@@ -138,6 +126,7 @@ static const pmu_snapshot_t *device_power_get(void){event('P');the_pmu.unix_sec=
 static int pmu_battery_percent(const pmu_snapshot_t *p){(void)p;return 80;}
 static bool pmu_battery_charging(const pmu_snapshot_t *p){(void)p;return false;}
 '''
+scheduler+=function('wifi_transfer_take_clock_set',root/'components/wifi_transfer/wifi_transfer.c')+'\n'
 scheduler+='\n'.join(x for x in (root/'main/time/time_service.h').read_text().splitlines() if not x.startswith(('#include','#pragma once')))+'\n'
 scheduler+=__import__('pathlib').Path(root/'main/time/time_sync_policy.h').read_text().replace('#pragma once','')+'\n'+'\n'.join(x for x in (root/'main/time/time_service.c').read_text().splitlines() if not x.startswith('#include'))
 scheduler+=r'''
@@ -160,6 +149,43 @@ static app_time_sync_result_t complete_manual(void){
  return r;
 }
 int main(void){
+ // 模拟一整天的多次浅睡及软复位，不能把主控误差带回独立时钟。
+ // Simulate repeated sleep and warm resets over a day. Host drift must never reach the RTC.
+ reset();rtc=1800000000;wall=0;
+ assert(app_time_service_restore_rtc()&&wall==rtc);
+ for(int i=0;i<24;++i){
+  wall+=3610;rtc+=3600;
+  assert(app_time_service_restore_rtc()&&wall==rtc);
+  app_time_service_flush_pending();
+ }
+ assert(!pmu_syncs&&!saves&&!jobs&&adjustments==25);
+ wall-=240;assert(app_time_service_restore_rtc()&&wall==rtc);
+ for(int delta=-1;delta<=1;++delta){
+  wall=(time_t)rtc+delta;assert(!app_time_service_restore_rtc()&&wall==(time_t)rtc+delta);
+ }
+ wall=1800000000;rtc_error=ESP_FAIL;rtc_reads=0;
+ assert(!app_time_service_restore_rtc()&&wall==1800000000&&rtc_reads==2);
+ rtc_error=ESP_ERR_INVALID_STATE;rtc_reads=0;
+ assert(!app_time_service_restore_rtc()&&wall==1800000000&&rtc_reads==1);
+ rtc_error=ESP_ERR_TIMEOUT;rtc_reads=0;
+ assert(app_time_service_restore_rtc()&&wall==rtc&&rtc_reads==2);
+ wall=1800000000;
+ rtc_error=0;rtc=1704067199;assert(!app_time_service_restore_rtc());
+ rtc=4102444800u;assert(!app_time_service_restore_rtc()&&wall==1800000000);
+ rtc=1704067200;set_error=1;assert(!app_time_service_restore_rtc()&&wall==1800000000);
+ set_error=0;assert(app_time_service_restore_rtc()&&wall==rtc);
+ rtc=4102444799u;assert(app_time_service_restore_rtc()&&wall==rtc);
+ wall=1800000000;
+ reset();s_browser_clock_pending=true;app_time_service_flush_pending();app_time_service_flush_pending();
+ assert(!jobs&&pmu_syncs==1&&written_utc==wall&&!saves&&!record_saves);
+ reset();pending=wall-10;app_time_service_flush_pending();app_time_service_flush_pending();
+ assert(!jobs&&pmu_syncs==1&&written_utc==wall&&stored==(uint64_t)wall-10&&record_saves==1);
+ reset();pending=wall;write_error=ESP_FAIL;app_time_service_flush_pending();
+ assert(pmu_syncs==1&&saves==1&&record_saves==1);
+ app_time_service_poll(true);assert(!jobs);
+ reset();stored=wall+180;app_time_service_poll(true);assert(!jobs);
+ reset();stored=wall+86401;app_time_service_poll(true);assert(jobs==1);
+ puts("PASS: 24 simulated sleep cycles, bidirectional RTC recovery, invalid clocks, subsecond tolerance, pending browser and network edits");
  reset();app_time_service_poll(false);assert(!jobs&&!s_loaded);app_time_service_poll(true);assert(jobs==1);
  app_time_service_poll(true);assert(jobs==1);job(NULL);assert(!atomic_load(&s_running));
  app_time_service_poll(true);assert(pmu_syncs==1&&saves==1&&stored==(uint64_t)wall&&record_saves==1&&s_last_record==wall&&jobs==1);
@@ -262,7 +288,7 @@ int main(void){uint32_t utc=0;
 '''
 with tempfile.TemporaryDirectory(prefix='kiiko-clock-test-',dir='/private/tmp') as folder:
  (Path(folder)/'esp_err.h').write_text('#pragma once\n')
- for name,unit in [('restore',restore),('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
+ for name,unit in [('scheduler',scheduler),('lease',lease),('ntp',ntp)]:
   c=Path(folder)/(name+'.c');binary=Path(folder)/name;c.write_text(unit)
   subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-unused-variable','-g','-fsanitize=address,undefined','-I'+folder,str(c),'-o',str(binary)],check=True)
   subprocess.run([str(binary)],check=True)

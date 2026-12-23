@@ -13,8 +13,6 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include <sys/time.h>
-#include <time.h>
 
 #include "app_loop.h"
 #include "app_setup.h"
@@ -50,7 +48,7 @@
 #include "board_crashlog.h"
 #include "board_init.h"
 #include "device_power.h"
-#include "pmu_protocol.h"
+#include "time_service.h"
 #include "haptics.h"
 #include "settings.h"
 #include "sleep.h"
@@ -69,20 +67,6 @@
 
 static const char* TAG = "read_pico";
 extern const app_desc_t app_boot_recovery;
-
-// 软复位保留有效的 S3 RTC；断电才用 PMU 的实时秒和毫秒恢复。
-// Retain a valid S3 RTC across soft reset; restore fresh PMU seconds and milliseconds after power loss.
-static void restore_time_from_pmu(void) {
-    struct timeval current;
-    if (gettimeofday(&current, NULL) == 0 && current.tv_sec >= 1704067200 &&
-        current.tv_sec <= 4102444799U) return;
-    if (device_power_cmd(PMU_CMD_TIME_GET, NULL, 0) != ESP_OK) return;
-    const pmu_snapshot_t *pmu = device_power_get();
-    if (!pmu || !pmu->time_ok || !pmu->time_synced || pmu->unix_millis >= 1000 ||
-        pmu->unix_sec < 1704067200 || pmu->unix_sec > 4102444799U) return;
-    struct timeval tv = {.tv_sec = (time_t)pmu->unix_sec, .tv_usec = pmu->unix_millis * 1000};
-    if (settimeofday(&tv, NULL) == 0) ESP_LOGI(TAG, "system clock restored from PMU");
-}
 
 // 已标定则开机读一次喂给 epdiy。未标定先用板级默认出开机图，随后拦住进标定页。
 // Load VCOM once when set. Otherwise keep the board default for the splash,
@@ -196,7 +180,7 @@ void app_main(void) {
                  (unsigned)fl_bri, (unsigned)fl_cct);
     }
     rp_boot_mark("hw");
-    if (hw.pmu_ready) restore_time_from_pmu();
+    if (hw.pmu_ready && app_time_service_restore_rtc()) ESP_LOGI(TAG, "system clock restored from PMU");
     int vcom_mv = 0;
     const bool vcom_ok = resolve_vcom_at_boot(&vcom_mv);
     rp_boot_mark("vcom");

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0
- * 中文：S3 RTC 离线走时；每六小时自动对时一次，已联网就复用现有承载，否则按网络设置短时联网。
+ * 中文：PCF8563 离线走时；每六小时自动对时一次，已联网就复用现有承载，否则按网络设置短时联网。
  * 准入在 rc93 有界后台校准上补齐产品守卫：设置开关、电量门与失败冷却/开机上限
  * （判定复用 time_sync_policy.h，无硬件依赖，host 测试覆盖）。
- * English: S3 RTC keeps offline time; auto-calibrate every six hours, reusing an existing bearer
+ * English: PCF8563 keeps offline time; auto-calibrate every six hours, reusing an existing bearer
  * when online and briefly dialing through the selected network route when offline.
  * rc93's bounded background calibration gains the product guards: the settings switch, a battery
  * floor and failure cooldown/attempt caps (decisions reuse time_sync_policy.h, hardware-free and
@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <time.h>
+#include <sys/time.h>
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -24,12 +25,11 @@
 #include "network_service.h"
 #include "memory_peak.h"
 #include "settings.h"
-#include "sleep.h"
+#include "wifi_transfer.h"
 #include "time_sync_policy.h"
 
 #define CLOCK_VALID_MIN 1704067200ULL
 #define CLOCK_VALID_MAX 4102444799ULL
-#define CLOCK_INTERVAL (6ULL * 3600)
 #define CLOCK_RETRY_US (5LL * 60 * 1000000)
 // 电量低于该百分比且未充电时不为对时开无线；油量表未知视为可以通过。
 // Below this state of charge, and while not charging, keep the radio off; an unknown gauge passes.
@@ -46,6 +46,32 @@ static int64_t s_next_attempt_us = 15000000;
 // Failure cooldown and the per-boot attempt cap share our policy header; with an invalid clock
 // there is no cooldown basis, so only a first attempt is allowed.
 static unsigned s_boot_attempts;
+
+// PCF8563 只能读到整秒。相邻两秒可能只是采样跨秒，保留系统的亚秒精度。
+// Adjacent calendar seconds can straddle a tick. Preserve the system clock's fractional seconds.
+bool app_time_service_restore_rtc(void) {
+    uint32_t utc;
+    // 唤醒时总线传输失败只重试一次。掉电标志或非法日期仍直接回退。
+    // Retry one transient bus failure on wake. Reject voltage loss and malformed dates immediately.
+    esp_err_t err = device_power_read_rtc(&utc);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) err = device_power_read_rtc(&utc);
+    if (err != ESP_OK || utc < CLOCK_VALID_MIN || utc > CLOCK_VALID_MAX) return false;
+    const time_t now = time(NULL);
+    if (now >= (time_t)CLOCK_VALID_MIN && now <= (time_t)CLOCK_VALID_MAX &&
+        now >= (time_t)utc - 1 && now <= (time_t)utc + 1) return false;
+    const struct timeval tv = {.tv_sec = (time_t)utc};
+    return settimeofday(&tv, NULL) == 0;
+}
+
+// 只有已经校准的系统时钟能写入 RTC。交接可能晚于网络响应，取交接时的秒数。
+// Only a calibrated system clock may seed the RTC. Sample at handoff to include network teardown.
+static esp_err_t write_calibrated_time(uint32_t *utc) {
+    const time_t now = time(NULL);
+    if (now < (time_t)CLOCK_VALID_MIN || now > (time_t)CLOCK_VALID_MAX) return ESP_ERR_INVALID_STATE;
+    if (utc) *utc = (uint32_t)now;
+    const uint8_t payload[4] = {(uint8_t)now, (uint8_t)(now >> 8), (uint8_t)(now >> 16), (uint8_t)(now >> 24)};
+    return device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
+}
 
 static bool clock_cancelled(void) { return atomic_load(&s_cancel_requested); }
 
@@ -122,11 +148,7 @@ static void finish_manual_sync(void) {
     esp_err_t err = s_manual_network_error;
     bool network_time_received = err == ESP_OK;
     if (network_time_received) {
-        // 临时网络承载收尾可能耗时；写入 PMU 时取当前 S3 时间，避免回写旧秒数。
-        // Temporary bearer teardown takes time; seed the PMU from the current S3 clock.
-        utc = (uint32_t)time(NULL);
-        uint8_t payload[4] = {(uint8_t)utc, (uint8_t)(utc >> 8), (uint8_t)(utc >> 16), (uint8_t)(utc >> 24)};
-        err = device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
+        err = write_calibrated_time(&utc);
         if (err == ESP_OK) err = device_power_cmd(PMU_CMD_TIME_GET, NULL, 0);
         if (err == ESP_OK) {
             const pmu_snapshot_t *pmu = device_power_get();
@@ -160,9 +182,20 @@ bool app_time_service_take_manual_result(app_time_sync_result_t *out) {
     return true;
 }
 
+void app_time_service_flush_pending(void) {
+    finish_manual_sync();
+    uint32_t received;
+    const bool network = network_service_take_time_sync(&received);
+    const bool browser = wifi_transfer_take_clock_set();
+    if (!network && !browser) return;
+    // 网络已经校准系统，RTC 写失败也不重开无线。网页设置不计作网络对时。
+    // An RTC write failure must not restart the radio after a real sync. Browser edits never count as NTP.
+    (void)write_calibrated_time(NULL);
+    if (network && received != s_last_sync) app_time_service_note_success(received);
+}
+
 void app_time_service_poll(bool idle) {
     if (!idle) return;
-    finish_manual_sync();
     if (!s_loaded) {
         nvs_handle_t handle;
         if (nvs_open("kiiko_clock", NVS_READONLY, &handle) == ESP_OK) {
@@ -172,22 +205,7 @@ void app_time_service_poll(bool idle) {
         if (s_last_sync < CLOCK_VALID_MIN || s_last_sync > CLOCK_VALID_MAX) s_last_sync = 0;
         s_loaded = true;
     }
-    uint32_t received;
-    if (network_service_take_time_sync(&received)) {
-        // 只有真实网络成功才持久化；普通重启/手动设时间不能伪装成网络校准。
-        // Persist only a real network success; reboot/manual edits do not count as calibration.
-        s_last_sync = received;
-        s_boot_attempts = 0;
-        (void)app_sync_time_to_pmu();
-        // 设置页「上次对时」与后台判定同源；缺了这条记录那行就永远停在旧值。
-        // Keep the settings record in step with the background decision, or the page freezes.
-        app_settings_set_time_sync_last(received);
-        nvs_handle_t handle;
-        if (nvs_open("kiiko_clock", NVS_READWRITE, &handle) == ESP_OK) {
-            if (nvs_set_u64(handle, "last_ntp", s_last_sync) == ESP_OK) (void)nvs_commit(handle);
-            nvs_close(handle);
-        }
-    }
+    app_time_service_flush_pending();
     const int64_t monotonic = esp_timer_get_time();
     if (atomic_load(&s_running) || monotonic < s_next_attempt_us) return;
     // 用户开关优先；关着就不做任何后台联网，也不推进尝试预算。
@@ -196,7 +214,6 @@ void app_time_service_poll(bool idle) {
     time_t now = time(NULL);
     // 节奏固定 6 小时：network_service 会复用当前承载，或按路由短时建立它。
     // Keep the six-hour cadence; network_service reuses the active bearer or starts the selected one.
-    uint64_t interval = CLOCK_INTERVAL;
     // 记录比时钟超前（时钟被调回）按刚校准处理，避免追赶式联网；时钟无效只允许开机首试。
     // 重试节奏由 next_attempt_us（5 分钟，单调时钟）与开机上限承担；持久化的 tsync_try
     // 只做记录，读回来会破坏测试锁定的 6 小时节奏。
@@ -205,9 +222,7 @@ void app_time_service_poll(bool idle) {
     // next_attempt_us (5 minutes, monotonic) and the boot cap; the persisted tsync_try stays a
     // record only — reading it back would break the tested six-hour cadence.
     if (app_time_sync_clock_valid((uint32_t)now)) {
-        if (!app_time_sync_record_usable((uint32_t)now, (uint32_t)s_last_sync)) return;
-        if (s_last_sync && (uint64_t)now >= s_last_sync && (uint64_t)now - s_last_sync < interval)
-            return;
+        if (!app_time_sync_due((uint32_t)now, (uint32_t)s_last_sync, 0)) return;
     } else if (s_boot_attempts != 0) {
         return;
     }

@@ -737,6 +737,9 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     } else {
         periph_resume();
     }
+    // 整段浅睡结束后再校正系统时间，不打断按键采样或改变单调计时的关机期限。
+    // Reconcile once per lock wait, outside key sampling and the monotonic shutdown deadline.
+    (void)app_time_service_restore_rtc();
     network_service_resume_after_sleep();
     app_settings_set_last_wake((uint8_t)(wake == APP_WAKE_TIMEOUT ? APP_WAKE_NONE : wake));
     (void)device_power_key_sampler_enable(key_sampling);
@@ -818,7 +821,7 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     if (!app_lifecycle_prepare_poweroff()) return ESP_ERR_INVALID_STATE;
     power_history_flush();
     const bool key_sampling = device_power_key_sampler_enable(false);
-    (void)app_sync_time_to_pmu();
+    app_time_service_flush_pending();
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_OFF);
     (void)device_power_batt_log_flush(250);
     system_log_critical("POWER", "enter_host_sleep mode=%d", (int)mode);
@@ -865,26 +868,8 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
     return err;
 }
 
-esp_err_t app_sync_time_to_pmu(void) {
-    time_t now = time(NULL);
-    if (now < 946684800 || now > 4102444799U) {
-        ESP_LOGW(TAG, "skip PMU time sync: system clock invalid");
-        return ESP_ERR_INVALID_STATE;
-    }
-    uint32_t seconds = (uint32_t)now;
-    uint8_t payload[4] = {
-        (uint8_t)(seconds & 0xff),
-        (uint8_t)((seconds >> 8) & 0xff),
-        (uint8_t)((seconds >> 16) & 0xff),
-        (uint8_t)((seconds >> 24) & 0xff),
-    };
-    esp_err_t err = device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
-    ESP_LOGI(TAG, "PMU time sync before power action: %s", esp_err_to_name(err));
-    return err;
-}
-
 void app_restart_host(void) {
-    (void)app_sync_time_to_pmu();
+    app_time_service_flush_pending();
     rp_restart_note_record(RP_RESTART_HOST_NORMAL, PMU_ACTION_HOST_NORMAL_RESTART, 0x5052, 0, 0, "app_restart_host");
     system_log_critical("POWER", "app_restart_host");
     (void)system_log_flush(300);
@@ -918,6 +903,8 @@ void enter_lock_and_sleep(
         ESP_LOGW(TAG, "lock postponed while transfer is busy");
         return;
     }
+    // 先收下刚完成的校时，让首帧时钟也使用新时间。/ Commit completed syncs before drawing the first clock frame.
+    app_time_service_flush_pending();
     // 浅睡唤醒后可能仍需 PIN 验证；校准锁由整个锁屏会话持有。
     // Waking can still require PIN verification; keep calibration locked for the whole session.
     device_power_batt_calibration_lock(true);

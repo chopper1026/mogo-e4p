@@ -64,11 +64,7 @@ app_wake_source_t app_last_wake_source(void);
 /// 深睡在无 PMU EN 的板上自动升级为原厂式电源键脉冲断电，此后长按电源键约 1 秒开机。
 /// Park peripherals and sync before host sleep/off; success does not return, failure restores peripherals and returns an error with reader/PIN context intact. Deep sleep escalates to the factory-style power-key pulse power-off on boards without PMU EN; booting afterwards takes a one-second power-key hold.
 esp_err_t app_enter_host_sleep(app_sleep_mode_t mode);
-/// 将当前系统时间写入常供电 PMU RTC；主控断电后由 PMU 继续走时。
-/// Sync system time to the always-on PMU RTC so it keeps ticking while the host is off.
-esp_err_t app_sync_time_to_pmu(void);
-/// 让 PMU 正常重启主控；先保存 RTC，调用后不会返回。
-/// Ask the PMU for a normal host restart after preserving RTC; does not return.
+/// 正常重启前只交接已完成的校时。/ Only commit completed time updates before restarting.
 void app_restart_host(void);
 
 #ifdef __cplusplus

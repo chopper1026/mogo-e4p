@@ -183,6 +183,8 @@ esp_err_t wifi_transfer_sync_time_online_manual(uint32_t *utc_seconds);
 esp_err_t wifi_transfer_sync_time_auto(uint32_t *utc_seconds);
 /// 主循环消费成功校准事件，用于 PMU/NVS 交接。/ Consume successful sync events on the main loop for PMU/NVS handoff.
 bool wifi_transfer_take_time_sync(uint32_t *utc_seconds);
+/// 领取网页设置时间事件，不影响自动校时记录。/ Consume a browser clock edit separately from network sync.
+bool wifi_transfer_take_clock_set(void);
 /// 取消在途后台对时（只打断 automatic 任务），睡眠/升级/传书进页前调用。
 /// Cancel an in-flight background sync (automatic runs only); call before sleep, an update or
 /// entering the transfer page.

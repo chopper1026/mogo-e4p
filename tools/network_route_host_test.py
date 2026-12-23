@@ -845,6 +845,7 @@ int main(void) {
     s_network_use = NETWORK_USE_OTA_MANUAL; cell_recovers = true; clock_utc = 0;
     assert(online(&owned) && s_network_lease.owns_cellular && cell_starts == 1);
     assert(!cellular.enabled && s_network_lease.use == NETWORK_USE_OTA_MANUAL && sync_calls == 1 && time_notes == 1);
+    assert(atomic_exchange(&s_cellular_time_pending,0)==1704067200);
     release_ota(); assert(cell_stops == 1 && !cellular.running && !cellular.enabled);
     reset_ota(NETWORK_ROUTE_CELLULAR);
     s_network_use = NETWORK_USE_OTA_MANUAL; deny_registration = true;

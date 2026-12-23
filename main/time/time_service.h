@@ -4,6 +4,11 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+/// 开机和浅睡结束时用有效的 PCF8563 校正系统，返回是否已调整。
+/// Correct system time from a valid PCF8563 at boot and after light sleep. Return true on adjustment.
+bool app_time_service_restore_rtc(void);
+/// 主循环只交接已完成的校时，不发起联网。/ Commit completed clock updates on the main loop without starting a connection.
+void app_time_service_flush_pending(void);
 /// 空闲时启动有界后台对时；主循环独占 PMU 与 NVS 的交接。
 /// Start bounded background sync while idle; the main loop alone hands time to PMU/NVS.
 void app_time_service_poll(bool idle);

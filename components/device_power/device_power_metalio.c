@@ -117,6 +117,9 @@ static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_bq;
 static i2c_master_dev_handle_t s_cx;
 static i2c_master_dev_handle_t s_rtc;
+// 写入失败后旧日期仍可能合法，本轮开机内等下次成功写入再采信。
+// A failed write may leave a plausible old date. Ignore it until the next successful write this boot.
+static bool s_rtc_write_failed;
 
 static bool s_ready;
 static pmu_snapshot_t s_snap;
@@ -1192,7 +1195,7 @@ static esp_err_t rtc_read(struct tm* out, bool* valid) {
 
 esp_err_t device_power_read_rtc(uint32_t *utc_seconds) {
     if (!utc_seconds) return ESP_ERR_INVALID_ARG;
-    if (!s_ready || !s_rtc) return ESP_ERR_INVALID_STATE;
+    if (!s_ready || !s_rtc || s_rtc_write_failed) return ESP_ERR_INVALID_STATE;
     struct tm day;
     bool valid = false;
     esp_err_t error = rtc_read(&day, &valid);
@@ -1216,7 +1219,9 @@ static esp_err_t rtc_write(time_t now) {
         dec_to_bcd((uint8_t)(tm.tm_mon + 1)),
         dec_to_bcd((uint8_t)(year - 2000)),
     };
-    return dev_write(s_rtc, PCF_REG_SECONDS, r, sizeof(r));
+    esp_err_t err = dev_write(s_rtc, PCF_REG_SECONDS, r, sizeof(r));
+    s_rtc_write_failed = err != ESP_OK;
+    return err;
 }
 
 static void poll_key(void) {

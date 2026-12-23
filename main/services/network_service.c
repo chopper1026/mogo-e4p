@@ -90,6 +90,9 @@ esp_err_t network_service_sync_time_on_lease(network_lease_t *lease, uint32_t *u
     bool expected = false;
     if (!atomic_compare_exchange_strong(&s_time_active, &expected, true)) return ESP_ERR_INVALID_STATE;
     const esp_err_t err = sync_time_on_lease(lease, utc_seconds, cancelled);
+    // 升级借用蜂窝连接校时也需交还主循环写 RTC。/ Hand cellular OTA time to the main loop for the same RTC update as Wi-Fi.
+    if (err == ESP_OK && lease->bearer == NETWORK_BEARER_CELLULAR)
+        atomic_store(&s_cellular_time_pending, *utc_seconds);
     atomic_store(&s_time_active, false);
     return err;
 }

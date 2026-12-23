@@ -650,6 +650,7 @@ static bool s_config_busy;
 // Time sync owns SNTP/temporary WiFi; wait for cleanup before network teardown or sleep.
 static bool s_time_active, s_time_automatic, s_time_cancel;
 static uint32_t s_time_pending_utc;
+static bool s_browser_clock_pending;
 static bool cancel_time_sync(bool automatic_only) {
     portENTER_CRITICAL(&s_lock);
     bool active = s_time_active;
@@ -2246,6 +2247,14 @@ static esp_err_t highlights_download_all_handler(httpd_req_t *req) {
     return err;
 }
 
+bool wifi_transfer_take_clock_set(void) {
+    portENTER_CRITICAL(&s_lock);
+    const bool pending = s_browser_clock_pending;
+    s_browser_clock_pending = false;
+    portEXIT_CRITICAL(&s_lock);
+    return pending;
+}
+
 static esp_err_t clock_handler(httpd_req_t *req) {
     if (!management_request(req)) return respond_error(req, 403);
     if (req->content_len < 12 || req->content_len > 48) return respond_error(req, 400);
@@ -2253,12 +2262,15 @@ static esp_err_t clock_handler(httpd_req_t *req) {
     if (!recv_small_body(req, body, sizeof(body))) return respond_error(req, 400);
     cJSON *json = cJSON_Parse(body);
     const cJSON *epoch = json ? cJSON_GetObjectItemCaseSensitive(json, "epoch") : NULL;
-    if (!cJSON_IsNumber(epoch) || epoch->valuedouble < 1704067200 || epoch->valuedouble > 4102444800.0) {
+    if (!cJSON_IsNumber(epoch) || epoch->valuedouble < 1704067200 || epoch->valuedouble >= 4102444800.0) {
         cJSON_Delete(json); return respond_error(req, 400);
     }
     struct timeval tv = {.tv_sec = (time_t)epoch->valuedouble};
     cJSON_Delete(json);
     if (settimeofday(&tv, NULL)) return respond_error(req, 500);
+    portENTER_CRITICAL(&s_lock);
+    s_browser_clock_pending = true;
+    portEXIT_CRITICAL(&s_lock);
     return wifi_response(req, "200 OK", "{\"ok\":true}");
 }
 static esp_err_t titles_handler(httpd_req_t *req) {

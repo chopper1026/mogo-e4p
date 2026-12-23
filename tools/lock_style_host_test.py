@@ -164,6 +164,7 @@ static unsigned time_cancels;
 static void pico_ota_auto_cancel(void){}
 static void app_weather_cancel_join(void){}
 static void app_time_service_cancel(void){++time_cancels;}
+static void app_time_service_flush_pending(void){assert(time_cancels);}
 static int64_t esp_timer_get_time(void){return 2000000;}
 static bool lock_screen_restore(uint8_t *fb){if(style==APP_LOCK_STYLE_CLOCK||!cache_ok||cached_style!=style)return false;memset(fb,0x10+style,FRAME_BYTES);return true;}
 static void lock_screen_authenticate(void *h,void *tp,void *acc,bool boot){assert(calibration_locked&&(boot||lock_commits>=1));(void)h;assert(tp==(void*)2&&acc==(void*)1);assert(pin);assert(boot==boot_cache);assert(pixels[0]==(draw_ok?0x10+style:0xfe));++auths;}

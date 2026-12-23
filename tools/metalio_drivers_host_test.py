@@ -453,6 +453,7 @@ static esp_err_t nvs_commit(nvs_handle_t h) {
 }
 static void nvs_close(nvs_handle_t h) {(void)h;}
 
+static bool s_rtc_write_failed;
 static unsigned clock_sets, uv_log_events;
 static void batt_log_undervoltage(int64_t now,uint16_t mv,bool have_i,int16_t ma,uint8_t status) {
     (void)now;(void)ma;assert(mv<=3100 && have_i && !(status&7));++uv_log_events;
@@ -572,6 +573,9 @@ int main(void){
     assert(device_power_read_rtc(NULL)==ESP_ERR_INVALID_ARG);
     assert(device_power_read_rtc(&read_utc)==ESP_OK&&read_utc==(uint32_t)values[sizeof(values)/sizeof(*values)-1]);
     assert(clock_sets==rtc_sets&&tx_count==rtc_tx+1&&!memcmp(&previous_snapshot,&s_snap,sizeof(s_snap)));
+    fail_reg=PCF_REG_SECONDS;fail_writes=1;
+    assert(rtc_write(values[1])==ESP_FAIL && device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE);
+    assert(rtc_write(values[1])==ESP_OK && device_power_read_rtc(&read_utc)==ESP_OK && read_utc==values[1]);
     read_utc=123;s_ready=false;assert(device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE&&read_utc==123);s_ready=true;
     s_rtc->regs[2]|=0x80;
     assert(device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE&&read_utc==123);
@@ -756,7 +760,8 @@ typedef struct { int64_t older_us, latest_us; } device_power_key_releases_t;
 typedef enum {APP_WAKE_NONE,APP_WAKE_KEY,APP_WAKE_PICKUP,APP_WAKE_TIMEOUT} app_wake_source_t;
 typedef struct {bool jobs_ready,ble_stopped;} app_lifecycle_light_t;
 static bool jobs_ready=true, ble_stopped=true, pickup_setting=true, key_pending;
-static unsigned cellular_service_resumes, wifi_transfer_resumes;
+static unsigned cellular_service_resumes, wifi_transfer_resumes, rtc_restores;
+static bool app_time_service_restore_rtc(void){++rtc_restores;return true;}
 static void network_service_resume_after_sleep(void){++cellular_service_resumes;++wifi_transfer_resumes;}
 static unsigned suspend_count,resume_count,ioe_wake_count,sleep_count,key_polls,cache_restores,pclk_wake_resets,last_wake;
 static int scenario;
@@ -978,7 +983,7 @@ static app_wake_source_t sleep_wait_as_locked(sc7a20h_handle_t acc,int64_t deadl
     return wake;
 }
 static void reset_sleep(int next){
-    model_reset();now_us=1000;shared_irq=true;scenario=next;
+    model_reset();now_us=1000;shared_irq=true;scenario=next;rtc_restores=0;
     jobs_ready=ble_stopped=pickup_setting=true;key_pending=false;
     key_sampling=true;clock_style=false;clock_ticks=clock_refreshes=0;
     double_power=power_held=false;power_clicks=consumed_lock_presses=0;power_action=DEVICE_POWER_KEY_NONE;
@@ -1022,13 +1027,13 @@ int main(void){
     assert(suspend_count==1 && resume_count==1 && !ioe_wake_count && !acc->powered && irq_type==GPIO_INTR_LOW_LEVEL);
     assert(key_sampling);
     for(int n=1;n<=2;++n){reset_sleep(n);assert(app_light_sleep_wait(acc)==APP_WAKE_PICKUP && !sleep_count && last_wake==APP_WAKE_PICKUP);}
-    reset_sleep(3);assert(app_light_sleep_wait(acc)==APP_WAKE_PICKUP && sleep_count==2);
+    reset_sleep(3);assert(app_light_sleep_wait(acc)==APP_WAKE_PICKUP && sleep_count==2 && rtc_restores==1);
     reset_sleep(4);ble_stopped=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && !sleep_count);
     check_trace(0,0,0,SLEEP_TRACE_KEY);
 #if CONFIG_APP_SLEEP_DIAGNOSTICS
     assert(saved_trace().ble_blocked);
 #endif
-    reset_sleep(0);jobs_ready=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && !suspend_count && !resume_count && !wake_calls);
+    reset_sleep(0);jobs_ready=false;assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && !rtc_restores && !suspend_count && !resume_count && !wake_calls);
     check_trace(0,0,0,SLEEP_TRACE_JOBS_BUSY);
     reset_sleep(0);fail_reg=0x25;fail_writes=1;
     assert(app_light_sleep_wait(acc)==APP_WAKE_KEY && sleep_count==1 && irq_type==GPIO_INTR_LOW_LEVEL && !acc->powered);
