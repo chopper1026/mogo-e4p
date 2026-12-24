@@ -75,10 +75,10 @@ python3 tools/run_reader_baseline.py
 - 构建环境未通过上述版本、路径和目标检查时，不运行完整宿主回归、不启动冷构建、不刷机；报告缺失项后先修复环境。/ If the version, path, or target checks above fail, do not run the full host regression, start a cold build, or flash; report the missing check and fix the environment first.
 
 
-### 主题、天气与菜单栏背景备用线路 / Theme, weather and nav background backup origin
+### 主题、天气与菜单栏背景及天气备用线路 / Theme, weather, nav background and weather backup origin
 
-备用线路只用于首页主题、天气与菜单栏背景。默认不配置国内地址，仍只访问官网。部署纽约签名服务、国内只读节点并验证健康状态后，使用真实公网 IPv4、端口和 SEC1 未压缩 P-256 公钥（`04` 开头、130 个小写十六进制字符），分别设置 `MOGO_THEME_MIRROR_IPV4`、`MOGO_THEME_MIRROR_PORT`（默认 8080）、`MOGO_THEME_SIGNER_HEX`。本地 `menuconfig` 可直接配置；也可把同名环境变量传给 `python3 tools/theme_mirror_config.py build/theme-mirror.defaults`，在**新的**构建目录和 sdkconfig 上，将该文件作为 `sdkconfig.defaults` 之后的叠加配置。已有 sdkconfig 会覆盖 defaults。正式 OTA 构建从同名 Actions Variables 读取，勿将签名私钥放入固件、CI 或仓库；未配置不会获得备用下载能力。
-The optional mirror serves only theme, weather and navigation backgrounds and uses public build parameters. Use a fresh build/config when applying generated defaults. A synchronized clock is required to trust a signed backup manifest. Test Wi-Fi and cellular on hardware before release.
+备用线路用于首页主题、天气与菜单栏签名背景镜像，以及天气服务的 4 个公开只读接口（`/api/v2/components`、`locations`、`auto-location`、`forecast`）。默认不配置国内地址，仍只访问官网。部署纽约签名服务、国内只读边缘节点并验证健康状态后，使用真实公网 IPv4、端口和 SEC1 未压缩 P-256 公钥（`04` 开头、130 个小写十六进制字符），分别设置 `MOGO_THEME_MIRROR_IPV4`、`MOGO_THEME_MIRROR_PORT`（默认 8080）、`MOGO_THEME_SIGNER_HEX`。天气备用通道复用同一 IPv4 与端口，仅在主站传输失败或非业务网关 5xx 时自动降级并在 RAM 保持 15 分钟熔断记忆，且不采信明文 HTTP 的 `Date` 响应头。本地 `menuconfig` 可直接配置；也可把同名环境变量传给 `python3 tools/theme_mirror_config.py build/theme-mirror.defaults`，在**新的**构建目录和 sdkconfig 上，将该文件作为 `sdkconfig.defaults` 之后的叠加配置。已有 sdkconfig 会覆盖 defaults。正式 OTA 构建从同名 Actions Variables 读取，勿将签名私钥放入固件、CI 或仓库；未配置不会获得备用下载或天气备用能力。
+The optional mirror serves signed theme, weather and navigation backgrounds as well as the four read-only weather endpoints (`/api/v2/components`, `locations`, `auto-location`, `forecast`) over the same public build parameters. Weather failover triggers only on primary transport failures or non-business gateway 5xx with a 15-minute in-RAM hold, and never trusts plain HTTP `Date` headers. Use a fresh build/config when applying generated defaults. A synchronized clock is required to trust a signed backup manifest. Test Wi-Fi and cellular on hardware before release.
 
 ## 改动入口 / Where to work
 

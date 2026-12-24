@@ -34,6 +34,7 @@
 #include "network_service.h"
 #include "network_http.h"
 #include "../diagnostics/network_diagnostics.h"
+#include <arpa/inet.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,13 +44,22 @@
 #ifndef CONFIG_PICO_COMPONENT_API_ORIGIN
 #define CONFIG_PICO_COMPONENT_API_ORIGIN "https://mogo.mantake.shop"
 #endif
+#ifndef CONFIG_MOGO_THEME_MIRROR_IPV4
+#define CONFIG_MOGO_THEME_MIRROR_IPV4 ""
+#endif
+#ifndef CONFIG_MOGO_THEME_MIRROR_PORT
+#define CONFIG_MOGO_THEME_MIRROR_PORT 8080
+#endif
 #define WEATHER_DEFER_US (5LL * 1000000)
 #define WEATHER_RETRY_US (5LL * 60 * 1000000)
+#define WEATHER_BACKUP_HOLD_US (15LL * 60 * 1000000)
 #define WEATHER_SESSION_US (45LL * 1000000)
 #define WEATHER_CONNECT_US (6LL * 1000000)
 #define WEATHER_RESPONSE_US (5LL * 1000000)
 #define WEATHER_CELLULAR_CONNECT_US (20LL * 1000000)
 #define WEATHER_CELLULAR_RESPONSE_US (10LL * 1000000)
+#define WEATHER_BACKUP_CONNECT_MS 1000
+#define WEATHER_BACKUP_CELLULAR_CONNECT_MS 3000
 #define WEATHER_IO_POLL_MS 200
 #define WEATHER_TASK_STACK_BYTES 8192u
 typedef struct weather_search_batch {
@@ -101,7 +111,7 @@ static unsigned s_search_generation, s_requested_search_generation, s_requested_
 static atomic_bool s_busy, s_cancel;
 static bool s_fetch_after_cancel;
 static SemaphoreHandle_t s_done;
-static int64_t s_next_attempt, s_deadline;
+static int64_t s_next_attempt, s_deadline, s_primary_blocked_until;
 static int32_t s_display_day;
 static bool s_display_valid;
 static weather_clock_t s_clock, s_requested_clock;
@@ -146,6 +156,7 @@ void app_weather_init(void) {
     if (s_loaded) return;
     s_loaded = true;
     s_clock = (weather_clock_t){0};
+    s_primary_blocked_until = 0;
     s_view.state = APP_WEATHER_IDLE;
     s_view.auto_refresh = true;
     nvs_handle_t h;
@@ -211,35 +222,72 @@ static esp_err_t weather_date_header(esp_http_client_event_t *event) {
     header->seen = true;
     return ESP_OK;
 }
-static bool http_get_once(const char *path, char *body, weather_clock_t *response_clock,
-                          network_bearer_t bearer, bool *retryable) {
-    *retryable = false;
-    body[0] = 0;
-    weather_date_header_t header = {0};
-    if (response_clock) *response_clock = (weather_clock_t){0};
-    char url[1024];
+static bool weather_backup_configured(void) {
+    struct in_addr addr;
+    return CONFIG_MOGO_THEME_MIRROR_PORT >= 1 && CONFIG_MOGO_THEME_MIRROR_PORT <= 65535 &&
+           inet_pton(AF_INET, CONFIG_MOGO_THEME_MIRROR_IPV4, &addr) == 1;
+}
+static bool weather_build_url(bool backup, const char *path, char *url, size_t cap) {
+    if (backup) {
+        if (!weather_backup_configured()) return false;
+        int n = snprintf(url, cap, "http://%s:%u/api/v2%s", CONFIG_MOGO_THEME_MIRROR_IPV4,
+                         (unsigned)CONFIG_MOGO_THEME_MIRROR_PORT, path);
+        return n > 0 && (size_t)n < cap;
+    }
     const char *origin = CONFIG_PICO_COMPONENT_API_ORIGIN;
     size_t origin_length = strlen(origin);
     if (strncmp(origin, "https://", 8) || origin_length < 9 || origin_length > 200 ||
         strchr(origin + 8, '/') || strchr(origin + 8, '?') || strchr(origin + 8, '#') ||
-        strchr(origin + 8, '@') || cancelled()) return false;
-    if (snprintf(url, sizeof(url), "%s/api/v2%s", origin, path) >= (int)sizeof(url)) return false;
+        strchr(origin + 8, '@')) return false;
+    int n = snprintf(url, cap, "%s/api/v2%s", origin, path);
+    return n > 0 && (size_t)n < cap;
+}
+// 仅网关 5xx 且不含平台业务错误码时才视为边缘/链路故障并允许降级。
+// Only gateway 5xx without a platform error code indicates an edge/link outage eligible for failover.
+static bool weather_can_failover_status(int status, const char *body) {
+    if (status < 500 || status > 599) return false;
+    char code[65];
+    weather_error_code(body, strlen(body), code, sizeof(code));
+    return !code[0];
+}
+static bool http_get_once(bool backup, const char *path, char *body, weather_clock_t *response_clock,
+                          network_bearer_t bearer, bool *retryable, bool *failover, int *status_out) {
+    *retryable = false;
+    *failover = false;
+    if (status_out) *status_out = 0;
+    body[0] = 0;
+    weather_date_header_t header = {0};
+    if (response_clock) *response_clock = (weather_clock_t){0};
+    char url[1024];
+    if (cancelled() || !weather_build_url(backup, path, url, sizeof(url))) return false;
     const int64_t connect_us = bearer == NETWORK_BEARER_CELLULAR
         ? WEATHER_CELLULAR_CONNECT_US : WEATHER_CONNECT_US;
     const int64_t response_us = bearer == NETWORK_BEARER_CELLULAR
         ? WEATHER_CELLULAR_RESPONSE_US : WEATHER_RESPONSE_US;
     int64_t started = esp_timer_get_time();
     esp_http_client_config_t config = {
-        .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = (int)(connect_us / 1000), .is_async = true,
+        .url = url,
+        .crt_bundle_attach = backup ? NULL : esp_crt_bundle_attach,
+        .timeout_ms = backup ? (bearer == NETWORK_BEARER_CELLULAR
+            ? WEATHER_BACKUP_CELLULAR_CONNECT_MS : WEATHER_BACKUP_CONNECT_MS)
+            : (int)(connect_us / 1000),
+        .is_async = !backup,
         .disable_auto_redirect = true, .buffer_size = 1024, .buffer_size_tx = 1024,
-        .event_handler = response_clock ? weather_date_header : NULL, .user_data = &header,
+        // 明文备用通道不采信 Date 响应头，避免篡改天气参照时钟。
+        // Never trust Date headers from the plain HTTP backup channel as a clock reference.
+        .event_handler = (!backup && response_clock) ? weather_date_header : NULL,
+        .user_data = &header,
     };
-    esp_err_t init_error;
-    esp_http_client_handle_t client = network_http_client_init(&config, bearer, &s_http_session, &init_error);
+    esp_err_t init_error = ESP_OK;
+    esp_http_client_handle_t client = backup
+        ? esp_http_client_init(&config)
+        : network_http_client_init(&config, bearer, &s_http_session, &init_error);
     if (!client) {
+        if (backup) init_error = ESP_ERR_NO_MEM;
         if (init_error == ESP_ERR_NO_MEM) result_notice(APP_WEATHER_FAILED, "内存不足，请稍后重试");
-        *retryable = init_error == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME && !cancelled();
+        bool dns_err = !backup && init_error == ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME && !cancelled();
+        *retryable = dns_err;
+        *failover = dns_err;
         network_diagnostics_http_failure("weather", NULL, "init", init_error, bearer);
         return false;
     }
@@ -247,6 +295,7 @@ static bool http_get_once(const char *path, char *body, weather_clock_t *respons
     esp_http_client_set_header(client, "Accept-Encoding", "identity");
     bool ok = false;
     bool transport_error;
+    bool status_failover = false;
     const char *phase = "open";
     long result = ESP_FAIL;
     esp_err_t opened = ESP_FAIL;
@@ -299,35 +348,88 @@ static bool http_get_once(const char *path, char *body, weather_clock_t *respons
             if (ok) transport_error = false;
             if (ok && !cancelled() && !memchr(body, 0, used)) {
                 int status = esp_http_client_get_status_code(client);
+                if (status_out) *status_out = status;
                 if (status != 200) {
                     phase = "status"; result = status;
-                    api_error(status, body); ok = false;
+                    ok = false;
+                    status_failover = weather_can_failover_status(status, body);
+                    if (!status_failover) api_error(status, body);
                 }
             } else ok = false;
         }
     }
     ok = ok && !cancelled();
-    *retryable = !ok && !cancelled() && transport_error;
-    if (!cancelled()) network_http_note_result(&s_http_session, !transport_error);
+    bool cert_rejected = false;
+    if (!backup && transport_error) {
+        // TLS 证书校验失败不是主站不可达，禁止降级至明文备用通道。
+        // TLS certificate rejection is not an origin outage; never fail over to plain HTTP.
+        int tls_flags = 0;
+        (void)esp_http_client_get_and_clear_last_tls_error(client, NULL, &tls_flags);
+        cert_rejected = tls_flags != 0;
+    }
+    *retryable = !ok && !cancelled() && transport_error && !cert_rejected;
+    *failover = !ok && !cancelled() && ((transport_error && !cert_rejected) || status_failover);
+    if (!backup && !cancelled()) network_http_note_result(&s_http_session, !transport_error);
     if (!ok && !atomic_load(&s_cancel))
         network_diagnostics_http_failure("weather", client, phase, result, bearer);
     if (ok) network_diagnostics_http_response("weather", client, strlen(body));
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
-    if (ok && response_clock) *response_clock = header.clock;
+    if (ok && !backup && response_clock) *response_clock = header.clock;
     return ok;
 }
 static bool http_get(const char *path, char *body, weather_clock_t *response_clock,
                      network_bearer_t bearer) {
-    const unsigned attempts = bearer == NETWORK_BEARER_CELLULAR ? 2 : 1;
+    const bool has_backup = weather_backup_configured();
+    const bool prefer_backup = has_backup && s_primary_blocked_until > 0 &&
+                               esp_timer_get_time() < s_primary_blocked_until;
+    if (prefer_backup) {
+        bool retryable = false, failover = false;
+        int status = 0;
+        if (http_get_once(true, path, body, response_clock, bearer, &retryable, &failover, &status))
+            return true;
+        if (!failover || cancelled()) {
+            if (status >= 500 && status <= 599) api_error(status, body);
+            return false;
+        }
+        // 备用链路异常时清除熔断并回试主站，避免卡死在单边故障。
+        // Clear the hold and probe primary if backup fails, preventing a stuck failover.
+        s_primary_blocked_until = 0;
+        status = 0;
+        if (http_get_once(false, path, body, response_clock, bearer, &retryable, &failover, &status))
+            return true;
+        if (status >= 500 && status <= 599) api_error(status, body);
+        return false;
+    }
+    // 熔断窗口外优先主站；未配置备用时保留 4G 同租约单次重连，已配置备用时主站故障直接切换以守住总预算。
+    // Prefer primary outside the hold window; keep one cellular retry without backup, or fail over directly within budget.
+    const unsigned attempts = (!has_backup && bearer == NETWORK_BEARER_CELLULAR) ? 2 : 1;
+    bool failover = false;
+    int status = 0;
     for (unsigned attempt = 0; attempt < attempts && !cancelled(); ++attempt) {
-        bool retryable;
-        if (http_get_once(path, body, response_clock, bearer, &retryable)) return true;
+        bool retryable = false;
+        failover = false;
+        status = 0;
+        if (http_get_once(false, path, body, response_clock, bearer, &retryable, &failover, &status)) {
+            s_primary_blocked_until = 0;
+            return true;
+        }
         if (!retryable || attempt + 1 == attempts || cancelled()) break;
         // 同一租约内仅重新建立一次连接；不重试业务错误，也不延长整个会话。
         // Retry one fresh connection on the same lease, within the original session deadline.
         vTaskDelay(pdMS_TO_TICKS(200));
     }
+    if (has_backup && failover && !cancelled()) {
+        bool retryable = false, backup_failover = false;
+        int backup_status = 0;
+        if (http_get_once(true, path, body, response_clock, bearer, &retryable, &backup_failover, &backup_status)) {
+            s_primary_blocked_until = esp_timer_get_time() + WEATHER_BACKUP_HOLD_US;
+            return true;
+        }
+        if (backup_status >= 500 && backup_status <= 599) api_error(backup_status, body);
+        return false;
+    }
+    if (status >= 500 && status <= 599) api_error(status, body);
     return false;
 }
 static void search_free_batches(weather_search_batch_t **list) {

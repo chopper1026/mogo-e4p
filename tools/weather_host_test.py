@@ -112,6 +112,13 @@ void network_service_release(network_lease_t *lease) {
         "tools/weather_service_host_test.c", str(network_stub), "main/services/weather_model.c", str(cjson),
         *http_objects, "-lm", "-o", str(binary)], cwd=ROOT, env=env, check=True)
     subprocess.run([str(binary)], env=env, check=True)
+    backup_binary = work / "service_backup"
+    subprocess.run(compiler + flags + ["-I" + str(stubs)] + includes + ["-Imain/time", "-Imain/ota",
+        '-DCONFIG_MOGO_THEME_MIRROR_IPV4="124.222.178.203"', "-DCONFIG_MOGO_THEME_MIRROR_PORT=16717",
+        "-DWEATHER_TEST_BACKUP_MODE=1",
+        "tools/weather_service_host_test.c", str(network_stub), "main/services/weather_model.c", str(cjson),
+        *http_objects, "-lm", "-o", str(backup_binary)], cwd=ROOT, env=env, check=True)
+    subprocess.run([str(backup_binary)], env=env, check=True)
     subprocess.run([os.sys.executable, str(ROOT / "tools/weather_raster_host_test.py")], cwd=ROOT, env=env, check=True)
     subprocess.run([os.sys.executable, str(ROOT / "tools/weather_navigation_host_test.py")], cwd=ROOT, env=env, check=True)
     subprocess.run([os.sys.executable, str(ROOT / "tools/home_components_host_test.py")], cwd=ROOT, env=env, check=True)

@@ -58,6 +58,9 @@ static int io_timeout_ms;
 static char *alphanumeric_forecast;
 static bool stall_http_connect,cancel_http_connect;
 static unsigned failed_opens,open_calls;
+static unsigned primary_calls,backup_calls;
+static bool fail_primary_open,fail_backup_open,primary_gateway_502,backup_gateway_502;
+static int primary_tls_flags;
 static unsigned partial_response_failures;
 static bool trace_endpoints;
 static unsigned endpoints[8], endpoint_count;
@@ -71,7 +74,7 @@ static bool cancel_before_lock;
 static pmu_snapshot_t battery={80};
 struct FakeHttp {
     const char *body,*date;size_t size,at;int status;char payload[WEATHER_BODY_LIMIT+1];
-    bool forecast,headers_sent,partial_failure;
+    bool forecast,headers_sent,partial_failure,backup;
     int (*event_handler)(esp_http_client_event_t *);
     void *user_data;
 };
@@ -146,21 +149,38 @@ esp_err_t wifi_transfer_start(const wifi_transfer_cfg_t *cfg){
 }
 void wifi_transfer_stop(void){assert(worker);++stops;network_state=WIFI_TRANSFER_STOPPED;}
 int esp_crt_bundle_attach(void *p){(void)p;return 0;}
+esp_err_t esp_http_client_get_and_clear_last_tls_error(esp_http_client_handle_t h,int *e,int *flags){
+    if(e)*e=0;
+    if(flags)*flags=(h&&!h->backup)?primary_tls_flags:0;
+    return ESP_OK;
+}
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *c){
-    assert(worker&&c->disable_auto_redirect&&c->crt_bundle_attach&&
-        c->timeout_ms==(weather_test_cellular?20000:6000)&&c->is_async);
-    if(weather_test_cellular) {
-        assert(c->common_name&&!strcmp(c->common_name,"mogo.mantake.shop")&&!c->skip_cert_common_name_check);
-        unsigned endpoint=strstr(c->url,"https://" NETWORK_HTTP_TEST_FIRST ":443/")?1:2;
-        assert(endpoint==1||strstr(c->url,"https://" NETWORK_HTTP_TEST_SECOND ":443/"));
-        if(trace_endpoints){assert(endpoint_count<8);endpoints[endpoint_count++]=endpoint;}
+    bool is_backup=!strncmp(c->url,"http://124.222.178.203:16717/api/v2/components",
+                            strlen("http://124.222.178.203:16717/api/v2/components"));
+    if(is_backup) {
+        assert(worker&&c->disable_auto_redirect&&!c->crt_bundle_attach&&!c->is_async&&!c->common_name&&
+            !c->event_handler&&c->timeout_ms==(weather_test_cellular?3000:1000));
+        ++backup_calls;
     } else {
-        assert(!c->common_name);
-        assert(!strncmp(c->url,"https://mogo.mantake.shop/api/v2/components",strlen("https://mogo.mantake.shop/api/v2/components")));
+        assert(worker&&c->disable_auto_redirect&&c->crt_bundle_attach&&
+            c->timeout_ms==(weather_test_cellular?20000:6000)&&c->is_async);
+        if(weather_test_cellular) {
+            assert(c->common_name&&!strcmp(c->common_name,"mogo.mantake.shop")&&!c->skip_cert_common_name_check);
+            unsigned endpoint=strstr(c->url,"https://" NETWORK_HTTP_TEST_FIRST ":443/")?1:2;
+            assert(endpoint==1||strstr(c->url,"https://" NETWORK_HTTP_TEST_SECOND ":443/"));
+            if(trace_endpoints){assert(endpoint_count<8);endpoints[endpoint_count++]=endpoint;}
+        } else {
+            assert(!c->common_name);
+            assert(!strncmp(c->url,"https://mogo.mantake.shop/api/v2/components",strlen("https://mogo.mantake.shop/api/v2/components")));
+        }
+        ++primary_calls;
     }
-    struct FakeHttp *h=calloc(1,sizeof(*h));h->status=200;++requests;
+    struct FakeHttp *h=calloc(1,sizeof(*h));h->status=200;h->backup=is_backup;++requests;
     if(partial_response_failures){--partial_response_failures;h->partial_failure=true;}
     h->event_handler=c->event_handler;h->user_data=c->user_data;
+    if((!is_backup&&primary_gateway_502)||(is_backup&&backup_gateway_502)) {
+        h->status=502;h->body="<html>Bad Gateway</html>";h->size=strlen(h->body);return h;
+    }
     if(strstr(c->url,"/auto-location")) {
         ++auto_calls;h->body=WEATHER_TEST_CITY;
         if(scenario==1){h->body="{\"code\":\"CITY_SELECTION_REQUIRED\"}";h->status=503;}
@@ -195,8 +215,10 @@ esp_err_t esp_http_client_set_header(esp_http_client_handle_t h,const char*k,con
         (!strcmp(k,"Host")&&!strcmp(v,"mogo.mantake.shop")));return ESP_OK;
 }
 esp_err_t esp_http_client_open(esp_http_client_handle_t h,int n){
-    (void)h;assert(n==0);++open_calls;
+    assert(n==0);++open_calls;
     if(cancel_http_connect){app_weather_cancel();return ESP_ERR_HTTP_EAGAIN;}
+    if(h&&!h->backup&&fail_primary_open)return ESP_FAIL;
+    if(h&&h->backup&&fail_backup_open)return ESP_FAIL;
     if(failed_opens){--failed_opens;return ESP_FAIL;}
     if(stall_http_connect)return ESP_ERR_HTTP_EAGAIN;
     if(pending_opens){--pending_opens;return ESP_ERR_HTTP_EAGAIN;}
@@ -343,7 +365,119 @@ static void weather_clocks(void) {
     assert(starts==stops&&!heap_allocs&&!pending&&!done);
     puts("PASS: weather HTTPS Date reference, clock skew, strict fallback, original expiry, monotonic delays, midnight and reboot isolation");
 }
+#ifdef WEATHER_TEST_BACKUP_MODE
+static void weather_backup_failover(void) {
+    const int64_t server = weather_timestamp("2026-11-02T00:30:00Z");
+    clock_setup(server);
+    assert(weather_backup_configured());
+
+    // 1. 主站建连失败自动降级，同会话后续请求与 15 分钟内请求直走备用；明文备用不更新天气时钟参照。
+    // Primary open failure fails over to backup; subsequent calls in session and within 15m stay on backup without updating clock reference.
+    primary_calls = backup_calls = 0;
+    fail_primary_open = true;
+    forecast_date = "Mon, 02 Nov 2026 00:35:00 GMT";
+    request(APP_WEATHER_LOCATE, NULL);
+    assert(s_view.state == APP_WEATHER_READY && s_view.has_city && s_view.has_forecast);
+    assert(primary_calls == 1 && backup_calls == 3 && s_primary_blocked_until > monotonic);
+    assert(app_weather_now() == server); // Date header from HTTP backup ignored
+
+    // 2. 14 分钟后仍在熔断期内，搜索和预报直接走备用，主站零调用。
+    // At 14 minutes still within hold window: search and fetch go directly to backup with zero primary calls.
+    monotonic += 14LL * 60 * 1000000;
+    unsigned p0 = primary_calls, b0 = backup_calls;
+    request(APP_WEATHER_SEARCH, "杭州");
+    assert(s_view.state == APP_WEATHER_READY && s_view.result_count == 8);
+    assert(primary_calls == p0 && backup_calls == b0 + 2);
+    app_weather_clear_search();
+
+    // 3. 超过 15 分钟后自动探测主站，主站恢复即切回官网并更新可信 HTTPS Date 参照。
+    // After 15 minutes the hold expires, probing primary and restoring HTTPS Date reference on recovery.
+    fail_primary_open = false;
+    monotonic += 2LL * 60 * 1000000;
+    p0 = primary_calls; b0 = backup_calls;
+    request(APP_WEATHER_FETCH, NULL);
+    assert(s_view.state == APP_WEATHER_READY && primary_calls == p0 + 2 && backup_calls == b0);
+    assert(s_primary_blocked_until == 0);
+    assert(app_weather_now() == weather_timestamp("2026-11-02T00:35:00Z"));
+
+    // 4. 主站网关 502（无平台业务码）触发降级成功。
+    // Gateway 502 without platform error code fails over to backup.
+    clock_setup(server);
+    primary_calls = backup_calls = 0;
+    primary_gateway_502 = true;
+    request(APP_WEATHER_FETCH, NULL);
+    primary_gateway_502 = false;
+    assert(s_view.state == APP_WEATHER_READY && primary_calls == 1 && backup_calls == 2);
+    assert(s_primary_blocked_until > monotonic);
+
+    // 5. 熔断期内备用节点故障，立即清熔断并回试主站成功。
+    // Backup outage during hold clears hold and probes primary successfully.
+    p0 = primary_calls; b0 = backup_calls;
+    backup_gateway_502 = true;
+    request(APP_WEATHER_FETCH, NULL);
+    backup_gateway_502 = false;
+    assert(s_view.state == APP_WEATHER_READY && backup_calls == b0 + 1 && primary_calls == p0 + 2);
+    assert(s_primary_blocked_until == 0);
+
+    // 6. 平台业务 503（有 JSON code）与 429 绝不降级备用。
+    // Platform 503 with business code and 429 never fail over to backup.
+    clock_setup(server);
+    primary_calls = backup_calls = 0;
+    scenario = 1; // CITY_SELECTION_REQUIRED (503)
+    request(APP_WEATHER_LOCATE, NULL);
+    assert(s_view.state == APP_WEATHER_CITY_REQUIRED && backup_calls == 0);
+    scenario = 3; // WEATHER_UPSTREAM_UNAVAILABLE (503)
+    request(APP_WEATHER_FETCH, NULL);
+    assert(s_view.state == APP_WEATHER_UNAVAILABLE && backup_calls == 0);
+    scenario = 5; // BUDGET_EXHAUSTED (429)
+    request(APP_WEATHER_FETCH, NULL);
+    assert(s_view.state == APP_WEATHER_UNAVAILABLE && backup_calls == 0);
+    scenario = 0;
+
+    // 7. 主站 TLS 证书校验失败绝不降级到明文 HTTP 备用。
+    // Primary TLS certificate rejection must never fail over to plain HTTP backup.
+    clock_setup(server);
+    primary_calls = backup_calls = 0;
+    fail_primary_open = true; primary_tls_flags = 1;
+    request(APP_WEATHER_FETCH, NULL);
+    fail_primary_open = false; primary_tls_flags = 0;
+    assert(s_view.state == APP_WEATHER_FAILED && primary_calls == 1 && backup_calls == 0);
+    assert(s_primary_blocked_until == 0);
+
+    // 8. 主备双双断网时不锁 15 分钟熔断，避免恢复联网后粘滞在备用。
+    // Both primary and backup transport failures leave hold unset.
+    clock_setup(server);
+    primary_calls = backup_calls = 0;
+    fail_primary_open = true; fail_backup_open = true;
+    request(APP_WEATHER_FETCH, NULL);
+    fail_primary_open = false; fail_backup_open = false;
+    assert(s_view.state == APP_WEATHER_FAILED && primary_calls == 1 && backup_calls == 1);
+    assert(s_primary_blocked_until == 0);
+
+    // 9. 4G Cellular 承载下主站 DNS 失败直接降级固定 IP 备用成功（单次预算内完成，不额外重试 DNS）。
+    // Over cellular, primary DNS failure fails over directly to pinned-IP backup without extra DNS retries.
+    clock_setup(server);
+    weather_test_cellular = true;
+    primary_calls = backup_calls = 0;
+    network_http_test_dns_reset();
+    unsigned dns_before = network_http_test_dns_calls;
+    network_http_test_dns_error = EAI_FAIL;
+    request(APP_WEATHER_FETCH, NULL);
+    unsigned dns_after = network_http_test_dns_calls;
+    network_http_test_dns_reset();
+    weather_test_cellular = false;
+    assert(s_view.state == APP_WEATHER_READY && s_view.has_forecast);
+    assert(dns_after == dns_before + 1 && primary_calls == 0 && backup_calls == 2);
+    assert(s_primary_blocked_until > monotonic);
+    assert(starts == stops && !heap_allocs && !pending && !done);
+    puts("PASS: weather backup channel failover, 15m hold, recovery, business 503/429 isolation, TLS cert guard, dual-outage reset, HTTP Date exclusion and cellular DNS failover");
+}
+#endif
 int main(void) {
+#ifdef WEATHER_TEST_BACKUP_MODE
+    weather_backup_failover();
+    return 0;
+#endif
     wall_time=weather_timestamp("2026-11-02T00:30:00Z");
     app_weather_init();assert(!s_view.enabled&&!s_view.has_city&&!requests&&s_view.auto_refresh);
     // 空偏好不建键，非默认值参与预检但不写入也不发布。/ Absent defaults allocate no key; rehearse non-default prefs without writes or publication.
