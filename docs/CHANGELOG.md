@@ -5,7 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
-- 开机和浅睡唤醒时用板载时钟校准系统时间，避免待机误差在关机或重启后继续累积。/ Correct system time from the board clock at boot and after light sleep to keep standby drift from accumulating across power cycles.
+- 开机和浅睡唤醒时用板载时钟校准系统时间，避免待机误差在关机或重启后继续累积。长时间阅读时每 30 分钟在空闲时离线检查，逐步校正小幅偏差。/ Correct system time from the board clock at boot and after light sleep to prevent drift across power cycles. During long reading sessions, check offline every 30 minutes when idle and gradually correct small offsets.
 
 - 开机引导须安装霞鹜新晰黑屏显版。推荐字体安装成功后自动用于系统界面和阅读正文。/ Setup requires LXGW Neo XiHei Screen. Installing the recommended font applies it to both menus and reading text.
 

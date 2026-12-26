@@ -30,6 +30,9 @@
 
 #define CLOCK_VALID_MIN 1704067200ULL
 #define CLOCK_VALID_MAX 4102444799ULL
+#define RTC_CHECK_US (30LL * 60 * 1000000)
+#define RTC_CONFIRM_US (2LL * 1000000)
+#define RTC_SLEW_LIMIT_SEC 10
 #define CLOCK_RETRY_US (5LL * 60 * 1000000)
 // 电量低于该百分比且未充电时不为对时开无线；油量表未知视为可以通过。
 // Below this state of charge, and while not charging, keep the radio off; an unknown gauge passes.
@@ -47,30 +50,99 @@ static int64_t s_next_attempt_us = 15000000;
 // there is no cooldown basis, so only a first attempt is allowed.
 static unsigned s_boot_attempts;
 
+// 主循环独占，两次采样之间仍可处理输入，不另设任务或唤醒源。
+// Main-loop only. Process input between samples without another task or wake source.
+static int64_t s_rtc_sample_us;
+static uint32_t s_candidate_utc;
+static time_t s_candidate_wall;
+
+static void schedule_rtc_check(void) {
+    s_candidate_utc = 0;
+    s_rtc_sample_us = esp_timer_get_time();
+}
+
+static bool valid_utc(int64_t utc) {
+    return utc >= (int64_t)CLOCK_VALID_MIN && utc <= (int64_t)CLOCK_VALID_MAX;
+}
+
+static bool set_wall_time(uint32_t utc) {
+    const struct timeval tv = {.tv_sec = (time_t)utc};
+    return settimeofday(&tv, NULL) == 0;
+}
+
 // PCF8563 只能读到整秒。相邻两秒可能只是采样跨秒，保留系统的亚秒精度。
 // Adjacent calendar seconds can straddle a tick. Preserve the system clock's fractional seconds.
+static bool needs_correction(time_t wall, uint32_t utc) {
+    return !valid_utc(wall) || wall < (time_t)utc - 1 || wall > (time_t)utc + 1;
+}
+
 bool app_time_service_restore_rtc(void) {
+    schedule_rtc_check();
     uint32_t utc;
     // 唤醒时总线传输失败只重试一次。掉电标志或非法日期仍直接回退。
     // Retry one transient bus failure on wake. Reject voltage loss and malformed dates immediately.
     esp_err_t err = device_power_read_rtc(&utc);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) err = device_power_read_rtc(&utc);
-    if (err != ESP_OK || utc < CLOCK_VALID_MIN || utc > CLOCK_VALID_MAX) return false;
-    const time_t now = time(NULL);
-    if (now >= (time_t)CLOCK_VALID_MIN && now <= (time_t)CLOCK_VALID_MAX &&
-        now >= (time_t)utc - 1 && now <= (time_t)utc + 1) return false;
-    const struct timeval tv = {.tv_sec = (time_t)utc};
-    return settimeofday(&tv, NULL) == 0;
+    if (err != ESP_OK || !valid_utc(utc)) return false;
+    return needs_correction(time(NULL), utc) && set_wall_time(utc);
 }
 
-// 只有已经校准的系统时钟能写入 RTC。交接可能晚于网络响应，取交接时的秒数。
-// Only a calibrated system clock may seed the RTC. Sample at handoff to include network teardown.
+static void check_awake_rtc(int64_t now_us) {
+    const int64_t elapsed_us = now_us - s_rtc_sample_us;
+    if (elapsed_us < (s_candidate_utc ? RTC_CONFIRM_US : RTC_CHECK_US)) return;
+    // 网页可并发设置系统时间，传书服务退出后再检查。/ Avoid racing browser edits while the file server is active.
+    wifi_transfer_status_t transfer;
+    wifi_transfer_get_status(&transfer);
+    if (transfer.owns_radio && !transfer.network_only) {
+        schedule_rtc_check();
+        return;
+    }
+    uint32_t utc;
+    if (device_power_read_rtc(&utc) != ESP_OK || !valid_utc(utc)) {
+        schedule_rtc_check();
+        return;
+    }
+    const time_t wall = time(NULL);
+    if (!needs_correction(wall, utc)) {
+        schedule_rtc_check();
+        return;
+    }
+    if (!s_candidate_utc) {
+        s_candidate_utc = utc;
+        s_candidate_wall = wall;
+        s_rtc_sample_us = now_us;
+        return;
+    }
+    // 两个时钟均应随单调时间推进，拒绝停走、突跳或已被其他来源更改的样本。
+    // Both clocks must track monotonic elapsed time. Reject stalls, jumps and intervening edits.
+    const int64_t elapsed = elapsed_us / 1000000;
+    const int64_t rtc_step = (int64_t)utc - s_candidate_utc;
+    const int64_t wall_step = wall - s_candidate_wall;
+    schedule_rtc_check();
+    if (rtc_step < elapsed - 1 || rtc_step > elapsed + 1 ||
+        wall_step < elapsed - 1 || wall_step > elapsed + 1) return;
+    const int64_t delta = (int64_t)utc - wall;
+    if (valid_utc(wall) && delta >= -RTC_SLEW_LIMIT_SEC && delta <= RTC_SLEW_LIMIT_SEC) {
+        // 小偏差渐进修正，避免阅读中时间倒退。/ Slew small offsets to avoid backward steps while reading.
+        const struct timeval offset = {.tv_sec = (time_t)delta};
+        (void)adjtime(&offset, NULL);
+    } else {
+        (void)set_wall_time(utc);
+    }
+}
+
+esp_err_t app_time_service_save_rtc(uint32_t utc_seconds) {
+    if (!valid_utc(utc_seconds)) return ESP_ERR_INVALID_ARG;
+    schedule_rtc_check();
+    return device_power_write_rtc_verified(utc_seconds);
+}
+
+// 交接可能晚于网络响应，取交接时的秒数。/ Sample at handoff to include network teardown.
 static esp_err_t write_calibrated_time(uint32_t *utc) {
     const time_t now = time(NULL);
-    if (now < (time_t)CLOCK_VALID_MIN || now > (time_t)CLOCK_VALID_MAX) return ESP_ERR_INVALID_STATE;
+    if (!valid_utc(now)) return ESP_ERR_INVALID_STATE;
     if (utc) *utc = (uint32_t)now;
-    const uint8_t payload[4] = {(uint8_t)now, (uint8_t)(now >> 8), (uint8_t)(now >> 16), (uint8_t)(now >> 24)};
-    return device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
+    return app_time_service_save_rtc((uint32_t)now);
 }
 
 static bool clock_cancelled(void) { return atomic_load(&s_cancel_requested); }
@@ -149,12 +221,6 @@ static void finish_manual_sync(void) {
     bool network_time_received = err == ESP_OK;
     if (network_time_received) {
         err = write_calibrated_time(&utc);
-        if (err == ESP_OK) err = device_power_cmd(PMU_CMD_TIME_GET, NULL, 0);
-        if (err == ESP_OK) {
-            const pmu_snapshot_t *pmu = device_power_get();
-            if (!pmu || !pmu->time_synced || pmu->unix_sec < utc || pmu->unix_sec - utc > 10)
-                err = ESP_ERR_INVALID_RESPONSE;
-        }
         // 手动对时也算一次成功，后台对时不必再联网重复。
         // A manual sync counts as a success, so background sync need not go online again.
         if (err == ESP_OK) app_time_service_note_success(utc);
@@ -205,9 +271,11 @@ void app_time_service_poll(bool idle) {
         if (s_last_sync < CLOCK_VALID_MIN || s_last_sync > CLOCK_VALID_MAX) s_last_sync = 0;
         s_loaded = true;
     }
+    if (app_time_service_busy()) return;
     app_time_service_flush_pending();
     const int64_t monotonic = esp_timer_get_time();
-    if (atomic_load(&s_running) || monotonic < s_next_attempt_us) return;
+    check_awake_rtc(monotonic);
+    if (monotonic < s_next_attempt_us) return;
     // 用户开关优先；关着就不做任何后台联网，也不推进尝试预算。
     // The user switch wins: while off there is no background networking and no attempt budgeting.
     if (!app_settings_auto_time_sync()) return;

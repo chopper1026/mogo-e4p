@@ -41,14 +41,10 @@ static time_t chosen;
 static unsigned writes;
 typedef struct { bool time_synced; uint32_t unix_sec; } pmu_snapshot_t;
 static const pmu_snapshot_t *device_power_get(void){static pmu_snapshot_t pmu={true,0};return &pmu;}
-enum {PMU_CMD_TIME_SYNC,PMU_CMD_TIME_GET};
 static int set_clock(const struct timeval *tv) {chosen=tv->tv_sec; ++writes; return 0;}
-static int device_power_cmd(int cmd,const uint8_t *p,size_t n) {
-    if(cmd==PMU_CMD_TIME_SYNC) {
-        assert(n==4 && (p[0]|p[1]<<8|p[2]<<16|(uint32_t)p[3]<<24)==chosen);
-        ++writes;
-    }
-    return ESP_OK;
+static int app_time_service_save_rtc(uint32_t utc) {
+    assert(utc==chosen);++writes;
+    return write_fail ? -1 : ESP_OK;
 }
 #define time(p) now_utc
 #define settimeofday(tv,tz) set_clock(tv)
@@ -113,6 +109,7 @@ int main(int argc,char **argv) {
     assert(!time_save() && writes==2 && s_notice[0]);
     s_month=11;s_day=1;s_hour=1;
     assert(time_save() && writes==4 && chosen==1793511000);
+    write_fail=true;assert(!time_save() && writes==6 && s_notice[0]);
     free(fb);ttf_font_unload();return 0;
 }
 '''

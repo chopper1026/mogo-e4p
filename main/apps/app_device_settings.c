@@ -783,12 +783,7 @@ static bool time_save(void) {
         snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("保存失败，请重试"));
         return false;
     }
-    uint8_t payload[4] = {(uint8_t)epoch, (uint8_t)(epoch >> 8),
-                          (uint8_t)(epoch >> 16), (uint8_t)(epoch >> 24)};
-    esp_err_t err = device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
-    if (err == ESP_OK) err = device_power_cmd(PMU_CMD_TIME_GET, NULL, 0);
-    const pmu_snapshot_t *pmu = device_power_get();
-    if (err != ESP_OK || !pmu || !pmu->time_synced) {
+    if (app_time_service_save_rtc((uint32_t)epoch) != ESP_OK) {
         snprintf(s_notice, sizeof(s_notice), ui_tr("系统时间已设置，PMU 同步失败"));
         return false;
     }

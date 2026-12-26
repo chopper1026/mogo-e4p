@@ -1224,6 +1224,21 @@ static esp_err_t rtc_write(time_t now) {
     return err;
 }
 
+esp_err_t device_power_write_rtc_verified(uint32_t utc_seconds) {
+    if (!s_ready || !s_rtc) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = rtc_write((time_t)utc_seconds);
+    if (err != ESP_OK) return err;
+    // 沿用手动校时的十秒回读窗口，避免旧日期在下一次校正时覆盖新时间。
+    // Keep the manual sync ten-second readback window. Never restore a stale date after a mismatch.
+    uint32_t actual;
+    err = device_power_read_rtc(&actual);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) err = device_power_read_rtc(&actual);
+    if (err == ESP_OK && (actual < utc_seconds || actual - utc_seconds > 10))
+        err = ESP_ERR_INVALID_RESPONSE;
+    s_rtc_write_failed = err != ESP_OK;
+    return err;
+}
+
 static void poll_key(void) {
     fca9555_handle_t ioe = board_fca9555();
     if (ioe == NULL) return;

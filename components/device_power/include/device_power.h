@@ -194,6 +194,9 @@ esp_err_t device_power_set_charge_current(device_power_charge_current_t current)
 
 /// 只读 UTC RTC；不校准系统时间、不改快照或寄存器。/ Read UTC RTC without changing system time, snapshots or registers.
 esp_err_t device_power_read_rtc(uint32_t *utc_seconds);
+/// 写入已校准的 UTC 并只读回验，保留系统时钟的小数秒。
+/// Store calibrated UTC and verify by readback without resetting the system clock's fractional seconds.
+esp_err_t device_power_write_rtc_verified(uint32_t utc_seconds);
 
 /// 创建默认暂停的电源键快采任务；失败时保留原轮询，由主循环调用一次。
 /// Create the initially paused fast key sampler once from the loop; failure retains direct polling.

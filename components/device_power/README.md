@@ -134,9 +134,13 @@ With only a USB cable, first capture short-term connected behavior, then disconn
 
 At boot and at the end of a light-sleep wait, the time service reads the PCF8563. A valid UTC reading in 2024–2099 restores an invalid system clock or corrects a difference of at least two whole seconds. Smaller differences retain fractional seconds. A bus error gets one retry. Invalid dates and voltage loss leave system time unchanged. In-lock polling and minute refreshes leave the system clock alone, and shutdown deadlines remain monotonic.
 
-正常使用中，只有手动设置、网页设置和联网校时才写入 RTC。锁屏、关机和重启前仅处理已完成的校时，不把自由运行的系统时间回写。写入失败后，本轮开机内只读接口暂不采信旧日期，写入成功后恢复。只有联网对时更新上次网络校准记录。硬件自身的走时精度须另行实测。
+清醒时，主循环每 30 分钟在满足空闲条件后检查一次 PCF8563。关闭自动联网对时仍可离线检查，不为此唤醒设备。联网校时任务运行期间等待交接，网页传书服务占用无线时跳过本轮。系统时间无效或相差至少 2 秒时，至少间隔 2 秒再取样。两个时钟的整秒增量与单调计时的整秒增量均须相差不超过 1 秒。第二次仍有偏差时，2–10 秒用 `adjtime()` 渐进修正，超过 10 秒或系统时间无效时直接恢复。校时、开机或整段浅睡结束后重新计时。
 
-In normal use, only device or browser clock edits and network synchronization write the RTC. Before lock, shutdown or restart, the firmware commits pending updates only. After a write failure, read-only consumers ignore the old calendar until a successful write or reboot. Only network sync updates the last network calibration record. Hardware drift requires separate measurement.
+While awake, the main loop checks the PCF8563 after 30 minutes when idle, even with automatic network sync disabled. This adds no wake source. Wait for the sync worker to finish and skip checks while file transfer owns the radio. If system time is invalid or differs by at least two seconds, sample again at least two seconds later. Each clock must have advanced within one whole second of monotonic elapsed seconds. Slew a confirmed 2–10 second offset with `adjtime()` and step larger offsets or invalid system time. Restart the interval at calibration, boot or the end of a sleep wait.
+
+正常使用中，只有手动设置、网页设置和联网校时才写入 RTC。锁屏、关机和重启前仅处理已完成的校时，不把自由运行的系统时间回写。写后只读回验，保留系统小数秒，回读时间须在写入值至其后 10 秒之间。写入或回验失败后，本轮开机内只读接口暂停采信旧日期，直到下次写入并回验成功。只有联网对时更新上次网络校准记录。硬件自身的走时精度须另行实测。
+
+Only device or browser edits and network sync write the RTC in normal use. Before lock, shutdown or restart, commit completed updates only. Read back without resetting fractional system time and accept the written second through ten seconds later. After a failed write or verification, ignore RTC samples until the next verified write or reboot. Only network sync updates the last network calibration record. Measure hardware drift separately.
 
 「设置 → 电源管理 → 充电档位」提供标称 0.5 A、1 A（默认）和 1.5 A。CX25601N 按原厂 80 mA 步进向下量化为 480/960/1440 mA，输入限流同步；这不是实测电池电流。档位即时应用，成功后保存在本机 NVS `charger/current_ma`，开机恢复；无有效记录回落 1 A。失败尝试恢复原档，恢复失败则报告不可用并尽力停充、恢复硬件终止。
 The Charge profile setting offers nominal 0.5 A, 1 A (default), and 1.5 A. The CX25601N rounds down in vendor 80 mA steps to 480/960/1440 mA and matches the input limit; these are not measured battery currents. Profiles apply immediately, persist in local NVS `charger/current_ma` and restore at boot; invalid or missing preferences default to 1 A. Failure attempts rollback; if rollback fails, report the charger unavailable and attempt to disable charging and restore hardware termination.

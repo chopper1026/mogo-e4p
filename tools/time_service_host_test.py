@@ -34,7 +34,8 @@ typedef int esp_err_t;
 static int64_t mono;
 static time_t wall=1800000000;
 static int64_t esp_timer_get_time(void){return mono;}
-#define time(...) wall
+static time_t test_time(void){return wall;}
+#define time(...) test_time()
 static void vTaskDelay(int ms){mono+=(int64_t)ms*1000;}
 '''
 scheduler=common+r'''
@@ -43,7 +44,7 @@ scheduler=common+r'''
 typedef int nvs_handle_t;
 enum {WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_STARTING,WIFI_TRANSFER_READY,WIFI_TRANSFER_UPLOADING,WIFI_TRANSFER_ERROR};
 enum {WIFI_TRANSFER_MODE_AP,WIFI_TRANSFER_MODE_STA};
-typedef struct {int state,mode;bool network_ready;} wifi_transfer_status_t;
+typedef struct {int state,mode;bool network_ready,network_only,owns_radio;} wifi_transfer_status_t;
 static wifi_transfer_status_t network;
 typedef struct {
  bool cellular_capability_known,cellular_capable,cellular_enabled,cellular_ready;
@@ -87,23 +88,28 @@ static int network_service_sync_time(uint32_t *v,bool automatic,bool (*cancelled
 static void network_service_cancel_time_sync(void){}
 static bool network_service_take_time_sync(uint32_t *v){return wifi_transfer_take_time_sync(v);}
 static int manual_error,write_error,read_error,pmu_offset;
-static bool pmu_absent;
 static uint32_t written_utc;
 static int wifi_transfer_sync_time(uint32_t *v){event('N');*v=(uint32_t)wall-13;wall+=3;return manual_error;}
-#define PMU_CMD_TIME_SYNC 8
-#define PMU_CMD_TIME_GET 7
-static int device_power_cmd(int cmd,const uint8_t *data,size_t n){
- if(cmd==PMU_CMD_TIME_SYNC){++pmu_syncs;event('W');assert(data&&n==4);written_utc=(uint32_t)data[0]|(uint32_t)data[1]<<8|(uint32_t)data[2]<<16|(uint32_t)data[3]<<24;assert(written_utc==(uint32_t)wall);return write_error;}
- assert(cmd==PMU_CMD_TIME_GET&&!data&&!n);event('R');return read_error;
-}
 static uint32_t rtc;
-static int rtc_error,rtc_reads,adjustments,set_error;
-static bool s_browser_clock_pending;
+static int rtc_error,rtc_reads,adjustments,set_error,slew;
+static bool s_browser_clock_pending,s_rtc_write_failed,s_ready=true,s_rtc=true;
+static int rtc_write(time_t value){
+ ++pmu_syncs;event('W');assert(value==wall);written_utc=(uint32_t)value;
+ s_rtc_write_failed=write_error!=ESP_OK;
+ if(!write_error)rtc=(uint32_t)(value+pmu_offset);
+ return write_error;
+}
 static esp_err_t device_power_read_rtc(uint32_t *out){
- ++rtc_reads;*out=rtc;
+ ++rtc_reads;event('R');*out=rtc;
+ if(s_rtc_write_failed)return ESP_ERR_INVALID_STATE;
+ if(read_error)return read_error;
  if(rtc_error==ESP_ERR_TIMEOUT&&rtc_reads>1)return ESP_OK;
  return rtc_error;
 }
+static int slew_clock(const struct timeval *offset,void *previous){
+ assert(!previous&&!offset->tv_usec&&!slew);slew=(int)offset->tv_sec;return 0;
+}
+#define adjtime slew_clock
 static int adjust_clock(const struct timeval *tv,void *zone){
  assert(!zone&&!tv->tv_usec);
  if(set_error)return -1;
@@ -122,21 +128,24 @@ static void app_settings_set_time_sync_attempt(uint32_t t){s_try=t;}
 static void app_settings_set_time_sync_last(uint32_t t){event('L');s_last_record=t;++record_saves;}
 typedef struct {uint32_t unix_sec;bool time_synced;} pmu_snapshot_t;
 static pmu_snapshot_t the_pmu;
-static const pmu_snapshot_t *device_power_get(void){event('P');the_pmu.unix_sec=(uint32_t)(wall+pmu_offset);return pmu_absent?NULL:&the_pmu;}
+static const pmu_snapshot_t *device_power_get(void){event('P');return &the_pmu;}
 static int pmu_battery_percent(const pmu_snapshot_t *p){(void)p;return 80;}
 static bool pmu_battery_charging(const pmu_snapshot_t *p){(void)p;return false;}
 '''
+scheduler+=function('device_power_write_rtc_verified',root/'components/device_power/device_power_metalio.c')+'\n'
 scheduler+=function('wifi_transfer_take_clock_set',root/'components/wifi_transfer/wifi_transfer.c')+'\n'
 scheduler+='\n'.join(x for x in (root/'main/time/time_service.h').read_text().splitlines() if not x.startswith(('#include','#pragma once')))+'\n'
 scheduler+=__import__('pathlib').Path(root/'main/time/time_sync_policy.h').read_text().replace('#pragma once','')+'\n'+'\n'.join(x for x in (root/'main/time/time_service.c').read_text().splitlines() if not x.startswith('#include'))
 scheduler+=r'''
 static void reset(void){
+ s_auto=true;s_rtc_write_failed=false;rtc_error=rtc_reads=adjustments=slew=0;
+ s_candidate_utc=0;s_rtc_sample_us=0;s_browser_clock_pending=false;
  manual_trace=false;manual_event_count=0;manual_events[0]=0;
- manual_error=write_error=read_error=pmu_offset=0;pmu_absent=false;the_pmu.time_synced=true;written_utc=0;
+ manual_error=write_error=read_error=pmu_offset=0;written_utc=0;
  s_manual_result_ready=false;atomic_store(&s_manual_network_done,false);
  s_loaded=false;s_last_sync=0;s_next_attempt_us=15000000;s_boot_attempts=0;atomic_store(&s_running,false);
  stored=pending=jobs=pmu_syncs=saves=credential_reads=worker_result=record_saves=0;s_last_record=0;task_ok=1;creds=true;mono=15000000;
- network=(wifi_transfer_status_t){WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_MODE_STA,false};
+ network=(wifi_transfer_status_t){WIFI_TRANSFER_STOPPED,WIFI_TRANSFER_MODE_STA,false,false,false};
 }
 static app_time_sync_result_t complete_manual(void){
  app_time_sync_result_t r;
@@ -148,7 +157,53 @@ static app_time_sync_result_t complete_manual(void){
  app_time_sync_result_t unused;assert(!app_time_service_take_manual_result(&unused));
  return r;
 }
+static void awake_checks(void){
+ // 关闭无线校时后，空闲读 RTC 仍工作，采样之间无需阻塞或主动唤醒。
+ // Offline checks still run with auto-sync disabled. Neither block nor wake between samples.
+ for(int delta=-11;delta<=11;++delta){
+  reset();s_auto=false;wall=1800000000;rtc=(uint32_t)(wall+delta);
+  mono=1800000000LL-1;app_time_service_poll(true);assert(!rtc_reads);
+  ++mono;app_time_service_poll(false);assert(!rtc_reads);
+  app_time_service_poll(true);assert(rtc_reads==1&&!adjustments&&!slew);
+  mono+=1999999;app_time_service_poll(true);assert(rtc_reads==1);
+  ++mono;rtc+=2;wall+=2;app_time_service_poll(true);
+  if(delta>=-1&&delta<=1)assert(rtc_reads==1&&!adjustments&&!slew);
+  else if(delta>=-10&&delta<=10)assert(rtc_reads==2&&slew==delta&&!adjustments);
+  else assert(rtc_reads==2&&!slew&&adjustments==1&&wall==rtc);
+  assert(!pmu_syncs&&!jobs&&!saves);
+ }
+ for(int fault=0;fault<5;++fault){
+  reset();s_auto=false;wall=1800000000;rtc=wall+70;
+  mono=RTC_CHECK_US;app_time_service_poll(true);
+  mono+=3000000;wall+=3;
+  if(fault!=0)rtc+=3;
+  if(fault==1)rtc+=90;
+  if(fault==2)wall-=90;
+  if(fault==3)rtc_error=ESP_FAIL;
+  if(fault==4)rtc=1704067199;
+  app_time_service_poll(true);app_time_service_poll(true);
+  assert(rtc_reads==2&&!adjustments&&!slew&&!saves&&!jobs);
+ }
+ reset();s_auto=false;wall=0;rtc=1800000000;mono=RTC_CHECK_US;
+ app_time_service_poll(true);mono+=3000000;wall+=3;rtc+=3;app_time_service_poll(true);
+ assert(wall==rtc&&adjustments==1);
+ reset();s_auto=false;mono=RTC_CHECK_US;rtc=wall+10;
+ atomic_store(&s_running,true);app_time_service_poll(true);assert(!rtc_reads);
+ atomic_store(&s_running,false);app_time_service_poll(true);assert(rtc_reads==1);
+ mono+=RTC_CONFIRM_US;wall+=2;rtc+=2;s_browser_clock_pending=true;app_time_service_poll(true);
+ assert(!adjustments&&!slew&&rtc==wall&&pmu_syncs==1&&!saves&&!s_candidate_utc);
+ mono+=RTC_CHECK_US;network.state=WIFI_TRANSFER_READY;network.owns_radio=true;app_time_service_poll(true);
+ assert(rtc_reads==2);
+ mono+=RTC_CHECK_US;network.network_only=true;app_time_service_poll(true);assert(rtc_reads==3);
+ mono+=RTC_CHECK_US;network.network_only=false;network.owns_radio=false;network.state=WIFI_TRANSFER_ERROR;
+ app_time_service_poll(true);assert(rtc_reads==4);
+ reset();s_auto=false;mono=RTC_CHECK_US;rtc=wall+10;app_time_service_poll(true);
+ assert(s_candidate_utc);rtc=wall;assert(!app_time_service_restore_rtc());
+ assert(!s_candidate_utc&&s_rtc_sample_us==mono);
+ puts("PASS: awake RTC cadence, confirmation, slew, steps, stale samples and clock handoffs");
+}
 int main(void){
+ awake_checks();
  // 模拟一整天的多次浅睡及软复位，不能把主控误差带回独立时钟。
  // Simulate repeated sleep and warm resets over a day. Host drift must never reach the RTC.
  reset();rtc=1800000000;wall=0;
@@ -189,10 +244,10 @@ int main(void){
  reset();app_time_service_poll(false);assert(!jobs&&!s_loaded);app_time_service_poll(true);assert(jobs==1);
  app_time_service_poll(true);assert(jobs==1);job(NULL);assert(!atomic_load(&s_running));
  app_time_service_poll(true);assert(pmu_syncs==1&&saves==1&&stored==(uint64_t)wall&&record_saves==1&&s_last_record==wall&&jobs==1);
- mono+=3600000000LL;wall+=3600;app_time_service_poll(true);assert(jobs==1); // one hour is not enough
- network=(wifi_transfer_status_t){WIFI_TRANSFER_READY,WIFI_TRANSFER_MODE_STA,true};
+ mono+=3600000000LL;wall+=3600;rtc+=3600;app_time_service_poll(true);assert(jobs==1); // one hour is not enough
+ network=(wifi_transfer_status_t){WIFI_TRANSFER_READY,WIFI_TRANSFER_MODE_STA,true,true,true};
  app_time_service_poll(true);assert(jobs==1); // online does not shorten the cadence either
- mono+=18000LL*1000000;wall+=18000;app_time_service_poll(true);assert(jobs==2); // six hours, reusing the online link
+ mono+=18000LL*1000000;wall+=18000;rtc+=18000;app_time_service_poll(true);assert(jobs==2); // six hours, reusing the online link
  job(NULL);app_time_service_poll(true);assert(pmu_syncs==2&&record_saves==2&&s_last_record==wall);
  reset();stored=wall-21600;app_time_service_poll(true);assert(jobs==1); // overdue offline
  reset();stored=wall-21599;app_time_service_poll(true);assert(!jobs);
@@ -216,15 +271,16 @@ int main(void){
  reset();manual_trace=true;write_error=ESP_FAIL;app_time_sync_result_t r=complete_manual();
  assert(r.error==ESP_FAIL&&r.network_time_received&&!record_saves&&!saves&&!strcmp(manual_events,"NW"));
  reset();manual_trace=true;read_error=ESP_ERR_TIMEOUT;r=complete_manual();
- assert(r.error==ESP_ERR_TIMEOUT&&r.network_time_received&&!record_saves&&!saves&&!strcmp(manual_events,"NWR"));
- for(int fault=0;fault<4;++fault){
-  reset();manual_trace=true;pmu_absent=fault==0;the_pmu.time_synced=fault!=1;pmu_offset=fault==2?-1:fault==3?11:0;
-  r=complete_manual();assert(r.error==ESP_ERR_INVALID_RESPONSE&&r.network_time_received&&!record_saves&&!saves&&!strcmp(manual_events,"NWRP"));
+ assert(r.error==ESP_ERR_TIMEOUT&&r.network_time_received&&!record_saves&&!saves&&!strcmp(manual_events,"NWRR")&&s_rtc_write_failed);
+ for(int offset=-1;offset<=11;offset+=12){
+  reset();manual_trace=true;pmu_offset=offset;
+  r=complete_manual();assert(r.error==ESP_ERR_INVALID_RESPONSE&&r.network_time_received&&!record_saves&&!saves&&!strcmp(manual_events,"NWR"));
+  assert(s_rtc_write_failed&&!app_time_service_restore_rtc()&&!adjustments);
  }
  for(int offset=0;offset<=10;offset+=10){
   reset();manual_trace=true;pmu_offset=offset;s_boot_attempts=3;r=complete_manual();
   assert(r.error==ESP_OK&&r.network_time_received&&record_saves==1&&saves==1&&s_last_record==(uint32_t)wall&&stored==(uint32_t)wall);
-  assert(!s_boot_attempts&&s_next_attempt_us==mono+CLOCK_RETRY_US&&!strcmp(manual_events,"NWRPLOVCX"));
+  assert(!s_boot_attempts&&s_next_attempt_us==mono+CLOCK_RETRY_US&&!strcmp(manual_events,"NWRLOVCX")&&!adjustments);
  }
  reset();task_ok=0;
  assert(app_time_service_start_manual()==ESP_ERR_NO_MEM&&!app_time_service_busy());

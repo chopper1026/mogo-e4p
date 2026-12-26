@@ -7,10 +7,12 @@
 /// 开机和浅睡结束时用有效的 PCF8563 校正系统，返回是否已调整。
 /// Correct system time from a valid PCF8563 at boot and after light sleep. Return true on adjustment.
 bool app_time_service_restore_rtc(void);
+/// 主循环在手动或联网校准后写入 UTC 并只读回验。/ Store and verify calibrated UTC on the main loop after a clock edit or network sync.
+esp_err_t app_time_service_save_rtc(uint32_t utc_seconds);
 /// 主循环只交接已完成的校时，不发起联网。/ Commit completed clock updates on the main loop without starting a connection.
 void app_time_service_flush_pending(void);
-/// 空闲时启动有界后台对时；主循环独占 PMU 与 NVS 的交接。
-/// Start bounded background sync while idle; the main loop alone hands time to PMU/NVS.
+/// 空闲时检查离线走时并按需启动有界后台对时；主循环独占 PMU 与 NVS 的交接。
+/// Check offline drift and start bounded network sync as needed while idle; the main loop alone hands time to PMU/NVS.
 void app_time_service_poll(bool idle);
 /// 取消在途对时（组件内 100 ms 分片生效）；没有在途任务时无副作用。
 /// Cancel an in-flight calibration (takes effect in the component's 100 ms slices); a

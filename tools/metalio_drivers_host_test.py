@@ -464,7 +464,7 @@ static int test_settimeofday(const struct timeval *tv,const void *tz){assert(!tz
 """
     for name in ['bcd_to_dec','dec_to_bcd','dev_read','dev_write','cx_update_bits','cx_set_vreg_mv',
                  'cx_set_ichg_ma','cx_unlock_private','cx_charger_setup','charge_current_valid','charge_current_load',
-                 'device_power_charge_current','device_power_set_charge_current','cx_charger_park','cx_charger_poll','rtc_init','rtc_read','rtc_write','rtc_unix_utc','device_power_read_rtc','device_power_cmd']:
+                 'device_power_charge_current','device_power_set_charge_current','cx_charger_park','cx_charger_poll','rtc_init','rtc_read','rtc_write','rtc_unix_utc','device_power_read_rtc','device_power_write_rtc_verified','device_power_cmd']:
         code += function(name, path) + '\n'
     return code
 
@@ -576,6 +576,12 @@ int main(void){
     fail_reg=PCF_REG_SECONDS;fail_writes=1;
     assert(rtc_write(values[1])==ESP_FAIL && device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE);
     assert(rtc_write(values[1])==ESP_OK && device_power_read_rtc(&read_utc)==ESP_OK && read_utc==values[1]);
+    fail_read_reg=PCF_REG_SECONDS;
+    assert(device_power_write_rtc_verified(values[1])==ESP_FAIL);
+    fail_read_reg=-1;assert(device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE);
+    assert(device_power_write_rtc_verified(values[2])==ESP_OK);
+    assert(device_power_read_rtc(&read_utc)==ESP_OK&&read_utc==values[2]);
+    assert(clock_sets==rtc_sets&&!memcmp(&previous_snapshot,&s_snap,sizeof(s_snap)));
     read_utc=123;s_ready=false;assert(device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE&&read_utc==123);s_ready=true;
     s_rtc->regs[2]|=0x80;
     assert(device_power_read_rtc(&read_utc)==ESP_ERR_INVALID_STATE&&read_utc==123);
