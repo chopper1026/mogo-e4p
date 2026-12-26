@@ -3,11 +3,13 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.9 · 2026-12-26
+
+- 开机引导须安装霞鹜新晰黑屏显版，安装后自动用于系统界面和阅读正文。TF 卡上已有校验通过的推荐字体时，无需重复下载。/ Setup requires LXGW Neo XiHei Screen and applies it to both menus and reading text. A verified copy on the TF card can be reused without downloading it again.
 
 - 开机和浅睡唤醒时用板载时钟校准系统时间，避免待机误差在关机或重启后继续累积。长时间阅读时每 30 分钟在空闲时离线检查，逐步校正小幅偏差。/ Correct system time from the board clock at boot and after light sleep to prevent drift across power cycles. During long reading sessions, check offline every 30 minutes when idle and gradually correct small offsets.
 
-- 开机引导须安装霞鹜新晰黑屏显版。推荐字体安装成功后自动用于系统界面和阅读正文。/ Setup requires LXGW Neo XiHei Screen. Installing the recommended font applies it to both menus and reading text.
+- 天气服务增加国内备用通道，主站连接失败或出现网关故障时自动切换。/ Weather requests switch automatically to a backup server in mainland China when the primary connection fails or the gateway is unavailable.
 
 ## v1.3.8 · 2026-12-22
 
