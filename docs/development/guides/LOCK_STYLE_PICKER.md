@@ -59,6 +59,12 @@ The legacy scalloped ticket face has been removed in favor of **10 built-in vect
 
 Rotation is opt-in for custom standby only. Use 1/2/3/5/10 locks per image or 5/15/30/60/120 minutes during uninterrupted locked sleep. Only direct JPG/JPEG/PNG files in `pictures/wallpapers` participate. The preview and lock path share filename order or a seeded shuffle without consecutive repeats across cycles. A manual pick inside the folder restarts the cycle; an outside pick disables it. Skip unreadable images, keep a sole valid image and fall back to built-in art at entry if none work. Timed changes use extra power but never resume input, reset the shutdown deadline or bypass the PIN. Canceling PIN entry resumes from the most recent art. Local progress survives reboot, not settings restore.
 
+## 书架拼贴 / Shelf Collage
+
+待机和关机使用同一套排版。排除隐藏书籍后，按最近打开时间从新到旧取最多 15 本，时间相同时依次按书名、路径排序。优先在画面中心和常见竖版封面的主要可见位置放不同的书，最边缘的封面可能被裁切。需要重复时尽量拉开同一本书的距离，满 5 本时同排不重复。不同文件即使使用相同的封面图，也按不同的书处理。右下角显示书库总数。
+
+Standby and shutdown share the same layout. Up to 15 non-hidden books are ranked by last open time, then title and path. Distinct books fill the most visible positions for typical portrait covers first. Edge covers may be cropped. Copies are spaced apart, with no duplicates within a row for five or more books. Files sharing artwork still count as separate books. The lower right shows the library total.
+
 ## 书籍封面 / Book Cover
 
 在待机或关机页签点「书籍封面」即可启用，两页独立保存。显示当前或最后阅读的书的封面，不叠加书名、作者或书摘。在下方「显示方式」点「裁剪填满」可按原比例居中裁切铺满屏幕；「完整显示」保留整张封面，为默认选项。取景与自定义图片互不影响。左侧预览使用当前取景的真实缩图，已准备的同取景缩图可跨页签复用。封面不可用时显示「暂无封面」，不借用书架拼贴或系统默认的预览。关机提示仍可独立开关，开启时显示在屏幕底部中央。

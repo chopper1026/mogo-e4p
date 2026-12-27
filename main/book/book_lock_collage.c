@@ -9,8 +9,10 @@
  * User revision: reuse scan metadata, read cover headers for dimensions and commit fresh frame caches after presentation.
  * 用户要求封面恢复暗部浓度；只调封面像素的明暗，并更新成品缓存版本。
  * User requests deeper cover shadows; adjust only cover tones and bump the rendered cache revision.
- * 冻结：拼贴布局、缓存结构和校验保持；延后写入只引用调用者画布，不增加整帧副本。
- * Frozen: Preserve layout, cache structure and checksums. Deferred persistence borrows the caller's frame without a copy.
+ * 冻结修订：为消除书少时的整排重复，优先在可见区域排入不同书籍，复用时尽量隔开。
+ * 保持网格、封面比例、缓存结构和校验；延后写入只引用调用者画布，不增加整帧副本。
+ * Frozen revision: avoid repeated rows on small shelves by placing distinct books in prominent slots first and spacing repeats apart.
+ * Keep the grid, aspect ratios, cache format and checksums. Deferred persistence borrows the caller's frame without a copy.
  */
 #include "../ui/ui_locale.h"
 #include "book_lock_collage.h"
@@ -53,7 +55,7 @@
 #endif
 #define LOCK_CACHE_DIR BOOK_LOCK_CACHE_PARENT "/locks"
 #define LOCK_CACHE_VERSION 3u
-#define LOCK_RENDER_REVISION 5u
+#define LOCK_RENDER_REVISION 6u
 #define LOCK_CACHE_MAGIC UINT32_C(0x4c434431)
 #define LOCK_COVER_HEIGHT 334.f
 #define LOCK_GAP 18.f
@@ -418,22 +420,56 @@ bool book_lock_collage_warm_cover(const char *path) {
     return ok;
 }
 
+// 格号按行从零算起。按常见竖版封面旋转后的可见程度，从画面中心排到裁切边缘。
+// Zero-based row-major slots, ordered from the center to the clipped edges for typical tilted portrait covers.
+static void assign_books(unsigned used, lock_placement_t out[30]) {
+    static const uint8_t priority[] = {
+        12, 7, 13, 6, 11, 17, 18, 16, 2, 8,
+        5, 1, 3, 19, 14, 0, 22, 21, 10, 15,
+        9, 4, 20, 23, 24, 25, 26, 27, 28, 29
+    };
+    _Static_assert(sizeof(priority) / sizeof(priority[0]) == 30, "Expected a full 6x5 grid");
+    for (unsigned i = 0; i < 30; ++i) {
+        int slot = priority[i];
+        if (i < used) {
+            out[slot].index = i;
+            continue;
+        }
+        // 复用时最大化与同书最近一格的距离。够一排时排除同行，同分优先最近阅读。
+        // Maximize distance to the nearest copy. With enough books, exclude row duplicates. Recency breaks ties.
+        int nearest[LOCK_BOOKS];
+        for (unsigned b = 0; b < used; ++b) nearest[b] = INT_MAX;
+        for (unsigned j = 0; j < i; ++j) {
+            int other = priority[j];
+            unsigned b = out[other].index;
+            int dx = slot % 5 - other % 5, dy = slot / 5 - other / 5;
+            int distance = (dy == 0 && used >= 5) ? 0 : dx * dx + dy * dy;
+            if (distance < nearest[b]) nearest[b] = distance;
+        }
+        unsigned best = 0;
+        for (unsigned b = 1; b < used; ++b)
+            if (nearest[b] > nearest[best]) best = b;
+        out[slot].index = best;
+    }
+}
 static unsigned make_placements(const lock_library_t *library, lock_placement_t out[30]) {
     if (!library->used) return 0;
-    static const unsigned starts[6] = {10, 5, 0, 10, 5, 0};
+    assign_books(library->used, out);
     unsigned count = 0;
     for (unsigned row = 0; row < 6; ++row) {
         float width = LOCK_GAP * 4;
         for (unsigned col = 0; col < 5; ++col) {
-            const lock_book_t *b = &library->books[(starts[row] + col) % library->used];
-            width += LOCK_COVER_HEIGHT * b->source_w / b->source_h;
+            lock_placement_t *p = &out[count + col];
+            const lock_book_t *b = &library->books[p->index];
+            p->w = LOCK_COVER_HEIGHT * b->source_w / b->source_h;
+            width += p->w;
         }
         float x = -width / 2.f + (row == 1 ? 35.f : row == 2 ? -18.f : row == 3 ? 36.f : 0.f);
         for (unsigned col = 0; col < 5; ++col) {
-            unsigned i = (starts[row] + col) % library->used;
-            float w = LOCK_COVER_HEIGHT * library->books[i].source_w / library->books[i].source_h;
-            out[count++] = (lock_placement_t){x, -794.f + row * (LOCK_COVER_HEIGHT + LOCK_GAP), w, i};
-            x += w + LOCK_GAP;
+            lock_placement_t *p = &out[count++];
+            p->x = x;
+            p->y = -794.f + row * (LOCK_COVER_HEIGHT + LOCK_GAP);
+            x += p->w + LOCK_GAP;
         }
     }
     return count;

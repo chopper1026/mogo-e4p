@@ -168,7 +168,44 @@ bool book_image_dimensions(const uint8_t *d,size_t n,bool png,unsigned *w,unsign
 bool book_image_grayscale(const uint8_t *d,size_t n,bool png,unsigned w,unsigned h,uint8_t *out){(void)png;uint32_t header[4];memcpy(header,d,16);assert(n==16+(size_t)header[2]*header[3]);++decoded;for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)out[y*w+x]=d[16+(y*header[3]/h)*header[2]+x*header[2]/w];return true;}
 bool book_auto_cover_render(const char *p,const char *t,const char *a,unsigned w,unsigned h,uint8_t *out){(void)p;(void)t;(void)a;memset(out,200,w*h);return true;}
 static void corrupt_frame(void){FILE *f=fopen(LOCK_CACHE_DIR "/collage.bin","r+b");assert(f);assert(fseek(f,sizeof(lock_cache_t)+50,SEEK_SET)==0);int c=fgetc(f);assert(fseek(f,-1,SEEK_CUR)==0&&fputc(c^1,f)!=EOF);fclose(f);}
+// 在封面上均匀取样，忽略屏幕边缘仅露出一角的书。/ Sample each cover and ignore slivers at the screen edges.
+static unsigned visible_samples(lock_placement_t p) {
+    unsigned hits = 0;
+    for (int y = 0; y < 10; ++y) for (int x = 0; x < 10; ++x) {
+        float u = p.x + (x + .5f) * p.w / 10, v = p.y + (y + .5f) * LOCK_COVER_HEIGHT / 10;
+        if (fabsf(LOCK_COS * u - LOCK_SIN * v) < 342 && fabsf(LOCK_SIN * u + LOCK_COS * v) < 608) ++hits;
+    }
+    return hits;
+}
+static void check_diversity(void) {
+    lock_library_t shelf = {0};
+    lock_placement_t p[30];
+    assert(make_placements(&shelf, p) == 0);
+    for (unsigned n = 1; n <= LOCK_BOOKS; ++n) {
+        shelf.used = n;
+        shelf.books[n-1].source_w = 200;
+        shelf.books[n-1].source_h = 300;
+        memset(p, 0xff, sizeof(p));
+        assert(make_placements(&shelf, p) == 30 && p[12].index == 0);
+        unsigned seen = 0, visible = 0, row = 0;
+        for (unsigned i = 0; i < 30; ++i) {
+            unsigned b = p[i].index;
+            assert(b < n);
+            if (i % 5 == 0) row = 0;
+            if (n >= 5) assert(!(row & (1u << b)));
+            if (n > 1 && i % 5) assert(b != p[i-1].index);
+            if (n > 1 && i >= 5) assert(b != p[i-5].index);
+            row |= 1u << b;
+            seen |= 1u << b;
+            if (visible_samples(p[i]) >= 35) visible |= 1u << b;
+        }
+        assert(seen == (1u << n) - 1);
+        // 十本书时曾相邻整排重复，所有十本都应在可见区域内。/ Ten books once repeated adjacent rows. All ten should be visible.
+        if (n <= 10) assert(visible == seen);
+    }
+}
 int main(int argc,char **argv){
+ check_diversity();
  assert(argc==4);fixtures=argv[1];assert(ttf_font_open(argv[2])==ESP_OK);assert(!ttf_font_is_builtin());
  uint8_t warm_mask[128*80]={0};assert(ttf_text_mask_px(warm_mask,128,80,0,50,48,"本"));ttf_font_unload();size_t shared_io=live;assert(ttf_font_open(argv[2])==ESP_OK);
  uint8_t *fb=malloc(LOCK_FRAME_BYTES),*other=malloc(LOCK_FRAME_BYTES);assert(fb&&other);

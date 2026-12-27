@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 待机和关机的书架拼贴优先展示不同的书，减少书少时相邻封面重复，修复 10 本书时相邻两排相同的问题。/ Standby and shutdown collages show more distinct books and space repeated covers apart, fixing identical neighboring rows on shelves of 10 books.
+
 ## v1.3.9 · 2026-12-26
 
 - 开机引导须安装霞鹜新晰黑屏显版，安装后自动用于系统界面和阅读正文。TF 卡上已有校验通过的推荐字体时，无需重复下载。/ Setup requires LXGW Neo XiHei Screen and applies it to both menus and reading text. A verified copy on the TF card can be reused without downloading it again.
