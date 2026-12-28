@@ -10,9 +10,18 @@ set(board_support_sources
     "board_metalio_e4p.c"
 )
 
+if(MOGO_TTS OR CMAKE_BUILD_EARLY_EXPANSION)
+    list(APPEND board_support_sources "board_speaker.c")
+    list(APPEND board_support_requires esp_driver_i2s esp_driver_uart)
+endif()
+
 idf_component_register(
     SRCS ${board_support_sources}
     INCLUDE_DIRS "include"
     REQUIRES ${board_support_requires}
     PRIV_REQUIRES bootloader_support spi_flash freertos esp_timer esp_mm
 )
+
+if(MOGO_TTS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_TTS=1)
+endif()

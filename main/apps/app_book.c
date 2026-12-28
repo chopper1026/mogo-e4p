@@ -243,6 +243,9 @@
  * 冻结修订（2026-12-16）：为容纳指腹轻微滑移，仅阅读正文可放宽短点按至 40 px；长按、滑动和其他界面保持原阈值。
  * Frozen revision (2026-12-16): allow 40 px of finger drift for short reader body taps only. Keep long-press, swipe and other UI thresholds unchanged.
  */
+#ifdef MOGO_TTS
+#include "tts/tts.h"
+#endif
 #include "../ui/ui_locale.h"
 #include "../app/app_screenshot.h"
 #include "../book/reader_selection.h"
@@ -419,6 +422,9 @@ typedef enum {
     READER_PANEL_CHROME_SETTINGS,
     READER_PANEL_TITLE_STYLE,
     READER_PANEL_NOTE,
+#ifdef MOGO_TTS
+    READER_PANEL_TTS,
+#endif
     READER_PANEL_MORE,
     READER_PANEL_BACKGROUND,
 } reader_panel_t;
@@ -1492,10 +1498,14 @@ static bool reader_night_switch_visible(void) {
 #endif
 
 static int reader_more_rows(void) {
+    int rows = 2;
 #if MOGO_READER_NIGHT_27
-    if (reader_night_switch_visible()) return 3;
+    if (reader_night_switch_visible()) ++rows;
 #endif
-    return 2;
+#ifdef MOGO_TTS
+    ++rows;
+#endif
+    return rows;
 }
 
 static int reader_more_top(void) {
@@ -2421,6 +2431,9 @@ static void set_reader_view(book_view_t view) {
     dictionary_cancel();
     reader_indent_hold_cancel();
     if (view != READING) {
+#ifdef MOGO_TTS
+        tts_stop();
+#endif
         const bool had_text = s_text != NULL;
         (void)reader_orientation_portrait();
         if (had_text && !s_text) view = SHELF;
@@ -2631,7 +2644,129 @@ static void draw_reader_more(uint8_t *fb) {
     if (reader_night_switch_visible())
         draw_font_pair(fb, reader_more_rect(2), "夜间模式", night_locked ? "开启" : "关闭", UI_ICON_CHEVRON_RIGHT);
 #endif
+#ifdef MOGO_TTS
+    draw_font_pair(fb, reader_more_rect(reader_more_rows()-1), "听书", tts_busy()?"正在朗读":"小米 MiMo", UI_ICON_CHEVRON_RIGHT);
+#endif
 }
+
+#ifdef MOGO_TTS
+enum { TTS_TOP=496 };
+static tts_state_t s_tts_last;
+static size_t s_audio_chapter,s_audio_page;
+static uint32_t s_audio_layout;
+// 只在主任务同步翻页期间有效。/ Scoped to a synchronous UI turn.
+static enum { AUDIO_MANUAL, AUDIO_ADVANCING, AUDIO_MOVED } s_audio_step;
+
+static size_t audio_page_text(size_t page,const char **text) {
+    *text=NULL;
+    if (!s_text || page>=book_layout_page_count()) return 0;
+    size_t start=book_layout_page_start_offset(page);
+    size_t end=book_layout_page_start_offset(page+1);
+    if (start>=end || end>s_text_len) return 0;
+    *text=s_text+start;
+    return end-start;
+}
+
+static void audio_follow_page(bool start) {
+    s_audio_chapter=s_reader_session.position.chapter;
+    s_audio_page=s_reader_session.position.page;
+    s_audio_layout=book_layout_generation();
+    const char *text;
+    size_t length=audio_page_text(s_audio_page,&text);
+    if (start) tts_start(text,length);
+    else tts_page_advanced(text,length);
+    // 仅复制当前布局中紧邻的可见页。跨章和切片由正式翻页事务载入。
+    // Only borrow offsets for an adjacent visible page. The reader owns chapter and slice transitions.
+    size_t next=s_audio_page+1;
+    if (tts_busy() && next<book_layout_page_count() && !book_layout_page_is_hidden_image(next)) {
+        length=audio_page_text(next,&text);
+        if (length) { tts_prefetch_page(text,length); return; }
+    }
+    if (tts_busy()) tts_prefetch_page(NULL,0);
+}
+
+static EpdRect audio_voice_rect(unsigned i) {
+    if (i==8) return (EpdRect){504,598,144,62};
+    return (EpdRect){36+(int)(i%4)*156,676+(int)(i/4)*88,144,74};
+}
+static EpdRect audio_level_rect(bool up) { return (EpdRect){up?544:294,872,104,78}; }
+static EpdRect audio_action_rect(void) { return (EpdRect){36,1080,612,92}; }
+
+static void draw_audio_level(uint8_t *fb) {
+    ui_text_fixed_vc(fb,36,911,27,"外放音量",EPD_DRAW_ALIGN_LEFT,false);
+    char value[12];
+    snprintf(value,sizeof(value),"%u%%",tts_volume());
+    ui_text_box(fb,(EpdRect){398,872,146,78},30,value,EPD_DRAW_ALIGN_CENTER,false);
+    for (int up=0;up<2;++up) {
+        EpdRect box=audio_level_rect(up);
+        uint8_t color=tts_volume()==(up?100u:0u) ? UI_GRAY_LIGHT : UI_GRAY_BLACK;
+        ui_draw_control_frame(fb,box,16,color);
+        ui_fill_rect_fast((EpdRect){box.x+38,box.y+37,28,4},color,fb);
+        if (up) ui_fill_rect_fast((EpdRect){box.x+50,box.y+25,4,28},color,fb);
+    }
+}
+
+static const char *audio_status(tts_state_t current) {
+    static const char *const status[] = {
+        "从当前页开始，自动翻页", "正在连接 Wi-Fi", "正在准备音频", "正在朗读", "正在停止",
+        "已读到书末", "本页没有可朗读的文字", "请检查 Wi-Fi 和系统时间",
+        "小米语音暂不可用", "音频播放失败", "可用内存不足",
+        "请检查 TF 卡根目录的 mimo.key", "请检查小米余额或稍后再试", "小米响应超时，请稍后再试",
+        "功放控制失败", "外放串口异常", "外放芯片响应超时", "音频通道初始化失败",
+        "音频写入超时", "音频写入失败", "外放驱动内存不足",
+    };
+    return status[current];
+}
+
+static void draw_audio_sheet(uint8_t *fb) {
+    draw_sheet(fb,TTS_TOP,"小米 MiMo 听书");
+    draw_sheet_back(fb,TTS_TOP);
+    const bool busy=tts_busy();
+    const tts_state_t current=tts_state();
+    ui_text_fixed_vc(fb,36,629,27,busy?"音色（停止后可切换）":"音色",EPD_DRAW_ALIGN_LEFT,false);
+    for (unsigned i=0; i<tts_voice_count(); ++i) {
+        EpdRect box=audio_voice_rect(i);
+        bool selected=tts_voice()==i;
+        if (selected) ui_fill_round_rect(fb,box,16,UI_GRAY_BLACK);
+        else ui_draw_control_frame(fb,box,16,UI_GRAY_LIGHT);
+        ui_text_box(fb,box,26,tts_voice_label(i),EPD_DRAW_ALIGN_CENTER,selected);
+    }
+    draw_audio_level(fb);
+    const char *line=busy && current!=TTS_STOPPING ? "连续朗读中，收起面板后继续" : audio_status(current);
+    ui_text_box(fb,(EpdRect){24,964,636,50},25,line,EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb,(EpdRect){18,1016,648,46},22,"正文将分段发给小米，最多预读下一页",
+                EPD_DRAW_ALIGN_CENTER,false);
+    EpdRect action=audio_action_rect();
+    ui_fill_round_rect(fb,action,18,UI_GRAY_BLACK);
+    ui_text_box(fb,action,32,busy?"停止朗读":"开始朗读",EPD_DRAW_ALIGN_CENTER,true);
+}
+
+static bool audio_tap(int x,int y) {
+    if (y<TTS_TOP || ui_rect_hit(reader_sheet_back_rect(TTS_TOP),x,y)) {
+        s_reader_panel=tts_busy() || y<TTS_TOP ? READER_PANEL_NONE : READER_PANEL_MORE;
+    } else if (ui_rect_hit(audio_level_rect(false),x,y) || ui_rect_hit(audio_level_rect(true),x,y)) {
+        unsigned before=tts_volume();
+        tts_adjust_volume(ui_rect_hit(audio_level_rect(true),x,y));
+        return before!=tts_volume();
+    } else if (ui_rect_hit(audio_action_rect(),x,y)) {
+        // 完成后按钮可能还没刷新，不能把停止当作新请求。/ A stale Stop tap must never restart playback.
+        if (tts_busy() || (s_tts_last>=TTS_WAIT_WIFI && s_tts_last<=TTS_STOPPING)) tts_stop();
+        else {
+            audio_follow_page(true);
+            // 开始后直接回正文，重新打开面板仍可调音或停止。/ Start returns to the text. Reopen for volume or Stop.
+            if (tts_busy()) s_reader_panel=READER_PANEL_NONE;
+        }
+    } else {
+        if (tts_busy()) return false;
+        unsigned i=0;
+        while (i<tts_voice_count() && !ui_rect_hit(audio_voice_rect(i),x,y)) ++i;
+        if (i>=tts_voice_count() || i==tts_voice()) return false;
+        tts_select_voice(i);
+    }
+    s_tts_last=tts_state();
+    return true;
+}
+#endif
 
 static void draw_reader_background_sheet(uint8_t *fb) {
     draw_sheet(fb, UI_READER_BG_SHEET_TOP, "阅读背景");
@@ -3065,6 +3200,9 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) draw_layout_settings(fb);
     else if (s_reader_panel == READER_PANEL_RULE_SETTINGS) draw_rule_settings(fb);
     else if (s_reader_panel == READER_PANEL_FONT_PICKER) draw_font_picker(fb);
+#ifdef MOGO_TTS
+    else if (s_reader_panel == READER_PANEL_TTS) draw_audio_sheet(fb);
+#endif
     else if (s_reader_panel == READER_PANEL_STATS) draw_reader_stats(fb);
     else if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) draw_reader_presets_sheet(fb);
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
@@ -4106,6 +4244,9 @@ static void reader_bind_chapter(void) {
     s_image_count = content->image_count;
 }
 static void free_book(void) {
+#ifdef MOGO_TTS
+    tts_stop();
+#endif
 #ifdef ESP_PLATFORM
     reader_close_rich_note();
     re_nav_clear(&s_reader_controller.links);
@@ -5798,6 +5939,9 @@ static esp_err_t reader_turn_slice(void *context,size_t chapter,uint32_t range,b
 // Turns run synchronously on the main task; reuse a PSRAM snapshot instead of adding chapter coordinates to the deep touch stack.
 static EXT_RAM_BSS_ATTR reader_jump_origin_t s_turn_origin;
 static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+#ifdef MOGO_TTS
+    if (s_audio_step==AUDIO_MANUAL) tts_stop();
+#endif
     s_excerpt_forward = false;
     reader_auto_turn_reset();
     if (s_dictionary_selection.active) return dictionary_dismiss();
@@ -5840,6 +5984,9 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         ctx->leaf=s_text?chapter/BOOK_TOC_ROWS:0;
         return APP_REDRAW_PAGE;
     }
+#ifdef MOGO_TTS
+    if (s_audio_step==AUDIO_ADVANCING) s_audio_step=AUDIO_MOVED;
+#endif
     // 跨午夜以翻页前的章节和进度结算旧日时长。
     // Settle a midnight turn using the old day’s chapter and progress.
     track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct);
@@ -5905,6 +6052,59 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_excerpt_forward = dir > 0;
     return chrome_changed ? APP_REDRAW_PAGE : redraw;
 }
+#ifdef MOGO_TTS
+static app_redraw_t audio_tick(app_ctx_t *ctx) {
+    bool active=tts_busy();
+    if (s_view!=READING || !s_text) {
+        if (active) tts_stop();
+        return APP_REDRAW_NONE;
+    }
+    if (!active) {
+        tts_state_t current=tts_state();
+        if (current==s_tts_last) return APP_REDRAW_NONE;
+        s_tts_last=current;
+        if (s_reader_panel==READER_PANEL_TTS) return APP_REDRAW_PAGE;
+        if (current>=TTS_BAD_TEXT) {
+            copy_text(s_reader_notice,sizeof(s_reader_notice),audio_status(current));
+            s_reader_notice_until=ctx->now_ms+3000;
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+    if (s_reader_session.position.chapter!=s_audio_chapter ||
+        s_reader_session.position.page!=s_audio_page || book_layout_generation()!=s_audio_layout) {
+        tts_stop();
+        return APP_REDRAW_NONE;
+    }
+    if (tts_state()==TTS_STOPPING) return APP_REDRAW_NONE;
+    ctx->user_activity=true;
+    reader_auto_turn_stop();
+    if (!tts_turn_due() || ctx->consumed || (ctx->touch && ctx->touch->touched) ||
+        s_dictionary_selection.active || s_dictionary_view.open || s_clear_confirm ||
+        s_landscape_notice_open || s_reader_slider>=0 || s_chapter_scrubber_dragging) return APP_REDRAW_NONE;
+    reader_panel_t panel=s_reader_panel;
+    if (panel!=READER_PANEL_NONE && panel!=READER_PANEL_TTS &&
+        panel!=READER_PANEL_MORE && panel!=READER_PANEL_TOOLS) return APP_REDRAW_NONE;
+    // 只有播到页尾才走正常翻页与进度保存；不能由下载完成驱动。
+    // Only a played boundary commits a turn and progress, never completion of a download.
+    s_audio_step=AUDIO_ADVANCING;
+    app_redraw_t redraw=turn_page(ctx,1);
+    const bool moved=s_audio_step==AUDIO_MOVED;
+    s_audio_step=AUDIO_MANUAL;
+    if (s_view!=READING || !s_text) { tts_stop(); return redraw; }
+    if (moved) audio_follow_page(false);
+    else if (s_reader_controller.hidden.direction) s_audio_layout=book_layout_generation();
+    else tts_finish_book();
+    if (panel!=READER_PANEL_NONE) {
+        s_reader_panel=panel;
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    return redraw;
+}
+#endif
+
 static void reader_reflow_begin(void) {
 #ifdef ESP_PLATFORM
     reader_close_rich_note();
@@ -7248,6 +7448,27 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         invalidate_prep();
         return APP_REDRAW_PAGE;
     }
+#ifdef MOGO_TTS
+    if (s_reader_panel == READER_PANEL_TTS) {
+        unsigned old_volume=tts_volume();
+        if (!audio_tap(x,y)) return APP_REDRAW_NONE;
+        // 调音只重画该行，避免外放期间触发整页刷新。/ Keep volume changes local during playback.
+        if (old_volume!=tts_volume() && !s_reader_notice[0] &&
+            display_orientation_get()==DISPLAY_ORIENTATION_PORTRAIT) {
+            s_area=(EpdRect){24,862,636,96};
+            lock_draw();
+            const app_panel_font_t font=app_font_begin_reader_panel();
+            ui_fill_rect_fast(s_area,UI_GRAY_WHITE,ctx->fb);
+            draw_audio_level(ctx->fb);
+            app_font_end_reader_panel(font);
+            unlock_draw();
+            s_reader_slider_feedback_pending=true;
+            return APP_REDRAW_AREA;
+        }
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+#endif
     if (s_reader_panel == READER_PANEL_MORE) {
         if (y < reader_more_top()) s_reader_panel = READER_PANEL_NONE;
         else if (ui_rect_hit(reader_sheet_back_rect(reader_more_top()), x, y)) s_reader_panel = READER_PANEL_TOOLS;
@@ -7258,7 +7479,14 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_reader_panel = READER_PANEL_BACKGROUND;
         }
 #if MOGO_READER_NIGHT_27
-        else if (ui_rect_hit(reader_more_rect(2), x, y)) return reader_night_toggle(ctx);
+        else if (reader_night_switch_visible() && ui_rect_hit(reader_more_rect(2), x, y)) return reader_night_toggle(ctx);
+#endif
+#ifdef MOGO_TTS
+        else if (ui_rect_hit(reader_more_rect(reader_more_rows()-1),x,y)) {
+            reader_auto_turn_stop();
+            s_reader_panel=READER_PANEL_TTS;
+            s_tts_last=tts_state();
+        }
 #endif
         else return APP_REDRAW_NONE;
         invalidate_prep();
@@ -8461,6 +8689,9 @@ static void on_enter(app_ctx_t* ctx) {
 
 }
 static void book_on_exit(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    tts_stop();
+#endif
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
     if (s_text && (s_view == READING || s_view == TOC)) reader_perf_request("close_exit");
     READER_PERF_SCOPE(READER_PERF_ACTION);
@@ -8509,6 +8740,9 @@ static void book_on_exit(app_ctx_t* ctx) {
 // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
 // Stop old-card handles and font preparation before the loop switches to the builtin font.
 static void book_on_media_lost(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    tts_stop();
+#endif
     reader_open_finish_pending(ctx, false);
     book_ticket_set_live(NULL);
     s_open_error[0] = 0;
@@ -9679,6 +9913,10 @@ static void on_font_changed(app_ctx_t *ctx) {
 }
 
 static app_redraw_t on_tick(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    app_redraw_t audio=audio_tick(ctx);
+    if (audio!=APP_REDRAW_NONE) return audio;
+#endif
     if (s_view == OPENING) return ctx->touch && ctx->touch->touched ? APP_REDRAW_NONE : reader_open_tick(ctx);
     // 回放结束后才画一次最新档位；按住期间不插入后台整页重画。/ Paint only the latest post-replay value; defer incidental page redraws while held.
     if (s_reader_slider >= 0) return reader_slider_tick(ctx);
@@ -9829,6 +10067,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     return APP_REDRAW_NONE;
 }
 static void before_lock(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    tts_stop();
+#endif
     reader_auto_turn_stop();
     if (s_view == OPENING) return;
     dictionary_cancel();
@@ -9983,6 +10224,9 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             if (!reader_presets_back()) s_reader_panel = READER_PANEL_FONT_SETTINGS;
             break;
         case READER_PANEL_STATS_RECENT: s_reader_panel = READER_PANEL_STATS; break;
+#ifdef MOGO_TTS
+        case READER_PANEL_TTS: s_reader_panel = tts_busy() ? READER_PANEL_NONE : READER_PANEL_MORE; break;
+#endif
         case READER_PANEL_STATS: s_reader_panel = READER_PANEL_MORE; break;
         case READER_PANEL_BACKGROUND:
             ui_reader_bg_sheet_close();

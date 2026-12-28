@@ -8,6 +8,7 @@
 #define ESP_ERR_TIMEOUT 0x107
 #define ESP_ERR_NO_MEM 0x101
 #define ESP_ERR_INVALID_SIZE 0x104
+#define HTTP_TLS_DYN_BUF_RX_STATIC 1
 #define ESP_ERR_HTTP_EAGAIN 0x7007
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_INTERNAL 2
@@ -41,7 +42,7 @@ typedef struct {uint32_t address,size;} esp_partition_t;
 typedef struct FakeHttp *esp_http_client_handle_t;
 #define HTTP_EVENT_ON_HEADER 1
 typedef struct {int event_id; void *user_data; char *header_key, *header_value;} esp_http_client_event_t;
-typedef struct {const char *url,*common_name,*cert_pem;int timeout_ms,buffer_size,buffer_size_tx,method;int (*crt_bundle_attach)(void*);bool disable_auto_redirect,keep_alive_enable,is_async,skip_cert_common_name_check,use_global_ca_store; int (*event_handler)(esp_http_client_event_t*);void *user_data;} esp_http_client_config_t;
+typedef struct {const char *url,*common_name,*cert_pem,*user_agent;int timeout_ms,buffer_size,buffer_size_tx,method,tls_dyn_buf_strategy;int (*crt_bundle_attach)(void*);bool disable_auto_redirect,keep_alive_enable,is_async,skip_cert_common_name_check,use_global_ca_store; int (*event_handler)(esp_http_client_event_t*);void *user_data;} esp_http_client_config_t;
 typedef int wifi_ps_type_t;
 #define WIFI_PS_MIN_MODEM 1
 #define WIFI_PS_NONE 0
@@ -97,6 +98,7 @@ int psa_hash_update(psa_hash_operation_t*,const void*,size_t);
 int psa_hash_finish(psa_hash_operation_t*,uint8_t*,size_t,size_t*);
 int psa_hash_abort(psa_hash_operation_t*);
 
+#define HTTP_METHOD_GET 0
 #define HTTP_METHOD_POST 1
 int esp_http_client_write(esp_http_client_handle_t,const char*,int);
 esp_err_t esp_http_client_get_and_clear_last_tls_error(esp_http_client_handle_t,int*,int*);

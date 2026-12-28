@@ -31,6 +31,7 @@ typedef enum {
     NETWORK_USE_OTA_MANUAL,
     NETWORK_USE_CLOUDZAO,
     NETWORK_USE_WEATHER_BACKGROUND,
+    NETWORK_USE_TTS_WIFI,       ///< 朗读仅用 Wi-Fi / Wi-Fi only for read-aloud
     NETWORK_USE_LOG_WIFI,       ///< 仅 Wi-Fi / Wi-Fi only
     NETWORK_USE_LOG_CELLULAR,   ///< 单次明确授权 / One confirmed cellular upload
 } network_use_t;

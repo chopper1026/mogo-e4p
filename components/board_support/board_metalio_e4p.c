@@ -86,6 +86,12 @@
 #define IO_MOTOR 3      // P03
 #define IO_PA_EN 4      // P04
 #define IO_CAM_SCR 5    // P05
+#ifdef MOGO_TTS
+// P06 主动拉低选 BH1098G，避免功放输入悬空。/ Drive P06 low to select the BH1098G amplifier input.
+#define P0_AUDIO_MASK IOE_BIT(6)
+#else
+#define P0_AUDIO_MASK 0
+#endif
 #define IO_PWR_GOOD 7   // P07
 #define IO_VOL_UP 8     // P10
 #define IO_VOL_DOWN 9   // P11
@@ -97,7 +103,7 @@
 
 #define P0_TPS_MASK (IOE_BIT(IO_VCOM_CTRL) | IOE_BIT(IO_PWRUP) | IOE_BIT(IO_WAKEUP))
 #define P0_OUTPUT_MASK \
-    (P0_TPS_MASK | IOE_BIT(IO_MOTOR) | IOE_BIT(IO_PA_EN) | IOE_BIT(IO_CAM_SCR))
+    (P0_TPS_MASK | IOE_BIT(IO_MOTOR) | IOE_BIT(IO_PA_EN) | IOE_BIT(IO_CAM_SCR) | P0_AUDIO_MASK)
 #define P0_INPUT_MASK ((uint8_t)~P0_OUTPUT_MASK)
 
 #define P1_RAIL_MASK (IOE_BIT(IO_TP_RST) | IOE_BIT(IO_BT_PA_PWR))
@@ -745,7 +751,7 @@ esp_err_t board_ioe_sleep(bool host_off) {
     if (!s_ioe_ok) return ESP_ERR_INVALID_STATE;
     // 浅睡期间 TCA 锁存保持：马达必须在睡前关断，否则会一直通电。
     // / The TCA latch holds through light sleep; the motor must be off before sleeping or it stays powered.
-    s_p0_extra &= (uint8_t)~IOE_BIT(IO_MOTOR);
+    s_p0_extra &= (uint8_t)~(IOE_BIT(IO_MOTOR) | IOE_BIT(IO_PA_EN));
     s_pwrup = false;
     s_vcom_ctrl = false;
     s_wakeup = false;
@@ -806,6 +812,14 @@ esp_err_t board_pwr_pulse(bool high) {
     }
     p1_write();
     return ESP_OK;
+}
+
+esp_err_t board_speaker_amp(bool on) {
+    if (!s_ioe_ok) return ESP_ERR_INVALID_STATE;
+    // 仅更新 P04，P06 保持低电平，P14 由系统控制。/ Touch P04 only. P06 stays low and P14 belongs to system power.
+    if (on) atomic_fetch_or(&s_p0_extra, IOE_BIT(IO_PA_EN));
+    else atomic_fetch_and(&s_p0_extra, (uint8_t)~IOE_BIT(IO_PA_EN));
+    return p0_write();
 }
 
 bool board_has_motor(void) { return true; }

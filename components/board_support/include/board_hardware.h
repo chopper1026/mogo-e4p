@@ -141,6 +141,8 @@ bool board_has_motor(void);
 /// 震动马达开关（Metalio：TCA9555 P03，高有效）。调用方只做短脉冲，睡前必须关断。
 /// / Vibration motor switch (Metalio: TCA9555 P03, active high). Callers pulse briefly and must turn it off before sleep.
 esp_err_t board_motor(bool on);
+/// 控制本机扬声器的 P04 功放。/ Switch the local speaker amplifier on P04.
+esp_err_t board_speaker_amp(bool on);
 
 /// 读一遍 9555 输入。INT# 不锁存，输入稳定后会自行松开；浅睡前/醒后都要调。
 /// / Read 9555 inputs. INT# is not latched and releases once inputs are stable;

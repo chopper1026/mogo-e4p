@@ -4,6 +4,10 @@ if(NOT IDF_TARGET STREQUAL "esp32s31")
     message(FATAL_ERROR "mogo E-INK4 Plus requires IDF_TARGET=esp32s31")
 endif()
 
+if(MOGO_TTS)
+    set(tts_sources "services/tts/tts.c" "services/tts/tts_audio.c" "services/tts/tts_provider.c")
+endif()
+
 set(main_requires
     protocomm
     protobuf-c
@@ -138,6 +142,7 @@ idf_component_register(
         "services/network_policy.c"
         "services/network_service.c"
         "services/network_http.c"
+        ${tts_sources}
         ${cellular_sources}
         "services/lock_style_images.c"
         "services/wallpaper_order.c"
@@ -380,6 +385,14 @@ idf_component_register(
         "assets/display-test.png"
 )
 
+if(MOGO_TTS)
+    # 保留双相重采样的速度优化。/ Optimize the two-phase resampler for speed.
+    set_property(SOURCE "services/tts/tts_audio.c" APPEND PROPERTY COMPILE_OPTIONS "-O3")
+    if(NOT CONFIG_MBEDTLS_CERTIFICATE_BUNDLE OR NOT CONFIG_MBEDTLS_HAVE_TIME_DATE)
+        message(FATAL_ERROR "Use a separate TTS sdkconfig with CA bundle and certificate expiry checks enabled")
+    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_TTS=1)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/services/cloudzao_build_config.cmake")
 mogo_cloudzao_integration_id(cloudzao_integration_id)
 if(CONFIG_MOGO_CLOUDZAO_TRANSFER)

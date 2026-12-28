@@ -132,6 +132,8 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
 
 [扫描诊断](../components/epdiy/src/epd_scan_diag.h)只在失败分支锁存首次供数异常。DMA 和供数任务汇合、退出供电锁后，回调将其与阅读推屏上下文、操作轨迹及日志写卡区间关联。普通写卡批次启动前检查扫描状态；扫描不等日志，既有写入不取消。诊断不改变波形、频率或恢复策略。/ [Scan diagnostics](../components/epdiy/src/epd_scan_diag.h) latch the first feed failure. After DMA/feeder join and power-lock release, the observer adds presentation context, operation history and log-write overlap. Ordinary batches check scan state before starting; scans never wait for logging or cancel existing writes. Diagnostics do not select waveforms, clocks or recovery.
 
+仅本地构建启用的[听书服务](../main/services/tts/tts.c)在用户点「开始朗读」后复制当前页和至多一页预读文字、读取 TF 卡根目录的 `mimo.key` 并申请 Wi-Fi。[小米 MiMo](../main/services/tts/tts_provider.c)最多同时处理两段，设备将流式 PCM16 转成 16 kHz，按请求序号排队，播放器独占[板级外放](../components/board_support/board_speaker.c)。同一布局内尽量将跨页句放在一个请求中，按文字比例估算页界。播放任务提前通知主任务翻页，在页界确认页面匹配并连续送样。收起面板继续播放，停止、手动翻页、离书或锁屏取消。/ Local builds stream MiMo audio over Wi-Fi with at most one page of lookahead. The speaker consumes queued 16 kHz PCM. Two synthesis workers can overlap. The player restores text order and gives the UI a short lead before each estimated page boundary. Dismissing the panel keeps playback active.
+
 [日志上传服务](../main/services/log_upload.c)只接受设置页的单次确认。`system_log` 在写卡互斥区内按旧到新分块生成脱敏副本并同步计算 SHA-256，退出互斥区再联网。服务负责承载租约、HTTPS、回执和清理；页面只展示状态、确认或取消，存储交接通过 `storage_jobs` 有界等待。/ Single-use consent starts the upload worker. The log writer serializes snapshot creation and incremental hashing, not networking. The worker owns the bearer, HTTPS, receipt and cleanup; storage handoff waits via `storage_jobs`.
 
 ### 自有组件入口 / First-party Component Entries

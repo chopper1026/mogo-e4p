@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- E4 Plus 本地实验构建可在「更多 → 听书」使用小米 MiMo 连续朗读和自动翻页，支持切换音色及调节外放音量。公开发行版未启用。[设置说明](../tools/tts/README.md) / Local E4 Plus builds can read aloud via MiMo, turn pages automatically and adjust voice and volume. Disabled in public releases.
 - 待机和关机的书架拼贴优先展示不同的书，减少书少时相邻封面重复，修复 10 本书时相邻两排相同的问题。/ Standby and shutdown collages show more distinct books and space repeated covers apart, fixing identical neighboring rows on shelves of 10 books.
 
 ## v1.3.9 · 2026-12-26
