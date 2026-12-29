@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读时将周期进度、书摘和统计保存移到后台，翻页优先于后续写入和预绘。/ Periodic progress, excerpt and statistics saves now run in the background. Page turns take priority over subsequent writes and prefetch work.
+
 - 重设计「设置 → 系统 → 系统升级」页面为留白画报卡片布局，集中展示状态徽章、版本与构建日期、新版本确认卡、下载写入进度卡及自动检查开关；新增最近一次 OTA 升级记录预览与独立「更新日志」全页视图，升级日志采用两阶段原子写入存放在 TF 卡 `.readpico/`（不占用 NVS）。/ Redesign Settings → System → System Upgrade in a clean editorial card layout with a centered status emblem, build metadata, update confirmation sheet, incremental download progress card and auto-check toggle; add a latest-upgrade preview card and full Release Notes view backed by two-stage atomic TF-card storage under `.readpico/` (zero NVS).
 - E4 Plus 本地实验构建可在「更多 → 听书」使用小米 MiMo 连续朗读和自动翻页，支持按网速调整起播缓冲、暂停续播、定时关闭、切换音色和音量。公开发行版未启用。[设置说明](../tools/tts/README.md) / Local E4 Plus builds support MiMo read-aloud with adaptive buffering, automatic page turns, pause and resume, a sleep timer and voice and volume controls. Disabled in public releases.
 - 待机和关机的书架拼贴优先展示不同的书，减少书少时相邻封面重复，修复 10 本书时相邻两排相同的问题。/ Standby and shutdown collages show more distinct books and space repeated covers apart, fixing identical neighboring rows on shelves of 10 books.

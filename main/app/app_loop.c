@@ -970,8 +970,10 @@ static app_redraw_t ble_dispatch_action(app_ctx_t *ctx, const app_desc_t *curren
     }
 }
 
+// 只观察蓝牙序号，事件仍归原按键路由消费。/ Inspect the BLE serial without consuming events owned by the key router.
+static uint32_t s_last_ble_input;
 static bool loop_input_pending(void) {
-    if (touch_sampler_has_touch()) return true;
+    if (touch_sampler_has_touch() || ble_pt_input_serial() != s_last_ble_input) return true;
     bool up = false;
     if (board_read_up_key(&up) == ESP_OK && up) return true;
     return false;
@@ -1023,7 +1025,7 @@ void app_loop_run(const app_loop_config_t* config) {
     bool storage_check_pending = true;
     int64_t next_storage_check_ms = 0;
     int64_t last_input_ms = esp_timer_get_time() / 1000;
-    uint32_t last_ble_input = ble_pt_input_serial();
+    s_last_ble_input = ble_pt_input_serial();
     unsigned idle_minutes = app_settings_auto_lock_minutes();
     unsigned cover_policy = (unsigned)app_settings_main_refresh_mode() | ((unsigned)app_settings_system_contrast() << 8);
     bool media_mounted = app_media_initial_mounted();
@@ -1270,7 +1272,10 @@ void app_loop_run(const app_loop_config_t* config) {
             app_weather_reap_cancelled();
             network_service_poll();
             TD_TIME("transfer_poll", wifi_transfer_service_poll());
-            pico_ota_auto_poll(!app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+            const bool network_idle = !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+                (current != &app_book || !app_book_reader_keys_active() ||
+                 (!ctx.consumed && !ctx.user_activity && !pressed && !released && !loop_input_pending()));
+            pico_ota_auto_poll(!app_weather_busy() && network_idle &&
                 !current->holds_pmu && !usb_storage_active() && !ble_pt_connected() &&
                 current != &app_transfer && !power_dialog_open && !menu_open &&
                 (current != &app_device_settings || app_navigation_main_page_ready(&ctx, current)) &&
@@ -1280,7 +1285,7 @@ void app_loop_run(const app_loop_config_t* config) {
             // Background sync is a system service like app_media_poll or the font retry, with its
             // guards inside time_service; idle gating stays upstream: no touch, no recent input,
             // pages holding the PMU, USB or an online update.
-            app_time_service_poll(!log_upload_busy() && !app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+            app_time_service_poll(!log_upload_busy() && !app_weather_busy() && network_idle &&
                 !current->holds_pmu && !usb_storage_active() && !pico_online_busy() && !ble_pt_connected());
         }
         bool selected_from_menu = false;
@@ -1470,7 +1475,9 @@ void app_loop_run(const app_loop_config_t* config) {
                 key_action = DEVICE_POWER_KEY_SHORT;
             } else {
                 TD_TIME("pmu_poll", key_action = device_power_take_key_action(&releases));
-                power_history_poll(false);
+                // 阅读期间的电量采样不在派发按键前提交整份历史。/ While reading, never flush the whole history ahead of key dispatch.
+                if (current == &app_book && app_book_reader_keys_active()) power_history_poll_reader();
+                else power_history_poll(false);
             }
             if (key_action != DEVICE_POWER_KEY_NONE) last_input_ms = ctx.now_ms;
             if (key_action == DEVICE_POWER_KEY_LONG) s_power_short_first_us = 0;
@@ -1628,7 +1635,8 @@ void app_loop_run(const app_loop_config_t* config) {
         if (!power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
             !ctx.request_app && !ctx.request_menu && !ctx.request_return)
             app_screenshot_toast_tick(&ctx, current);
-        if (!power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
+        const bool reader_tick = current == &app_book && app_book_reader_keys_active();
+        if (!reader_tick && !power_dialog_open && !app_quick_layer_is_open() && !menu_open &&
             !ui_click_feedback_active() && !ctx.request_app && !ctx.request_menu && !ctx.request_return)
             mm_tick(ctx.now_ms);
         const bool shortcuts_uncovered = !power_dialog_open && !app_quick_layer_is_open() &&
@@ -1670,7 +1678,7 @@ void app_loop_run(const app_loop_config_t* config) {
                                      current == &app_book && app_book_reader_body_visible(), lock_light_only());
                 discard_lock_input(&ctx, &latest, &was_touched, &up_key.gesture);
                 ble_drain_input();
-                last_ble_input = ble_pt_input_serial();
+                s_last_ble_input = ble_pt_input_serial();
                 display_request_full_refresh();
                 ctx.now_ms = esp_timer_get_time() / 1000;
                 last_input_ms = ctx.now_ms;
@@ -1685,6 +1693,11 @@ void app_loop_run(const app_loop_config_t* config) {
             if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) key_hold.key = -1;
             present_page(&ctx, current, &gesture, redraw);
         }
+        // 阅读压力清理会丢弃预绘和字形。先派发所有翻页输入，在安静的轮次才执行。
+        // Pressure cleanup evicts prepared pages and glyphs. Dispatch all reader inputs first and clean on a quiet tick.
+        if (reader_tick && shortcuts_uncovered && !ctx.consumed && !ctx.user_activity && !touch.touched &&
+            !pressed && !released && !ctx.request_app && !ctx.request_menu && !ctx.request_return &&
+            ctx.now_ms - last_input_ms >= 250 && !loop_input_pending()) mm_tick(ctx.now_ms);
         // 主页面和快捷层共享白底状态栏；电量或网络标志变化且没有输入覆盖时局部推屏。
         // Main roots and the quick layer share a white status strip; present power or network changes locally when input is uncovered.
         if (!power_dialog_open && !menu_open && (!quick_input_owned || app_quick_layer_is_open()) && !touch.touched &&
@@ -1709,7 +1722,7 @@ void app_loop_run(const app_loop_config_t* config) {
         }
         if (ctx.user_activity) { last_input_ms = ctx.now_ms; ctx.user_activity = false; }
         uint32_t ble_input = ble_pt_input_serial();
-        if (ble_input != last_ble_input) { last_ble_input = ble_input; last_input_ms = ctx.now_ms; }
+        if (ble_input != s_last_ble_input) { s_last_ble_input = ble_input; last_input_ms = ctx.now_ms; }
         unsigned requested_idle = app_settings_auto_lock_minutes();
         // 纯联网不续期无操作计时；文件传书会话与联网 OTA 仍阻止自动锁屏。
         // Network-only WiFi must not renew idle time; file sessions and online OTA still block automatic lock.

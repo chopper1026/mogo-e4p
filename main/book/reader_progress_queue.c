@@ -6,6 +6,7 @@
  */
 #include "../diagnostics/reader_perf.h"
 #include "reader_progress_queue.h"
+#include "../services/reader_writer.h"
 #include "book_path.h"
 #include "esp_heap_caps.h"
 #include <stdlib.h>
@@ -14,7 +15,7 @@
 typedef struct pending_progress {
     char path[BOOK_STORE_PATH_MAX];
     book_progress_t value;
-    uint32_t persisted_revision;
+    uint32_t persisted_revision, generation;
     bool dirty, progress_saved, staged, check_reopen;
     book_progress_watch_t* watch;
     struct pending_progress* next;
@@ -22,6 +23,16 @@ typedef struct pending_progress {
 static pending_progress_t* s_pending;
 static char s_latest_path[BOOK_STORE_PATH_MAX];
 static bool s_pending_invalidated;
+
+static struct {
+    pending_progress_t *head;
+    char latest[BOOK_STORE_PATH_MAX];
+    void (*complete)(bool ok);
+} s_batch;
+
+static void join_progress(void) {
+    if (s_batch.head) (void)reader_writer_collect(READER_WRITE_FLASH, true);
+}
 
 static pending_progress_t* pending_find(const char* path) {
     for (pending_progress_t* p = s_pending; p; p = p->next) if (!strcmp(p->path, path)) return p;
@@ -53,6 +64,7 @@ bool reader_progress_restore(const char* path, uint32_t size, book_progress_t* o
     return true;
 }
 void reader_progress_discard(const char* path) {
+    join_progress();
     pending_progress_t** p = &s_pending;
     while (*p) {
         if (!strcmp((*p)->path, path)) {
@@ -66,6 +78,7 @@ void reader_progress_discard(const char* path) {
     }
 }
 void reader_progress_mark_latest(const char* path) {
+    join_progress();
     pending_progress_t** item = &s_pending;
     while (*item && strcmp((*item)->path, path)) item = &(*item)->next;
     if (*item) {
@@ -93,22 +106,24 @@ bool reader_progress_drop_invalidated(void) {
     return removed;
 }
 
-static bool pending_flush(pending_progress_t* p) {
+static bool flush_copy(pending_progress_t *p, const char *latest, bool background) {
     p->staged = false;
     if (!p->dirty) return true;
     if (!p->progress_saved) {
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
-        READER_PERF_SCOPE(READER_PERF_SAVE_RECORD);
+        READER_PERF_SCOPE_IF(!background, READER_PERF_SAVE_RECORD);
 #endif
-        const bool reopen = p->check_reopen && !strcmp(p->path, s_latest_path);
+        const bool reopen = p->check_reopen && !strcmp(p->path, latest);
         p->check_reopen = false;
-        esp_err_t err = reopen ? book_progress_save_reopen(p->path, &p->value) : book_progress_save(p->path, &p->value);
+        esp_err_t err = background ? book_progress_save_idle(p->path, &p->value, reopen) :
+                        reopen ? book_progress_save_reopen(p->path, &p->value) : book_progress_save(p->path, &p->value);
         if (err != ESP_OK) return false;
         p->progress_saved = true;
     }
-    if (!strcmp(p->path, s_latest_path)) {
+    if (!strcmp(p->path, latest)) {
+        if (background) reader_writer_yield(READER_WRITE_FLASH);
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
-        READER_PERF_SCOPE(READER_PERF_SAVE_LAST);
+        READER_PERF_SCOPE_IF(!background, READER_PERF_SAVE_LAST);
 #endif
         if (book_progress_set_last_path(p->path) != ESP_OK) return false;
     }
@@ -117,7 +132,80 @@ static bool pending_flush(pending_progress_t* p) {
     return true;
 }
 
+static bool pending_flush(pending_progress_t *p) {
+    return flush_copy(p, s_latest_path, false);
+}
+
+// 工作者只读独立副本，不持有监视、页面、布局或队列节点。较早书位成功时重新确认当前书的最近顺序。
+// No watches, pages, layout or live queue nodes on the worker. Restore recency after committing an older book.
+static void write_progress(void) {
+    bool changed = false;
+    for (pending_progress_t *p = s_batch.head; p; p = p->next) {
+        reader_writer_yield(READER_WRITE_FLASH);
+        if (changed && !strcmp(p->path, s_batch.latest)) {
+            p->dirty = true;
+            p->progress_saved = false;
+        }
+        if (flush_copy(p, s_batch.latest, true)) changed = true;
+    }
+}
+
+static void finish_progress(void) {
+    pending_progress_t *p = s_batch.head;
+    s_batch.head = NULL;
+    bool ok = true;
+    while (p) {
+        pending_progress_t *next = p->next;
+        pending_progress_t *live = pending_find(p->path);
+        ok &= !p->dirty;
+        // 新跳转可能已在同一路径暂存起点或落点，绝不能把旧书位的确认套到新一代。
+        // Never acknowledge a newer staged jump origin or destination with the previous generation's result.
+        if (live && live->generation == p->generation && !book_progress_watch_invalidated(live->watch)) {
+            live->dirty = p->dirty;
+            live->progress_saved = p->progress_saved;
+            live->persisted_revision = p->persisted_revision;
+            live->check_reopen = live->staged = false;
+            if (!live->dirty && strcmp(live->path, s_batch.latest)) reader_progress_discard(live->path);
+        }
+        free(p);
+        p = next;
+    }
+    s_batch.complete(ok);
+}
+
+bool reader_progress_submit(const char *active_path, void (*complete)(bool ok)) {
+    if (!complete || !active_path || s_batch.head || strcmp(active_path, s_latest_path)) return false;
+    (void)reader_progress_drop_invalidated();
+    if (!reader_progress_watch_ready(active_path)) return false;
+    pending_progress_t **tail = &s_batch.head;
+    for (const pending_progress_t *p = s_pending; p; p = p->next) {
+        if (!p->dirty && (!s_batch.head || strcmp(p->path, active_path))) continue;
+        pending_progress_t *copy = heap_caps_malloc(sizeof(*copy), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!copy) goto failed;
+        *copy = *p;
+        copy->watch = NULL;
+        copy->next = NULL;
+        *tail = copy;
+        tail = &copy->next;
+    }
+    if (!s_batch.head) {
+        complete(true);
+        return true;
+    }
+    memcpy(s_batch.latest, s_latest_path, sizeof(s_batch.latest));
+    s_batch.complete = complete;
+    if (reader_writer_start(READER_WRITE_FLASH, write_progress, finish_progress)) return true;
+failed:
+    while (s_batch.head) {
+        pending_progress_t *p = s_batch.head;
+        s_batch.head = p->next;
+        free(p);
+    }
+    return false;
+}
+
 bool reader_progress_discard_clean(const char *path) {
+    join_progress();
     pending_progress_t *p = pending_find(path);
     if (!p || p->dirty) return false;
     reader_progress_discard(path);
@@ -125,6 +213,7 @@ bool reader_progress_discard_clean(const char *path) {
 }
 
 void reader_progress_set_latest(const char *path) {
+    join_progress();
     size_t n = strlen(path);
     if (n >= sizeof(s_latest_path)) n = sizeof(s_latest_path) - 1;
     memcpy(s_latest_path, path, n);
@@ -144,6 +233,8 @@ bool reader_progress_watch_ready(const char *path) {
 }
 
 bool reader_progress_write(const char *path, const book_progress_t *position, bool stage) {
+    if (stage && strcmp(path, s_latest_path)) return false;
+    if (!stage) join_progress();
     pending_progress_t *pending = pending_find(path);
     if (!pending || book_progress_watch_invalidated(pending->watch)) return false;
     const book_progress_t p = *position;
@@ -164,11 +255,13 @@ bool reader_progress_write(const char *path, const book_progress_t *position, bo
     }
     // 只暂存最近打开的书；正常提交或失败回退都可在布局销毁后使用队列里的副本。
     // Only stage the latest book. Its queued copy survives loss of the original layout.
-    pending->staged = stage && pending->dirty && !strcmp(path, s_latest_path);
+    pending->staged = stage && pending->dirty;
+    if (pending->staged) ++pending->generation;
     return pending->staged || pending_flush(pending);
 }
 
 bool reader_progress_flush_origin(bool closed) {
+    join_progress();
     pending_progress_t *p = pending_find(s_latest_path);
     if (!p || !p->staged) return true;
     if (book_progress_watch_invalidated(p->watch) || !pending_flush(p)) return false;
@@ -177,6 +270,7 @@ bool reader_progress_flush_origin(bool closed) {
 }
 
 reader_progress_retry_t reader_progress_retry(const char *active_path, bool active_visible) {
+    join_progress();
     // 忘记或替换后，重试不能重建同路径的旧书位。/ Retrying must not resurrect a checkpoint after forget or replacement.
     (void)reader_progress_drop_invalidated();
     reader_progress_retry_t result = {0};
@@ -199,6 +293,7 @@ reader_progress_retry_t reader_progress_retry(const char *active_path, bool acti
 }
 
 void reader_progress_set_last_before_lock(const char *path) {
+    join_progress();
     if (book_progress_set_last_path(path) != ESP_OK) return;
     pending_progress_t *p = pending_find(path);
     if (p && !p->dirty && p->progress_saved) p->persisted_revision = book_progress_revision();

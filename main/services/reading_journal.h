@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-License-Identifier: GPL-3.0-only
  *
- * 中文：UI任务独占的阅读统计服务，基于 TF 卡 .readpico/reading-stats/ 的总索引与按月分片存储。
- * English: UI-task-owned reading statistics service backed by TF-card .readpico/reading-stats/ index and monthly shards.
+ * 中文：UI 任务持有阅读统计模型，后台快照写入 TF 卡 .readpico/reading-stats/ 的总索引与按月分片。
+ * English: UI-owned reading statistics with background snapshots of the TF-card .readpico/reading-stats/ index and monthly shards.
  */
 #pragma once
 #include "reading_journal_model.h"
@@ -13,6 +13,10 @@
 /// 事件或轮询调用；日期、介质或状态变化返回true，禁止从render调用。
 /// Events/polls only; returns true on date, media or state changes; never call from render.
 bool app_reading_journal_poll(void);
+/// 阅读空闲时投递到期快照，忙时保留脏数据。/ Submit a due snapshot while reading is quiet, retaining edits when busy.
+void app_reading_journal_idle(void);
+/// 阅读暂停时更新日期与介质状态，不触发周期保存。/ Refresh date and media while reading is paused, without a periodic flush.
+void app_reading_journal_reader_poll(void);
 /// 成功开书/翻页及有效正文计时入口，pct为0..100整数进度或-1表示未知。
 /// Successful open/turn and active-body time; pct is 0..100 integer progress or -1 if unknown.
 void app_reading_journal_record(const char *path, const char *title, uint32_t file_size,

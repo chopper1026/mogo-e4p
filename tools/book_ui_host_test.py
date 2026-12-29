@@ -97,6 +97,7 @@ typedef struct {bool touched;} test_touch_t;
 typedef struct {
     int leaf;
     bool request_menu,request_return,consumed,user_activity,pressed,released;
+    bool (*input_pending)(void);
     int64_t now_ms,last_input_ms;
     uint8_t *fb;
     const app_desc_t *request_app;
@@ -663,6 +664,15 @@ unit += f'#include "{source.parents[1] / "assets/shelf_notepad_roll.h"}"\n'
 unit += "enum { PAPER_X" + notepad.read_text().split("enum { PAPER_X", 1)[1].split(";", 1)[0] + ";\n"
 unit += function("ui_notepad_row", notepad)
 unit += queue_code()
+unit += r"""
+static unsigned excerpt_requests, stats_idle_calls;
+static void reader_stats_idle(int64_t now_ms, bool checkpoint) {
+    (void)now_ms;
+    ++stats_idle_calls;
+    if(checkpoint) ++excerpt_requests;
+    (void)reader_writer_collect(READER_WRITE_FLASH, false);
+}
+"""
 # 编译真实设备提交分支；输入页和坐标映射用确定性替身。/ Compile the device save branch with deterministic page/map fakes.
 unit += "\n#define ESP_PLATFORM 1\n"
 for name in ("commit_progress", "reader_controller_save_progress"):
@@ -678,7 +688,7 @@ for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_
     panel_functions={"bookmark_selection_clear","bookmark_selection_prepare","bookmark_selected_set","bookmark_selected_at","bookmark_compact","reader_bookmarks_reset_panel"}
     fragment = function(name,source.with_name("reader_bookmarks_panel.c")) if name in panel_functions else function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
-for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_queue_jump_landing", "reader_checkpoint_visible", "reader_progress_note_frame", "reader_progress_tick"):
+for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_queue_jump_landing", "reader_checkpoint_visible", "reader_progress_note_frame", "reader_progress_complete", "reader_submit_progress", "reader_progress_tick"):
     unit += function(name) + "\n"
 turn_src = function("turn_page")
 controller_turn = function("reader_controller_turn", source.with_name("reader_controller.c"))
@@ -827,6 +837,82 @@ static void test_idle_progress(void) {
     assert(!s_checkpoint.failed&&test_saved_progress.byte_off==100);
     pending_discard(s_path);
 }
+static bool pending_input(void) { return true; }
+static void test_retry_older_before_latest(void) {
+    const char *old="/sdcard/books/previous.txt", *current="/sdcard/books/recent.txt";
+    book_progress_t value={.file_size=123,.chapter=1,.byte_off=10,.px=24};
+    assert(reader_progress_reserve(old));
+    reader_progress_mark_latest(old);
+    test_save_error=ESP_FAIL;
+    assert(!reader_progress_write(old,&value,false));
+    test_save_error=ESP_OK;
+    assert(reader_progress_reserve(current));
+    reader_progress_mark_latest(current);
+    value.byte_off=50;
+    assert(reader_progress_write(current,&value,false));
+    int writes=test_save_calls, last=test_last_calls;
+    assert(reader_progress_write(current,&value,true));
+    assert(reader_progress_submit(current,reader_progress_complete));
+    assert(s_batch.head && !strcmp(s_batch.head->path,old) && s_batch.head->next && !s_batch.head->next->dirty);
+    assert(reader_writer_collect(READER_WRITE_FLASH,false));
+    assert(!pending_find(old)&&!reader_progress_dirty()&&!s_checkpoint.failed);
+    assert(test_save_calls==writes+2&&test_last_calls==last+1);
+    assert(!strcmp(current,test_last_path)&&test_saved_progress.byte_off==50);
+    pending_discard(current);
+}
+static void test_busy_checkpoint(void) {
+    const char *path="/sdcard/books/slow.txt";
+    strcpy(s_path,path);s_file_size=1024;s_text="text";s_view=READING;s_reader_panel=READER_PANEL_NONE;
+    s_chapter=1;s_page=1;s_checkpoint=(reader_checkpoint_t){.unsaved=8,.frame_ms=1000};
+    assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    app_ctx_t ctx={.now_ms=4000,.last_input_ms=500,.input_pending=pending_input};
+    test_clock_us=4000000;
+    int writes=test_save_calls,last_writes=test_last_calls;unsigned joins=write_joins;
+    hold_writes=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&!s_batch.head);
+    ctx.input_pending=NULL;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&s_batch.head);
+    assert(!s_checkpoint.unsaved&&test_save_calls==writes);
+    for (unsigned i=0;i<24;++i) {
+        s_page=i%3;reader_progress_note_turn(false);test_clock_us+=1000000;
+        reader_progress_note_frame(true);ctx.now_ms=test_clock_us/1000;
+        assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);
+    }
+    assert(s_checkpoint.unsaved==8&&test_save_calls==writes&&write_joins==joins);
+    unsigned idles=stats_idle_calls;
+    hold_writes=false;ctx.input_pending=pending_input;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE && s_batch.head && test_save_calls==writes);
+    ctx.input_pending=NULL;ctx.now_ms+=499;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++writes&&stats_idle_calls==idles);
+    ++ctx.now_ms;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE && stats_idle_calls==idles+1);
+    assert(s_checkpoint.unsaved==8&&test_saved_progress.byte_off==100);
+    ctx.now_ms+=2500;test_clock_us=ctx.now_ms*1000;
+    hold_writes=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&s_batch.head);
+    reader_stage_jump_position();s_chapter=3;s_page=0;reader_queue_jump_landing();
+    assert(write_joins==joins&&s_checkpoint.manual_jump&&s_checkpoint.unsaved==8);
+    hold_writes=false;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE);
+    book_progress_t staged;
+    assert(test_save_calls==++writes&&test_saved_progress.byte_off==200&&s_checkpoint.unsaved==8);
+    assert(reader_progress_restore(path,1024,&staged)&&staged.chapter==3&&staged.byte_off==0);
+    assert(s_checkpoint.manual_jump);
+    reader_progress_note_frame(true);ctx.now_ms+=2500;test_clock_us=ctx.now_ms*1000;
+    test_last_error=ESP_FAIL;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==++writes&&s_checkpoint.failed);
+    assert(pending_find(path)->progress_saved&&test_last_calls==last_writes+3);
+    test_last_error=ESP_OK;ctx.now_ms+=15000;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==writes&&!s_checkpoint.failed);
+    assert(test_last_calls==last_writes+4&&!reader_progress_dirty());
+    s_page=2;reader_progress_note_turn(true);reader_progress_note_frame(true);
+    reject_writes=true;assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&s_checkpoint.failed);
+    assert(test_save_calls==writes&&reader_progress_dirty()&&!s_batch.head);
+    reject_writes=false;hold_writes=true;ctx.now_ms+=15000;
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&s_batch.head);
+    s_page=1;reader_progress_note_turn(false);
+    save_progress();hold_writes=false;
+    assert(write_joins==joins+1&&!s_batch.head&&!s_checkpoint.failed);
+    assert(test_save_calls==writes+2&&test_saved_progress.byte_off==100&&!reader_progress_dirty());
+    pending_discard(path);
+    puts("PASS: 24 turns without joins, new jump beats old save, last-only retry, rejected task and explicit handoff");
+}
 static void test_native_checkpoint(void) {
     s_checkpoint=(reader_checkpoint_t){.unsaved=1};
     s_view=OPENING;s_text="text";s_chapter=19;s_page=2;
@@ -896,9 +982,11 @@ static void test_jump_progress(void) {
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==writes);
     test_clock_us=6501000;reader_progress_note_frame(reader_checkpoint_visible());
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==writes);
+    const unsigned requested=excerpt_requests;
     ++ctx.now_ms;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE && !s_checkpoint.manual_jump);
+    assert(excerpt_requests==requested+1);
     s_reader_panel=READER_PANEL_NONE;
-    assert(test_save_calls==++writes&&test_last_calls==++last_writes&&test_excerpt_flush_calls==++excerpts);
+    assert(test_save_calls==++writes&&test_last_calls==++last_writes&&test_excerpt_flush_calls==excerpts);
     assert(test_saved_progress.chapter==4&&!reader_progress_dirty()&&!s_checkpoint.unsaved);
     // 失败时即使页表已换，也不能保存试探页。已确认且位置未变时不重写。
     // Never save a probe page on failure. A confirmed unchanged origin needs no new write.
@@ -1612,6 +1700,8 @@ int main(void) {
     show_open_error();
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!open_error_input_owned(&ctx));
     test_idle_progress();
+    test_busy_checkpoint();
+    test_retry_older_before_latest();
     test_txt_reopen_progress();
     test_jump_progress();
     test_close_progress();

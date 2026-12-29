@@ -9,9 +9,10 @@ import tempfile
 from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
-UNIT = r'''
+UNIT = f'#include "{ROOT / "tools/reader_writer_fake.h"}"\n' + r'''
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -57,7 +58,19 @@ static size_t injected_fwrite(const void *p, size_t size, size_t count, FILE *fi
     if (file == short_write_file) { short_write_file = NULL; count /= 2; }
     return fwrite(p, size, count, file);
 }
+// 在真实分片写入与同步之间停住工作线程，允许主线程修改活动模型。
+// Gate the worker between writing a real shard and syncing it, while the UI edits the live model.
+static pthread_mutex_t sync_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sync_event = PTHREAD_COND_INITIALIZER;
+static bool stall_sync, at_sync;
 static int injected_fsync(int fd) {
+    pthread_mutex_lock(&sync_mutex);
+    if (stall_sync) {
+        at_sync = true;
+        pthread_cond_signal(&sync_event);
+        while (stall_sync) pthread_cond_wait(&sync_event, &sync_mutex);
+    }
+    pthread_mutex_unlock(&sync_mutex);
     if (fd == flag_fd) {
         flag_fd = -1;
         if (block_flag_sync) { errno = EIO; return -1; }
@@ -343,6 +356,145 @@ static void clear_test_card(void) {
     closedir(dir);
 }
 
+static void test_reader_retry(const char *book) {
+    clear_test_card();
+    clock_ms = civil_ms(2026, 11, 8, 12, 0, 0);
+    mount_ok = false;
+    app_reading_journal_record(book, "重试", 2048, 0, 0, 0, 5);
+    assert(!s_loaded && s_storage_error);
+    mount_ok = true;
+    hold_writes = true;
+    unsigned joins = write_joins;
+    monotonic_us += 31000000;
+    app_reading_journal_record(book, "重试", 2048, 0, 0, 1, 6);
+    assert(!s_loaded && !s_writing);
+    app_reading_journal_idle();
+    assert(s_writing && !s_loaded);
+    app_reading_journal_reader_poll();
+    assert(!s_loaded && s_writing && joins == write_joins);
+    hold_writes = false;
+    app_reading_journal_reader_poll();
+    assert(!s_loaded && s_writing);
+    app_reading_journal_idle();
+    assert(s_loaded && !s_writing && !s_storage_error);
+    app_reading_journal_record(book, "重试", 2048, 0, 1000, 1, 7);
+    assert(app_reading_journal_flush());
+
+    monotonic_us += 61000000;
+    app_reading_journal_record(book, "重试", 2048, 0, 1000, 1, 8);
+    app_reading_journal_reader_poll();
+    app_reading_journal_idle();
+    block_flag_sync = true;
+    app_reading_journal_idle();
+    assert(!s_writing && s_publish_pending && s_replay_pending && !s_dirty_index);
+    block_flag_sync = false;
+    app_reading_journal_idle();
+    assert(!s_writing);
+    monotonic_us += 31000000;
+    app_reading_journal_reader_poll();
+    assert(s_replay_pending && !s_writing);
+    app_reading_journal_idle();
+    assert(s_writing && s_save.replay_only && !s_save.model.books);
+    fail_write_path = "/index.new";
+    app_reading_journal_idle();
+    fail_write_path = NULL;
+    assert(!s_replay_pending && !s_storage_error && !s_writing && joins == write_joins);
+    reading_journal_model_t disk = {0};
+    assert(load_index(&disk) == 1 && disk.books[0].total_turns == 2);
+    reading_journal_clear(&disk);
+}
+
+static void *run_queued_card(void *arg) {
+    (void)arg;
+    fake_writes[READER_WRITE_CARD].run();
+    return NULL;
+}
+static void already_written(void) { assert(!hold_writes); }
+
+static pthread_t stall_card_sync(void) {
+    pthread_t task;
+    assert(hold_writes && s_writing);
+    pthread_mutex_lock(&sync_mutex);
+    stall_sync = true;
+    at_sync = false;
+    assert(!pthread_create(&task, NULL, run_queued_card, NULL));
+    while (!at_sync) pthread_cond_wait(&sync_event, &sync_mutex);
+    pthread_mutex_unlock(&sync_mutex);
+    return task;
+}
+
+static void resume_card_sync(pthread_t task) {
+    pthread_mutex_lock(&sync_mutex);
+    stall_sync = false;
+    pthread_cond_signal(&sync_event);
+    pthread_mutex_unlock(&sync_mutex);
+    assert(!pthread_join(task, NULL));
+    // 只留下 UI 的完成回调。/ Leave only the UI completion callback outstanding.
+    fake_writes[READER_WRITE_CARD].run = already_written;
+    hold_writes = false;
+}
+
+static void test_periodic_write(const char *book) {
+    clear_test_card();
+    clock_ms = civil_ms(2026, 12, 12, 12, 0, 0);
+    app_reading_journal_record(book, "慢卡", 2048, 1, 1000, 1, 20);
+    assert(app_reading_journal_flush());
+    unsigned joins = write_joins;
+    hold_writes = true;
+    monotonic_us += 61000000;
+    app_reading_journal_record(book, "慢卡", 2048, 2, 1000, 1, 22);
+    app_reading_journal_record(book, "慢卡", 2048, 2, 1000, 1, 22);
+    assert(s_dirty_active && s_due && !s_writing);
+    app_reading_journal_idle();
+    assert(s_writing && !s_dirty_active && s_save.model.books[0].total_turns == 3);
+    pthread_t task = stall_card_sync();
+    for (int i = 0; i < 24; ++i) {
+        app_reading_journal_record(book, "慢卡", 2048, 3, 500, 1, 25+i);
+        app_reading_journal_idle();
+    }
+    assert(s_writing && s_dirty_active && s_model.books[0].total_turns == 27);
+    assert(s_save.model.books[0].total_turns == 3 && s_save.model.active.records->turns == 3);
+    assert(write_joins == joins);
+    resume_card_sync(task);
+    app_reading_journal_idle();
+    assert(!s_writing && s_dirty_active && !s_storage_error);
+    reading_journal_model_t disk = {0};
+    assert(load_index(&disk) == 1 && disk.books[0].total_turns == 3);
+    reading_journal_clear(&disk);
+    monotonic_us += 61000000;
+    app_reading_journal_reader_poll();
+    no_install_space = true;
+    app_reading_journal_idle();
+    assert(s_writing);
+    app_reading_journal_idle();
+    assert(!s_writing && s_dirty_active && s_storage_error);
+    no_install_space = false;
+    monotonic_us += 61000000;
+    app_reading_journal_reader_poll();
+    allocation_ok = false;
+    app_reading_journal_idle();
+    assert(!s_writing && s_dirty_index && s_dirty_active);
+    allocation_ok = true;
+    monotonic_us += 61000000;
+    app_reading_journal_reader_poll();
+    app_reading_journal_idle();
+    assert(s_writing);
+    hold_writes = true;
+    app_reading_journal_record(book, "慢卡", 2048, 4, 500, 1, 66);
+    assert(app_reading_journal_flush() && write_joins == joins+1);
+    assert(load_index(&disk) == 1 && disk.books[0].total_turns == 28 && disk.books[0].total_ms == 15500);
+    reading_journal_clear(&disk);
+    monotonic_us += 61000000;
+    app_reading_journal_record(book, "慢卡", 2048, 4, 500, 1, 67);
+    app_reading_journal_reader_poll();
+    app_reading_journal_idle();
+    assert(s_writing);
+    app_reading_journal_on_media_lost();
+    assert(!s_writing && !s_loaded && !s_save.model.books && write_joins == joins+2);
+    hold_writes = false;
+    puts("PASS: card snapshot isolates 24 turns, retry, low memory, synchronous handoff and media loss");
+}
+
 static void test_replay_clock_and_rollover(const char *book) {
     clear_test_card();
     uint64_t id = reading_journal_book_id(book, 2048);
@@ -503,6 +655,49 @@ static void test_legacy_streak_break_before_window(void) {
     reading_journal_clear(&m);
 }
 
+static void test_rollover_under_load(const char *book) {
+    clear_test_card();
+    clock_ms = civil_ms(2026, 11, 30, 23, 59, 59);
+    app_reading_journal_record(book, "慢卡", 2048, 1, 900, 1, 10);
+    hold_writes = true;
+    unsigned joins = write_joins;
+    monotonic_us += 61000000;
+    app_reading_journal_reader_poll();
+    app_reading_journal_idle();
+    assert(s_writing);
+    pthread_t task = stall_card_sync();
+    clock_ms += 1100;
+    app_reading_journal_record(book, "慢卡", 2048, 1, 1100, 1, 12);
+    assert(s_model.active.month == 202612 && s_tail_month.month == 202611);
+    assert(s_writing && write_joins == joins && s_unchecked_month == 202612);
+    resume_card_sync(task);
+    app_reading_journal_idle();
+    assert(s_writing && s_unchecked_month == 202612);
+    app_reading_journal_idle();
+    assert(!s_writing && !s_unchecked_month && !s_tail_month.month);
+    reset_service();
+    assert(app_reading_journal_poll());
+    app_reading_journal_select_month(202611);
+    assert(reading_stats_month_at(app_reading_journal_month(202611),30,0)->milliseconds == 1900);
+    assert(reading_stats_month_at(&s_model.active,1,0)->milliseconds == 100);
+    assert(s_model.books[0].total_turns == 2);
+
+    clear_test_card();
+    clock_ms = civil_ms(2026, 11, 30, 23, 59, 59);
+    app_reading_journal_record(book, "慢卡", 2048, 1, 1000, 1, 10);
+    char path[192];
+    month_paths(202612, path, sizeof(path), NULL, NULL);
+    FILE *orphan = fopen(path,"wb");
+    assert(orphan && fputs("orphan",orphan)>=0 && !fclose(orphan));
+    clock_ms += 1100;
+    app_reading_journal_record(book, "慢卡", 2048, 1, 1100, 1, 12);
+    assert(!app_reading_journal_flush() && s_unchecked_month && s_tail_month.month);
+    orphan = fopen(path,"rb");
+    assert(orphan && fgetc(orphan)=='o' && !fclose(orphan) && !remove(path));
+    assert(app_reading_journal_flush() && !s_unchecked_month);
+    puts("PASS: rollover during blocked write preserves both months and refuses unexpected shards");
+}
+
 static void test_midnight_positions(const char *book) {
     for (unsigned cross = 0; cross < 2; ++cross) {
         clear_test_card();
@@ -573,8 +768,11 @@ int main(int argc, char **argv) {
     test_restore_overlapping_streak(argv[1], argv[2]);
     test_legacy_streak_break_before_window();
     test_midnight_positions(argv[1]);
+    test_rollover_under_load(argv[1]);
     test_zone_change(argv[1]);
     test_capacity_and_month_pages();
+    test_reader_retry(argv[1]);
+    test_periodic_write(argv[1]);
     reset_service();
     return 0;
 }
@@ -601,7 +799,7 @@ def main():
         (tmp_path / "device_power.h").write_text("#pragma once\n#include <stdbool.h>\n#include <stdint.h>\ntypedef struct {bool time_synced;uint32_t unix_sec;} pmu_snapshot_t;\nconst pmu_snapshot_t *device_power_get(void);\n")
         env, compiler = toolchain(tmp_path)
         subprocess.run(compiler + [
-            "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined",
+            "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-pthread", "-g", "-fsanitize=address,undefined",
             "-I", str(tmp_path), "-I", str(ROOT / "main/services"), "-I", str(ROOT / "main/book"),
             f'-DREADING_STATS_PARENT="{parent_dir}"',
             f'-DREADING_STATS_ROOT="{stats_dir}"',

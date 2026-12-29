@@ -39,6 +39,8 @@ void system_log_init(bool enabled);
 /// Toggle logging live: disabling frees PSRAM buffers; enabling emits a fresh session snapshot.
 void system_log_set_enabled(bool enabled);
 bool system_log_enabled(void);
+/// 日志批次正在访问卡，查询不获取文件锁。/ Check for a card batch in progress without acquiring the IO mutex.
+bool system_log_writing(void);
 
 /// 写入高优先级结构化异常记录（进入独立关键环并立即唤醒落盘）；关闭时无开销短路。
 /// Record a critical structured diagnostic line into the protected ring and wake the writer.

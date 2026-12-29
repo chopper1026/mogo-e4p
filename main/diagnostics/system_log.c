@@ -6,6 +6,7 @@
  * English: Runtime system-log service: PSRAM dual rings, transparent vprintf tee, RTC black-box dump and single-task safe TF writer.
  */
 #include "system_log.h"
+#include "../services/reader_writer.h"
 #include "log_snapshot.h"
 #include "psa/crypto.h"
 #include <sys/stat.h>
@@ -260,6 +261,13 @@ static size_t pop_batch_locked(char *dst, size_t cap) {
     return used;
 }
 
+bool system_log_writing(void) {
+    portENTER_CRITICAL(&s_mux);
+    bool busy = s_writer_busy;
+    portEXIT_CRITICAL(&s_mux);
+    return busy;
+}
+
 static void syslog_writer_task(void *arg) {
     (void)arg;
     int64_t last_flush_us = 0, retry_after_us = 0;
@@ -286,9 +294,9 @@ static void syslog_writer_task(void *arg) {
             if (!active) break;
 
             (void)xSemaphoreTake(s_io_mutex, portMAX_DELAY);
-            // 扫描不等日志；普通批次只在启动前避让，不中断已经开始的写入。
-            // Never block a scan: defer ordinary starts only, without cancelling in-flight writes.
-            if (!s_io_available || (!urgent && epd_scan_busy())) {
+            // 普通批次启动前避让翻页、扫描和阅读写卡。关键异常与显式排空仍优先，不打断已开始的写入。
+            // Defer ordinary starts during turns, scans and reader writes. Keep critical logs and explicit drains urgent.
+            if (!s_io_available || (!urgent && (epd_scan_busy() || reader_writer_card_busy()))) {
                 if (!s_io_available) {
                     seen_flush_req = req;
                     retry_after_us = now + SYSLOG_RETRY_BACKOFF_US;

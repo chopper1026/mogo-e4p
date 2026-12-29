@@ -78,11 +78,14 @@ static void stats_load(ticket_stats_t *out) {
     nvs_close(h);
     if (err != ESP_OK || len != sizeof(*out) || out->magic != TICKET_MAGIC) memset(out, 0, sizeof(*out));
 }
+uint32_t book_ticket_day(void) { return local_day(); }
 esp_err_t book_ticket_record(uint32_t seconds, uint32_t turns) {
+    return book_ticket_record_day(seconds, turns, local_day());
+}
+esp_err_t book_ticket_record_day(uint32_t seconds, uint32_t turns, uint32_t day) {
     if (!seconds && !turns) return ESP_OK;
     ticket_stats_t stats; stats_load(&stats);
     stats.magic = TICKET_MAGIC;
-    uint32_t day = local_day();
     if (day && stats.day != day) { stats.day = day; stats.today_seconds = 0; stats.today_turns = 0; }
     stats.total_seconds += seconds;
     stats.total_turns += turns;

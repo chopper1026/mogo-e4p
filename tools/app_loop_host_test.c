@@ -4,7 +4,10 @@
  */
 #include "app_loop.h"
 #include "power_history.h"
-void power_history_poll(bool asleep) { (void)asleep; }
+static unsigned history_polls, reading_polls, memory_ticks, idle_time_polls, idle_ota_polls;
+static uint32_t test_ble_serial;
+void power_history_poll(bool asleep) { (void)asleep; ++history_polls; }
+void power_history_poll_reader(void) { ++reading_polls; }
 void power_history_flush(void) {}
 #include "app_edge_feedback.h"
 #include "app_screenshot.h"
@@ -102,7 +105,7 @@ bool mm_clean_active(void) { return false; }
 esp_err_t mm_request_clean(mm_clean_reason_t reason, uint32_t *request_id) {
     (void)reason; if (request_id) *request_id = 1; return 0;
 }
-void mm_tick(int64_t now_ms) { (void)now_ms; }
+void mm_tick(int64_t now_ms) { (void)now_ms; ++memory_ticks; }
 void system_log_set_context(const char *page, const char *op) { (void)page; (void)op; }
 void system_log_critical(const char *category, const char *fmt, ...) { (void)category; (void)fmt; }
 void system_log_heartbeat_tick(int64_t now_ms, const char *page) { (void)now_ms; (void)page; }
@@ -595,6 +598,7 @@ static app_redraw_t consume_power(app_ctx_t*c) {(void)c;lock_due=false;return AP
 static unsigned weather_background_polls, weather_background_cancels;
 static bool weather_widget_enabled, weather_background_pending;
 static void reset(void) {
+    history_polls = reading_polls = memory_ticks = idle_time_polls = idle_ota_polls = test_ble_serial = 0;
     weather_background_polls=weather_background_cancels=0;
     weather_widget_enabled=weather_background_pending=false;
     screen_disabled=false;
@@ -1236,7 +1240,35 @@ static void test_backlog(void) {
     puts("PASS: stalled taps, ordered typing, confirmation boundaries and one nonrecursive reader turn");
 }
 
+static void queue_ble_input(void) { ++test_ble_serial; }
+
+static void test_reader_idle_gates(void) {
+    // 同样的空闲时间，仅排入一个蓝牙事件，后台工作必须让路且不消费事件。
+    // With the same idle duration, a queued BLE edge must suppress work without being consumed.
+    for (int input = 0; input < 2; ++input) {
+        reset();
+        start_book = reader_body = test_power_events = true;
+        time_step = 11000000;
+        between_ticks = input ? queue_ble_input : NULL;
+        add(0,0,0,0);
+        add(0,0,0,0);
+        run();
+        between_ticks = NULL;
+        assert(reading_polls && !history_polls);
+        assert(memory_ticks == (unsigned)!input);
+        assert(idle_time_polls == (unsigned)!input && idle_ota_polls == (unsigned)!input);
+    }
+    reset();
+    start_book = test_power_events = true;
+    time_step = 1000000;
+    add(0,0,0,0);
+    add(0,0,0,0);
+    run();
+    assert(history_polls && !reading_polls && memory_ticks);
+}
+
 int main(void) {
+    test_reader_idle_gates();
     test_slow_rail();
     test_backlog();
     for (int policy=0;policy<5;++policy) {
@@ -2028,7 +2060,7 @@ void ble_pt_poll(void) {}
 bool pico_online_busy(void) { return online_busy; }
 
 uint8_t app_settings_auto_lock_minutes(void){return idle_minutes;}
-uint32_t ble_pt_input_serial(void){return 0;}
+uint32_t ble_pt_input_serial(void){return test_ble_serial;}
 
 
 void crash_note_log(void){}
@@ -2038,9 +2070,9 @@ void app_weather_background_pause(void) {
     if (weather_background_pending) { ++weather_background_cancels; weather_background_pending = false; }
 }
 bool app_home_has_widget(app_home_widget_t widget) { return weather_widget_enabled && widget == APP_HOME_WIDGET_WEATHER; }
-void app_time_service_poll(bool idle) { (void)idle; }
+void app_time_service_poll(bool idle) { idle_time_polls += idle; }
 void app_time_service_cancel(void) {}
-void pico_ota_auto_poll(bool idle) { (void)idle; }
+void pico_ota_auto_poll(bool idle) { idle_ota_polls += idle; }
 void pico_ota_auto_request_cancel(void) {}
 void pico_ota_auto_cancel(void) {}
 bool pico_ota_auto_pending(void) { return auto_update_pending; }

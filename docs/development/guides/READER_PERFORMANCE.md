@@ -59,6 +59,30 @@ python3 tools/run_reader_baseline.py controls
 python3 tools/run_reader_baseline.py present reader_feedback display
 ```
 
+## 翻页与空闲任务 / Page turns and idle work
+
+S31 的 UI 主任务固定在 CPU0。CPU1 上的触摸采样（优先级 4）和同章预绘（3）优先于按需创建的两种写入任务（1）。每种介质同时最多一份在途快照。翻页开始即请求让路，正文推屏返回后解除，缺帧时最多保留 1.5 秒。已进入驱动的单次操作仍须完成。
+
+On S31 the UI runs on CPU0. Touch sampling (priority 4) and same-chapter prefetch (3) on CPU1 outrank two on-demand writers (1). Each medium accepts one snapshot at a time. A turn requests a pause until body presentation returns, with a 1.5 s fallback for missing frames. A driver call already in progress can still delay a turn.
+
+| 工作 / Work | 何时执行 / When it runs | 翻页时的处理 / Turn behavior |
+| --- | --- | --- |
+| 书位、最近阅读 / Checkpoint, recency | 8 页或跨章等触发条件满足，距推屏和输入均至少 2.5 秒 / Armed after eight turns or a chapter change, then 2.5 s of quiet since presentation and input | 后台写机内卷。序号、读桶、同步临时文件、回读校验后交还供电锁，恢复前复核代次。/ Internal worker yields after sequence, bucket read, stage sync and verification. Recheck generation on resume. |
+| 书摘 / Excerpt | 正向有效页每 4 页尝试选句，随书位请求保存 / Eligible forward pages advance the four-page selection interval. Save on checkpoint request | 观察只用内存，TF 忙时合并请求。/ Observe in RAM and coalesce saves while TF is busy. |
+| 票根、阅读统计 / Ticket, reading stats | 累计 30 秒的票根与通常每 60 秒的统计，各等输入及已显示的正文安静 500 毫秒 / Ticket after 30 s accrued and stats normally every 60 s, with 500 ms of quiet | 票根走机内 NVS。TF 统计按 8 KiB 分段，FAT32 余量扫描可放锁后重算。/ Internal NVS for tickets. TF stats yield between 8 KiB calls. FAT32 headroom checks can unlock and restart. |
+| 系统日志 / System log | 启用后普通批次满 8 KiB 或满 5 秒 / Ordinary batches at 8 KiB or 5 s when enabled | 推屏、翻页和阅读写卡期间推迟新批次。关键异常和显式排空例外。/ Defer new batches during scans, turns or reader card IO, except for critical logs and explicit drains. |
+| 同章补画、邻章预热 / Page and neighbor warm-up | 补画每轮最多 8 行或 4 毫秒，邻章每轮至多预解一张图 / Up to eight rows or 4 ms per tick and at most one neighbor image | 补画逐行检查新输入。阅读或日志写卡尚未让路时，只记预绘目标和几何，避免缺字读卡拖住推屏交还。共用书源和字体的步骤保留原有交还点。/ Check input before each row. During a reader or log write, defer speculative glyph reads and retain the target and geometry for later rows. Retain handoffs for shared sources and fonts. |
+| 内存、电量 / Memory, battery | 压力采样每秒，电量每 5 分钟或充放电切换 / Pressure sample each second, battery every five minutes or on charging transitions | 阅读先派发输入，空闲 250 毫秒后才做压力检查。每小时电量写入延至非阅读轮询或显式保存。/ Dispatch input before pressure checks after 250 ms of quiet. Defer hourly battery IO to a non-reader poll or explicit flush. |
+| 联网与时钟 / Network and clock | 主循环每 500 毫秒轮询，自动对时、升级检查需已空闲 10 秒并满足各自周期 / Poll every 500 ms. Automatic clock and update starts require 10 s idle and their own schedules | 阅读有待处理输入时不启动。天气后台刷新排除阅读页。短时 RTC、设置和状态交接仍由主任务完成。/ Pending reader input suppresses starts. Weather refresh excludes the book app. RTC, settings and state handoffs remain on the UI. |
+
+S31 没有卡座检测脚，`sd_health` 每 2 秒在独立任务中检查卡状态。此检查与异常卡重试仍可能占用卷锁。当前页必需的字形和图片读取、跨章加载、字体变化后的重排、同章预绘归还及面板扫描也可能占用时间。
+
+Without a card-detect pin, the board runs a separate `sd_health` check every 2 s. This probe and card recovery can hold the volume lock. Required glyph and image reads, chapter loads, font reflow, prefetch handoff and panel scans can still cost time.
+
+测量时用相同书、字体、TF 卡、刷新方式和诊断开关，分别比较连续翻页、第 8 页停留 2.5 秒后立刻翻页、30/60 秒附近、跨章和周期清屏。将输入采样到开始处理的排队时间、软件处理与推屏时间分开看，至少报告样本数、P50、P95 和最大值。后台写入耗时不计入同一时刻的前台 `READER_SAVE` 阶段。锁屏、退出、首帧、异常切月、失卡等同步路径单独核验。TF 卷锁、Flash 关缓存和面板供电保护仍是共享约束，波形和光学时间不变。
+
+Keep book, font, card, refresh policy and instrumentation fixed. Separate bursts, a turn just after the eight-page 2.5 s threshold, 30/60 s boundaries, chapter changes and periodic full refreshes. Split input queueing from software work and panel submission. Report count, median, P95 and maximum. Background durations do not contribute to concurrent foreground `READER_SAVE` stages. Verify lock, exit, first frame, exceptional month changes and card loss separately. The TF volume lock, flash cache stalls and panel power guard remain shared. Waveform timing is unchanged.
+
 ## 水波纹真机计时 / Measuring reader ripple on device
 
 配对同一页的 `FT up` 与 `book: present` 日志时间戳，测的是触控驱动报告抬手到软件完成推屏，不是光学稳定时间。同章水波纹、跨章首屏与周期清屏分开统计。`book: present` 的 `display` 包含上电；水波纹行的 `gen` 是正文及栏位差分准备，`draw` 是各拍扫描调用累计，`wall` 包含准备、节拍等待和扫描后回写，但不含首拍前的显式上电。不要将这些嵌套计时相加。

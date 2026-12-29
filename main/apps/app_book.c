@@ -93,6 +93,10 @@
  * Frozen revision (2026-12-12): keep storage off the jump path. Replace the staged origin with the landing for an idle post-frame save; still flush the origin on failure.
  * 已确认且未变的书位不重复写；跨页退出由离页回调保存，避免返回时重复写盘。
  * Periodic and cross-chapter turn progress waits for body presentation and quiet input: a chapter turn immediately arms the idle checkpoint so the new chapter renders first, while exit, lock, media loss and failed-load TOC fallback still commit pending positions synchronously.
+ * 冻结修订（2026-12-29）：为避免空闲写入挡住新输入，周期书位、书摘、票根和手账只在空闲投递独立快照。
+ * 翻页不等写盘，不跨任务借用书源、布局或字体。交接时先收回写入结果，首帧及锁屏两阶段约定不变。
+ * Frozen revision (2026-12-29): submit independent periodic snapshots at idle so new input can run during storage IO.
+ * Turns never join writers or lend them the document, layout or fonts. Reconcile at handoff and preserve first-frame and two-phase lock saves.
  * Do not rewrite an unchanged, confirmed checkpoint. The exit callback owns cross-page saves to avoid duplicate writes on return.
  * 用户2026-11-22修订：在封面和列表样式之外增加便签本，白底每页十本，不加载封面，作者列统一左对齐；不改变收录与移出规则。
  * 冻结修订：连续逐行局刷会削弱静止书名的墨色。便签本首屏仍不等冷书，逐本核对后只合并刷新当前页的作者列。
@@ -324,6 +328,7 @@
 #include "reader_motion.h"
 #include "reader_open.h"
 #include "reader_progress_queue.h"
+#include "reader_writer.h"
 #include "reader_session_layout.h"
 #include "reader_chapter.h"
 #include "reader_prefetch.h"
@@ -2394,24 +2399,56 @@ static bool reader_checkpoint_visible(void) {
     return (app_book_reader_body_visible() || tools) && !s_dictionary_view.open;
 }
 static void reader_progress_note_frame(bool ready) {
+    reader_writer_turn(false);
     reader_controller_progress_frame(&s_checkpoint,ready?esp_timer_get_time()/1000:0);
 }
+static void reader_stats_idle(int64_t now_ms, bool checkpoint);
+
+static void reader_progress_complete(bool ok) {
+    s_checkpoint.failed = !ok;
+    if (!ok) {
+        s_checkpoint.unsaved = READER_PROGRESS_SAVE_TURNS;
+        const int64_t now = esp_timer_get_time() / 1000;
+        if (now > s_checkpoint.attempt_ms) s_checkpoint.attempt_ms = now;
+    } else if (!s_checkpoint.unsaved) s_checkpoint.manual_jump = false;
+}
+
+static bool reader_submit_progress(void) {
+    const char *path = s_reader_session.book.path;
+    if (!s_text || !*path || book_file_path_is_highlight_export(path) ||
+        !book_layout_page_count() || book_layout_page_is_hidden_image(s_reader_session.position.page)) return false;
+    // 仅在主任务测量并暂存。投递后的翻页从零另计，旧任务成功不得清零新页数。
+    // Measure and stage on the UI. Count subsequent turns separately so completion cannot clear them.
+    reader_checkpoint_t staged = {0};
+    (void)reader_controller_save_progress(&staged, &s_reader_session, true, (uint8_t)s_px, measure_progress, true);
+    s_checkpoint.unsaved = 0;
+    if (staged.failed || !reader_progress_submit(path, reader_progress_complete)) reader_progress_complete(false);
+    return true;
+}
+
 static app_redraw_t reader_progress_tick(const app_ctx_t *ctx) {
-    const bool failed=s_checkpoint.failed;
-    const bool reading=s_view==READING;
-    const bool blocked=ctx->consumed || ctx->user_activity || ctx->pressed || ctx->released ||
+    const bool reading = s_view == READING;
+    const bool blocked = ctx->consumed || ctx->user_activity || ctx->pressed || ctx->released ||
         ctx->request_app || ctx->request_menu || ctx->request_return ||
-        (ctx->touch && ctx->touch->touched) || usb_storage_active();
-    const bool visible=reading && reader_checkpoint_visible() &&
+        (ctx->touch && ctx->touch->touched) || usb_storage_active() ||
+        (reading && ctx->input_pending && ctx->input_pending());
+    if (blocked) return APP_REDRAW_NONE;
+    // 收回快照可能回收旧月记录、改变未保存提示，不挤占输入帧。/ Reaping can release old month rows or change the save indicator. Keep it off input frames.
+    const bool failed = s_checkpoint.failed;
+    const bool flash_ready = reader_writer_collect(READER_WRITE_FLASH, false);
+    (void)reader_writer_collect(READER_WRITE_CARD, false);
+    const bool visible = reading && reader_checkpoint_visible() &&
         !s_dictionary_notice_until && !s_reader_notice[0];
-    // 页面只报告输入和遮挡；控制器判断是否已过推屏后的空闲间隔。
-    // The page only reports input and overlays; the controller gates writes on an idle presented frame.
-    const reader_checkpoint_action_t action=reader_controller_progress_due(&s_checkpoint,ctx->now_ms,
-        ctx->last_input_ms,reading,blocked,visible);
-    if (action==READER_CHECKPOINT_WAIT) return APP_REDRAW_NONE;
-    if (action==READER_CHECKPOINT_RETRY) retry_progress();
-    else TD_TIME("save_progress", save_progress());
-    if (s_checkpoint.failed==failed) return APP_REDRAW_NONE;
+    bool checkpoint = false;
+    if (flash_ready && reader_controller_progress_due(&s_checkpoint, ctx->now_ms, ctx->last_input_ms,
+                                                     reading, blocked, visible) != READER_CHECKPOINT_WAIT) {
+        if (reading) checkpoint = reader_submit_progress();
+        else retry_progress();
+    }
+    if (reading && ctx->now_ms - ctx->last_input_ms >= 500 &&
+        (!s_checkpoint.frame_ms || ctx->now_ms - s_checkpoint.frame_ms >= 500))
+        reader_stats_idle(ctx->now_ms, checkpoint);
+    if (s_checkpoint.failed == failed) return APP_REDRAW_NONE;
     invalidate_prep();
     return APP_REDRAW_PAGE;
 }
@@ -3759,7 +3796,11 @@ static bool kick_prep(void) {
     s_prefetch_reverse_edge = reader_reverse_edge();
 #endif
     size_t target;
-    return reader_prefetch_target(&target) && reader_prefetch_start(target, body_rect(), s_px, fb_bytes());
+    if (!reader_prefetch_target(&target)) return false;
+    // 预绘可能缺字读卡，推屏后又必须等待字体交还。卡仍在写时只记目标，稍后按行补画。
+    // A glyph miss could wait on card IO and stall the post-scan join. Remember the target for idle rows instead.
+    const bool defer = reader_writer_card_running() || system_log_writing();
+    return reader_prefetch_start(target, body_rect(), s_px, fb_bytes(), defer);
 }
 #ifdef ESP_PLATFORM
 static struct {
@@ -3768,6 +3809,7 @@ static struct {
     uint32_t generation;
     bool layout_done;
     bool art_done;
+    size_t next_art;
 } s_idle_neighbor;
 
 static bool idle_input_pending(void *ctx) {
@@ -3823,6 +3865,7 @@ static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
         s_idle_neighbor.generation = gen;
         s_idle_neighbor.layout_done = false;
         s_idle_neighbor.art_done = false;
+        s_idle_neighbor.next_art = 0;
     }
     const EpdRect body = body_rect();
     if (!book_layout_neighbor_ready(doc, (uint16_t)target, body, s_px)) {
@@ -3836,24 +3879,32 @@ static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
     if (last || s_idle_neighbor.art_done || reader_images_hidden()) return;
     book_layout_neighbor_art_t arts[4];
     const size_t art_count = book_layout_neighbor_page_images(doc, (uint16_t)target, false, arts, 4);
-    for (size_t i = 0; i < art_count; ++i) {
+    // 每轮至多预解一张图，中断后仍从该图继续。/ Decode at most one image per tick and retry the interrupted image.
+    const size_t i = s_idle_neighbor.next_art;
+    if (i < art_count) {
+        if (idle_input_pending(ctx)) return;
         const esp_err_t err = reader_art_predecode_cached(target, arts[i].src, arts[i].width, arts[i].height,
                                                           idle_input_pending, ctx);
         if (err == ESP_ERR_NOT_FINISHED) return;
+        ++s_idle_neighbor.next_art;
     }
-    s_idle_neighbor.art_done = true;
+    s_idle_neighbor.art_done = s_idle_neighbor.next_art >= art_count;
 }
 #endif
 
 static void reader_prefetch_idle(app_ctx_t *ctx) {
     size_t target;
-    if (ctx->consumed || ctx->request_app || ctx->request_menu || ctx->request_return ||
-        (ctx->touch && ctx->touch->touched)) return;
+    if (ctx->consumed || ctx->user_activity || ctx->pressed || ctx->released ||
+        ctx->request_app || ctx->request_menu || ctx->request_return ||
+        (ctx->touch && ctx->touch->touched) || (ctx->input_pending && ctx->input_pending())) return;
+    if (reader_writer_card_running() || system_log_writing()) return;
     if (reader_prefetch_target(&target) && !reader_prefetch_frame(target)) {
-        reader_prefetch_work_idle(target);
+        reader_prefetch_work_idle(target, ctx->input_pending);
         return;
     }
 #ifdef ESP_PLATFORM
+    // 预热邻章会重新读书源，避开手账或书摘的卡写入。/ Neighbor warming reopens the source. Avoid overlapping card writes.
+    if (!reader_writer_collect(READER_WRITE_CARD, false)) return;
     if (s_reader_panel == READER_PANEL_TOOLS) reader_prefetch_tools_idle(ctx);
     else reader_prefetch_neighbor_idle(ctx);
 #endif
@@ -4613,10 +4664,54 @@ static bool reader_image_source_dims(void *ctx,const char *path,int *width,int *
     return true;
 }
 #endif
+static struct {
+    uint32_t seconds, turns, day;
+    bool ok;
+} s_ticket_write;
+static bool s_ticket_saving;
+static int64_t s_ticket_retry_ms;
+
+static void write_ticket(void) {
+    s_ticket_write.ok = false;
+    if (!epd_flash_begin()) return;
+    s_ticket_write.ok = book_ticket_record_day(s_ticket_write.seconds, s_ticket_write.turns, s_ticket_write.day) == ESP_OK;
+    epd_flash_end();
+}
+
+static void finish_ticket(void) {
+    s_ticket_saving = false;
+    if (!s_ticket_write.ok) {
+        s_ticket_retry_ms = esp_timer_get_time() / 1000 + READER_PROGRESS_RETRY_MS;
+        return;
+    }
+    // 只扣除已确认的整秒和翻页，保留写入期间的新增量。/ Subtract only acknowledged whole seconds and turns, retaining fresh deltas.
+    s_stats_pending_ms -= s_ticket_write.seconds * 1000;
+    s_stats_pending_turns -= s_ticket_write.turns;
+    s_ticket_retry_ms = 0;
+}
+
+static void join_ticket(void) {
+    if (s_ticket_saving) (void)reader_writer_collect(READER_WRITE_FLASH, true);
+}
+
+static void reader_stats_idle(int64_t now_ms, bool checkpoint) {
+    app_reading_journal_idle();
+    book_excerpt_idle(checkpoint);
+    if (!reader_writer_collect(READER_WRITE_FLASH, false) || s_stats_pending_ms < 30000 ||
+        now_ms < s_ticket_retry_ms) return;
+    s_ticket_write.seconds = s_stats_pending_ms / 1000;
+    s_ticket_write.turns = s_stats_pending_turns;
+    s_ticket_write.day = book_ticket_day();
+    s_ticket_saving = reader_writer_start(READER_WRITE_FLASH, write_ticket, finish_ticket);
+    if (!s_ticket_saving) s_ticket_retry_ms = now_ms + READER_PROGRESS_RETRY_MS;
+}
+
 static void flush_ticket_stats(void) {
+    join_ticket();
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
     READER_PERF_SCOPE(READER_PERF_CLOSE_TICKET);
 #endif
+    s_ticket_retry_ms = 0;
     uint32_t seconds = s_stats_pending_ms / 1000;
     if (!seconds && !s_stats_pending_turns) return;
     if (book_ticket_record(seconds, s_stats_pending_turns) == ESP_OK) {
@@ -4624,7 +4719,7 @@ static void flush_ticket_stats(void) {
         s_stats_pending_turns = 0;
     }
 }
-static void track_ticket_stats_at(app_ctx_t* ctx, bool allow_flush, unsigned chapter, int pct) {
+static void track_ticket_stats_at(app_ctx_t* ctx, bool poll_when_paused, unsigned chapter, int pct) {
     if (s_view != READING || !s_text) { s_stats_last_ms = ctx->now_ms; return; }
     if (s_stats_last_ms > 0 && ctx->now_ms >= s_stats_last_ms &&
         ctx->now_ms - s_stats_last_ms <= 5000 &&
@@ -4634,12 +4729,11 @@ static void track_ticket_stats_at(app_ctx_t* ctx, bool allow_flush, unsigned cha
         s_session_read_ms += elapsed;
         app_reading_journal_record(s_reader_session.book.path,s_reader_session.book.title,
             s_reader_session.book.file_size,chapter,elapsed,0,pct);
-    } else if (allow_flush) (void)app_reading_journal_poll();
+    } else if (poll_when_paused) app_reading_journal_reader_poll();
     s_stats_last_ms = ctx->now_ms;
-    if (allow_flush && s_stats_pending_ms >= 30000) flush_ticket_stats();
 }
-static void track_ticket_stats_impl(app_ctx_t* ctx, bool allow_flush) {
-    track_ticket_stats_at(ctx, allow_flush, (unsigned)s_reader_session.position.chapter,
+static void track_ticket_stats_impl(app_ctx_t* ctx, bool poll_when_paused) {
+    track_ticket_stats_at(ctx, poll_when_paused, (unsigned)s_reader_session.position.chapter,
                           s_view == READING && s_text ? (int)percent(s_reader_session.position.page) : -1);
 }
 static void track_ticket_stats(app_ctx_t* ctx) {
@@ -6382,6 +6476,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     TD_LOGI("TURN dir=%d ch=%u pg=%u", dir, (unsigned)s_reader_session.position.chapter, (unsigned)s_reader_session.position.page);
     s_reader_footer_strong = false;
     if (!s_text || s_clear_confirm || s_landscape_notice_open) return APP_REDRAW_NONE;
+    reader_writer_turn(true);
     const int64_t turn_started_ms = esp_timer_get_time() / 1000;
     reader_capture_jump_origin(&s_turn_origin);
     const size_t prior_chapter=s_turn_origin.layout.position.chapter;
@@ -6403,6 +6498,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 #ifdef MOGO_TTS
     audio_note_turn_result(step);
 #endif
+    if (step != READER_STEP_MOVED) reader_writer_turn(false);
     if (step==READER_STEP_REFUSED) return APP_REDRAW_NONE;
     if (step==READER_STEP_STAY) return reader_turn_chrome(ctx)?APP_REDRAW_PAGE:APP_REDRAW_NONE;
     if (step==READER_STEP_NO_BODY) { s_view=SHELF; return APP_REDRAW_PAGE; }
@@ -6440,6 +6536,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     reader_progress_note_turn(chapter_changed);
 #ifdef MOGO_TTS
     if (s_view == TTS_PLAYER || s_view == TTS_STANDBY) {
+        reader_writer_turn(false);
         return s_view == TTS_PLAYER ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
     }
 #endif
@@ -10749,6 +10846,7 @@ static void before_lock(app_ctx_t* ctx) {
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
     track_ticket_stats_impl(ctx, false);
+    join_ticket();
     // 锁屏前丢弃分行预绘，后续只按当前字体重建。/ Discard idle prefetch before lock; rebuild only with the current face.
     lock_draw();
     invalidate_prep();

@@ -152,7 +152,7 @@ static void observe(uint32_t utc, int64_t us, int level, bool charging) {
     discontinuity = false;
 }
 
-void power_history_poll(bool asleep) {
+static void poll_history(bool asleep, bool reading) {
     int64_t us = esp_timer_get_time();
     if (us < next_poll) return;
     next_poll = us + 1000000;
@@ -166,7 +166,15 @@ void power_history_poll(bool asleep) {
     }
     const pmu_snapshot_t *p = device_power_get();
     observe(time(NULL), us, pmu_battery_percent(p), pmu_battery_charging(p));
-    if (!asleep && us >= next_flush) power_history_flush();
+    if (!asleep && !reading && us >= next_flush) power_history_flush();
+}
+
+void power_history_poll(bool asleep) {
+    poll_history(asleep, false);
+}
+
+void power_history_poll_reader(void) {
+    poll_history(false, true);
 }
 
 void power_history_flush(void) {

@@ -30,6 +30,10 @@ void book_ticket_set_live(const book_ticket_live_t *live);
 /// Copy the active live snapshot book path; clears out and returns false when inactive.
 bool book_ticket_live_path(char *out, size_t cap);
 
+/// 由主任务捕获日期，后台写入不读取电源或时区状态。/ Capture the day on the UI, keeping power and timezone state off the writer.
+uint32_t book_ticket_day(void);
+/// 写入指定本地日期的增量。/ Record a delta for the captured local day.
+esp_err_t book_ticket_record_day(uint32_t seconds, uint32_t turns, uint32_t day);
 esp_err_t book_ticket_record(uint32_t seconds, uint32_t turns);
 /// 近 30 天（最早到今天）的实测阅读秒数；时钟无效时返回 false 且清零。
 /// Measured seconds for the last 30 days, oldest to today; false and zeroed without a valid clock.

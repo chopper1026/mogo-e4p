@@ -346,18 +346,22 @@ static uint32_t s_flush_req,s_session,s_written_lines,s_uncertain_lines,s_io_err
 static int64_t s_write_start_us,s_write_end_us;
 static int wakes, writes, delay;
 static jmp_buf stop;
+static bool reader_busy;
+static bool reader_writer_card_busy(void){return reader_busy;}
 bool epd_scan_busy(void){return scanning;}
 static void ulTaskNotifyTake(int clear,int ticks){
     (void)clear;delay=ticks;
     if (wakes++) longjmp(stop,1);
 }
+bool system_log_writing(void);
 static bool append(const char *buf,size_t n){
+    assert(system_log_writing());
     ++writes; assert(n && n<=4096 && buf[n-1]=='\n');
     return syslog_file_append(&s_file,"logs","logs/write.log","logs/write.bak",65536,1,"fw=test",buf,n);
 }
 #define syslog_file_append(file,dir,path,bak,limit,session,meta,data,n) ((void)(session),append(data,n))
 '''
-WRITER += '\n'.join(function(name, RUNTIME) for name in ('has_pending_locked','pop_batch_locked','syslog_writer_task'))
+WRITER += '\n'.join(function(name, RUNTIME) for name in ('has_pending_locked','pop_batch_locked','system_log_writing','syslog_writer_task'))
 WRITER += r'''
 #undef syslog_file_append
 static void run_writer(void){wakes=0;if(!setjmp(stop))syslog_writer_task(NULL);}
@@ -381,10 +385,12 @@ static void test_writer(void){
     run_writer();assert(writes==2 && !has_pending_locked() && s_written_lines==60);
     s_flush_req=0; s_now_us=6000000;
     syslog_ring_push(&s_ring,row,100);run_writer();assert(writes==2 && s_ring.len==100);
+    scanning=false;reader_busy=true;
+    run_writer();assert(writes==2 && s_ring.len==100);
     syslog_crit_push(&s_crit,"critical\n",9);s_fault=1;
-    run_writer();assert(s_io_errors==1 && s_retry_len==109 && !s_writer_busy);
+    run_writer();assert(s_io_errors==1 && s_retry_len==109 && !system_log_writing());
     assert(!memcmp(s_flush_mem,"critical\n",9));
-    s_fault=0;scanning=false;run_writer();assert(!has_pending_locked() && s_written_lines==62);
+    s_fault=0;reader_busy=false;run_writer();assert(!has_pending_locked() && s_written_lines==62);
     syslog_crit_push(&s_crit,"uncertain\n",10);s_fault=3;run_writer();s_fault=0;
     assert(s_uncertain_lines==1 && s_io_errors==2 && !has_pending_locked());
     assert(syslog_is_critical("E (1) err") && syslog_is_critical("\033[31mE (2) err"));

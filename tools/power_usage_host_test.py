@@ -105,6 +105,12 @@ static void history_tests(void){
     // Keep the 40→38 tail, then separate both gaps (38→35 and 35→33).
     assert(v.length==4 && v.points[1].level==38 && v.used==2);
     assert(v.period[23].gap && v.period[23].gap_delta==-5 && v.period[23].used==0);
+    uint32_t sequence=history->sequence;
+    wall+=3601;mono+=3601000000LL;level=28;
+    power_history_poll_reader();
+    assert(dirty && live.level==28 && history->sequence==sequence);
+    sample(1,28,false,false);
+    assert(!dirty && history->sequence==sequence+1);
     reset_history();remove(paths[0]);remove(paths[1]);
     puts("PASS: charge separation, guard, late mount, CRC fallback, restart gaps, invalid sample, clock rollback and expiry");
 }

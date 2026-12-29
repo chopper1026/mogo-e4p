@@ -4,6 +4,7 @@
  */
 #include "book_excerpt.h"
 #include "book_index_cache.h"
+#include "../services/reader_writer.h"
 #include "book_path.h"
 #include "../reader_engine/re_utf8_scalar.h"
 #include <stddef.h>
@@ -23,7 +24,14 @@ static excerpt_t s_value;
 static book_index_cache_header_t s_source;
 static char s_path[BOOK_STORE_PATH_MAX];
 static int s_slot;
-static bool s_dirty, s_visible;
+static bool s_dirty, s_visible, s_requested, s_saving;
+static struct {
+    excerpt_t value;
+    book_index_cache_header_t source;
+    char path[BOOK_STORE_PATH_MAX];
+    int previous;
+    bool ok;
+} s_excerpt_write;
 static size_t s_visible_chapter, s_visible_begin, s_visible_end;
 static uint32_t s_visible_slice;
 static const char *const s_tags[] = {"quote-a", "quote-b"};
@@ -102,7 +110,13 @@ bool book_excerpt_load(const char *source, char out[BOOK_EXCERPT_CAP]) {
     return read_legacy(source, out);
 }
 
+static void join_excerpt(void) {
+    if (s_saving) (void)reader_writer_collect(READER_WRITE_CARD, true);
+}
+
 void book_excerpt_reset(void) {
+    join_excerpt();
+    s_requested = false;
     s_value = (excerpt_t){0}; s_path[0] = 0; s_slot = -1;
     s_dirty = s_visible = false;
 }
@@ -276,34 +290,83 @@ void book_excerpt_observe(const html_text_t *text,size_t chapter,size_t begin,si
         book_excerpt_observe_slice(text,chapter,0,begin,end,(uint32_t)begin,(uint32_t)end,forward);
 }
 
-bool book_excerpt_flush(const char *source) {
-    if (!s_dirty) return true;
-    unsigned slot = s_slot == 0 ? 1 : 0;
+static void prepare_excerpt(void) {
+    s_excerpt_write.source = s_source;
+    memcpy(s_excerpt_write.path, s_path, sizeof(s_path));
+    s_excerpt_write.previous = s_slot;
+    s_excerpt_write.value = s_value;
+    if (!++s_excerpt_write.value.sequence) ++s_excerpt_write.value.sequence;
+    s_excerpt_write.value.checksum = record_checksum(&s_excerpt_write.value);
+}
+
+static bool store_excerpt(void) {
+    unsigned slot = s_excerpt_write.previous == 0 ? 1 : 0;
     char path[160], temp[176]; book_index_cache_header_t key;
-    if (!current_slot(source, slot, path, &key)) return false;
-    excerpt_t value = s_value;
-    if (!++value.sequence) ++value.sequence;
-    value.checksum = record_checksum(&value);
+    if (!book_index_cache_prepare(s_excerpt_write.path, s_tags[slot], 2, path, sizeof(path), &key) ||
+        key.source_size != s_excerpt_write.source.source_size || key.modified != s_excerpt_write.source.modified)
+        return false;
+    reader_writer_yield(READER_WRITE_CARD);
+    const excerpt_t value = s_excerpt_write.value;
     // 仅覆写已有的等长备用槽，最新校验副本不动；首次写和短文件仍通过临时文件发布。
     // Overwrite only an equal-sized inactive slot. Keep the latest checked copy intact and stage new or short files.
     struct stat st;
-    if (s_slot >= 0 && !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)(sizeof(key) + sizeof(value))) {
+    if (s_excerpt_write.previous >= 0 && !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)(sizeof(key) + sizeof(value))) {
         FILE *file = fopen(path, "r+b");
         if (!file) return false;
         book_index_cache_header_t found;
         if (fread(&found, 1, sizeof(found), file) == sizeof(found) && !memcmp(&found, &key, sizeof(key))) {
+            reader_writer_yield(READER_WRITE_CARD);
             bool ok = !fseek(file, sizeof(key), SEEK_SET) &&
                       fwrite(&value, 1, sizeof(value), file) == sizeof(value) && !fflush(file);
             if (fclose(file) || !ok) return false;
-            goto saved;
+            return true;
         }
         if (fclose(file)) return false;
     }
     {
+        reader_writer_yield(READER_WRITE_CARD);
         FILE *file = book_index_cache_open_write(path, &key, temp, sizeof(temp));
         if (!file || !book_index_cache_finish_write(file, temp, path, fwrite(&value, 1, sizeof(value), file) == sizeof(value))) return false;
     }
-saved:
-    s_value = value; s_slot = (int)slot; s_dirty = false;
     return true;
+}
+
+static void write_excerpt(void) {
+    s_excerpt_write.ok = store_excerpt();
+}
+
+static void finish_excerpt(void) {
+    s_saving = false;
+    if (!s_excerpt_write.ok) {
+        s_dirty = true;
+        return;
+    }
+    // 新页可能已更新摘句和位置，只推进已提交的槽与序号。/ A newer page may own the text and bounds. Advance only the durable slot and sequence.
+    s_slot = s_excerpt_write.previous == 0 ? 1 : 0;
+    s_value.sequence = s_excerpt_write.value.sequence;
+    if (!s_dirty) s_value.checksum = s_excerpt_write.value.checksum;
+}
+
+void book_excerpt_idle(bool checkpoint) {
+    s_requested |= checkpoint;
+    if (!s_requested || !reader_writer_collect(READER_WRITE_CARD, false)) return;
+    s_requested = false;
+    if (!s_dirty) return;
+    prepare_excerpt();
+    if (reader_writer_start(READER_WRITE_CARD, write_excerpt, finish_excerpt)) {
+        s_saving = true;
+        s_dirty = false;
+    }
+}
+
+bool book_excerpt_flush(const char *source) {
+    join_excerpt();
+    s_requested = false;
+    if (!s_dirty) return true;
+    if (!source || !s_path[0] || strcmp(source, s_path)) return false;
+    prepare_excerpt();
+    s_dirty = false;
+    write_excerpt();
+    finish_excerpt();
+    return !s_dirty;
 }

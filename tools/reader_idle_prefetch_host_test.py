@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess,tempfile
 from home_cover_cache_host_test import function
 root=Path(__file__).resolve().parents[1];book=root/'main/apps/app_book.c'
-unit=r'''
+unit=f'#include "{root / "tools/reader_writer_fake.h"}"\n'+r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -19,7 +19,7 @@ unit=r'''
 #include "memory_manager.h"
 typedef struct{int x,y,width,height;}EpdRect;
 typedef struct{bool touched;}touch_t;
-typedef struct{bool consumed,request_app,request_menu,request_return;touch_t *touch;int64_t now_ms;bool (*input_pending)(void);}app_ctx_t;
+typedef struct{bool consumed,user_activity,pressed,released,request_app,request_menu,request_return;touch_t *touch;int64_t now_ms;bool (*input_pending)(void);}app_ctx_t;
 typedef struct{uint32_t generation;size_t page,offset;bool started;}book_layout_draw_cursor_t;
 enum{READING,SHELF,READER_PANEL_NONE,READER_PANEL_FONT};
 #define MALLOC_CAP_SPIRAM 1
@@ -76,7 +76,11 @@ static unsigned edge_warms;
 static unsigned tools_warms;
 static bool pending, s_chapter_scrubber_open;
 static int64_t s_tools_neighbor_due_ms;
-static bool input_pending(void){return pending;}
+static unsigned stop_after;
+static bool input_pending(void){return pending||(stop_after&&work>=stop_after);}
+static void card_step(void){}
+static bool log_batch;
+static bool system_log_writing(void){return log_batch;}
 static bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,EpdRect rect,int px,
                                       uint8_t *scratch,bool (*stop)(void *),void *ctx){
  assert(!current_task && ctx && !scratch && !stop(ctx));
@@ -86,17 +90,22 @@ static bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment
  }
  ++edge_warms;return true;
 }
+static bool with_art;
+static unsigned decoded;
 static bool book_layout_neighbor_ready(const re_doc_t *doc,uint16_t fragment,EpdRect body,int px){
- assert(doc==&neighbor&&fragment==expected_fragment&&body.width==3&&px==48);return false;
+ assert(doc==&neighbor&&fragment==expected_fragment&&body.width==3&&px==48);return with_art;
 }
 static bool reader_images_hidden(void){return false;}
 typedef struct{const char *src;int width,height;}book_layout_neighbor_art_t;
 static size_t book_layout_neighbor_page_images(const re_doc_t *doc,uint16_t fragment,bool last,
                                                book_layout_neighbor_art_t *out,size_t cap){
- assert(doc==&neighbor&&fragment==expected_fragment&&!last&&out&&cap==4);return 0;
+ assert(doc==&neighbor&&fragment==expected_fragment&&!last&&out&&cap==4);
+ for(unsigned i=0;i<4;++i)out[i]=(book_layout_neighbor_art_t){"page",(int)i,10};
+ return 4;
 }
 static int reader_art_predecode_cached(size_t chapter,const char *src,int w,int h,bool (*stop)(void *),void *ctx){
- (void)chapter;(void)src;(void)w;(void)h;(void)stop;(void)ctx;assert(0);return -1;
+ assert(chapter==expected_fragment&&!strcmp(src,"page")&&w==(int)decoded&&h==10&&!stop(ctx));
+ ++decoded;return 0;
 }
 static void book_layout_discard_neighbor(void){}
 static size_t fb_bytes(void){return 128;}
@@ -170,7 +179,7 @@ static void *end_presentation(void *unused){(void)unused;reader_prefetch_end(tru
 static void check_face_retry(bool complete){
  const size_t page=s_page+1;
  fail_task=true; wallpaper=true;
- assert(!kick_prep()); reader_prefetch_work_idle(page);
+ assert(!kick_prep()); reader_prefetch_work_idle(page,NULL);
  assert(s_prep_cursor.started&&!reader_prefetch_frame(page));
  if(complete)assert(reader_prefetch_resume(page));
  unsigned rows=work; uint8_t *buffer=s_next_fb;
@@ -179,8 +188,8 @@ static void check_face_retry(bool complete){
  requested_face+=40;
  assert(app_media_retry_font(false));
  assert(!reader_prefetch_frame(page)&&!reader_prefetch_resume(page));
- reader_prefetch_work_idle(page);assert(work==rows);
- assert(!kick_prep()); reader_prefetch_work_idle(page);assert(reader_prefetch_resume(page));
+ reader_prefetch_work_idle(page,NULL);assert(work==rows);
+ assert(!kick_prep()); reader_prefetch_work_idle(page,NULL);assert(reader_prefetch_resume(page));
  assert(work==rows+36&&reader_prefetch_frame(page)==buffer);
  for(unsigned row=0;row<36;++row)assert(buffer[row]==(uint8_t)(page+row+face));
  assert(!app_media_retry_font(false)&&reader_prefetch_frame(page)==buffer);
@@ -218,7 +227,23 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  ctx.request_app=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.request_app=false;
  destroy_worker();invalidate_prep();
  check_face_retry(false);check_face_retry(true);
+ // 慢卡与日志写入期间只记下目标，不借用字体。恢复后用原目标按行补画。
+ // Keep the target without borrowing fonts during a card or log stall. Resume its rows at idle.
+ for (int log=0;log<2;++log) {
+  invalidate_prep();old=work;log_batch=log;
+  if(!log){hold_writes=true;assert(reader_writer_start(READER_WRITE_CARD,card_step,card_step));}
+  assert(!kick_prep()&&!s_prep_task&&s_prep_page==(int)s_page+1);
+  reader_prefetch_idle(&ctx);assert(work==old&&!write_joins);
+  log_batch=false;hold_writes=false;assert(reader_writer_collect(READER_WRITE_CARD,false));
+  reader_prefetch_idle(&ctx);assert(work>old&&work<=old+8);
+ }
+ invalidate_prep();
  fail_task=true;assert(!kick_prep());fail_task=false;
+ old=work;ctx.user_activity=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.user_activity=false;
+ ctx.pressed=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.pressed=false;
+ ctx.released=true;reader_prefetch_idle(&ctx);assert(work==old);ctx.released=false;
+ ctx.input_pending=input_pending;stop_after=old+2;
+ reader_prefetch_idle(&ctx);assert(work==old+2&&s_next_page==-1);stop_after=0;
  old=work;reader_prefetch_idle(&ctx);assert(work>old&&work<=old+8&&s_next_page==-1);
  ++generation;assert(!reader_prefetch_resume(s_prep_page));invalidate_prep();
  fail_task=true;assert(!kick_prep());fail_task=false;fail_draw=true;reader_prefetch_idle(&ctx);assert(s_prep_page==-1&&s_next_page==-1);fail_draw=false;
@@ -248,7 +273,11 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  assert(!kick_prep());reader_prefetch_idle(&ctx);assert(!edge_warms);
  slice_index=1;comic=true;reader_prefetch_idle(&ctx);assert(!edge_warms);comic=false;
  free_space=BOOK_PREP_RESERVE;reader_prefetch_idle(&ctx);assert(!edge_warms);free_space=4u*1024u*1024u;
- reader_prefetch_idle(&ctx);assert(edge_warms==1);
+ hold_writes=true;assert(reader_writer_start(READER_WRITE_CARD,card_step,card_step));
+ reader_prefetch_idle(&ctx);assert(edge_warms==0&&!write_joins);
+ hold_writes=false;reader_prefetch_idle(&ctx);assert(edge_warms==1);
+ with_art=true;for(unsigned i=1;i<=4;++i){reader_prefetch_idle(&ctx);assert(decoded==i);}
+ reader_prefetch_idle(&ctx);assert(decoded==4);with_art=false;
  // 工具栏即使处于章界也不并发预热。成功后空闲才按目录目标试排，输入中断后不反复重试。
  // Never overlap toolbar output, even at a chapter boundary. Defer TOC layout to idle and do not retry cancelled work.
  s_reader_panel=READER_PANEL_TOOLS;s_toolbar=true;expected_fragment=7;expected_last=false;

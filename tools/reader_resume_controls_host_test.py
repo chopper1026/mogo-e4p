@@ -149,6 +149,7 @@ unit += function("reader_jump_origin", BOOK) + "\n"
 unit += reflow_code("indent")
 unit += function('apply_reader_indent', BOOK) + '\n'
 unit += function("reader_controller_progress_turn", CONTROLLER) + "\n"
+unit += 'static void reader_writer_turn(bool active){(void)active;}\n'
 for name in ('app_book_request_open', 'app_book_request_open_from_home', 'app_book_request_resume',
              'reader_night_active', 'reader_background_path', 'reader_progress_note_turn', 'app_book_reader_body_visible', 'reader_turn_chrome', 'turn_page'):
     if name == 'turn_page':

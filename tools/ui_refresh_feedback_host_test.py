@@ -329,6 +329,7 @@ shelf+='#define READER_PANEL_TOOLS 99\n'
 shelf += function("main/apps/reader_typography_ui.c", "reader_font_picker_top") + "\n"
 shelf += function("main/apps/reader_font_picker.c", "reader_font_picker_take_refresh") + "\n"
 shelf += function("main/apps/app_book.c", "reader_font_picker_present") + "\n"
+shelf += 'static void reader_writer_turn(bool active){(void)active;}\n'
 for name in ("reader_controller_progress_turn", "reader_controller_progress_frame"):
     shelf += function(CONTROLLER.relative_to(root), name) + "\n"
 for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_checkpoint_visible", "reader_progress_note_turn", "reader_progress_note_frame",

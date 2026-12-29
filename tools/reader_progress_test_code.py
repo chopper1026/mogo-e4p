@@ -8,7 +8,12 @@ SOURCE = BOOK / "reader_progress_queue.c"
 
 
 def queue_code() -> str:
-    return "\n" + "\n".join(
+    fake = Path(__file__).with_name("reader_writer_fake.h")
+    return f'\n#include "{fake}"\n' + """
+esp_err_t book_progress_save_idle(const char *path, const book_progress_t *value, bool reopen) {
+    return reopen ? book_progress_save_reopen(path, value) : book_progress_save(path, value);
+}
+""" + "\n".join(
         line for path in (BOOK / "reader_progress_queue.h", SOURCE)
         for line in path.read_text().splitlines()
         if not line.startswith(("#include ", "#pragma once"))

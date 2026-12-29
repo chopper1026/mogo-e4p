@@ -59,6 +59,9 @@ esp_err_t board_sd_refresh_space(void);
 uint64_t board_sd_free_bytes(void);
 /// 只验证写入余量，允许提前结束，不发布部分计数。/ Check write headroom without publishing partial counts.
 bool board_sd_has_space(uint64_t required);
+/// FAT32 每批前检查无阻塞回调。要求暂停时先释放卷锁，恢复后从头核算；回调不可访问文件。
+/// Check a nonblocking callback between FAT32 batches. Unlock before pausing and recount on resume. No file access in the callback.
+bool board_sd_has_space_pausable(uint64_t required, bool (*pause_requested)(void));
 /// 使用 FatFs 长文件名大小写规则比较同一路径；不访问卡、不解析短名或点路径。
 /// Compare paths with FatFs long-name case folding; no I/O, short aliases, or dot-path resolution.
 bool board_sd_path_equal(const char *path, const char *other);

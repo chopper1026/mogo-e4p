@@ -35,6 +35,9 @@ bool reader_progress_watch_ready(const char *path);
 /// TXT/EPUB 开书暂存至首帧推屏返回。/ Stage TXT/EPUB entry until first presentation returns.
 /// 跳章起点可只暂存在队列，落点覆盖或失败时同步提交。/ A jump origin may wait for replacement or synchronous failure recovery.
 bool reader_progress_write(const char *path, const book_progress_t *position, bool stage);
+/// 按旧到新投递待写副本，主任务收回时报告这一批的结果；失败时保留队列。
+/// Submit oldest-first copies. Report the batch result on the UI and retain any failures for retry.
+bool reader_progress_submit(const char *active_path, void (*complete)(bool ok));
 /// 同步提交跳章前暂存的书位；关书后只释放已提交的记录。/ Flush a staged origin; release only a committed entry after close.
 bool reader_progress_flush_origin(bool closed);
 /// 先丢弃失效书位再按顺序重试；当前有正文的书留给页面。/ Discard invalid entries then retry in order, leaving a visible active book to the page.

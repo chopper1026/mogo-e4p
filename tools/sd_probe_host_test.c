@@ -146,7 +146,18 @@ BaseType_t xTaskCreate(void (*fn)(void*), const char* name, int stack,
     fn(arg);
     return pdPASS;
 }
-void vTaskDelay(int ticks) { assert(ticks == 250); ++delays; }
+static bool paused;
+static bool pause_after_one_batch(void) { return !paused && fat_reads == 3; }
+void vTaskDelay(int ticks) {
+    if (ticks == 1) {
+        assert(!fat_locked && !paused && test_fat.free_clst == UINT32_MAX);
+        assert(board_sd_is_mounted() && board_sd_sync() == ESP_ERR_NOT_FINISHED);
+        paused = true;
+        return;
+    }
+    assert(ticks == 250);
+    ++delays;
+}
 void vTaskDelete(void* handle) { (void)handle; }
 esp_err_t esp_vfs_fat_sdmmc_mount(const char* path, const sdmmc_host_t* host,
                                   const sdmmc_slot_config_t* slot,
@@ -214,6 +225,10 @@ static void test_lazy_fat32(void) {
     assert(space_calls==before && !fat_reads && test_fat.free_clst==UINT32_MAX);
     assert(board_sd_has_space(cluster*100) && fat_reads==2 && space_calls==before);
     assert(board_sd_get_info(&info)==ESP_OK && !info.space_valid && !test_fat.fsi_flag);
+    // 扫到表尾后接到翻页，必须交还卷锁，再次读表尾及表头，不采用原部分计数。
+    // Interrupt at the FAT tail, release the lock and re-read both tail and head without carrying partial counts.
+    assert(board_sd_has_space_pausable(cluster*100, pause_after_one_batch));
+    assert(paused && fat_reads==5 && !fat_locked && space_calls==before && test_fat.free_clst==UINT32_MAX);
     fail_read=fat_reads+2;
     assert(board_sd_refresh_space()==ESP_ERR_TIMEOUT && !fat_locked && test_fat.free_clst==UINT32_MAX);
     assert(board_sd_get_info(&info)==ESP_OK && info.mounted && !info.space_valid && info.space_error==ESP_ERR_TIMEOUT);

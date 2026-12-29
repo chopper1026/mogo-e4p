@@ -62,7 +62,9 @@ reader_perf_scope_t reader_perf_scope_begin(reader_perf_stage_t stage);
 /// 自动交还阶段计时；忽略旧代次。/ End a scope automatically, ignoring stale generations.
 void reader_perf_scope_end(reader_perf_scope_t *scope);
 
-#define READER_PERF_SCOPE(stage_) \
+/// 后台写入不进入当时恰好活跃的前台计时。/ Skip unrelated foreground timing scopes for background writes.
+#define READER_PERF_SCOPE_IF(enabled_, stage_) \
     reader_perf_scope_t reader_perf_scope_ __attribute__((cleanup(reader_perf_scope_end))) = \
-        reader_perf_scope_begin(stage_)
+        (enabled_) ? reader_perf_scope_begin(stage_) : (reader_perf_scope_t){0}
+#define READER_PERF_SCOPE(stage_) READER_PERF_SCOPE_IF(true, stage_)
 #endif

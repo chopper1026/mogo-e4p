@@ -18,6 +18,7 @@
 #define BUCKETS 32
 #define BUCKET_LIMIT (128u * 1024u)
 static pthread_mutex_t store_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t store_generation;
 typedef char filename_t[sizeof(STAGE) + 12];
 static uint32_t digest(const void* data, size_t n) {
     const uint8_t* p = data;
@@ -173,8 +174,19 @@ esp_err_t progress_store_get(const char* path, uint8_t out[PROGRESS_CAP], size_t
 static esp_err_t discard(const char* path) {
     return !unlink(path) || errno == ENOENT ? ESP_OK : ESP_FAIL;
 }
-static esp_err_t update(
-    const char* root, const char* path, const uint8_t* data, size_t len, bool insert_only) {
+// 始终先放桶锁再放供电锁，恢复顺序相反。若有并发修改，临时文件不再归本次写入所有。
+// Release the bucket lock before power and regain them in reverse. A concurrent change invalidates scratch ownership.
+static bool resume_update(bool (*pause_write)(void *), void *ctx) {
+    if (!pause_write) return true;
+    uint32_t generation = store_generation;
+    pthread_mutex_unlock(&store_lock);
+    bool ok = pause_write(ctx);
+    pthread_mutex_lock(&store_lock);
+    return ok && generation == store_generation;
+}
+
+static esp_err_t update(const char* root, const char* path, const uint8_t* data, size_t len, bool insert_only,
+                        bool (*pause_write)(void *), void *ctx) {
     if (data) {
         char key[11];
         progress_key(path, key);
@@ -214,6 +226,7 @@ static esp_err_t update(
     }
     memmove(b.data + pos + len, b.data + pos + prior, b.len - pos - prior);
     if (len) memcpy(b.data + pos, data, len);
+    if (!resume_update(pause_write, ctx)) { e = ESP_ERR_INVALID_STATE; goto done; }
     filename_t file, bak, tmp;
     name(file, root, id, "dat");
     name(bak, root, id, "bak");
@@ -239,7 +252,7 @@ static esp_err_t update(
         struct stat st;
         const bool reuse = recycle && !stat(tmp, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)(total + 8);
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
-        READER_PERF_SCOPE(reuse ? READER_PERF_SAVE_REUSE : READER_PERF_SAVE_FRESH);
+        READER_PERF_SCOPE_IF(!pause_write, reuse ? READER_PERF_SAVE_REUSE : READER_PERF_SAVE_FRESH);
 #endif
         FILE* f = fopen(tmp, reuse ? "r+b" : "wb");
         if (!f) {
@@ -252,15 +265,17 @@ static esp_err_t update(
             e = ESP_FAIL;
             goto done;
         }
+        if (!resume_update(pause_write, ctx)) { e = ESP_ERR_INVALID_STATE; goto done; }
         block_t check = { 0 };
         e = read_file(tmp, id, &check);
         if (e == ESP_OK && (check.len != total || memcmp(check.data, b.data, total)))
             e = ESP_ERR_INVALID_STATE;
         free(check.data);
         if (e != ESP_OK) goto done;
+        if (!resume_update(pause_write, ctx)) { e = ESP_ERR_INVALID_STATE; goto done; }
         {
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
-            READER_PERF_SCOPE(READER_PERF_SAVE_PUBLISH);
+            READER_PERF_SCOPE_IF(!pause_write, READER_PERF_SAVE_PUBLISH);
 #endif
             if (recycle) {
                 // dat 优先，缺失时才取 bak。先放入已校验的副本，再让旧文件退出；中间两者同在时 dat 仍有效。
@@ -283,11 +298,16 @@ done:
     return e;
 }
 esp_err_t progress_store_put(const char* path, const uint8_t* data, size_t len) {
+    return progress_store_put_idle(path, data, len, NULL, NULL);
+}
+esp_err_t progress_store_put_idle(const char *path, const uint8_t *data, size_t len,
+                                  bool (*pause_write)(void *), void *ctx) {
     pthread_mutex_lock(&store_lock);
+    ++store_generation;
     const char* root;
     esp_err_t e = active(&root, data != NULL);
     if (e == ESP_OK)
-        e = update(root, path, data, len, false);
+        e = update(root, path, data, len, false, pause_write, ctx);
     else if (e == ESP_ERR_NOT_FOUND && !data)
         e = ESP_OK;
     pthread_mutex_unlock(&store_lock);
@@ -339,6 +359,7 @@ static esp_err_t clean(const char* root) {
 }
 esp_err_t progress_stage_begin(void) {
     pthread_mutex_lock(&store_lock);
+    ++store_generation;
     const char* root;
     esp_err_t e = active(&root, true);
     if (e == ESP_OK) e = clean(STAGE);
@@ -348,13 +369,14 @@ esp_err_t progress_stage_begin(void) {
 }
 esp_err_t progress_stage_put(const uint8_t* data, size_t len) {
     // 调用者已用备份键校验该记录；暂存目录不供其他线程读取。/ The backup key was checked by the caller; staging is private to restore.
-    return update(STAGE, (const char*)data + PROGRESS_HEADER, data, len, true);
+    return update(STAGE, (const char*)data + PROGRESS_HEADER, data, len, true, NULL, NULL);
 }
 void progress_stage_discard(void) {
     (void)clean(STAGE);
 }
 esp_err_t progress_stage_finish(void) {
     pthread_mutex_lock(&store_lock);
+    ++store_generation;
     const char* root;
     esp_err_t e = directory(STAGE);
     if (e == ESP_OK) e = active(&root, true);

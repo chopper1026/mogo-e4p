@@ -41,7 +41,15 @@ The full-screen detail view offers three top tabs (**Calendar | Charts | Books**
 
 ## 持久化与边界 / Persistence And Limits
 
-`reading_journal_model` 管理纯日期、多月记录、书目目录、全历史日汇总、七日打卡与 `MGS1`/`MGM1`/`KJR1`/`KJR2` 编解码；`reading_journal` 由 UI 任务独占，负责时钟与 TF 卡持久化；`ui_reading_journal` 与 `ui_reading_streak` 为纯绘制，不读卡、不分配动态内存、不保存。
+`reading_journal_model` 管理纯日期、多月记录、书目目录、全历史日汇总、七日打卡与 `MGS1`/`MGM1`/`KJR1`/`KJR2` 编解码；`reading_journal` 的活动模型和时钟由 UI 任务管理，阅读中的周期写入使用独立副本；`ui_reading_journal` 与 `ui_reading_streak` 为纯绘制，不读卡、不分配动态内存、不保存。
+
+阅读中先在内存记录。统计到期（通常 60 秒）或日期变化后，距输入和已确认正文帧均满 500 毫秒才可投递。TF 任务使用索引和脏月份的独立快照，每次最多读写 8 KiB 数据，翻页时在文件操作之间让路。新记录继续累积，失败合并脏位，内存不足时保留待存内容。首次加载失败或已有提交待恢复时，阅读中的定时重试由后台执行，间隔至少 30 秒。首次加载尚未成功时无法补记该段事件。票根每累计 30 秒的机内写入另行调度，只在成功后扣除已提交增量。
+
+The UI records events in RAM. After a date change or a periodic deadline (normally 60 s), a snapshot can start after 500 ms of quiet following input and a confirmed body frame. The TF worker copies the index and dirty months, transfers at most 8 KiB per data call and yields between operations. Later events remain live. Failures merge dirty flags and low memory defers submission. During reading, timed retries for initial load errors and pending commits run in the background at least 30 s apart. Events before a successful initial load cannot be reconstructed. Internal ticket updates have a separate 30 s threshold and deduct acknowledged deltas only.
+
+连续阅读自然跨到未收录的新月时，保留上月末笔，先在内存建立新月。提交前核对卡上没有索引以外的同月分片，异常时保留旧文件。调时跳月、切回已有月份和介质交接仍可能同步读写。
+
+For a consecutive rollover into an unknown month, keep the previous tail and open the new month in RAM. Check for unexpected on-card shards before publishing and preserve them on conflict. Clock jumps, switches into an existing month and media handoffs can still require synchronous IO.
 
 数据统一存储在 TF 卡 `/sdcard/.readpico/reading-stats/`：
 - `index.bin`（`MGS1`）：七日连续阅读打卡、全历史书目汇总表（最多 512 本）、全历史日汇总表（最多 4096 天）与已有月份目录，供首页图表、详情图表与书单零 I/O 瞬时渲染。

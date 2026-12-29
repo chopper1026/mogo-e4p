@@ -32,6 +32,8 @@ typedef struct {
 
 /// 主循环与浅睡复用已轮询的读数，不主动唤醒。/ Reuse existing active and sleep polls without waking.
 void power_history_poll(bool asleep);
+/// 阅读中保持采样，小时写入延至离开阅读或锁屏等显式提交。/ Keep sampling while reading. Defer hourly IO until exit or explicit flush, such as lock.
+void power_history_poll_reader(void);
 /// 锁屏、关机前提交脏记录。/ Commit dirty history before lock and shutdown.
 void power_history_flush(void);
 /// 生成当前时区的只读统计视图。/ Build a read-only view for the current zone.

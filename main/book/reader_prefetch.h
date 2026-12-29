@@ -22,7 +22,8 @@ void reader_prefetch_unlock(void);
 /// Keep layout, fonts, geometry, chapter and any prepared art alive until end returns.
 /// 帧容量在 discard/release 前保持不变，来自 S31 的固定帧尺寸。
 /// Keep frame capacity unchanged until discard/release, using the fixed S31 frame dimensions.
-bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes);
+/// defer 为真时只保存目标与几何，返回 false，供空闲时续画。/ With defer set, remember geometry and target for idle rendering and return false.
+bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes, bool defer);
 /// 推屏任务仅预绘同章页面。请求停止并等待当前步骤交还；false 不执行操作。
 /// Only same-chapter pages overlap scanning. Cancel and await the current step; false does nothing.
 void reader_prefetch_end(bool started);
@@ -34,7 +35,8 @@ bool reader_prefetch_resume(size_t page);
 const uint8_t *reader_prefetch_frame(size_t page);
 /// UI 空闲且后台已交还时，最多补画八行或四毫秒；只续画已准备的目标。
 /// With the UI idle and worker returned, draw up to eight rows or four milliseconds of the prepared target.
-void reader_prefetch_work_idle(size_t page);
+/// 每行前检查新输入，不等本次时间片结束。/ Check for fresh input before every row, even within the current budget.
+void reader_prefetch_work_idle(size_t page, bool (*pending)(void));
 /// 后台已交还时清空目标和代次；调用方仍须保护布局与字体变更。
 /// Clear target and generation after worker handoff; callers still protect layout and font changes.
 void reader_prefetch_invalidate(void);

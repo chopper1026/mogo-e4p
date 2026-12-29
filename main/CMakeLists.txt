@@ -157,6 +157,7 @@ idf_component_register(
         "services/theme_bg_release.c"
         "services/theme_bg_service.c"
         "services/reading_journal_model.c"
+        "services/reader_writer.c"
         "services/power_history.c"
         "services/reading_journal.c"
         "services/home_library.c"

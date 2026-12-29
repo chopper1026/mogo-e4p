@@ -308,7 +308,8 @@ static void invalidate_mount_space(void) {
 
 // 卷锁保护 FAT 和共用 DMA 缓冲。只读挂载分区的主 FAT，未写回的窗口优先于卡上扇区。
 // The volume lock protects the FAT and DMA relay. Read only the mounted FAT, preferring its dirty window.
-static esp_err_t count_fat32_locked(FATFS *fs, uint64_t required, bool *enough) {
+static esp_err_t count_fat32_locked(FATFS *fs, uint64_t required, bool *enough,
+                                    bool (*pause_requested)(void), bool *restart) {
     const uint32_t entries = fs->n_fatent;
     const uint32_t sectors = (entries + 127u) / 128u;
     // 每个 512 字节扇区有 128 个表项，跳过头两个保留项及末尾填充。
@@ -324,6 +325,10 @@ static esp_err_t count_fat32_locked(FATFS *fs, uint64_t required, bool *enough) 
     // Start small write checks near the last allocation. Never cache an early result as an exact count.
     uint32_t offset = required && fs->last_clst < entries ? fs->last_clst / 128 : 0;
     for (uint32_t left = sectors; left; ) {
+        if (pause_requested && pause_requested()) {
+            *restart = true;
+            return ESP_OK;
+        }
         uint32_t n = sectors - offset;
         if (n > left) n = left;
         if (n > SD_DMA_RELAY_BYTES / 512) n = SD_DMA_RELAY_BYTES / 512;
@@ -351,16 +356,23 @@ static esp_err_t count_fat32_locked(FATFS *fs, uint64_t required, bool *enough) 
     return ESP_OK;
 }
 
-static esp_err_t prepare_space(uint64_t required, bool *enough) {
+static esp_err_t prepare_space(uint64_t required, bool *enough, bool (*pause_requested)(void)) {
     FATFS *fs = mounted_volume();
     if (!fs) return ESP_FAIL;
-    if (!ff_mutex_take(fs->ldrv)) return ESP_ERR_TIMEOUT;
-    esp_err_t err = ESP_OK;
-    // 其他格式沿用 FatFs 自身统计。/ Leave other formats to FatFs.
-    if (fs->fs_type == FS_FAT32 && card->csd.sector_size == 512)
-        err = count_fat32_locked(fs, required, enough);
-    ff_mutex_give(fs->ldrv);
-    return err;
+    for (;;) {
+        if (!ff_mutex_take(fs->ldrv)) return ESP_ERR_TIMEOUT;
+        esp_err_t err = ESP_OK;
+        bool restart = false;
+        // 其他格式沿用 FatFs 自身统计。/ Leave other formats to FatFs.
+        if (fs->fs_type == FS_FAT32 && card->csd.sector_size == 512)
+            err = count_fat32_locked(fs, required, enough, pause_requested, &restart);
+        ff_mutex_give(fs->ldrv);
+        if (!restart) return err;
+        // 等待时只保留挂载操作权，交还卷锁和 DMA。其他文件可分配或释放簇，恢复必须重新计数。
+        // Retain only the mount reservation while waiting. Release the volume and DMA relay, then recount after other allocations.
+        do { vTaskDelay(1); } while (pause_requested());
+        if (!board_sd_is_mounted()) return ESP_ERR_NOT_FOUND;
+    }
 }
 
 #define SD_FAT_PATH_CAP 320
@@ -742,7 +754,7 @@ static bool begin_operation(void) {
     return ready;
 }
 
-static esp_err_t query_space(uint64_t required, uint64_t *available) {
+static esp_err_t query_space(uint64_t required, uint64_t *available, bool (*pause_requested)(void)) {
     board_sd_info_t info;
     *available = 0;
     esp_err_t err = board_sd_get_info(&info);
@@ -758,7 +770,7 @@ static esp_err_t query_space(uint64_t required, uint64_t *available) {
 
     bool enough = false;
     const int64_t started_us = esp_timer_get_time();
-    if (!info.space_valid) err = prepare_space(required, &enough);
+    if (!info.space_valid) err = prepare_space(required, &enough, pause_requested);
     if (err != ESP_OK) {
         info.space_error = err;
     } else if (!enough) {
@@ -786,17 +798,21 @@ static esp_err_t query_space(uint64_t required, uint64_t *available) {
 
 esp_err_t board_sd_refresh_space(void) {
     uint64_t available;
-    return query_space(0, &available);
+    return query_space(0, &available, NULL);
 }
 
 uint64_t board_sd_free_bytes(void) {
     uint64_t available;
-    return query_space(0, &available) == ESP_OK ? available : 0;
+    return query_space(0, &available, NULL) == ESP_OK ? available : 0;
 }
 
 bool board_sd_has_space(uint64_t required) {
+    return board_sd_has_space_pausable(required, NULL);
+}
+
+bool board_sd_has_space_pausable(uint64_t required, bool (*pause_requested)(void)) {
     uint64_t available;
-    return query_space(required, &available) == ESP_OK && available >= required;
+    return query_space(required, &available, pause_requested) == ESP_OK && available >= required;
 }
 
 esp_err_t board_sd_remount(void) {

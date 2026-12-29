@@ -23,8 +23,37 @@ int progress_test_rename(const char *from, const char *to) {
 }
 static int mount_error;
 esp_err_t book_store_prepare_data(void){return mount_error;}
-bool epd_flash_begin(void){return true;}
-void epd_flash_end(void){}
+static const char *guard_path;
+static unsigned guard_acquires, guard_releases, guard_fail;
+static bool held, invalidate_after_seq;
+static uint32_t expected_size, expected_offset;
+bool epd_flash_begin(void){
+    if (!guard_path) return true;
+    assert(!held);
+    if (++guard_acquires == guard_fail) return false;
+    held=true;
+    return true;
+}
+void epd_flash_end(void){
+    if (!guard_path) return;
+    assert(held);
+    held=false;
+    // 在供电交还处模拟前台读书位，确保桶锁已释放且旧副本持续可读。
+    // Read at the power handoff to verify the bucket lock is free and the prior copy remains usable.
+    if (++guard_releases == 1 && invalidate_after_seq) book_progress_notify_changed();
+    if (guard_releases < 5) {
+        book_progress_t live;
+        assert(book_progress_load(guard_path,expected_size,&live) && live.byte_off==expected_offset);
+    }
+}
+static bool overwrite_during_pause(void *ctx) {
+    const char *path = ctx;
+    uint8_t raw[PROGRESS_CAP];size_t len;
+    assert(progress_store_get(path,raw,&len)==ESP_OK);
+    raw[10] ^= 1;
+    assert(progress_store_put(path,raw,len)==ESP_OK);
+    return true;
+}
 #include "nvs.h"
 typedef struct { char key[16]; unsigned char data[512]; size_t len; } record_t;
 static record_t records[8], *latest;
@@ -344,6 +373,27 @@ int main(void){
     assert(re_xpointer_unpack_hybrid(&q.position,p.chapter,(uint16_t)(p.chapter+1),&physical));
     assert(!book_progress_load(flash,p.file_size,&q));
     puts("book progress: RPB3 v2 upgrade, independent legacy and structural hints, payload validation, rename and restore passed");
+    guard_path=sd;expected_size=q.file_size;expected_offset=q.byte_off;
+    book_progress_t idle=q;
+    idle.byte_off+=16;
+    for(guard_fail=1;guard_fail<=5;++guard_fail){
+        guard_acquires=guard_releases=0;
+        assert(book_progress_save_idle(sd,&idle,false)==ESP_ERR_INVALID_STATE);
+        assert(!held&&guard_acquires==guard_fail&&guard_releases==guard_fail-1);
+        assert(book_progress_load(sd,expected_size,&q)&&q.byte_off==expected_offset);
+    }
+    guard_acquires=guard_releases=guard_fail=0;
+    invalidate_after_seq=true;
+    assert(book_progress_save_idle(sd,&idle,false)==ESP_ERR_INVALID_STATE && !held && guard_releases==2);
+    assert(book_progress_load(sd,expected_size,&q)&&q.byte_off==expected_offset);
+    invalidate_after_seq=false;
+    guard_acquires=guard_releases=0;
+    assert(!book_progress_save_idle(sd,&idle,false)&&!held&&guard_acquires==5&&guard_releases==5);
+    guard_path=NULL;
+    assert(book_progress_load(sd,expected_size,&q)&&q.byte_off==idle.byte_off);
+    assert(progress_store_put_idle(sd,payload,payload_size,overwrite_during_pause,(void*)sd)==ESP_ERR_INVALID_STATE);
+    assert(book_progress_load(sd,expected_size,&q)&&q.byte_off==(idle.byte_off^1u));
+    puts("book progress: readable at four power handoffs, balanced guard on every failure, newer bucket wins");
     // 恢复切换的两个目录名之间断电：旧目录仍是读源，重试暂存不能清掉它。
     // Power loss between root renames: read the previous generation and retain it while restaging.
     assert(!progress_stage_begin() && !rename("progress","prg-old"));

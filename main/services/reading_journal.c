@@ -6,6 +6,7 @@
  * English: TF-card multi-month reading statistics and per-book archive service with lossless KJR1/KJR2 migration, atomic saves and media handoff.
  */
 #include "reading_journal.h"
+#include "reader_writer.h"
 #include "../time/device_zone.h"
 #include "book_file_path.h"
 #include "book_store.h"
@@ -101,12 +102,17 @@ static void month_paths(uint32_t ym, char *main_p, size_t cap, char *tmp_p, char
 #define STATS_TXN_LIMIT (STATS_TXN_HEADER + STATS_TXN_MAX * STATS_TXN_ENTRY)
 #define STATS_TXN_FAT_CLUSTER_MAX (64u * 1024u)
 
-// 仅 UI 任务访问。0 表示索引；其余条目是待替换月份。/ UI-task only. Zero denotes the index; other entries identify shards.
+// 写入事务独占。0 表示索引，其余条目是待替换月份。/ Single-writer transaction state. Zero denotes the index, other entries identify shards.
 static uint8_t s_txn[STATS_TXN_LIMIT];
 static unsigned s_txn_count;
 static bool s_replay_pending, s_publish_pending;
 
+// 限制单次卡读写长度，翻页时只在已返回的文件操作之间让路。同步与校验仍按整份文件执行。
+// Bound each card transfer and yield between completed calls. Keep synchronization and verification at file granularity.
+enum { JOURNAL_IO_CHUNK = 8192 };
+
 static uint8_t *read_file_bytes(const char *path, size_t max_len, size_t *out_len, bool *missing) {
+    reader_writer_yield(READER_WRITE_CARD);
     if (missing) *missing = false;
     if (out_len) *out_len = 0;
     FILE *file = fopen(path, "rb");
@@ -118,7 +124,13 @@ static uint8_t *read_file_bytes(const char *path, size_t max_len, size_t *out_le
     long length = ok ? ftell(file) : -1;
     uint8_t *bytes = length > 0 && (size_t)length <= max_len
         ? heap_caps_malloc((size_t)length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
-    ok = bytes && fseek(file, 0, SEEK_SET) == 0 && fread(bytes, 1, (size_t)length, file) == (size_t)length;
+    ok = bytes && fseek(file, 0, SEEK_SET) == 0;
+    for (size_t pos = 0; ok && pos < (size_t)length; pos += JOURNAL_IO_CHUNK) {
+        size_t n = (size_t)length - pos;
+        if (n > JOURNAL_IO_CHUNK) n = JOURNAL_IO_CHUNK;
+        reader_writer_yield(READER_WRITE_CARD);
+        ok = fread(bytes + pos, 1, n, file) == n;
+    }
     if (fclose(file)) ok = false;
     if (!ok) {
         free(bytes);
@@ -129,9 +141,18 @@ static uint8_t *read_file_bytes(const char *path, size_t max_len, size_t *out_le
 }
 
 static bool write_synced_file(const char *path, const uint8_t *bytes, size_t length) {
+    reader_writer_yield(READER_WRITE_CARD);
     FILE *file = fopen(path, "wb");
     if (!file) return false;
-    bool ok = fwrite(bytes, 1, length, file) == length && fflush(file) == 0 && fsync(fileno(file)) == 0;
+    bool ok = true;
+    for (size_t pos = 0; ok && pos < length; pos += JOURNAL_IO_CHUNK) {
+        size_t n = length - pos;
+        if (n > JOURNAL_IO_CHUNK) n = JOURNAL_IO_CHUNK;
+        reader_writer_yield(READER_WRITE_CARD);
+        ok = fwrite(bytes + pos, 1, n, file) == n;
+    }
+    reader_writer_yield(READER_WRITE_CARD);
+    ok = ok && fflush(file) == 0 && fsync(fileno(file)) == 0;
     if (fclose(file) != 0) ok = false;
     if (!ok) (void)remove(path);
     return ok;
@@ -188,6 +209,7 @@ static bool txn_install(const uint8_t *entry) {
 }
 
 static bool sync_commit_flag(void) {
+    reader_writer_yield(READER_WRITE_CARD);
     FILE *file = fopen(STATS_TXN_MARKER, "wb");
     if (!file) return false;
     bool ok = fflush(file) == 0 && fsync(fileno(file)) == 0;
@@ -233,10 +255,10 @@ static bool recover_transaction(void) {
     return ok;
 }
 
-static bool txn_begin(void) {
+static bool txn_begin(bool *pending) {
     s_txn_count = 0;
-    s_replay_pending = !recover_transaction();
-    return !s_replay_pending && ensure_stats_dir();
+    *pending = !recover_transaction();
+    return !*pending && ensure_stats_dir();
 }
 
 static void txn_discard_uncommitted(void) {
@@ -289,7 +311,8 @@ static bool txn_has_install_space(void) {
         required += ((size + STATS_TXN_FAT_CLUSTER_MAX - 1) / STATS_TXN_FAT_CLUSTER_MAX) * STATS_TXN_FAT_CLUSTER_MAX;
     }
 #ifdef ESP_PLATFORM
-    return board_sd_has_space(required);
+    reader_writer_yield(READER_WRITE_CARD);
+    return board_sd_has_space_pausable(required, reader_writer_card_pause_requested);
 #else
     struct statvfs info;
     return statvfs(READING_STATS_ROOT, &info) == 0 && (uint64_t)info.f_bavail * info.f_frsize >= required;
@@ -298,7 +321,7 @@ static bool txn_has_install_space(void) {
 
 // 同步空标记是提交点；此前已单独同步清单和数据。之后不回退 RAM，下次轮询或启动补完安装。
 // Syncing the empty flag commits the separately synced manifest and data. Afterward retain RAM and finish on poll or boot.
-static bool txn_commit(const reading_journal_model_t *model, bool staged) {
+static bool txn_commit(const reading_journal_model_t *model, bool staged, bool *pending) {
     bool ok = staged && txn_stage_index(model);
     if (ok) {
         size_t entries = s_txn_count * STATS_TXN_ENTRY;
@@ -320,7 +343,7 @@ static bool txn_commit(const reading_journal_model_t *model, bool staged) {
         return false;
     }
     s_txn_count = 0;
-    s_replay_pending = !recover_transaction();
+    *pending = !recover_transaction();
     return true;
 }
 
@@ -396,7 +419,7 @@ static int read_legacy_slot(int slot, reading_stats_month_t *m_out, reading_stre
     return ok ? 1 : -1;
 }
 
-static bool try_migrate_legacy(reading_journal_model_t *dst) {
+static bool try_migrate_legacy(reading_journal_model_t *dst, const reading_journal_date_t *date, bool *pending) {
     if (book_store_prepare_or_init_blank() != ESP_OK) return false;
     reading_stats_month_t months[2] = {{0}, {0}}, target = {0};
     reading_streak_t streaks[2] = {{0}, {0}};
@@ -410,8 +433,8 @@ static bool try_migrate_legacy(reading_journal_model_t *dst) {
     if (st[chosen] == 1) {
         bool has_rows = months[chosen].records != NULL;
         ok = (!has_rows || load_known_month(dst, months[chosen].month, &target)) &&
-             reading_stats_import_legacy(dst, &target, &months[chosen], &streaks[chosen], &s_today) &&
-             txn_begin() && txn_commit(dst, !has_rows || txn_stage_month(&target)) && !s_replay_pending;
+             reading_stats_import_legacy(dst, &target, &months[chosen], &streaks[chosen], date) &&
+             txn_begin(pending) && txn_commit(dst, !has_rows || txn_stage_month(&target), pending) && !*pending;
     }
     reading_stats_month_clear(&target);
     reading_stats_month_clear(&months[0]);
@@ -419,22 +442,25 @@ static bool try_migrate_legacy(reading_journal_model_t *dst) {
     return ok;
 }
 
-static bool load_storage(void) {
-    reading_journal_model_t loaded = {0};
-    s_replay_pending = !recover_transaction();
-    if (s_replay_pending) return false;
-    int idx_st = load_index(&loaded);
-    if (idx_st < 0 || (idx_st == 0 && !try_migrate_legacy(&loaded))) goto fail;
-    uint32_t cur_ym = s_today.serial ? (uint32_t)(s_today.year * 100 + s_today.month) : 0;
-    if (cur_ym && !load_known_month(&loaded, cur_ym, &loaded.active)) goto fail;
-    s_dirty_index = reading_journal_sync(&loaded, &s_today);
-    reading_journal_clear(&s_model);
-    s_model = loaded;
-    s_loaded = true;
-    return true;
-fail:
-    reading_journal_clear(&loaded);
-    return false;
+// 初次开书可同步加载。读卡失败后的定时重试只填写独立候选，由 UI 在收回后接管。
+// Initial open may load synchronously. Timed retries build a separate candidate for adoption on the UI.
+static struct {
+    reading_journal_model_t model;
+    reading_journal_date_t date;
+    bool ok, dirty, replay;
+} s_load;
+
+static void read_journal(void) {
+    s_load.replay = !recover_transaction();
+    if (s_load.replay) return;
+    reading_journal_model_t *model = &s_load.model;
+    const reading_journal_date_t *date = &s_load.date;
+    int status = load_index(model);
+    if (status < 0 || (status == 0 && !try_migrate_legacy(model, date, &s_load.replay))) return;
+    uint32_t ym = date->serial ? (uint32_t)(date->year * 100 + date->month) : 0;
+    if (ym && !load_known_month(model, ym, &model->active)) return;
+    s_load.dirty = reading_journal_sync(model, date);
+    s_load.ok = true;
 }
 
 /* ---- 旧书路径的精确识别 / Exact identification of legacy book paths ---- */
@@ -549,7 +575,7 @@ static bool resolve_book_file(const reading_stats_book_t *bk, char out_path[READ
 
 static bool relocate_book_id_internal(uint64_t old_id, uint64_t new_id, const char *new_path, uint32_t file_size) {
     if (!reading_stats_find_book(&s_model, old_id)) return true;
-    if (!app_reading_journal_flush() || !txn_begin()) return false;
+    if (!app_reading_journal_flush() || !txn_begin(&s_replay_pending)) return false;
     reading_journal_model_t candidate = {0};
     bool ok = clone_index(&candidate, &s_model);
     uint32_t active = s_model.active.month;
@@ -565,7 +591,7 @@ static bool relocate_book_id_internal(uint64_t old_id, uint64_t new_id, const ch
         }
     }
     if (ok) ok = reading_stats_relocate_book(&candidate, old_id, new_id, new_path, file_size);
-    if (txn_commit(&candidate, ok)) {
+    if (txn_commit(&candidate, ok, &s_replay_pending)) {
         reading_journal_clear(&s_model);
         s_model = candidate;
         (void)reading_stats_relocate_month(&s_viewed_month, old_id, new_id);
@@ -579,7 +605,145 @@ static bool relocate_book_id_internal(uint64_t old_id, uint64_t new_id, const ch
 
 /* ---- 公共服务接口 / Public service API ---- */
 
+// 事务缓冲及发布标记按写入者独占。主任务仅复制有效元素，编码、校验、同步与回读均在写入者完成。
+// One writer owns the transaction buffer and publish flag. Copy only live elements on the UI, encode, verify and sync on the writer.
+static struct {
+    reading_journal_model_t model;
+    reading_stats_month_t tail;
+    uint32_t unchecked_month;
+    bool active, committed, replay, replay_only;
+} s_save;
+static bool s_writing, s_due, s_tail_changed;
+static uint32_t s_unchecked_month;
+
+static bool save_model(const reading_journal_model_t *model, const reading_stats_month_t *tail,
+                       bool active, uint32_t unchecked_month, bool *replay) {
+    if (!txn_begin(replay)) return false;
+    if (unchecked_month) {
+        // 自然跨月时首次写入前核对索引之外没有孤立分片；损坏或读取失败均不得覆盖。
+        // On natural rollover, refuse to overwrite an unexpected, damaged or unreadable shard outside the index.
+        reading_stats_month_t existing = {0};
+        int status = load_month_shard(unchecked_month, &existing);
+        reading_stats_month_clear(&existing);
+        if (status != 0) return false;
+    }
+    return txn_commit(model,
+        (!tail->month || txn_stage_month(tail)) && (!active || txn_stage_month(&model->active)), replay);
+}
+
+static void retire_tail(void) {
+    if (s_viewed_month.month && s_viewed_month.month == s_tail_month.month) {
+        reading_stats_month_clear(&s_viewed_month);
+        s_viewed_month = s_tail_month;
+        memset(&s_tail_month, 0, sizeof(s_tail_month));
+    } else {
+        reading_stats_month_clear(&s_tail_month);
+        s_tail_month.month = 0;
+    }
+}
+
+static void *copy_rows(const void *src, size_t count, size_t size) {
+    if (!count) return NULL;
+    void *rows = heap_caps_malloc(count * size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (rows && src) memcpy(rows, src, count * size);
+    return rows;
+}
+
+static bool copy_month(reading_stats_month_t *dst, const reading_stats_month_t *src) {
+    *dst = *src;
+    dst->records = copy_rows(NULL, src->count, sizeof(*src->records));
+    if (src->count && !dst->records) return false;
+    const reading_journal_record_t *row = src->records;
+    for (unsigned i = 0; i < src->count; ++i, row = row->next) {
+        if (!row) return false;
+        dst->records[i] = *row;
+        dst->records[i].next = i + 1 < src->count ? &dst->records[i + 1] : NULL;
+    }
+    return !row;
+}
+
+static bool snapshot_model(void) {
+#ifdef ESP_PLATFORM
+    // 留出一份编码缓冲和同章预绘余量，避免快照触发清理或挤掉新页。
+    // Reserve a codec buffer and page prefetch headroom before copying the index and active rows.
+    const size_t rows = (s_dirty_active ? s_model.active.count : 0) + s_tail_month.count;
+    const size_t need = s_model.book_count * sizeof(*s_model.books) + s_model.day_count * sizeof(*s_model.days) +
+        s_model.month_count * sizeof(*s_model.months) + rows * sizeof(reading_journal_record_t) +
+        READING_JOURNAL_FILE_LIMIT + 1024u * 1024u;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < need) return false;
+#endif
+    reading_journal_model_t *m = &s_save.model;
+    m->streak = s_model.streak;
+    m->book_count = s_model.book_count;
+    m->day_count = s_model.day_count;
+    m->month_count = s_model.month_count;
+    m->books = copy_rows(s_model.books, m->book_count, sizeof(*m->books));
+    m->days = copy_rows(s_model.days, m->day_count, sizeof(*m->days));
+    m->months = copy_rows(s_model.months, m->month_count, sizeof(*m->months));
+    s_save.active = s_dirty_active;
+    s_save.unchecked_month = s_unchecked_month;
+    return (!m->book_count || m->books) && (!m->day_count || m->days) && (!m->month_count || m->months) &&
+           (!s_save.active || copy_month(&m->active, &s_model.active)) && copy_month(&s_save.tail, &s_tail_month);
+}
+
+static void release_snapshot(void) {
+    // 月记录为整块分配，不能逐节点释放。/ Each month is a single allocation, not individually owned nodes.
+    free(s_save.model.books);
+    free(s_save.model.days);
+    free(s_save.model.months);
+    free(s_save.model.active.records);
+    free(s_save.tail.records);
+    memset(&s_save, 0, sizeof(s_save));
+}
+
+static void write_journal(void) {
+    if (s_save.replay_only) {
+        // 已提交的副本只需安装，不再写一遍相同的索引。/ A committed snapshot needs installation only, without re-staging its index.
+        s_save.replay = !recover_transaction();
+        s_save.committed = true;
+        return;
+    }
+    s_save.committed = save_model(&s_save.model, &s_save.tail, s_save.active, s_save.unchecked_month, &s_save.replay);
+}
+
+static void finish_journal(void) {
+    s_writing = false;
+    s_replay_pending = s_save.replay;
+    s_storage_error = !s_save.committed || s_replay_pending;
+    s_saved_us = esp_timer_get_time();
+    if (s_replay_pending) s_retry_us = s_saved_us + INT64_C(30000000);
+    if (!s_save.committed) {
+        s_dirty_index = true;
+        s_dirty_active |= s_save.active && s_save.model.active.month == s_model.active.month;
+    } else {
+        if (s_save.unchecked_month == s_unchecked_month) s_unchecked_month = 0;
+        if (s_save.tail.month && !s_tail_changed) retire_tail();
+    }
+    release_snapshot();
+}
+
+static void finish_load(void) {
+    s_writing = false;
+    s_replay_pending = s_load.replay;
+    s_storage_error = !s_load.ok;
+    s_loaded = s_load.ok;
+    if (s_loaded) {
+        reading_journal_clear(&s_model);
+        s_model = s_load.model;
+        s_dirty_index = s_load.dirty;
+    } else {
+        reading_journal_clear(&s_load.model);
+        s_retry_us = esp_timer_get_time() + INT64_C(30000000);
+    }
+    memset(&s_load, 0, sizeof(s_load));
+}
+
+static void join_journal(void) {
+    if (s_writing) (void)reader_writer_collect(READER_WRITE_CARD, true);
+}
+
 bool app_reading_journal_flush(void) {
+    join_journal();
     if (!s_started) return true;
     if (!tf_card_mounted()) return false;
     if (s_replay_pending) {
@@ -588,26 +752,22 @@ bool app_reading_journal_flush(void) {
     }
     if (!s_dirty_index && !s_dirty_active && !s_tail_month.month) return true;
     if (!s_loaded) return false;
-    bool ok = txn_begin() && txn_commit(&s_model,
-        (!s_tail_month.month || txn_stage_month(&s_tail_month)) &&
-        (!s_dirty_active || txn_stage_month(&s_model.active)));
+    bool ok = save_model(&s_model, &s_tail_month, s_dirty_active, s_unchecked_month, &s_replay_pending);
     if (ok) {
-        if (s_viewed_month.month && s_viewed_month.month == s_tail_month.month) {
-            reading_stats_month_clear(&s_viewed_month);
-            s_viewed_month = s_tail_month;
-            memset(&s_tail_month, 0, sizeof(s_tail_month));
-        } else {
-            reading_stats_month_clear(&s_tail_month);
-            s_tail_month.month = 0;
-        }
+        s_unchecked_month = 0;
+        retire_tail();
         s_dirty_index = s_dirty_active = false;
     }
+    s_due = false;
     s_storage_error = !ok || s_replay_pending;
     s_saved_us = esp_timer_get_time();
     return !s_storage_error;
 }
 
 void app_reading_journal_on_media_lost(void) {
+    join_journal();
+    s_due = false;
+    s_unchecked_month = 0;
     s_card_ready = s_loaded = s_storage_error = s_capacity_error = s_history_read_error = false;
     s_replay_pending = s_publish_pending = false;
     reading_stats_month_clear(&s_viewed_month);
@@ -623,10 +783,11 @@ void app_reading_journal_on_media_ready(void) {
     s_card_ready = tf_card_mounted();
 }
 
-static bool poll_at(int64_t wall, bool retry_now) {
+static bool poll_at(int64_t wall, bool retry_now, bool reading) {
     s_started = true;
     reading_journal_date_t today = {0};
     (void)reading_journal_date(wall, &today);
+    const int32_t yesterday = s_today.serial;
     bool changed = today.serial != s_today.serial;
     s_today = today;
     bool mounted = tf_card_mounted();
@@ -644,18 +805,36 @@ static bool poll_at(int64_t wall, bool retry_now) {
     }
     bool old_error = s_storage_error;
     int64_t now = esp_timer_get_time();
-    bool retry = retry_now || now >= s_retry_us;
     uint32_t ym = today.serial ? (uint32_t)(today.year * 100 + today.month) : 0;
+    // 翻页计时只更新活动模型，旧月链表留给空闲回收。/ Leave completed snapshots and old month lists for idle reaping during reading.
+    if (!reading && s_writing) (void)reader_writer_collect(READER_WRITE_CARD, false);
+    bool retry = retry_now || now >= s_retry_us;
     bool needs_month = s_loaded && ym && s_model.active.month != ym;
-    if (s_replay_pending && retry) {
+    if (reading && !s_loaded && (s_writing || s_storage_error)) return changed;
+    if (reading && needs_month && today.day == 1 && today.serial == yesterday + 1 &&
+        reading_stats_month_step(s_model.active.month, 1) == ym &&
+        !s_tail_month.month && !s_unchecked_month && !reading_stats_has_month(&s_model, ym)) {
+        // 旧月整表换手给尾月，保留尚未提交的末笔和跨午夜拆分；不等待前一次统计写卡。
+        // Move the prior shard into the tail for unsaved edits and split-midnight events, without joining a card writer.
+        if (s_model.active.count) s_tail_month = s_model.active;
+        s_model.active = (reading_stats_month_t){.month = ym};
+        s_unchecked_month = ym;
+        s_dirty_index = s_due = s_tail_changed = true;
+        s_dirty_active = false;
+        needs_month = false;
+    }
+    if (s_writing && needs_month) join_journal();
+    if (!s_writing && s_replay_pending && retry && (!reading || !s_loaded || needs_month)) {
         s_retry_us = now + INT64_C(30000000);
         s_replay_pending = !recover_transaction();
         s_storage_error = s_replay_pending;
     }
-    if (!s_replay_pending && (!s_loaded || needs_month) && (retry || changed)) {
+    if (!s_writing && !s_replay_pending && (!s_loaded || needs_month) && (retry || changed)) {
         s_retry_us = now + INT64_C(30000000);
         if (!s_loaded) {
-            s_storage_error = !load_storage();
+            s_load.date = today;
+            read_journal();
+            finish_load();
             changed |= s_loaded;
         } else {
             reading_stats_month_t loaded = {0};
@@ -676,27 +855,60 @@ static bool poll_at(int64_t wall, bool retry_now) {
             }
         }
     }
-    if (s_loaded && !s_replay_pending && ym && s_model.active.month == ym) {
+    if (s_loaded && ym && s_model.active.month == ym) {
         if (reading_journal_sync(&s_model, &s_today)) {
             s_dirty_index = true;
             changed = true;
         }
-        if ((s_dirty_index || s_dirty_active) && (changed || now - s_saved_us >= INT64_C(60000000)))
-            (void)app_reading_journal_flush();
+        if (s_dirty_index || s_dirty_active) {
+            s_due |= changed || (!s_writing && now - s_saved_us >= INT64_C(60000000));
+            if (!reading && s_due && !s_writing && !s_replay_pending) (void)app_reading_journal_flush();
+        }
     }
     return changed || old_error != s_storage_error;
 }
 
 bool app_reading_journal_poll(void) {
-    return poll_at(wall_ms(), false);
+    return poll_at(wall_ms(), false, false);
+}
+
+void app_reading_journal_reader_poll(void) {
+    (void)poll_at(wall_ms(), false, true);
+}
+
+void app_reading_journal_idle(void) {
+    if (!reader_writer_collect(READER_WRITE_CARD, false) || !s_card_ready) return;
+    int64_t now = esp_timer_get_time();
+    if (!s_loaded) {
+        if (s_storage_error && now >= s_retry_us && tf_card_mounted()) {
+            s_load.date = s_today;
+            s_writing = reader_writer_start(READER_WRITE_CARD, read_journal, finish_load);
+            s_retry_us = now + INT64_C(30000000);
+        }
+        return;
+    }
+    if (s_replay_pending ? now < s_retry_us : !s_due) return;
+    if (!tf_card_mounted()) return;
+    s_save.replay_only = s_replay_pending && !s_dirty_index && !s_dirty_active && !s_tail_month.month;
+    if ((!s_save.replay_only && !snapshot_model()) ||
+        !reader_writer_start(READER_WRITE_CARD, write_journal, finish_journal)) {
+        release_snapshot();
+        s_saved_us = now;
+        if (s_replay_pending) s_retry_us = now + INT64_C(30000000);
+        s_due = false;
+        return;
+    }
+    // 投递后只累积新脏位，失败再合并旧脏位。/ Re-arm only new edits after submission, merging old dirty flags on failure.
+    s_writing = true;
+    s_dirty_active = s_dirty_index = s_due = s_tail_changed = false;
 }
 
 void app_reading_journal_record(const char *path, const char *title, uint32_t file_size,
                                 unsigned chapter, uint32_t milliseconds, uint32_t turns, int pct) {
     if (!path || !*path || !title || !*title) return;
     int64_t now = wall_ms();
-    (void)poll_at(now, false);
-    if (!s_today.serial || !s_loaded || s_replay_pending ||
+    (void)poll_at(now, false, true);
+    if (!s_today.serial || !s_loaded ||
         s_model.active.month != (uint32_t)(s_today.year * 100 + s_today.month)) return;
     if (milliseconds > 5000u) milliseconds = 0;
 
@@ -726,6 +938,7 @@ void app_reading_journal_record(const char *path, const char *title, uint32_t fi
             } else {
                 s_dirty_index = true;
                 if (month == &s_model.active) s_dirty_active = true;
+                else s_tail_changed = true;
             }
         }
     }
@@ -761,12 +974,14 @@ bool app_reading_journal_has_book(uint64_t book_id) {
 }
 
 void app_reading_journal_select_month(uint32_t ym) {
+    join_journal();
     if (!ym || ym == s_model.active.month || ym == s_tail_month.month || s_viewed_month.month == ym) return;
     if (!s_card_ready || !s_loaded || s_replay_pending) return;
     s_history_read_error = !load_known_month(&s_model, ym, &s_viewed_month);
 }
 
 bool app_reading_journal_load_book_detail(uint64_t book_id) {
+    join_journal();
     reading_stats_book_detail_clear(&s_book_detail);
     s_history_read_error = false;
     if (!book_id || !s_card_ready || !s_loaded || s_replay_pending) return false;
@@ -833,15 +1048,15 @@ esp_err_t app_reading_journal_backup_write(FILE *file) {
 }
 
 static bool restore_legacy_backup(const reading_stats_month_t *legacy, const reading_streak_t *streak) {
-    (void)poll_at(wall_ms(), true);
-    if (!s_card_ready || !s_loaded || !app_reading_journal_flush() || !txn_begin()) return false;
+    (void)poll_at(wall_ms(), true, false);
+    if (!s_card_ready || !s_loaded || !app_reading_journal_flush() || !txn_begin(&s_replay_pending)) return false;
     reading_journal_model_t candidate = {0};
     reading_stats_month_t target = {0};
     bool has_rows = legacy->records != NULL;
     bool ok = clone_index(&candidate, &s_model) &&
               (!has_rows || load_known_month(&s_model, legacy->month, &target)) &&
               reading_stats_import_legacy(&candidate, &target, legacy, streak, &s_today);
-    if (!txn_commit(&candidate, ok && (!has_rows || txn_stage_month(&target)))) {
+    if (!txn_commit(&candidate, ok && (!has_rows || txn_stage_month(&target)), &s_replay_pending)) {
         reading_journal_clear(&candidate);
         reading_stats_month_clear(&target);
         s_storage_error = true;

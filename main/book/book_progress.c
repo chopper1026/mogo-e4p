@@ -16,7 +16,11 @@
 #include "book_store.h"
 #include "book_progress_store.h"
 #include "epdiy.h"
-
+#ifdef ESP_PLATFORM
+#include "../services/reader_writer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -366,7 +370,21 @@ static bool matches_latest(nvs_handle_t h, const char *path, const uint8_t *expe
     return progress_store_get(path, raw, &len) == ESP_OK && len == row && !memcmp(raw, expected, row);
 }
 
-static esp_err_t save_guarded(const char* path, const book_progress_t* progress, save_mode_t mode) {
+static bool yield_to_display(void *ctx) {
+    bool *held = ctx;
+    // 首次让路在写完序号、进入桶锁之前，期间的清除或替换也要使旧提交失效。
+    // The first handoff precedes the bucket lock. Detect a clear or replacement after reserving the sequence too.
+    const uint32_t revision = book_progress_revision();
+    epd_flash_end();
+#ifdef ESP_PLATFORM
+    vTaskDelay(1);
+    reader_writer_yield(READER_WRITE_FLASH);
+#endif
+    *held = epd_flash_begin();
+    return *held && revision == book_progress_revision();
+}
+
+static esp_err_t save_guarded(const char* path, const book_progress_t* progress, save_mode_t mode, bool *idle_lock) {
     if (!path_valid(path) || progress == NULL || progress->px < BOOK_READER_PX_MIN ||
         progress->px > BOOK_READER_PX_MAX || progress->pct > 100)
         return ESP_ERR_INVALID_ARG;
@@ -429,30 +447,40 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
         if (err == ESP_OK) err = nvs_commit(h);
     }
     put32(data + 16, sequence);
-    if (err == ESP_OK) err = progress_store_put(path, data, row);
+    if (err == ESP_OK && idle_lock) {
+        err = yield_to_display(idle_lock)
+            ? progress_store_put_idle(path, data, row, yield_to_display, idle_lock)
+            : ESP_ERR_INVALID_STATE;
+    } else if (err == ESP_OK) err = progress_store_put(path, data, row);
     if (err == ESP_OK && had) err = erase_legacy(h,key);
     nvs_close(h);
     book_progress_notify_changed();
     return warn_error(err);
 }
-static esp_err_t save_local(const char* path, const book_progress_t* progress, save_mode_t mode) {
+static esp_err_t save_local(const char* path, const book_progress_t* progress, save_mode_t mode, bool idle) {
     if (book_file_path_is_highlight_export(path)) return ESP_OK;
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
-    esp_err_t e=save_guarded(path, progress, mode);
-    epd_flash_end(); return e;
+    bool held = true;
+    esp_err_t e = save_guarded(path, progress, mode, idle ? &held : NULL);
+    if (held) epd_flash_end();
+    return e;
 }
 
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
-    return save_local(path, progress, SAVE_READING);
+    return save_local(path, progress, SAVE_READING, false);
+}
+
+esp_err_t book_progress_save_idle(const char *path, const book_progress_t *progress, bool reopen) {
+    return save_local(path, progress, reopen ? SAVE_REOPEN : SAVE_READING, true);
 }
 
 esp_err_t book_progress_save_reopen(const char* path, const book_progress_t* progress) {
-    return save_local(path, progress, SAVE_REOPEN);
+    return save_local(path, progress, SAVE_REOPEN, false);
 }
 
 esp_err_t book_progress_import(const char *path,const book_progress_t *p) {
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
-    esp_err_t e=save_guarded(path,p,SAVE_IMPORT); epd_flash_end(); return e;
+    esp_err_t e=save_guarded(path,p,SAVE_IMPORT,NULL); epd_flash_end(); return e;
 }
 
 static esp_err_t clear_guarded(const char* path) {
@@ -532,7 +560,7 @@ bool book_progress_last_path(char* out, size_t cap) {
     return true;
 }
 
-esp_err_t book_progress_set_last_path(const char* path) {
+static esp_err_t set_last_guarded(const char* path) {
     if (path == NULL || strnlen(path, PATH_CAP) >= PATH_CAP) return ESP_ERR_INVALID_ARG;
     if (book_file_path_is_highlight_export(path)) return ESP_OK;
     nvs_handle_t h;
@@ -551,4 +579,11 @@ esp_err_t book_progress_set_last_path(const char* path) {
     nvs_close(h);
     if (err == ESP_OK) book_progress_notify_changed();
     return warn_error(err);
+}
+
+esp_err_t book_progress_set_last_path(const char* path) {
+    if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
+    esp_err_t e = set_last_guarded(path);
+    epd_flash_end();
+    return e;
 }

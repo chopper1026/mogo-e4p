@@ -14,7 +14,11 @@ BOARD = ROOT / "components/board_support/board_metalio_e4p.c"
 source = BOARD.read_text()
 # 保留实际引脚和寄存器定义，合并多行宏后提取。/ Keep real pins/registers and join continued macros before extraction.
 defines = "\n".join(line for line in source.replace("\\\n", "").splitlines()
-                    if re.match(r"#define (?:IOE_|IO_|P0_|P1_|TPS_REG_|BOARD_TCA_ADDR\b|BOARD_IOE_INT\b|BOARD_RAIL_SETTLE_MS\b|EPD_PIN_XOE\b|EPD_PIN_MODE\b)", line))
+                    if not line.startswith("#define P0_AUDIO_MASK ") and re.match(r"#define (?:IOE_|IO_|P0_|P1_|TPS_REG_|BOARD_TCA_ADDR\b|BOARD_IOE_INT\b|BOARD_RAIL_SETTLE_MS\b|EPD_PIN_XOE\b|EPD_PIN_MODE\b)", line))
+# 保留音频分支的条件，避免把两种固件的端口掩码同时编入宿主。/ Keep the audio conditional so only one port mask is defined.
+audio = re.search(r"^#ifdef MOGO_TTS\n[^#]*#define P0_AUDIO_MASK .*?^#endif", source, re.M | re.S)
+assert audio
+defines += "\n" + audio.group()
 unit = r'''
 #include <assert.h>
 #include <stdbool.h>

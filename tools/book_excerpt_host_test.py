@@ -9,7 +9,7 @@ from run_reader_baseline import toolchain
 from home_cover_cache_host_test import function
 
 ROOT = Path(__file__).resolve().parents[1]
-UNIT = r'''
+UNIT = f'#include "{ROOT / "tools/reader_writer_fake.h"}"\n' + r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -183,6 +183,23 @@ static void boundaries(void){
  value=(html_text_t){.utf8=large,.len=strlen(large)};book_excerpt_observe(&value,0,0,value.len,false);expect(lines[1]);free(large);
  puts("PASS: displayed-only sentences, spanning pages, mid-sentence jumps, filters, malformed UTF-8 and duplicate fallback");
 }
+static void slow_storage(void){
+ fresh();page(0,false);hold_writes=true;
+ unsigned saved=writes,joins=write_joins;
+ book_excerpt_idle(true);assert(s_saving&&!s_dirty);
+ for(unsigned i=1;i<=4;++i){page(i,true);book_excerpt_idle(false);}
+ assert(writes==saved&&write_joins==joins&&s_saving&&s_dirty);
+ hold_writes=false;assert(reader_writer_collect(READER_WRITE_CARD,false));
+ assert(writes==saved+1&&s_dirty&&s_slot==0&&s_value.sequence==1);expect(lines[4]);
+ excerpt_t first;int slot;assert(read_latest(book,&first,&slot)&&!strcmp(first.text,lines[0]));
+ book_excerpt_idle(true);assert(s_saving);
+ fail_write=true;assert(reader_writer_collect(READER_WRITE_CARD,false));fail_write=false;
+ assert(s_dirty&&s_slot==0&&s_value.sequence==1);
+ reject_writes=true;book_excerpt_idle(true);reject_writes=false;assert(s_dirty&&!s_saving);
+ book_excerpt_idle(true);hold_writes=true;assert(book_excerpt_flush(book));hold_writes=false;
+ assert(write_joins==joins+1&&!s_dirty&&s_slot==1&&s_value.sequence==2);disk_expect(lines[4]);
+ puts("PASS: slow excerpt writes preserve later pages, retries and alternate slots");
+}
 static void storage(void){
  fresh();page(0,false);assert(book_excerpt_flush(book));for(unsigned i=1;i<=4;++i)page(i,true);expect(lines[4]);
  fail_write=true;assert(!book_excerpt_flush(book));fail_write=false;expect(lines[4]);assert(s_dirty);assert(book_excerpt_flush(book));disk_expect(lines[4]);
@@ -227,7 +244,7 @@ static void bounded_source(void) {
  assert(io_count==before&&w.reads==1);expect(lines[0]);free(w.bytes);
  puts("PASS: excerpt reads only a capped tail plus punctuation context and never borrows the complete source");
 }
-int main(int argc,char **argv){assert(argc==2);root=argv[1];touch_book(book);fixture();cadence();reflow();clipped_periods();boundaries(); sliced();bounded_source();storage();}
+int main(int argc,char **argv){assert(argc==2);root=argv[1];touch_book(book);fixture();cadence();reflow();clipped_periods();boundaries(); sliced();bounded_source();slow_storage();storage();}
 '''
 
 BOOK = ROOT / "main/apps/app_book.c"

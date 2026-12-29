@@ -82,11 +82,7 @@ static void prep_task(void *arg) {
         xSemaphoreGive(s_prep_done);
     }
 }
-static bool start_worker(EpdRect body,int px,size_t frame_bytes) {
-    // 同步推屏期间的几何快照不再读取页面状态。/ Snapshot geometry instead of reading page state during synchronous output.
-    s_prep_body = body;
-    s_prep_px = px;
-    s_prep_bytes = frame_bytes;
+static bool start_worker(void) {
     if (!reader_prefetch_buffer()) return false;
     if (!s_draw_lock) s_draw_lock = xSemaphoreCreateMutex();
     if (!s_prep_done) s_prep_done = xSemaphoreCreateBinary();
@@ -105,10 +101,14 @@ static void prepare_target(int target) {
         s_prep_page = target;
     }
 }
-bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes) {
+bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes, bool defer) {
     if (reader_prefetch_frame(page)) return false;
     prepare_target((int)page);
-    return start_worker(body,px,frame_bytes);
+    // 推屏和空闲补画共用几何快照。/ Both scan-time and deferred drawing use the same geometry snapshot.
+    s_prep_body = body;
+    s_prep_px = px;
+    s_prep_bytes = frame_bytes;
+    return !defer && start_worker();
 }
 void reader_prefetch_end(bool started) {
     if (!started) return;
@@ -127,11 +127,12 @@ bool reader_prefetch_resume(size_t page) {
 const uint8_t *reader_prefetch_frame(size_t page) {
     return s_next_page == (int)page && s_next_generation == book_layout_generation() ? s_next_fb : NULL;
 }
-void reader_prefetch_work_idle(size_t page) {
+void reader_prefetch_work_idle(size_t page, bool (*pending)(void)) {
     if (s_prep_page != (int)page || reader_prefetch_frame(page)) return;
     if (!reader_prefetch_buffer()) return;
     const int64_t deadline = esp_timer_get_time() + BOOK_PREP_IDLE_US;
     for (unsigned row = 0; row < 8; ++row) {
+        if (pending && pending()) break;
         if (reader_prefetch_step() != 0 || esp_timer_get_time() >= deadline) break;
     }
 }

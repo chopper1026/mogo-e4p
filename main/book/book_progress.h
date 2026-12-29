@@ -67,6 +67,9 @@ esp_err_t book_progress_list(book_progress_visit_fn visit, void* ctx);
 /// 保存 v2 进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
 /// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
+/// 周期保存仅由后台线程调用，在完整写入步骤之间给推屏让路。
+/// Periodic writer only. Yield panel power between complete storage operations.
+esp_err_t book_progress_save_idle(const char *path, const book_progress_t *progress, bool reopen);
 /// 仅复开时允许复用与当前序号、最近路径完全一致的已提交书位；其他情况正常保存。
 /// On reopen only, reuse an identical committed position matching the current sequence and last path; otherwise save normally.
 esp_err_t book_progress_save_reopen(const char* path, const book_progress_t* progress);

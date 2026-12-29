@@ -17,6 +17,10 @@ bool progress_record_valid(const char* key, const uint8_t* data, size_t len);
 esp_err_t progress_store_get(const char* path, uint8_t out[PROGRESS_CAP], size_t* len);
 /// data 为空时删除，只修改同路径记录。/ A null value removes only the matching owner.
 esp_err_t progress_store_put(const char* path, const uint8_t* data, size_t len);
+/// 仅后台写入在关闭文件后交还互斥锁。暂停失败或期间存储有变，放弃发布并保留原桶。
+/// Background writes may hand off the mutex between closed files. Abort publication on failed resume or a competing update.
+esp_err_t progress_store_put_idle(const char *path, const uint8_t *data, size_t len,
+                                  bool (*pause_write)(void *), void *ctx);
 typedef esp_err_t (*progress_store_visitor)(
     const char* key, const uint8_t* data, size_t len, void* ctx);
 esp_err_t progress_store_visit(progress_store_visitor fn, void* ctx, bool skip_damaged);

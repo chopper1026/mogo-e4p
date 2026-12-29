@@ -86,9 +86,10 @@ reader_perf_scope_t reader_perf_scope_begin(reader_perf_stage_t stage) {
 }
 
 void reader_perf_scope_end(reader_perf_scope_t *scope) {
+    if (!scope->generation) return;
     const int64_t elapsed = esp_timer_get_time() - scope->started;
     portENTER_CRITICAL(&s_lock);
-    if (scope->generation && scope->generation == s_sample.generation &&
+    if (scope->generation == s_sample.generation &&
         s_sample.active && (unsigned)scope->stage < READER_PERF_STAGE_COUNT && elapsed >= 0) {
         s_sample.stages[scope->stage] += (uint64_t)elapsed;
         if (scope->stage == READER_PERF_CLOSE_SAVE) {

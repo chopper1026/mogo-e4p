@@ -14,7 +14,11 @@ board = ROOT / 'components/board_support/board_metalio_e4p.c'
 sleep = ROOT / 'main/power/sleep.c'
 text = board.read_text()
 defines = '\n'.join(line for line in text.replace('\\\n', '').splitlines()
-                    if re.match(r'#define (?:IOE_|IO_|P0_|P1_|BOARD_RAIL_SETTLE_MS\b)', line))
+                    if not line.startswith("#define P0_AUDIO_MASK ") and re.match(r'#define (?:IOE_|IO_|P0_|P1_|BOARD_RAIL_SETTLE_MS\b)', line))
+# 保留音频分支的条件，避免把两种固件的端口掩码同时编入宿主。/ Keep the audio conditional so only one port mask is defined.
+audio = re.search(r"^#ifdef MOGO_TTS\n[^#]*#define P0_AUDIO_MASK .*?^#endif", text, re.M | re.S)
+assert audio
+defines += "\n" + audio.group()
 unit = r'''
 static int board_i2c_lock(int timeout) {(void)timeout; return 0;}
 static void board_i2c_unlock(void) {}

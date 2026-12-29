@@ -48,6 +48,7 @@ SUITES = {
     "usb_storage": [sys.executable, "tools/test_usb_storage.py"],
     "journal": [sys.executable, "tools/reading_journal_host_test.py"],
     "journal_reader": [sys.executable, "tools/reading_journal_reader_host_test.py"],
+    "reader_writer": [sys.executable, "tools/reader_writer_host_test.py"],
     "mini_library": [sys.executable, "tools/mini_library_host_test.py"],
     "home_library": [sys.executable, "tools/home_library_host_test.py"],
     "mini_library_ui": [sys.executable, "tools/mini_library_ui_host_test.py"],

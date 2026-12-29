@@ -9,6 +9,9 @@ Reader prefetch frames use the allocation ledger, and OTA shares capacity checks
 锁屏书签只在写入可重建的 TF 图层缓存时从 PSRAM 申请 32 KiB 编码暂存；缓存命中或只读预览不申请。申请失败不退回片内 RAM，也不影响本次已解码图层的合成。波形裁剪用小型栈上工作区，不保留全表临时副本。
 Lock bookmarks request a 32 KiB PSRAM encoding buffer only when writing the rebuildable SD layer cache; cache hits and read-only previews do not allocate it. On allocation failure they do not fall back to internal RAM, and compositing the decoded layer still proceeds. Waveform trimming uses small stack scratch buffers instead of keeping a complete scratch copy.
 
+阅读周期写入每种介质至多启动一个 8 KiB 片内栈任务，退出后由系统回收。书位队列仅复制待提交项和必要的最近书位。统计快照按实际条数复制索引与脏月份，分配前检查 PSRAM 是否还能容纳 640 KiB 编码缓冲并留下 1 MiB 余量。该检查不独占堆，分配或创建任务失败时保留内存待存状态，不在翻页路径改做同步写入。临时副本和栈计入未追踪部分。
+Periodic reader writes use at most one on-demand 8 KiB internal task stack per medium. The position queue copies pending items and the latest position when needed. The journal copies the used index rows and dirty months after checking PSRAM for a 640 KiB codec buffer and 1 MiB of headroom. This check does not reserve the heap. Allocation or task creation failure leaves work pending in RAM without a synchronous fallback on the turn path. Temporary copies and stacks remain untracked.
+
 ## 常驻 UI 数据 / Resident UI data
 
 首页书目、封面索引和头像、迷你书库发布模型和封面键、阅读词典显示结果、天气视图和工作结果放入 PSRAM 的静态区。它们不是可一键回收的堆缓存；任务、发布和取消的所有权不变。DMA、缓存关闭路径及任务栈不随这些对象迁移。
@@ -132,8 +135,8 @@ While the page is active, emit at most one `MEMORY_USAGE v=1` every five seconds
 
 ## 自动压力监测 / Automatic pressure monitoring
 
-UI 安全边界每秒检查一次，任一条件成立即认为内存紧张：
-At UI safety boundaries, check once per second and flag pressure if any condition holds:
+UI 安全边界每秒检查一次，阅读中先派发输入，待输入空闲至少 250 毫秒且无排队输入再检查。任一条件成立即认为内存紧张：
+Check once per second at a UI safety boundary. In the reader, dispatch input first and wait for at least 250 ms of quiet with no pending input. Flag pressure if any condition holds:
 
 | 区域 / Pool | 空闲阈值 / Free threshold | 最大连续块阈值 / Largest-block threshold |
 | --- | --- | --- |

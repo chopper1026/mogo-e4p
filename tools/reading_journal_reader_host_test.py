@@ -13,7 +13,7 @@ BOOK = ROOT / "main/apps/app_book.c"
 turn = function("turn_page", BOOK)
 assert turn.index("const int prior_pct") < turn.index("reader_controller_turn(")
 assert turn.index("track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct)") < turn.index("app_reading_journal_record(")
-unit = r'''
+unit = f'#include "{ROOT / "tools/reader_writer_fake.h"}"\n' + r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -50,7 +50,20 @@ static int book_ticket_record(uint32_t seconds,uint32_t turns){if(!ticket_ok)ret
 static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
     assert(!strcmp(path,"/book.epub")&&!strcmp(title,"Book")&&size==500&&chapter==3&&!turns&&pct==45);journal_ms+=ms;++records;
 }
-static bool app_reading_journal_poll(void){++polls;return false;}
+static void app_reading_journal_reader_poll(void){++polls;}
+static void app_reading_journal_idle(void){}
+static void book_excerpt_idle(bool checkpoint){(void)checkpoint;}
+static void join_progress(void){}
+static bool power_held;
+static bool epd_flash_begin(void){assert(!power_held);power_held=true;return true;}
+static void epd_flash_end(void){assert(power_held);power_held=false;}
+static uint32_t book_ticket_day(void){return 123;}
+static int book_ticket_record_day(uint32_t seconds,uint32_t turns,uint32_t day){
+    assert(power_held&&day==123);return book_ticket_record(seconds,turns);
+}
+enum {READER_PROGRESS_RETRY_MS=15000};
+static int64_t clock_us;
+static int64_t esp_timer_get_time(void){return clock_us;}
 static bool app_reading_journal_flush(void){++flushes;return true;}
 static void reader_indent_hold_cancel(void){}
 static bool auto_turn_active;
@@ -90,7 +103,9 @@ static void save_progress(void){++saves;mock_pending.dirty=false;mock_pending.pr
 static int book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;++mock_revision;return ESP_OK;}
 '''
 unit += function("reader_progress_set_last_before_lock", BOOK.parent.parent / "book/reader_progress_queue.c") + "\n"
-unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats_at", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
+ticket = BOOK.read_text().split("static void write_ticket(void)", 1)[0]
+unit += ticket[ticket.rindex("static struct {"):]
+unit += "\n".join(function(name, BOOK) for name in ("write_ticket", "finish_ticket", "join_ticket", "reader_stats_idle", "flush_ticket_stats", "track_ticket_stats_at", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
 unit += r'''
 int main(void){
     app_ctx_t ctx={.now_ms=2000};s_stats_last_ms=s_stats_activity_ms=1000;
@@ -126,9 +141,25 @@ int main(void){
     assert(mock_pending.persisted_revision==mock_revision);
     ctx.now_ms+=100000;track_ticket_stats(&ctx);assert(journal_ms==4000);
     ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(journal_ms==5000);
-    s_stats_pending_ms=29999;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(ticket_seconds>=34&&s_stats_pending_ms==999);
+    s_stats_pending_ms=29999;ctx.now_ms+=1000;track_ticket_stats(&ctx);assert(ticket_seconds==4&&s_stats_pending_ms==30999);
+    unsigned joins=write_joins;
+    hold_writes=true;reader_stats_idle(ctx.now_ms,false);
+    assert(s_ticket_saving);
+    ctx.now_ms+=1000;track_ticket_stats(&ctx);s_stats_pending_turns+=3;
+    reader_stats_idle(ctx.now_ms,false);
+    assert(write_joins==joins&&s_ticket_saving&&ticket_seconds==4&&s_stats_pending_ms==31999);
+    hold_writes=false;assert(reader_writer_collect(READER_WRITE_FLASH,false));
+    assert(ticket_seconds==34&&s_stats_pending_ms==1999&&s_stats_pending_turns==3&&!power_held);
+    ticket_ok=false;clock_us=ctx.now_ms*1000;s_stats_pending_ms=30000;
+    reader_stats_idle(ctx.now_ms,false);assert(reader_writer_collect(READER_WRITE_FLASH,false));
+    assert(s_stats_pending_ms==30000&&s_stats_pending_turns==3);
+    reader_stats_idle(ctx.now_ms+14999,false);assert(!s_ticket_saving);
+    ticket_ok=true;reader_stats_idle(ctx.now_ms+15000,false);assert(s_ticket_saving);
+    hold_writes=true;before_lock(&ctx);hold_writes=false;
+    assert(write_joins==joins+1&&!s_ticket_saving&&!live_snapshot.pending_turns&&!live_snapshot.pending_seconds);
+    assert(ticket_seconds==64&&ticket_turns==8);
     ticket_ok=false;s_stats_pending_ms=30000;s_stats_pending_turns=2;flush_ticket_stats();assert(s_stats_pending_ms==30000&&s_stats_pending_turns==2);
-    ticket_ok=true;flush_ticket_stats();assert(!s_stats_pending_ms&&!s_stats_pending_turns&&ticket_turns==7);
+    ticket_ok=true;flush_ticket_stats();assert(!s_stats_pending_ms&&!s_stats_pending_turns&&ticket_turns==10);
     uint32_t before_category=journal_ms;
     s_view=CATEGORIES;s_text=NULL;before_lock(&ctx);assert(category_suspends==1&&journal_ms==before_category&&flushes==1&&!live_snapshot.active);
     lock_persist(&ctx);assert(flushes==2);

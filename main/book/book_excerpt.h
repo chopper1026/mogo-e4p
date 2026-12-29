@@ -34,5 +34,7 @@ void book_excerpt_observe_slice(const html_text_t *text,size_t chapter,uint32_t 
     uint32_t logical_begin,uint32_t logical_end,bool forward);
 /// 随现有进度保存写入另一份缓存，失败保留旧副本与待保存状态。/ Save to the alternate cache with progress; retain the old copy and dirty state on failure.
 bool book_excerpt_flush(const char *path);
+/// 书位到期时请求书摘快照，TF 忙时留待后续空闲。/ Request an excerpt at a checkpoint, deferring while the card writer is busy.
+void book_excerpt_idle(bool checkpoint);
 /// 介质丢失时丢弃本机借用与待保存状态，不访问存储。/ Discard local state without storage access on media loss.
 void book_excerpt_reset(void);
