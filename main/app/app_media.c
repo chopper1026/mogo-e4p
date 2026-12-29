@@ -25,6 +25,8 @@
 #include "storage_jobs.h"
 #include "lock_style_images.h"
 #include "usb_storage.h"
+#include "ota_history.h"
+#include "esp_app_desc.h"
 
 // 失效锁存后卡回位的自动重挂间隔；重挂本身失败时下次再试。
 // Auto-remount interval once a latched card is back; a failed remount retries next time.
@@ -95,7 +97,17 @@ bool app_media_poll(app_ctx_t* ctx, const app_desc_t* current,
         book_ticket_cache_clear();
         (void)ttf_font_preview_cache_clear();
     }
-    if (gained) { theme_bg_on_media_ready(); weather_bg_on_media_ready(); app_reading_journal_on_media_ready(); }
+    if (gained) {
+        theme_bg_on_media_ready();
+        weather_bg_on_media_ready();
+        app_reading_journal_on_media_ready();
+        const esp_app_desc_t *desc = esp_app_get_description();
+        char build_ymd[16] = {0};
+        if (desc) {
+            (void)ota_history_format_build_date(desc->date, build_ymd, sizeof(build_ymd));
+            (void)ota_history_load(desc->version, build_ymd, NULL);
+        }
+    }
     if (gained && current->on_media_ready) current->on_media_ready(ctx);
     if (!lost) return false;
     *invalidated = true;

@@ -118,6 +118,8 @@
 #include "ota_update.h"
 #include "ota_online.h"
 #include "ota_auto.h"
+#include "ota_history.h"
+#include "ui_upgrade_view.h"
 #include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_mac.h"
@@ -379,6 +381,9 @@ static int64_t s_batt_calibration_next_ms;
 static bool s_boot_pending;
 static bool s_upgrade_confirm, s_upgrade_online, s_local_pending, s_upgrade_restart;
 static bool s_upgrade_shortcut_back;
+static ui_upgrade_mode_t s_upgrade_mode;
+static ui_upgrade_progress_state_t s_upgrade_progress;
+static EXT_RAM_BSS_ATTR ota_history_t s_upgrade_history;
 static pico_ota_info_t s_local_update;
 static EXT_RAM_BSS_ATTR pico_update_status_t s_update;
 static char s_upgrade_notice[96];
@@ -387,16 +392,47 @@ static pico_update_state_t s_update_drawn_state;
 static bool s_update_drawn_busy, s_upgrade_offer_pending;
 typedef enum { UPGRADE_JOB_NONE, UPGRADE_JOB_CHECK, UPGRADE_JOB_DOWNLOAD } upgrade_job_t;
 static upgrade_job_t s_upgrade_job;
-static int s_upgrade_bar_width;
 static uint32_t upgrade_percent(void) {
-    uint32_t percent = s_update.release.size ? (uint64_t)s_update.received * 100 / s_update.release.size : 0;
-    return percent > 100 ? 100 : percent;
+    return ui_upgrade_percent(&s_update);
 }
 static void upgrade_remember(uint32_t now) {
     s_update_drawn_state = s_update.state;
     s_update_drawn_busy = s_update.busy;
     s_update_drawn_percent = upgrade_percent();
     s_update_drawn_at = now;
+}
+static void upgrade_sync_mode(void) {
+    if (s_upgrade_confirm) s_upgrade_mode = UI_UPGRADE_VIEW_CONFIRM;
+    else if (s_upgrade_mode == UI_UPGRADE_VIEW_CONFIRM) s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+}
+static void upgrade_refresh_history(void) {
+    const esp_app_desc_t *desc = esp_app_get_description();
+    char build_ymd[16] = {0};
+    if (desc) (void)ota_history_format_build_date(desc->date, build_ymd, sizeof(build_ymd));
+    (void)ota_history_load(desc ? desc->version : "", build_ymd, &s_upgrade_history);
+}
+static void upgrade_build_view(ui_upgrade_view_t *out, char *build_ymd, size_t build_cap) {
+    const esp_app_desc_t *desc = esp_app_get_description();
+    if (build_ymd && build_cap) {
+        build_ymd[0] = 0;
+        if (desc) (void)ota_history_format_build_date(desc->date, build_ymd, build_cap);
+    }
+    upgrade_sync_mode();
+    *out = (ui_upgrade_view_t){
+        .status = &s_update,
+        .history = &s_upgrade_history,
+        .running_version = desc ? desc->version : "",
+        .build_date = build_ymd,
+        .local_candidate = s_local_update.candidate_version,
+        .mode = s_upgrade_mode,
+        .confirm_online = s_upgrade_online,
+        .auto_ota = app_settings_auto_ota(),
+#ifdef CONFIG_MOGO_OTA_SIGNED
+        .signed_build = true,
+#else
+        .signed_build = false,
+#endif
+    };
 }
 // 结果等任务收尾后一次显示；进度只在五秒且增长五个百分点后补画新增像素。
 // Show results once after worker cleanup; append progress after five seconds and five percentage points.
@@ -408,42 +444,23 @@ static app_redraw_t upgrade_status_redraw(uint32_t now) {
     if (offer) {
         s_upgrade_offer_pending = false;
         s_upgrade_confirm = s_upgrade_online = true;
+        s_upgrade_mode = UI_UPGRADE_VIEW_CONFIRM;
     } else if (!s_update.busy) s_upgrade_offer_pending = false;
     if (offer || s_update.state != s_update_drawn_state || s_update.busy != s_update_drawn_busy) {
         upgrade_remember(now);
         return APP_REDRAW_PAGE;
     }
     uint32_t percent = upgrade_percent();
-    if (downloading && percent >= s_update_drawn_percent + 5 && now - s_update_drawn_at >= 5000) {
+    if (downloading && s_upgrade_mode == UI_UPGRADE_VIEW_MAIN &&
+        percent >= s_update_drawn_percent + 5 && now - s_update_drawn_at >= 5000) {
         upgrade_remember(now);
         return APP_REDRAW_AREA;
     }
     return APP_REDRAW_NONE;
 }
-static EpdRect upgrade_progress_area(void) { return (EpdRect){52, 468, 580, 64}; }
-static void draw_upgrade_percent(uint8_t *fb) {
-    uint32_t percent = upgrade_percent();
-    EpdRect number = {496, 472, 132, 42};
-    ui_fill_rect_fast(number, UI_GRAY_WHITE, fb);
-    char progress[32]; snprintf(progress, sizeof(progress), "%lu%%", (unsigned long)percent);
-    ui_text_fixed(fb, 624, 477, 26, progress, EPD_DRAW_ALIGN_RIGHT, false);
-    ui_image_bw_rect(fb, number);
-}
-static void draw_upgrade_progress(uint8_t *fb) {
-    ui_fill_rect_fast(upgrade_progress_area(), UI_GRAY_WHITE, fb);
-    draw_upgrade_percent(fb);
-    ui_fill_rect_fast((EpdRect){60, 518, 564, 10}, UI_GRAY_BLACK, fb);
-    ui_fill_rect_fast((EpdRect){61, 519, 562, 8}, UI_GRAY_WHITE, fb);
-    s_upgrade_bar_width = (int)(562 * upgrade_percent() / 100);
-    if (s_upgrade_bar_width)
-        ui_fill_rect_fast((EpdRect){61, 519, s_upgrade_bar_width, 8}, UI_GRAY_BLACK, fb);
-}
+static EpdRect upgrade_progress_area(void) { return ui_upgrade_progress_area(); }
 static void draw_upgrade_progress_delta(uint8_t *fb) {
-    int width = (int)(562 * upgrade_percent() / 100);
-    if (width <= s_upgrade_bar_width) return;
-    draw_upgrade_percent(fb);
-    ui_fill_rect_fast((EpdRect){61 + s_upgrade_bar_width, 519, width - s_upgrade_bar_width, 8}, UI_GRAY_BLACK, fb);
-    s_upgrade_bar_width = width;
+    ui_upgrade_view_draw_progress_delta(fb, &s_update, &s_upgrade_progress);
 }
 // 排队时只改 UI 快照；本次画面推送结束后的 tick 才启动 TLS/擦写。
 // Scheduling changes only the UI snapshot; start TLS/flash on the tick after its presentation.
@@ -452,8 +469,10 @@ static void upgrade_schedule(bool downloading, uint32_t now) {
     s_update.state = downloading ? PICO_UPDATE_DOWNLOADING : PICO_UPDATE_CHECKING;
     s_update.busy = true;
     s_update.received = 0;
+    s_upgrade_progress = (ui_upgrade_progress_state_t){0};
+    s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
     snprintf(s_update.message, sizeof(s_update.message), "%s", downloading
-        ? ui_tr("正在下载，短暂断网会自动重连") : ui_tr("正在连接并检查更新"));
+        ? ui_tr("短暂断网将自动重连并续传") : ui_tr("正在连接更新服务…"));
     s_upgrade_offer_pending = !downloading;
     upgrade_remember(now);
 }
@@ -475,58 +494,16 @@ static app_redraw_t upgrade_start_pending(void) {
     snprintf(s_upgrade_notice, sizeof(s_upgrade_notice), "%s", s_update.message);
     return APP_REDRAW_PAGE;
 }
-// 日志按 UTF-8 字符和实际字宽换行，限制六行，不影响下载时的局部刷新。
-// Wrap notes on UTF-8 boundaries using measured widths; cap at six lines without changing download refreshes.
-static bool upgrade_note_line(const char **cursor, char *line, size_t capacity) {
-    if (!cursor || !*cursor || !line || capacity < 5) return false;
-    const char *p = *cursor;
-    while (*p && (strchr("\r\n\t ;", *p) || !strncmp(p, "；", 3)))
-        p += !strncmp(p, "；", 3) ? 3 : 1;
-    size_t used = 0;
-    line[0] = 0;
-    while (*p && !strchr("\r\n;", *p) && strncmp(p, "；", 3)) {
-        unsigned char lead = (unsigned char)*p;
-        size_t bytes = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-        if (bytes > strlen(p) || used + bytes >= capacity) break;
-        memcpy(line + used, p, bytes);
-        line[used + bytes] = 0;
-        if (used && ui_text_fixed_width_px(26, line) > 540) { line[used] = 0; break; }
-        used += bytes;
-        p += bytes;
-    }
-    *cursor = p;
-    return used != 0;
-}
-static void draw_upgrade_notes(uint8_t *fb) {
-    const char *cursor = s_update.release.notes;
-    char line[sizeof(s_update.release.notes)];
-    if (!*cursor) {
-        ui_text_fixed(fb, 60, 530, 26, "本次更新暂无说明", EPD_DRAW_ALIGN_LEFT, false);
-        return;
-    }
-    for (int row = 0; row < 6 && upgrade_note_line(&cursor, line, sizeof(line)); ++row) {
-        if (row == 5 && *cursor) {
-            size_t used = strlen(line);
-            while (used && (used + 4 > sizeof(line) || ui_text_fixed_width_px(26, line) > 514)) {
-                do { --used; } while (used && ((unsigned char)line[used] & 0xc0) == 0x80);
-                line[used] = 0;
-            }
-            memcpy(line + used, "…", 4);
-        }
-        ui_text_fixed(fb, 60, 530 + row * 38, 26, line, EPD_DRAW_ALIGN_LEFT, false);
-    }
-}
-static EpdRect upgrade_confirm_button(bool online, bool accept) {
-    return (EpdRect){accept ? 364 : 60, online ? 842 : 613, 260, 64};
-}
 static void upgrade_open(void) {
     pico_online_get_status(&s_update);
     s_upgrade_confirm = s_local_pending = s_upgrade_restart = false;
+    s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+    s_upgrade_progress = (ui_upgrade_progress_state_t){0};
     s_upgrade_offer_pending = false;
     s_upgrade_job = UPGRADE_JOB_NONE;
-    s_upgrade_bar_width = 0;
     upgrade_remember(esp_timer_get_time() / 1000);
     s_upgrade_notice[0] = 0;
+    upgrade_refresh_history();
     s_page = SETTINGS_UPGRADE;
 }
 bool app_device_settings_navigation_busy(void) {
@@ -543,6 +520,7 @@ bool app_device_settings_offer_update(bool already_in_settings) {
         if (s_update.busy || s_update.state != PICO_UPDATE_AVAILABLE) return false;
         upgrade_open();
         s_upgrade_confirm = s_upgrade_online = true;
+        s_upgrade_mode = UI_UPGRADE_VIEW_CONFIRM;
         s_upgrade_shortcut_back = false;
     } else s_enter_page = SETTINGS_UPGRADE;
     return true;
@@ -2566,38 +2544,11 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         ui_nav_draw(fb, 3); return;
     }
     if (s_page == SETTINGS_UPGRADE) {
-        back_header(fb, "系统升级");
-        ios_card(fb, (EpdRect){36, 204, 612, 114}, SETTINGS_IOS_CARD_RADIUS);
-        settings_pair(fb, (EpdRect){62, 224, 560, 74}, 25, "当前版本", 26, esp_app_get_description()->version);
-        if (s_upgrade_confirm) {
-            ios_card(fb, (EpdRect){36, 356, 612, s_upgrade_online ? 574 : 344}, SETTINGS_IOS_CARD_RADIUS);
-            ui_text_fixed(fb, 60, 383, 30, s_upgrade_online ? "发现新版本" : "确认 TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed(fb, 60, 447, 27, s_upgrade_online ? s_update.release.version : s_local_update.candidate_version,
-                    EPD_DRAW_ALIGN_LEFT, false);
-            if (s_upgrade_online) {
-                ui_text_fixed(fb, 60, 494, 24, "更新内容", EPD_DRAW_ALIGN_LEFT, false);
-                draw_upgrade_notes(fb);
-            }
-            ui_text_fixed(fb, 60, s_upgrade_online ? 778 : 532, 22, "升级期间保持供电，数据保留", EPD_DRAW_ALIGN_LEFT, false);
-            ios_pill_button(fb, upgrade_confirm_button(s_upgrade_online, false), s_upgrade_online ? "稍后" : "取消", false);
-            ios_pill_button(fb, upgrade_confirm_button(s_upgrade_online, true), s_upgrade_online ? "开始更新" : "确认升级", true);
-        } else {
-            ios_card(fb, (EpdRect){36, 352, 612, 282}, SETTINGS_IOS_CARD_RADIUS);
-            ui_text_box(fb, (EpdRect){62, 376, 560, 44}, 28, "联网升级", EPD_DRAW_ALIGN_LEFT, false);
-            char detail[96];
-            snprintf(detail, sizeof(detail), "%s", s_update.message[0] ? s_update.message : ui_tr("检查官网新版本"));
-            fit_value(detail, 540);
-            ui_text_box(fb, (EpdRect){62, 428, 560, 38}, 21, detail, EPD_DRAW_ALIGN_LEFT, false);
-            if (s_update.state == PICO_UPDATE_AVAILABLE)
-                ui_text(fb, 62, 474, 24, s_update.release.version, EPD_DRAW_ALIGN_LEFT, false);
-            if (s_update.state == PICO_UPDATE_DOWNLOADING) draw_upgrade_progress(fb);
-            ios_pill_button(fb, (EpdRect){60, 550, 564, 62}, s_update.busy ? "取消更新" :
-                s_update.state == PICO_UPDATE_AVAILABLE ? "开始更新" : "检查更新",
-                s_update.state == PICO_UPDATE_AVAILABLE);
-            setting_toggle(fb, 662, "自动检查 OTA 更新", "每 12 小时静默检查", app_settings_auto_ota());
-        }
-        if (s_upgrade_notice[0])
-            ui_text_box(fb, (EpdRect){50, 954, 584, 42}, 21, s_upgrade_notice, EPD_DRAW_ALIGN_LEFT, false);
+        ui_upgrade_view_t view;
+        char build_ymd[16];
+        upgrade_build_view(&view, build_ymd, sizeof(build_ymd));
+        back_header(fb, view.mode == UI_UPGRADE_VIEW_HISTORY ? "更新日志" : "系统升级");
+        ui_upgrade_view_draw(fb, &view, &s_upgrade_progress);
         ui_nav_draw(fb, 3);
         return;
     }
@@ -2888,6 +2839,7 @@ static void on_enter(app_ctx_t *ctx) {
     if (s_enter_page == SETTINGS_UPGRADE) {
         upgrade_open();
         s_upgrade_confirm = s_upgrade_online = s_update.state == PICO_UPDATE_AVAILABLE && !s_update.busy;
+        s_upgrade_mode = s_upgrade_confirm ? UI_UPGRADE_VIEW_CONFIRM : UI_UPGRADE_VIEW_MAIN;
         s_upgrade_shortcut_back = true;
     }
     s_enter_page = SETTINGS_MAIN;
@@ -3086,12 +3038,30 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
             if (!cloudzao_quiesce(0)) return APP_REDRAW_NONE;
 #endif
+            // 重启前将本次更新日志暂存到 TF 卡（不占用 NVS）；无卡或写失败不阻塞升级。
+            // Stage release notes on TF card before rebooting (zero NVS); failure never blocks OTA.
+            char date_ymd[16] = {0};
+            time_t now_sec = settings_now();
+            if (now_sec >= 1704067200) {
+                struct tm local_tm;
+                time_t local_sec = device_local_seconds(now_sec);
+                if (gmtime_r(&local_sec, &local_tm)) {
+                    (void)strftime(date_ymd, sizeof(date_ymd), "%Y-%m-%d", &local_tm);
+                }
+            }
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            const bool signed_verified = true;
+#else
+            const bool signed_verified = false;
+#endif
+            (void)ota_history_stage(&s_update.release, date_ymd, signed_verified);
             if (pico_online_commit() == ESP_OK) {
                 rp_restart_note_record(RP_RESTART_OTA, 0, 0, 0, 0, "settings_online_ota");
                 (void)system_log_flush(300);
                 esp_restart();
                 return APP_REDRAW_NONE;
             }
+            ota_history_clear_staged();
             pico_online_get_status(&s_update);
         }
         uint32_t now = esp_timer_get_time() / 1000;
@@ -3293,48 +3263,72 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         if (ev->type != UI_GESTURE_TAP || s_local_pending || s_upgrade_restart) return APP_REDRAW_NONE;
         int y = ev->y0;
         if (y < 190 && ev->x0 < 170) {
+            if (s_upgrade_mode == UI_UPGRADE_VIEW_HISTORY) {
+                s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+                return APP_REDRAW_PAGE;
+            }
             s_upgrade_job = UPGRADE_JOB_NONE;
             s_upgrade_offer_pending = false;
             if (s_upgrade_shortcut_back) { ctx->request_return = true; return APP_REDRAW_NONE; }
-            if (s_upgrade_confirm) s_upgrade_confirm = false;
+            if (s_upgrade_confirm) { s_upgrade_confirm = false; s_upgrade_mode = UI_UPGRADE_VIEW_MAIN; }
             else { pico_online_cancel_join(); s_page = SETTINGS_MAIN; }
             return APP_REDRAW_PAGE;
         }
         int tab = ui_nav_hit(ev->x0, y);
         if (tab >= 0) { s_upgrade_job = UPGRADE_JOB_NONE; pico_online_cancel_join(); ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
-        if (s_upgrade_confirm) {
-            bool accept = ui_rect_hit(upgrade_confirm_button(s_upgrade_online, true), ev->x0, y);
-            if (accept || ui_rect_hit(upgrade_confirm_button(s_upgrade_online, false), ev->x0, y)) {
+        ui_upgrade_view_t view;
+        char build_ymd[16];
+        upgrade_build_view(&view, build_ymd, sizeof(build_ymd));
+        ui_upgrade_action_t act = ui_upgrade_view_hit(&view, ev->x0, y);
+        switch (act) {
+            case UI_UPGRADE_ACT_CLOSE_HISTORY:
+                s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+                return APP_REDRAW_PAGE;
+            case UI_UPGRADE_ACT_OPEN_HISTORY:
+                if (s_upgrade_history.valid) {
+                    s_upgrade_mode = UI_UPGRADE_VIEW_HISTORY;
+                    return APP_REDRAW_PAGE;
+                }
+                return APP_REDRAW_NONE;
+            case UI_UPGRADE_ACT_CONFIRM_START:
+            case UI_UPGRADE_ACT_CONFIRM_LATER: {
+                bool accept = (act == UI_UPGRADE_ACT_CONFIRM_START);
                 s_upgrade_confirm = false;
+                s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
                 s_upgrade_offer_pending = false;
                 if (accept) {
-                    if (s_upgrade_online) {
-                        upgrade_schedule(true, esp_timer_get_time() / 1000);
-                    } else s_local_pending = true;
-                } else if (s_upgrade_shortcut_back) { ctx->request_return = true; return APP_REDRAW_NONE; }
+                    if (s_upgrade_online) upgrade_schedule(true, esp_timer_get_time() / 1000);
+                    else s_local_pending = true;
+                } else if (s_upgrade_shortcut_back) {
+                    ctx->request_return = true;
+                    return APP_REDRAW_NONE;
+                }
                 return APP_REDRAW_PAGE;
             }
-            return APP_REDRAW_NONE;
-        }
-        if (ev->x0 < 60 || ev->x0 >= 624) return APP_REDRAW_NONE;
-        if (y >= 550 && y < 612) {
-            s_upgrade_notice[0] = 0;
-            if (s_update.busy) { s_upgrade_job = UPGRADE_JOB_NONE; s_upgrade_offer_pending = false; pico_online_cancel_join(); }
-            else if (s_update.state == PICO_UPDATE_AVAILABLE) { s_upgrade_confirm = true; s_upgrade_online = true; }
-            else {
+            case UI_UPGRADE_ACT_OPEN_CONFIRM:
+                s_upgrade_notice[0] = 0;
+                s_upgrade_confirm = s_upgrade_online = true;
+                s_upgrade_mode = UI_UPGRADE_VIEW_CONFIRM;
+                return APP_REDRAW_PAGE;
+            case UI_UPGRADE_ACT_CANCEL:
+                s_upgrade_notice[0] = 0;
+                s_upgrade_job = UPGRADE_JOB_NONE;
+                s_upgrade_offer_pending = false;
+                pico_online_cancel_join();
+                pico_online_get_status(&s_update);
+                upgrade_remember(esp_timer_get_time() / 1000);
+                return APP_REDRAW_PAGE;
+            case UI_UPGRADE_ACT_CHECK:
+                s_upgrade_notice[0] = 0;
                 upgrade_schedule(false, esp_timer_get_time() / 1000);
                 return APP_REDRAW_PAGE;
-            }
-            pico_online_get_status(&s_update);
-            upgrade_remember(esp_timer_get_time() / 1000);
-            return APP_REDRAW_PAGE;
+            case UI_UPGRADE_ACT_TOGGLE_AUTO:
+                app_settings_set_auto_ota(!app_settings_auto_ota());
+                pico_ota_auto_poll(false);
+                return APP_REDRAW_PAGE;
+            default:
+                return APP_REDRAW_NONE;
         }
-        if (y >= 662 && y < 788) {
-            app_settings_set_auto_ota(!app_settings_auto_ota());
-            pico_ota_auto_poll(false);
-            return APP_REDRAW_PAGE;
-        }
-        return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_TEXT_EDIT) return profile_editor_gesture(ctx, ev);
     if (s_page == SETTINGS_BLUETOOTH) {
@@ -3842,9 +3836,13 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
     }
     if (s_page == SETTINGS_PIN_ENTRY) { pin_setup_close(); s_page = SETTINGS_LOCK_PIN; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_UPGRADE) {
+        if (!home && s_upgrade_mode == UI_UPGRADE_VIEW_HISTORY) {
+            s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+            return APP_REDRAW_PAGE;
+        }
         s_upgrade_job = UPGRADE_JOB_NONE;
         if (s_local_pending || s_upgrade_restart) return APP_REDRAW_NONE;
-        pico_online_cancel_join(); s_upgrade_confirm = false;
+        pico_online_cancel_join(); s_upgrade_confirm = false; s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
         if (s_upgrade_shortcut_back && !home) { ctx->request_return = true; return APP_REDRAW_NONE; }
     }
     if (s_page == SETTINGS_BLUETOOTH) {
@@ -3941,12 +3939,16 @@ static void settings_media_lost(app_ctx_t *ctx) {
     s_tab_switch_water = false;
     ui_lock_style_media_lost();
     if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_lost();
+    memset(&s_upgrade_history, 0, sizeof(s_upgrade_history));
+    if (s_page == SETTINGS_UPGRADE && s_upgrade_mode == UI_UPGRADE_VIEW_HISTORY)
+        s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
     (void)ctx; s_avatar_ready=s_avatar_pending=false; s_avatar_path[0]=0;
 }
 static void settings_media_ready(app_ctx_t *ctx) {
     (void)ctx;
     ui_lock_style_media_ready();
     if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_ready();
+    if (s_page == SETTINGS_UPGRADE) upgrade_refresh_history();
     settings_prepare_profile();
 }
 static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
@@ -3960,8 +3962,13 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
         s_config_confirm = CONFIG_IDLE; s_notice[0] = 0;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
+    if (s_page == SETTINGS_UPGRADE && s_upgrade_mode == UI_UPGRADE_VIEW_HISTORY) {
+        s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
+        return (app_back_result_t){APP_REDRAW_PAGE, true};
+    }
     if (s_page == SETTINGS_UPGRADE && s_upgrade_confirm) {
         s_upgrade_confirm = false;
+        s_upgrade_mode = UI_UPGRADE_VIEW_MAIN;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
     if (s_page == SETTINGS_BATT_CALIBRATION && s_batt_calibration_confirm) {
@@ -4101,7 +4108,8 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
 static uint32_t touch_scope(void) {
     return (uint32_t)s_page | ((uint32_t)s_config_confirm << 12) | ((uint32_t)s_recovery << 16) |
            (s_batt_calibration_confirm << 24) | (s_font_sync_confirm << 25) |
-           (s_syslog_clear_confirm << 26) | (s_upgrade_confirm << 27);
+           (s_syslog_clear_confirm << 26) | (s_upgrade_confirm << 27) |
+           (((uint32_t)s_upgrade_mode & 3u) << 28);
 }
 
 static int keyboard_top(void) {

@@ -40,6 +40,8 @@
 #include "esp_log.h"
 #include "frontlight.h"
 #include "ota_update.h"
+#include "ota_history.h"
+#include "esp_app_desc.h"
 #include "pmu_selftest.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "soc/rtc_cntl_reg.h"
@@ -228,6 +230,14 @@ void app_main(void) {
     // 硬件、显示、触摸与必要的出厂设置均成功后确认新槽。
     // Confirm a new slot only after hardware, display, touch, and required setup succeed.
     pico_ota_confirm_running();
+    {
+        const esp_app_desc_t *desc = esp_app_get_description();
+        char build_ymd[16] = {0};
+        if (desc) {
+            (void)ota_history_format_build_date(desc->date, build_ymd, sizeof(build_ymd));
+            (void)ota_history_load(desc->version, build_ymd, NULL);
+        }
+    }
 
     app_lock_boot_gate(&hl, hw.touch, hw.sensor);
     rp_boot_mark("lock");
