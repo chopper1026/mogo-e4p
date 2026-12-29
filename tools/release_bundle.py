@@ -79,7 +79,7 @@ def signed_provenance(base):
 def build(base, commit):
     require(__debug__, 'Do not disable bundle assertions with python -O')
     require(re.fullmatch('[a-f0-9]{40}', commit), 'Expected exact material commit')
-    run, meta, artifacts = verified_inputs(base)
+    run, meta, artifacts, receipt = verified_inputs(base)
     f = base / 'official-build'
     version, source, tag, repo = (meta[k] for k in ('version', 'commit', 'tag', 'repository'))
     require(meta['channel'] == 'stable' and '-rc' not in tag, 'Stable versions only')
@@ -134,9 +134,7 @@ def build(base, commit):
             'USB flash_args differs from the merged image')
     layout = parse_partition_table((f/PARTS['partition-table']).read_bytes())
     relink = read(base/'relink-verification.json')
-    require(relink['matches'] is True and relink['sourceCommit'] == source and relink['officialRunId'] == run['databaseId']
-            and relink['elfSha256'] == relink['relinkedElfSha256'] == sha(base/'official-relink/build/Read_Pico.elf')
-            and relink['distributionArchiveSha256'] == sha(base/'official-relink.zip') and relink['container'] == run['image']
+    require(all(relink.get(k) == v for k, v in receipt.items()) and relink['matches'] is True
             and material_tree(base, relink) == public_tree(repo, version, commit), 'Unverified public materials')
     url = f'https://github.com/{repo}/tree/{commit}'
     relink.update(materialCommit=commit, materialUrl=url, materialRef='refs/heads/codex/relink-'+version)

@@ -164,6 +164,16 @@ def extract(archive, dest):
             target.rename(dest)
 
 
+def build_image(log):
+    # 同时核对固定引用和拉取摘要，允许 Docker 省略重复的摘要行。
+    # Check the pinned reference and pull digest even when Docker omits the redundant digest line.
+    lines = [line for line in log.splitlines() if 'Initialize containers' in line]
+    pins = set(re.findall(r'espressif/idf@(sha256:[a-f0-9]{64})\b', '\n'.join(lines)))
+    digests = set(re.findall(r'Digest: (sha256:[a-f0-9]{64})\b', '\n'.join(lines)))
+    require(len(pins) == 1 and digests <= pins, 'Missing or conflicting IDF image in build log')
+    return 'espressif/idf@' + pins.pop()
+
+
 def draft_receipt(log):
     receipts = []
     for line in log.splitlines():
@@ -260,7 +270,9 @@ def main():
             and run['headSha'] == proof['workflowCommit'] and proof['verifiedAfterTests'] is True
             and proof['runtimeFilesMatch'] is True and proof['appSha256BeforeValidation'] == meta['sha256']['app']
             == sha(base / 'official-build/Read_Pico.bin'), 'Release provenance mismatch')
-    jobs = json.loads(command('gh', 'api', '--hostname', 'github.com', endpoint+'/jobs'))['jobs']
+    jobs = json.loads(command('gh', 'api', '--hostname', 'github.com', endpoint+'/jobs?filter=all&per_page=100'))['jobs']
+    require(any(j['name'] == 'relink' and j['conclusion'] == 'success' for j in jobs),
+            'Missing successful offline relink job')
     logs = {}
     for job in jobs:
         if job['name'] in ('build', 'submit', 'release') and job['conclusion'] == 'success':
@@ -268,9 +280,7 @@ def main():
                                         '--job', str(job['id']), '--log')
     draft = draft_receipt(logs.get('submit') or logs.get('release', ''))
     build_log = logs.get('build') or logs.get('release', '')
-    image = re.search(r'Initialize containers[^\n]+Digest: (sha256:[a-f0-9]{64})', build_log)
-    require(image, 'Missing IDF container digest in build log')
-    run['image'] = 'espressif/idf@' + image[1]
+    run['image'] = build_image(build_log)
     for name, record in [('artifact-manifest', manifest), ('official-run', run), ('ota-draft', draft)]:
         (base / (name+'.json')).write_text(json.dumps(record, indent=2)+'\n')
     print(base)

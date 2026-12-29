@@ -14,6 +14,7 @@ import zipfile
 
 import release_checks as checks
 import release_fetch as fetch
+import release_relink as relink
 import release_verify as verify
 
 
@@ -85,6 +86,81 @@ if __name__ == '__main__':
             self.assertIs(verified['verifiedAfterTests'], True)
             self.assertEqual(verified['candidateSha256'], 'sealed')
             self.assertEqual((root/'build/host-validation-patch.diff').read_bytes(), b'')
+
+
+class OfflineRelink(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.inputs = self.base/'official-relink'
+        self.firmware = self.base/'official-build'
+        self.firmware.mkdir()
+        (self.inputs/'build').mkdir(parents=True)
+        (self.inputs/'build/Read_Pico.elf').write_bytes(b'original')
+        (self.inputs/'build/relink-environment.txt').write_text(
+            f'workspace={relink.WORKSPACE}\nidf_path=/opt/esp/idf\ncontainer=espressif/idf:v6.1\n' + 'a'*40 + '\n')
+        self.image = 'espressif/idf@sha256:' + 'b'*64
+        self.run = dict(image=self.image, headSha='c'*40, databaseId=42)
+        self.meta = dict(commit='d'*40)
+        self.artifact = dict(id=70, digest='sha256:'+'e'*64)
+        self.host = dict(sourceCommit=self.meta['commit'], workflowCommit=self.run['headSha'],
+                         verifiedAfterTests=True, candidateSha256='f'*64)
+        (self.firmware/'validation-provenance.json').write_text(json.dumps(self.host))
+        self.path = self.firmware/'relink-receipt.json'
+
+    def test_bound_receipt_required(self):
+        def check():
+            return relink.verify_receipt(self.base, self.run, self.meta, self.artifact)
+        with self.assertRaises(FileNotFoundError):
+            check()
+        proof = relink.identity(self.inputs, self.image, self.meta['commit'], self.run['headSha'],
+                                42, 70, 'e'*64, self.host['candidateSha256'])
+        proof.update(relinkedElfSha256=proof['elfSha256'], matches=True)
+        self.path.write_text(json.dumps(proof))
+        self.assertEqual(check(), proof)
+        for key in proof:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.path.write_text(json.dumps(dict(proof, **{key: None})))
+                check()
+        self.path.write_text(json.dumps(proof))
+        (self.inputs/'build/Read_Pico.elf').write_bytes(b'wrong ELF')
+        with self.assertRaises(ValueError):
+            check()
+
+    def test_archive_rejected_before_execution(self):
+        archive = self.base/'archive.zip'
+        archive.write_bytes(b'different archive')
+        with patch('release_relink.subprocess.run') as invoked, self.assertRaisesRegex(ValueError, 'digest'):
+            relink.replay(archive, self.image, self.meta['commit'], self.run['headSha'], 42, 70, 'e'*64, 'f'*64)
+        invoked.assert_not_called()
+
+    def test_replay_requires_new_matching_elf(self):
+        archive = self.base/'archive.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            for p in (self.inputs/'build').iterdir():
+                z.write(p, p.relative_to(self.inputs))
+        run = subprocess.run
+        def simulate(cmd, **kwargs):
+            if cmd[0] == 'git':
+                return run(cmd, **kwargs)
+            self.assertEqual(cmd[:9], ['docker', 'run', '--rm', '--network', 'none', '--platform',
+                                       'linux/amd64', '--pull', 'never'])
+            self.assertIn('rm Read_Pico.elf', cmd[-1])
+            work = Path(cmd[cmd.index('--mount')+1].split('src=')[1].split(',dst=')[0])
+            (work/'build/Read_Pico.elf').write_bytes(b'changed')
+        source = fetch.command('git', 'rev-parse', 'HEAD')
+        with patch('release_relink.subprocess.run', side_effect=simulate), self.assertRaisesRegex(ValueError, 'ELF'):
+            relink.replay(archive, self.image, source, self.run['headSha'], 42, 70, fetch.sha(archive), 'f'*64)
+
+    def test_pinned_container_log(self):
+        line = 'build\tInitialize containers\tdate docker pull ' + self.image
+        self.assertEqual(fetch.build_image(line), self.image)
+        self.assertEqual(fetch.build_image(line+'\nInitialize containers Digest: sha256:'+'b'*64), self.image)
+        for log in ('', line.replace(self.image, 'espressif/idf:v6.1'),
+                    line+'\nInitialize containers Digest: sha256:'+'c'*64):
+            with self.assertRaises(ValueError):
+                fetch.build_image(log)
 
 
 class Recovery(unittest.TestCase):

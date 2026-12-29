@@ -20,14 +20,18 @@ concurrency:
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   RELEASE_VALIDATION_COMMIT: ${{ inputs.validation_commit }}
+  # ESP-IDF v6.1，构建和断网复验共用同一摘要。/ Pin the same v6.1 image for build and offline replay.
+  RELEASE_IDF_IMAGE: &idf espressif/idf@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: *idf
     timeout-minutes: 10
     outputs:
       source: ${{ steps.source.outputs.commit }}
       sha256: ${{ steps.snapshot.outputs.sha256 }}
+      relink_id: ${{ steps.lgpl.outputs.artifact-id }}
+      relink_digest: ${{ steps.lgpl.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,6 +127,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - name: Preserve LGPL relinking inputs
+        id: lgpl
         uses: actions/upload-artifact@v4
         with:
           name: lgpl-relink-${{ env.RELEASE_TAG }}-${{ github.run_id }}
@@ -142,10 +147,41 @@ jobs:
             sdkconfig
             managed_components/
 
+  relink:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      receipt: ${{ steps.replay.outputs.receipt }}
+    env:
+      SOURCE_COMMIT: ${{ needs.build.outputs.source }}
+      CANDIDATE_SHA256: ${{ needs.build.outputs.sha256 }}
+      RELINK_ID: ${{ needs.build.outputs.relink_id }}
+      RELINK_DIGEST: ${{ needs.build.outputs.relink_digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Fetch exact tagged sources and pinned IDF
+        run: |
+          git fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
+          docker pull --platform linux/amd64 "$RELEASE_IDF_IMAGE"
+      - name: Download the uploaded LGPL archive by ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$RELINK_ID/zip" > "$RUNNER_TEMP/official-relink.zip"
+      - name: Reproduce ELF from the verified archive without network access
+        id: replay
+        run: python3 tools/release_relink.py
+
   host:
     needs: build
     timeout-minutes: 12
-    container: espressif/idf:v6.1
+    container: *idf
     strategy:
       fail-fast: false
       matrix:
@@ -204,7 +240,7 @@ jobs:
           path: build/reader-baseline/
 
   verify:
-    needs: [build, host]
+    needs: [build, host, relink]
     timeout-minutes: 4
     runs-on: ubuntu-latest
     env:
@@ -227,8 +263,27 @@ jobs:
           path: ${{ runner.temp }}/receipts
       - name: Require complete coverage before preparing submission
         shell: bash
+        env:
+          RELINK_RECEIPT: ${{ needs.relink.outputs.receipt }}
+          RELINK_ID: ${{ needs.build.outputs.relink_id }}
+          RELINK_DIGEST: ${{ needs.build.outputs.relink_digest }}
         run: |
           python3 build/release-tools/release_checks.py --merge "$RUNNER_TEMP/receipts"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          host = json.loads(Path('build/validation-provenance.json').read_text())
+          receipt = json.loads(os.environ['RELINK_RECEIPT'])
+          if not (receipt['matches'] is True and receipt['elfSha256'] == receipt['relinkedElfSha256']
+                  and all(receipt[k] == host[k] for k in ('sourceCommit', 'workflowCommit', 'candidateSha256'))
+                  and receipt['officialRunId'] == int(os.environ['GITHUB_RUN_ID'])
+                  and receipt['artifactId'] == int(os.environ['RELINK_ID'])
+                  and receipt['distributionArchiveSha256'] == os.environ['RELINK_DIGEST'].removeprefix('sha256:')
+                  and receipt['container'] == os.environ['RELEASE_IDF_IMAGE']):
+              raise SystemExit('Relink receipt does not match the validated candidate')
+          Path('build/relink-receipt.json').write_text(json.dumps(receipt) + '\n')
+          PY
           PICO_PROJECT_VER="${RELEASE_TAG#v}" GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$(git rev-parse HEAD)" \
             python3 tools/prepare_platform_submission.py
       - name: Preserve verified production build
@@ -248,6 +303,7 @@ jobs:
             build/flash_args
             build/platform-submission.json
             build/validation-provenance.json
+            build/relink-receipt.json
             build/host-validation-patch.diff
 
     outputs:

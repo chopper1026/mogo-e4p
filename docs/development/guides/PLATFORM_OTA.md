@@ -8,19 +8,19 @@
 
 ## 分段与恢复 / Stages and recovery
 
-执行命令和计时见[正式发布契约](RELEASE.md)。同一标签串行，不取消前次提交。`build` 只编译一次并验证原命令重链接，封存候选固件、配置和实际托管组件；`host` 在五个独立检出中分别校验候选 SHA-256、执行完整基线的互斥子集和分配的独立测试，保留严格编译器、ASan/UBSan 与 30 秒静默上限。`verify` 从验证提交重新枚举所有套件，五组成功凭证、候选、源/工作流/夹具 SHA、补丁和应用摘要一致才产生正式 `firmware`。`submit` 不检出源码，核对该归档 ID 和摘要，只有上传步骤获得平台令牌。`candidate-*`、`checked-*`、失败诊断和提前可见的 LGPL 归档都不能单独证明可发布。
+执行命令和计时见[正式发布契约](RELEASE.md)。同一标签串行，不取消前次提交。`build` 只编译一次并验证原命令重链接，封存候选固件、配置和实际托管组件；`host` 在五个独立检出中分别校验候选 SHA-256、执行完整基线的互斥子集和分配的独立测试，保留严格编译器、ASan/UBSan 与 30 秒静默上限。`relink` 与五组 `host` 并行，按构建输出的 artifact ID 取回 LGPL ZIP 并核对 SHA-256。`verify` 从验证提交重新枚举所有套件，五组成功凭证、候选、源/工作流/夹具 SHA、补丁和应用摘要一致，且断网复验回执与候选和归档匹配，才产生含 `relink-receipt.json` 的正式 `firmware`。`submit` 不检出源码，核对该归档 ID 和摘要，只有上传步骤获得平台令牌。`candidate-*`、`checked-*`、失败诊断和提前可见的 LGPL 归档都不能单独证明可发布。
 
 经授权且输入不变时，网络或单组暂态故障优先 `gh run rerun "$RUN" --failed`，不重跑已成功的构建；分组失败看对应 `ota-host-regressions-<分组>-<尝试>`。平台超时先查询草稿，已写入或状态未知时不要重复 POST。输入变化、证据过期或构建已留同名正式附件且需重建时，核实是否已经分发，必要时另开新 run，不跨 run 混用。已发布的 tag/附件不得改变。
 
-Build once, validate five isolated shards, verify exact coverage and provenance, then submit the verified archive from a separate job. Retry failed jobs only for unchanged inputs and inspect ambiguous draft writes first. A new run requires new evidence. Never use the candidate or early LGPL artifact alone as approval.
+Build once and run offline replay alongside five isolated test shards. Require both the replay receipt and exact test coverage before a separate job submits the verified archive. Retry failed jobs only for unchanged inputs and inspect ambiguous draft writes first. A new run requires new evidence. Never use the candidate or early LGPL artifact alone as approval.
 
 既有标签的宿主测试夹具失效时，可从当前工作流手动重试原标签，并将 `validation_commit` 指定为已提交修复的完整 SHA。入口拒绝该提交在 `tools/` 以外的任何差异；正式构建仍使用原标签的干净源码，完整宿主回归在独立检出中运行。验证前后核对应用摘要与两份源码身份，保存验证提交、差异补丁和 `validation-provenance.json`。不得借此改变产品实现或移动标签。
 When only the tagged host harness needs repair, retry the unchanged tag with an exact committed `validation_commit`. Reject every difference outside `tools/`, build clean tagged sources and run the full host suite in a separate checkout. Verify source identities and the application digest afterward, preserving the validation commit, patch and provenance. This cannot change product implementation or move a tag.
 
 ## 发布附件与 LGPL / Release assets and LGPL
 
-正式标签工作流保留两组同源产物：`firmware-<tag>-<run>` 用于 USB、TF 与 OTA；`lgpl-relink-<tag>-<run>` 保存静态库、应用入口目标文件、链接脚本、工具链响应文件与 specs、原始链接命令、工具链标识与实际使用的托管组件源码。工作流先执行原链接命令并逐字节比较 ELF；不通过就不提交 OTA 草稿。
-Official tag runs preserve firmware delivery inputs and a separate LGPL relinking artifact with static libraries, the application entry object, linker scripts, toolchain response files and specs, the original link command, toolchain identity and managed-component sources. The original command must reproduce the ELF byte for byte before OTA draft submission.
+正式标签工作流保留两组同源产物：`firmware-<tag>-<run>` 用于 USB、TF 与 OTA；`lgpl-relink-<tag>-<run>` 保存静态库、应用入口目标文件、链接脚本、工具链响应文件与 specs、原始链接命令、工具链标识与实际使用的托管组件源码。构建阶段先执行原链接命令并逐字节比较 ELF。独立的 `relink` 任务再将归档叠加至标签源码，使用 `tools/release_relink.py` 在原工作路径、断网的 `linux/amd64` 容器中删除参考 ELF 并重新链接，核对 IDF 提交和 ELF 摘要。任一步失败都不提交 OTA 草稿。正式工作流通过 `RELEASE_IDF_IMAGE` 固定 v6.1 摘要，升级时一并核对构建、宿主测试与复验环境。
+Official tag runs preserve firmware delivery inputs and a separate LGPL relinking artifact with static libraries, the application entry object, linker scripts, toolchain response files and specs, the original link command, toolchain identity and managed-component sources. The build compares ELF bytes first. A second job verifies the uploaded ZIP by ID and digest, overlays it on tagged sources, deletes the reference ELF and reproduces it offline at the original path. Build, host tests and replay share a pinned v6.1 image. Both checks must pass before OTA draft submission.
 
 GitHub Release 不再手动附加整仓源码包。发版前须确认对应标签源码和同次构建的可重链接材料另有长期可访问的获取途径，在 USB 包和发布说明中标注获取方式。材料包括实际使用的第三方源码与许可、静态库和应用目标代码、原工作目录、IDF 环境和重链接步骤，不包含生成的 CloudZao 接入 ID 头文件。不能只保留有期限的 Actions artifact 或仅提供固件；材料未准备好时不要开始公开分发。本仓库其他许可条款不限制第三方许可保障的修改、调试和重新链接权利。
 Do not manually attach a repository source bundle to GitHub Release. Before publishing, verify durable access to the tagged corresponding source and same-build relinking materials, and document access in the USB bundle and release notes. Supply the third-party source and licenses, libraries and application objects, original working directory, IDF environment and relinking instructions, excluding the generated CloudZao integration header. Expiring Actions artifacts or firmware alone are insufficient; do not distribute publicly before the materials are ready. Preserve third-party modification, debugging and relinking rights.
