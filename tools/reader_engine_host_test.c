@@ -367,6 +367,17 @@ static void pointers(void) {
     assert(!memcmp(&xp, &other, sizeof(xp)));
     assert(re_xpointer_from_text(d, 0, 299, &xp) && xp.path[0] == (uint8_t)(128u | (300u & 127u)) && xp.path[1] == 2);
     assert(re_xpointer_encode(&xp, wire) && re_xpointer_decode(wire, sizeof(wire), &other));
+    // 顺序、倒序及跨多字节序号跳转须与独立查找等价；游标不改变路径校验。
+    // Sequential, reversed and multi-byte sibling seeks must match independent lookup with full validation.
+    re_xp_cursor_t cursor={0};
+    for (unsigned i=0;i<1200;++i) {
+        const uint32_t offset=i<300?i:i<600?599-i:rng()%308u;
+        re_xpointer_t seek;
+        assert(re_xpointer_from_text(d,0,offset,&seek));
+        re_xp_target_t one=re_xpointer_resolve(d,0,&seek);
+        re_xp_target_t batch=re_xpointer_resolve_next(d,0,&seek,&cursor);
+        assert(one.node==batch.node && one.offset==batch.offset && one.match==batch.match);
+    }
     uint8_t noise[RE_XP_WIRE_BYTES];
     for (unsigned t = 0; t < 4000; ++t) {
         memcpy(noise, wire, sizeof(noise));
@@ -374,7 +385,9 @@ static void pointers(void) {
         if (re_xpointer_decode(noise, sizeof(noise), &other)) {
             uint8_t back[sizeof(noise)];
             assert(re_xpointer_encode(&other, back) && !memcmp(back, noise, sizeof(back)));
-            (void)re_xpointer_resolve(d, other.fragment, &other);
+            re_xp_target_t single=re_xpointer_resolve(d,other.fragment,&other);
+            re_xp_target_t batch=re_xpointer_resolve_next(d,other.fragment,&other,&cursor);
+            assert(single.node==batch.node && single.offset==batch.offset && single.match==batch.match);
         }
     }
     reset(&a); assert(!blocks);
@@ -3088,6 +3101,18 @@ static void position_map_pages(void) {
     assert(re_position_map_build(&map,&scratch,dom,old,old_len,NULL,NULL)==ESP_ERR_NO_MEM);
     fail_after=SIZE_MAX;
     assert(map.old_start==123 && !map.count && !scratch.committed && live_bytes==resident);
+    // 在计数和分配后的填表中断，映射都不发布。/ Interrupt counting and filling after allocation. Never publish a partial map.
+    unsigned turns=0;
+    const re_work_guard_t guard={cancelled_after,&turns};
+    for (unsigned limit=0;limit<=20;limit+=10) {
+        turns=limit;
+        assert(re_position_map_build_trial(&map,&scratch,dom,old,old_len,&guard)==ESP_ERR_NOT_FINISHED);
+        assert(map.old_start==123 && !map.count && !scratch.committed && live_bytes==resident);
+    }
+    turns=UINT32_MAX;
+    assert(re_position_map_build_trial(&map,&scratch,dom,old,old_len,&guard)==ESP_OK && map.count==words);
+    reset(&scratch);
+    init(&scratch);
     assert(re_position_map_build(&map,&scratch,dom,old,old_len,NULL,NULL)==ESP_OK && map.count==words);
     for (uint32_t i=0;i<words;++i) {
         uint32_t a,b;

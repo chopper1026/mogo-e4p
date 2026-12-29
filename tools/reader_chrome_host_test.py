@@ -567,6 +567,7 @@ int epd_rotated_display_height(void);
 void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb);
 void ttf_draw_text_px_italic_observed(uint8_t *fb,int x,int y,int px,const char *text,uint8_t fg,uint8_t bg,const ttf_glyph_observer_t *ob);
 static inline void *heap_caps_calloc(size_t n,size_t item,int caps){(void)caps;return calloc(n,item);}
+static inline size_t heap_caps_get_free_size(int caps){(void)caps;return 16u*1024u*1024u;}
 int ttf_get_stroke_adjust_fine(void);
 bool ttf_get_antialias(void);
 void ttf_set_antialias(bool on);
@@ -575,6 +576,10 @@ bool ttf_warm_bounds_px(int px,const uint32_t *cps,size_t count);
 static inline bool ttf_warm_bounds_leaf_px(int px,const char *s,size_t n){(void)px;(void)s;(void)n;return false;}
 static inline bool ttf_horizontal_ink_px(int px,uint32_t cp,int edges[2]){(void)px;(void)cp;(void)edges;return false;}
 void ttf_measure_line_px(int px,const char *text,int *above,int *below);
+static inline int ttf_measure_cell_px(int px,const char *text,int *above,int *below){
+ ttf_measure_line_px(px,text,above,below);
+ return ttf_text_width_px(px,text);
+}
 """)
     env, compiler = toolchain(path)
     subprocess.run(compiler + ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',

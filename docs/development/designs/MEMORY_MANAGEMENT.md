@@ -82,8 +82,17 @@ Reader-engine arenas use the `MM_OWNER_READER` PSRAM ledger. Regular blocks pref
 预算大于 1 MiB 的普通整章排版从 32 KiB 常规块起步。累计申请达到 512 KiB 后，后续常规块首选 64 KiB，减少长章占用的登记位。章节上限和全局 64 项账本不变。纯索引、低水位重放及回退后新增的索引块仍首选 32 KiB。回滚按实际保留的字节量重新判断扩块条件。
 Whole chapters with a budget above 1 MiB start with 32 KiB blocks. After 512 KiB is committed, subsequent regular grants prefer 64 KiB to conserve ledger slots. The chapter cap and shared 64-entry ledger stay unchanged. Index-only, low-memory replay and new blocks after a fallback to indexing still prefer 32 KiB. Growth follows the actual committed bytes after a rewind.
 
-邻章试排与同章预绘共用一个 20 KiB 栈的任务及一帧 PSRAM。启动试排要求空闲 PSRAM 至少 4 MiB；候选章 Arena 上限 1 MiB，另有源读取、样式和行排版临时空间，不借用低水位重放储备。计入布局快照，仍由 Arena 账本持有。取消按分页及绘制指令检查，已开始的源读取需要交还；失败不阻止前台正常加载。
-Neighbor pagination shares a 20 KiB worker stack and one PSRAM frame with same-chapter prepaint. Admission requires 4 MiB free PSRAM. The candidate arena is capped at 1 MiB, excluding transient source, stylesheet and line workspaces; it never borrows the recovery bank. It appears in layout diagnostics and remains ledger-owned. Cancellation is checked between pages and paint commands; an in-flight source read must return. Failure does not prevent a foreground load.
+同章预绘用一帧 PSRAM。邻章试排使用独立的 20 KiB PSRAM 任务栈，交还完成或撤销后立即回收。两者分时借用书源和字体，邻章不另存一帧。试排开始时空闲 PSRAM 至少 4 MiB。候选 Arena 上限取启动时空闲量减 3 MiB 与章预算的较小值，源章不超过 64 KiB 时预算为 1 MiB，更大的源章为 4 MiB。每轮前后检查 3 MiB 余量，低于门槛即撤销。这个门槛无法限制单次读卡或解压的瞬时峰值。
+
+Same-chapter prepaint uses one PSRAM frame. The neighbor worker takes a separate 20 KiB PSRAM stack, released on completion or cancellation. It shares exclusive access to fonts and source in separate time windows without another frame. Admission requires 4 MiB free. The arena budget is the smaller of initial free space minus 3 MiB and a cap of 1 MiB through 64 KiB of source or 4 MiB above that. Cancel if free space drops below 3 MiB at either step boundary. Reads and inflation can still cause transient peaks.
+
+分页完整后，至少还剩 5 MiB 才试读正文。已验证的切片只保留历史凭证与元数据。快照的 `layout` 包括已交给候选的分配，正文交给会话后改计 `chapter`。全局账本已登记 Arena，布局访问者只补充未登记的直接堆分配。试排不借用低水位重放储备。挂起任务的栈、解析器和解压窗口不计入候选正文，需核对全堆余量。
+
+A complete layout may pre-read text with at least 5 MiB still free. A verified slice candidate retains only its receipt and metadata. Layout snapshots include allocations transferred to the candidate. Text transferred to the session moves to `chapter`. The ledger counts arenas and the layout visitor adds direct allocations only. Trials avoid the low-memory replay bank. Use whole-heap figures for the suspended stack, parser and inflater.
+
+相邻章插图预读每次只允许一个任务。原始光栅文件上限 1 MiB，每轮要求空闲 PSRAM 至少等于 5 MiB 加目标灰度面和 4 bpp 输出。解码使用独立的 20 KiB PSRAM 栈。待交还的输出由全局账本登记，编码数据与解码临时内存需结合全堆余量查看。仅在有空位且不超过正文插图缓存预算时接收，前台已装入同图时释放预读结果。
+
+One speculative raster is allowed at a time. Each read step requires 5 MiB free plus the destination gray plane and packed output. Input is limited to 1 MiB. Decode uses its own 20 KiB PSRAM stack. The ledger tracks the packed result while input and decoder scratch require heap monitoring. Admit only into unused cache space within budget. Drop the result on a foreground duplicate.
 
 正常排版保留 768 KiB。已验证旧字节的借用正文若因普通排版内存不足，可单次改用原生页索引重放；此路径保留至少 512 KiB PSRAM，不物化作者书源，也不保留全章渲染命令。章索引 Arena 上限 192 KiB，当前页复制及临时页各自上限 96 KiB；另有固定行列工作区。封页、事件坐标和图片度量仍按同一引擎校验，重放失败不替换已有页。不改变清单、目录、预绘等其他客户的保留量。
 Normal layout reserves 768 KiB. On normal layout OOM, verified borrowed text can retry once with the native page index; this path preserves a 512 KiB PSRAM floor, never reads authored source, and does not retain whole-chapter paint commands. The chapter index arena is capped at 192 KiB, current-page cloning and temporary-page construction at 96 KiB each, plus bounded line/column scratch. Page sealing, event offsets and image measurements use the same engine. Failed replay leaves the existing page intact. Manifest, TOC, prefetch and other clients keep their original reserves.

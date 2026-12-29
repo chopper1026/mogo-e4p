@@ -493,6 +493,7 @@ with tempfile.TemporaryDirectory(prefix="reader-orientation-") as directory:
     compat = work / "native_font_fixture.h"
     compat.write_text("#pragma once\n#include <stdbool.h>\n#include <stdlib.h>\n"
                       "int ttf_get_stroke_adjust_fine(void);\nbool ttf_get_antialias(void);\n"
+                      "static inline size_t heap_caps_get_free_size(int caps){(void)caps;return 16u*1024u*1024u;}\n"
                       "static inline void *heap_caps_calloc(size_t n,size_t item,int caps){(void)caps;return calloc(n,item);}\n")
     gc = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
     native = [f"main/reader_engine/re_{name}.c" for name in ("arena", "chapter", "css", "css_lex", "css_match", "css_selector", "css_values",

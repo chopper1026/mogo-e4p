@@ -66,6 +66,7 @@ typedef struct {
     /// 可选字框预读：同步借用非 NUL 结尾的文本，返回本次覆盖字节数；逐字度量仍为准。
     /// Optional bounds hint. Borrow a span without requiring NUL; return bytes covered. Scalar metrics stay authoritative.
     size_t (*warm_bounds)(void *ctx, const re_style_t *style, const char *text, size_t bytes);
+    const re_work_guard_t *guard; ///< 不随封页保留的试排交还点 / Speculative checkpoints never retained with sealed pages
 } re_layout_metrics_t;
 /// 已封页借用在回调结束时归还；可在回调中重放或复制命令。/ Page borrows end on callback return; replay or copy commands within the callback.
 typedef esp_err_t (*re_layout_page_fn)(void *ctx, uint32_t index, const re_page_t *page);

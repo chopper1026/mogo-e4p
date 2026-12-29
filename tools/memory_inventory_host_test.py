@@ -86,6 +86,8 @@ DISPLAY_VISITOR
 static struct {void *bitmap;} *s_glyphs;
 UI_FONT_VISITOR
 static void *s_images,*s_gray;
+typedef struct {void *utf8,*changes,*slice_blocks,**images,*runs,*links,*anchors,*strings;size_t image_count;} html_text_t;
+static struct {html_text_t projection; void *history;} s_neighbor;
 static struct {void *glyphs;}s_glyph_maps[2];
 void ttf_font_preview_visit_allocations(void (*visit)(void *,const void *),void *context){(void)visit;(void)context;}
 LAYOUT_VISITOR

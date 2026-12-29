@@ -69,7 +69,7 @@ static inline size_t reader_memory_owned(const void *pointer) {
 /// UI 已排除字体和布局的并发借用；各模块仅覆盖自己负责的字段。
 /// UI has excluded concurrent font/layout borrowers; each module replaces only its own fields.
 void ttf_font_memory_stats(reader_memory_stats_t *stats);
-/// 仅记录布局拥有的四项动态缓冲。/ Record only the four dynamic buffers owned by layout.
+/// 记录活动布局和邻章已接管的分配，不重复计入会话正文。/ Count active and speculative layout allocations, excluding session-owned text.
 void book_layout_memory_stats(reader_memory_stats_t *stats);
 /// 后台已交还后记录帧与任务栈；不取得新的锁。/ Record frame and task stack after worker handoff without acquiring locks.
 void reader_prefetch_memory_stats(reader_memory_stats_t *stats);

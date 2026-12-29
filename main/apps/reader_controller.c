@@ -463,6 +463,7 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
     const uint32_t slice=r->last?RE_CHAPTER_LAST:RE_CHAPTER_FIRST;
     const bool slice_landing=!r->offset || authored || r->saved || r->seek || r->last;
     const re_doc_t *doc=reader_session_document(session);
+    book_layout_prepare_neighbor_load(doc,r->chapter,ops->rect,ops->px);
     const uint32_t raw=chapter_raw_bytes(r->chapter),limit=flat_source_limit();
     const bool can_prove=ops->load_slice && doc && !doc->hybrid && raw &&
         (doc->format==RE_DOC_EPUB || doc->format==RE_DOC_MOBI6 || doc->format==RE_DOC_KF8);
@@ -478,7 +479,10 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
                 seek?SIZE_MAX:r->source_offset,&old);
         } else if (!book_layout_has_neighbor_slice(doc,(uint16_t)r->chapter)) {
             size_t probe_len=0;
-            direct=book_chapter_prose_landing(r->chapter,NULL,SIZE_MAX,&probe_len);
+            // 已完整试排的邻章可复用相同的格式拒绝，省去章界的重复解压。
+            // Reuse an identical prose rejection from the completed neighbor to avoid another inflate at the boundary.
+            direct=book_layout_neighbor_rejected_prose(doc,(uint16_t)r->chapter)?ESP_ERR_NOT_SUPPORTED:
+                book_chapter_prose_landing(r->chapter,NULL,SIZE_MAX,&probe_len);
             if (direct==ESP_ERR_NOT_SUPPORTED) prose_rejected=true;
         }
         if (direct==ESP_OK) {

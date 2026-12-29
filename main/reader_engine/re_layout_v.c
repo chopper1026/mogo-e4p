@@ -179,7 +179,12 @@ static void body_text(vertical_t *l,uint32_t id,uint32_t link){
     bool preserve=ws==RE_CSS_WS_PRE || ws==RE_CSS_WS_PRE_WRAP;
     const bool uniform=l->plain && l->geo->uniform_plain && !node(l,id)->parent;
     const bool leading=l->first_column && !l->n && !l->plain && !l->projected && re_css_prefs(l->styles)->force_indent;
+    unsigned batch=0;
     for(uint32_t at=leading?re_indent_start(text,len,ws):0;at<len&&l->err==ESP_OK;){
+        if (l->metrics && l->metrics->guard && !(batch++%32u) && re_work_cancelled(l->metrics->guard)) {
+            fail(l,ESP_ERR_NOT_FINISHED);
+            return;
+        }
         uint32_t cp;unsigned bytes=re_utf8_read_nonzero(text+at,len-at,&cp);
         if(!bytes){fail(l,ESP_ERR_INVALID_RESPONSE);return;}
         if(uniform && re_plain_skip(cp,&l->plain_in_line)){at+=bytes;continue;}

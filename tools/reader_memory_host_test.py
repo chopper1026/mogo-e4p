@@ -43,7 +43,8 @@ static bool s_stashed_valid;
 static void *work,*s_catalog,*s_images,*s_next_fb,*s_gray;
 enum { CHAPTER_ARENA=311, NEXT_CHAPTER_ARENA=313, VIEW_ARENA=317 };
 typedef struct {struct {size_t committed;} storage;} arena_view_t;
-static struct {arena_view_t chapter;} s_native[2],s_neighbor;
+static struct {arena_view_t chapter;} s_native[2];
+static struct {arena_view_t chapter; html_text_t projection; void *history;} s_neighbor;
 static unsigned s_native_parts;
 static arena_view_t s_bounded_view;
 static struct {void *glyphs;}s_glyph_maps[2];
@@ -98,6 +99,7 @@ for path, name in [
     ('main/ui/ui_reader_background.c', 'ui_reader_background_visit_allocations'),
     ('main/font/ttf_font.c', 'slot_memory_stats'),
     ('main/font/ttf_font.c', 'ttf_font_memory_stats'),
+    ('main/book/book_layout.c', 'count_layout_bytes'),
     ('main/book/book_layout.c', 'book_layout_memory_stats'),
     ('main/book/reader_prefetch.c', 'reader_prefetch_memory_stats'),
     ('main/ui/ui_reader_background.c', 'ui_reader_background_memory_stats'),
@@ -170,7 +172,12 @@ int main(void){
  reader_memory_stats_t old=captured;reader_memory_snapshot("test");assert(!memcmp(&old,&captured,sizeof(old)));
  check_inventory();
  s_neighbor.chapter.storage.committed=s_native[1].chapter.storage.committed;s_native[1].chapter.storage.committed=0;
+ s_neighbor.history=own(137);
+ html_text_t *trial=&s_neighbor.projection;
+ trial->utf8=own(139);trial->images=own(sizeof(char*));trial->image_count=1;trial->images[0]=own(141);
  reader_memory_snapshot("test");assert(listed()==live);check_inventory();
+ release(&s_neighbor.history);release((void**)&trial->utf8);release((void**)&trial->images[0]);
+ release((void**)&trial->images);trial->image_count=0;
  // 部分失败和关闭后的NULL指针不受旧长度影响；保留块工作区单独可见。
  // NULL pointers after partial failure or close ignore stale lengths; retained blocks remain visible separately.
  release((void**)&s_slots[0].f_source.f_mem);s_slots[0].f_font_data=NULL;

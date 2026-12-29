@@ -55,8 +55,7 @@ re_glyph_metrics_t reader_native_glyph(void *ctx,const re_style_t *s,uint32_t cp
     const reader_native_fonts_t *f=ctx;
     char text[5];scalar(text,cp);
     int px=font_px(s), above=0, below=0, old=ttf_font_select(face(f,s));
-    int width=ttf_text_width_px(px,text);
-    ttf_measure_line_px(px,text,&above,&below);
+    int width=ttf_measure_cell_px(px,text,&above,&below);
     ttf_font_select(old);
     return (re_glyph_metrics_t){(uint16_t)max(0,min(4096,width+(f?f->tracking:0))),
                               (uint16_t)max(0,above),(uint16_t)max(0,below)};

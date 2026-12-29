@@ -12,8 +12,10 @@
  *
  * 冻结修订（2026-12-21）：局刷积压会误取消滑杆，已捕获的连续单指在原目标保留至首次正常抬手，不受短按时限约束。
  * Frozen revision (2026-12-21): slow previews could cancel sliders. Keep a captured single contact on the same target through its first valid lift regardless of tap duration.
- * 冻结修订（2026-12-21 二轮实测）：同章翻页耗时超过普通起手时限，改按落屏前最后一次同向抬手计时，只预留一页且不递归。
- * Frozen revision (2026-12-21, second trace): same-chapter refresh exceeds the normal down limit. Time one nonrecursive turn from the last matching lift before presentation.
+ * 冻结修订（2026-12-29 实测）：短按跨过落屏时刻会漏翻。仅同章同向允许在边界前后各 80 ms 内完成点按，
+ * 其余预留仍按落屏前最后一次同向抬手计时。只预留一页且不递归，不转发旧坐标。
+ * Frozen revision (2026-12-29, device trace): taps spanning presentation were lost. Accept a matching same-chapter tap
+ * within 80 ms on either side. Other buffered gestures still require a pre-presentation lift. One turn, no chaining or coordinate replay.
  * 冻结修订（2026-12-21 实测）：按下反馈本身会超过 300 ms，未换目标时允许已接纳的短按正常抬手。
  * 四个主页面之间底栏一直可见，积压时仅响应最后一次明确选项，避免快切漏点和逐页补切。
  * Frozen revision (2026-12-21, device trace): press feedback can exceed 300 ms. Finish admitted short contacts on unchanged targets.
@@ -197,13 +199,15 @@ static unsigned s_keyboard;
 static display_orientation_t s_orientation;
 static int s_buffer_direction;
 static bool s_buffer_playing;
+static ui_gesture_t s_crossing_tap;
 static int64_t s_bar_since_ms;
-enum { ROOT_TAB_MAX_AGE_MS = 1500, READER_TURN_LIFT_MS = 200 };
+enum { ROOT_TAB_MAX_AGE_MS = 1500, READER_TURN_LIFT_MS = 200, READER_TURN_CROSS_MS = 80 };
 
 static void touch_boundary(bool retain_pull) {
     s_bar_since_ms = -1;
     app_input_boundary(&s_gate, esp_timer_get_time() / 1000, retain_pull);
     s_buffer_direction = 0;
+    ui_gesture_reset(&s_crossing_tap);
 }
 
 static void touch_targets_presented(app_ctx_t *ctx, const app_desc_t *app, app_redraw_t redraw) {
@@ -479,22 +483,27 @@ static bool feed_quick(app_ctx_t *ctx, const app_desc_t *app, bool *lock, bool r
     return owned;
 }
 
-// 只检查上一页同步翻页窗口里的完整手势。读到新画面即停止，不把旧坐标交给页面。
-// Inspect complete contacts during the previous turn only. Never send old coordinates to the page.
+// 落屏后只追踪已经起手的短点按。方向通过原手势判定，任何旧坐标都不进入普通分发。
+// After presentation only finish a tap already in progress. Classify the direction without dispatching old coordinates.
 static bool take_buffered_turn(app_ctx_t *ctx, const app_desc_t *app, ui_gesture_t *gesture) {
     const int direction = s_buffer_direction;
+    ui_gesture_t candidate = s_crossing_tap;
     s_buffer_direction = 0;
-    if (!direction || s_gate.down || app != s_touch_page || !touch_sampler_active() ||
-        app_quick_layer_is_open() || (app->screen_touch_disabled && app->screen_touch_disabled(ctx)))
-        return false;
-    ui_gesture_t candidate = {0};
-    app_touch_t point = {0};
+    ui_gesture_reset(&s_crossing_tap);
+    if (!direction || s_gate.down != candidate.active || gesture->active || app != s_touch_page ||
+        (app->touch_scope && app->touch_scope() != s_scope) || display_orientation_get() != s_orientation ||
+        !touch_sampler_active() || usb_storage_active() || app_quick_layer_is_open() ||
+        (app->screen_touch_disabled && app->screen_touch_disabled(ctx))) return false;
+    app_touch_t point = {.x = candidate.x, .y = candidate.y};
     app_ctx_t probe = {.touch = &point};
     touch_frame_t frame;
     int64_t last_lift_ms = -1;
-    bool cancelled = false, down = false;
+    bool cancelled = false, down = candidate.active;
+    const int64_t cutoff = s_gate.cutoff_ms, deadline = cutoff + READER_TURN_CROSS_MS;
     unsigned remaining = touch_sampler_pending();
-    while (remaining-- && touch_sampler_pop_through(&frame, s_gate.cutoff_ms)) {
+    while (remaining--) {
+        const bool near = !cancelled && down && candidate.active && cutoff - candidate.t0_ms <= READER_TURN_CROSS_MS;
+        if (!touch_sampler_pop_through(&frame, near ? deadline : cutoff)) break;
         s_last_frame = frame;
         if (frame.interrupted || frame.count > 1) cancelled = true;
         if (!frame.touched && !down) continue;
@@ -522,17 +531,27 @@ static bool take_buffered_turn(app_ctx_t *ctx, const app_desc_t *app, ui_gesture
         // Sparse samples can skip the long-press event. Check duration on lift too.
         if (event.type == UI_GESTURE_LONG_PRESS || event.hold_ms >= UI_LONG_PRESS_MS) cancelled = true;
         else if (probe.released) {
-            if (app->buffered_turn_direction(&event) != direction) cancelled = true;
+            if ((frame.t_ms > cutoff && event.type != UI_GESTURE_TAP) ||
+                app->buffered_turn_direction(&event) != direction) cancelled = true;
             else last_lift_ms = frame.t_ms;
         }
     }
     s_gate.down = s_gate.discard = down;
     // 以落屏为准合并同向抬手。若落屏后主循环再次阻塞，过期的预留也不能补翻。
     // Coalesce matching lifts at presentation. A second stall after presentation must not replay stale input.
-    if (last_lift_ms < 0 || cancelled || down || gesture->active) return false;
-    return s_gate.cutoff_ms - last_lift_ms <= READER_TURN_LIFT_MS &&
-           esp_timer_get_time() / 1000 - last_lift_ms <= APP_INPUT_MAX_AGE_MS &&
-           !touch_sampler_has_touch();
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (cancelled) return false;
+    if (down) {
+        // 不等抬手，不阻塞其他按键。新采样留到下轮，过期后仍隔离至真实抬手。
+        // Never wait for a lift or block other keys. Resume next tick and quarantine expired contacts until release.
+        if (candidate.active && cutoff - candidate.t0_ms <= READER_TURN_CROSS_MS && now <= deadline) {
+            s_crossing_tap = candidate;
+            s_buffer_direction = direction;
+        }
+        return false;
+    }
+    return last_lift_ms >= 0 && cutoff - last_lift_ms <= READER_TURN_LIFT_MS &&
+           now - last_lift_ms <= APP_INPUT_MAX_AGE_MS && !touch_sampler_has_touch();
 }
 
 // 单帧与积压帧按同一起点判定底栏；从内容区划入底栏不会劫持手势。
@@ -973,7 +992,7 @@ static app_redraw_t ble_dispatch_action(app_ctx_t *ctx, const app_desc_t *curren
 // 只观察蓝牙序号，事件仍归原按键路由消费。/ Inspect the BLE serial without consuming events owned by the key router.
 static uint32_t s_last_ble_input;
 static bool loop_input_pending(void) {
-    if (touch_sampler_has_touch() || ble_pt_input_serial() != s_last_ble_input) return true;
+    if (s_crossing_tap.active || touch_sampler_has_touch() || ble_pt_input_serial() != s_last_ble_input) return true;
     bool up = false;
     if (board_read_up_key(&up) == ESP_OK && up) return true;
     return false;
@@ -1061,6 +1080,7 @@ void app_loop_run(const app_loop_config_t* config) {
     // Sampling starts after the first paint, so there is no preceding surface.
     s_gate = (app_input_gate_t){0};
     s_buffer_direction = 0;
+    ui_gesture_reset(&s_crossing_tap);
     touch_sampler_start(config->tp);
     (void)device_power_key_sampler_start();
 
@@ -1090,7 +1110,11 @@ void app_loop_run(const app_loop_config_t* config) {
             app_home_cover_mode_changed(); app_book_cover_mode_changed();
             cover_policy = requested_cover_policy;
         }
-        if (s_buffer_direction && !power_dialog_open && !menu_open) {
+        if (s_buffer_direction && (power_dialog_open || menu_open)) {
+            s_buffer_direction = 0;
+            ui_gesture_reset(&s_crossing_tap);
+        }
+        if (s_buffer_direction) {
             const int direction = s_buffer_direction;
             if (take_buffered_turn(&ctx, current, &gesture)) {
                 ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1117,7 +1141,8 @@ void app_loop_run(const app_loop_config_t* config) {
 #endif
         if (touch_sampler_active()) {
             touch_frame_t f;
-            const unsigned pending = touch_sampler_pending();
+            // 预留手势与普通分发不能抢同一个抬手。/ Keep the pending lift exclusive to the buffered gesture.
+            const unsigned pending = s_crossing_tap.active ? 0 : touch_sampler_pending();
             if (pending > 1) {
                 // 有效接触保留完整轨迹。/ Retain every sample of admitted contacts.
                 // 回放期间 ctx.now_ms 取帧时间戳（队列内单调，不触发手势机倒退
@@ -1206,7 +1231,7 @@ void app_loop_run(const app_loop_config_t* config) {
                 td_replay_frames += n;
                 TD_LOGI("REPLAY n=%u ms=%d", (unsigned)n, (int)(last_ms - first_ms));
 #endif
-            } else if (touch_sampler_pop(&f)) {
+            } else if (!s_crossing_tap.active && touch_sampler_pop(&f)) {
                 s_last_frame = f;
                 sample_interrupted = f.interrupted;
                 app_input_frame_to_touch(&s_last_frame, &touch);

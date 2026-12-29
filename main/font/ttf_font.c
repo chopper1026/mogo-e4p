@@ -2958,11 +2958,12 @@ static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
 // Shared line and punctuation bounds matching rasterize_glyph's pack, retry and stroke-pad math,
 // with a per-slot raw-bbox cache to avoid repeated outline packing and card reads during size fitting.
 static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out, int* under_out, int *edges,
-                              const uint8_t *root_delta) {
+                              const uint8_t *root_delta, int *width_out) {
     if (!font_ready) return false;
     if (codepoint == 0x3000) {
         if (edges) edges[0] = edges[1] = 0;
         *top_out = *under_out = 0;
+        if (width_out) *width_out = fallback_advance_px(codepoint, pixel_height);
         return true;
     }
     const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
@@ -2973,6 +2974,7 @@ static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out
         if (edges) { edges[0] = cached->left; edges[1] = cached->left + cached->width; }
         *top_out = cached->top;
         *under_out = (int)cached->height - cached->top;
+        if (width_out) *width_out = cached->advance_x;
         return true;
     }
     if (cff_outline) return false;
@@ -3063,16 +3065,17 @@ static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out
     int top = -y0;
     *top_out = top;
     *under_out = height - top;
+    if (width_out) *width_out = advance_px;
     return true;
 }
 
 static bool measure_glyph_vertical(uint32_t cp, int px, int *top, int *under) {
-    return measure_glyph_box(cp, px, top, under, NULL, NULL);
+    return measure_glyph_box(cp, px, top, under, NULL, NULL, NULL);
 }
 
 bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]) {
     int top, under;
-    return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges, NULL) && edges[1] > edges[0];
+    return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges, NULL, NULL) && edges[1] > edges[0];
 }
 
 static bool can_warm_bounds(void) {
@@ -3119,7 +3122,7 @@ static bool warm_variable_bounds(int px, const uint32_t *cps, const uint32_t *pe
             const int gid = pending[first] >> 16;
             if (bbox_slot((unsigned)gid)->gid < 0) {
                 int top, under;
-                measure_glyph_box(cps[pending[first] & 0xffffu], px, &top, &under, NULL, scratch + used);
+                measure_glyph_box(cps[pending[first] & 0xffffu], px, &top, &under, NULL, scratch + used, NULL);
                 if (s_cur->f_failed_length) return false;
             }
             used += variation_size(gid);
@@ -3226,6 +3229,31 @@ void ttf_measure_line_px(
     }
     if (above != NULL) *above = max_above;
     if (below != NULL) *below = max_below;
+}
+
+int ttf_measure_cell_px(int pixel_height, const char *text, int *above, int *below) {
+    // 原生横排逐字取值。合并字形查找、字宽和字框，保留流式文件的预读和读错占位。
+    // Native rows request one scalar. Share lookup, advance and bounds while retaining file prefetch and read-error spacing.
+    if (font_ready && text && *text && !s_draw_runs && !cff_outline) {
+        const char *next = text;
+        const uint32_t cp = decode_utf8(&next);
+        if (!*next && !symbol_supported(cp)) {
+            const int px = clamp_px(pixel_height);
+            if (font_fd >= 0 && !glyf_ram) {
+                stream_boxes_prepare();
+                if (!exact_outline()) warm_runs(px, text, true);
+            }
+            int top = 0, under = 0, advance = 0;
+            if (!measure_glyph_box(cp, px, &top, &under, NULL, NULL, &advance))
+                advance = fallback_advance_px(cp, px);
+            if (above) *above = top > 0 ? top : 0;
+            if (below) *below = under > 0 ? under : 0;
+            return advance;
+        }
+    }
+    const int width = ttf_text_width_px(pixel_height, text);
+    ttf_measure_line_px(pixel_height, text, above, below);
+    return width;
 }
 
 int ttf_text_width_px(int pixel_height, const char* text) {
@@ -3779,9 +3807,15 @@ int ttf_vertical_text_height_px(int pixel_height, const char* text, int tracking
     const char* cursor = text;
     while (*cursor != '\0') {
         run_apply((size_t)(cursor - text));
-        uint32_t cp = decode_utf8(&cursor), draw_cp = cp;
-        bool rotate = false;
-        const glyph_entry_t* glyph = vertical_glyph_for(cp, pixel_height, &draw_cp, &rotate);
+        uint32_t cp = decode_utf8(&cursor);
+        // 普通字符的推进量只取决于常驻字宽表。替换标点仍依次试竖排形、原字形和半角后备。
+        // Regular advances use resident metrics. Keep vertical forms and punctuation fallbacks in drawing order.
+        const glyph_entry_t *glyph = NULL;
+        if (vertical_form_cp(vertical_substitute_cp(cp)) != cp) {
+            uint32_t draw_cp = cp;
+            bool rotate = false;
+            glyph = vertical_glyph_for(cp, pixel_height, &draw_cp, &rotate);
+        }
         total += glyph != NULL ? glyph->advance_x : fallback_advance_px(cp, pixel_height);
         if (*cursor != '\0') total += tracking_px;
     }

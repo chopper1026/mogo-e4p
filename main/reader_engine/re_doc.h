@@ -63,12 +63,24 @@ typedef struct {
     esp_err_t (*verify_image_record)(void *state,unsigned record,size_t *used); ///< 流结束后核验栅格及累计开销 / Verify raster and cumulative cost after source EOF
 } re_doc_ops_t;
 
+/// 只在试排私有视图中同步借用。回调可以交还时间片，返回 true 时放弃整个候选。
+/// Borrow only on a private trial view. The callback may yield a time slice and returns true to abandon the trial.
+typedef struct {
+    bool (*cancelled)(void *ctx); ///< 交还或取消 / Yield or cancel
+    void *ctx; ///< 回调上下文 / Callback context
+} re_work_guard_t;
+
+static inline bool re_work_cancelled(const re_work_guard_t *guard) {
+    return guard && guard->cancelled && guard->cancelled(guard->ctx);
+}
+
 typedef struct re_doc {
     const re_doc_ops_t *ops; ///< 借用静态适配器 / Borrowed static adapter
     void *state; ///< 适配器拥有的私有实例 / Owned private adapter instance
     re_doc_format_t format; ///< 当前格式 / Current format
     bool hybrid; ///< 已验证混合边界 / Verified hybrid boundary
     const struct re_doc *shadow; ///< 已打开的同包旧分支，仅在串行会话内借用 / Same-package legacy branch, borrowed only within the serialized session
+    const re_work_guard_t *guard; ///< 可选，只读试排流的交还点 / Optional checkpoints on read-only trial streams
 } re_doc_t;
 
 typedef const re_doc_ops_t *(*re_doc_select_fn)(re_doc_format_t format);

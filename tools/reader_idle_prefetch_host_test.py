@@ -59,12 +59,17 @@ static struct {bool open;} s_dictionary_view;
 static struct {int mode;} s_highlight_menu;
 static char s_reader_notice[2];
 static bool s_reader_turn_pending,s_reader_turn_backward,comic;
-static bool s_prefetch_reverse_edge;
+static bool s_prefetch_backward;
 static int64_t s_last_turn_ms;
 static unsigned slice_index,slices;
 static const re_doc_t *reader_session_document(const reader_session_t *s){assert(s==&s_reader_session);return &neighbor;}
 static bool book_is_epub_comic(void){return comic;}
 static size_t book_chapter_count(void){return 10;}
+static uint32_t chapter_bytes=32768;
+static uint32_t book_chapter_byte_offset(size_t n){return n*chapter_bytes;}
+static uint32_t book_total_bytes(void){return 10u*chapter_bytes;}
+static bool parked;
+static bool book_layout_neighbor_pending(void){return parked;}
 static bool reader_chapter_jump_target(int dir,size_t *nav,size_t *target){assert(!nav&&dir==1);*target=7;return true;}
 static bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *base){assert(!base);*index=slice_index;*count=slices;return slices!=0;}
 static uint16_t expected_fragment;
@@ -88,7 +93,7 @@ static bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment
  if(s_reader_panel==READER_PANEL_TOOLS){
   ++tools_warms;pending=true;assert(stop(ctx));pending=false;return false;
  }
- ++edge_warms;return true;
+ ++edge_warms;return !parked;
 }
 static bool with_art;
 static unsigned decoded;
@@ -103,11 +108,12 @@ static size_t book_layout_neighbor_page_images(const re_doc_t *doc,uint16_t frag
  for(unsigned i=0;i<4;++i)out[i]=(book_layout_neighbor_art_t){"page",(int)i,10};
  return 4;
 }
+static void reader_art_poll(bool leave){(void)leave;}
 static int reader_art_predecode_cached(size_t chapter,const char *src,int w,int h,bool (*stop)(void *),void *ctx){
  assert(chapter==expected_fragment&&!strcmp(src,"page")&&w==(int)decoded&&h==10&&!stop(ctx));
  ++decoded;return 0;
 }
-static void book_layout_discard_neighbor(void){}
+static void book_layout_discard_neighbor(void){parked=false;}
 static size_t fb_bytes(void){return 128;}
 static size_t book_layout_page_count(void){return page_count;}
 static uint32_t book_layout_generation(void){return generation;}
@@ -150,7 +156,7 @@ static void board_sd_start_probe(void){assert(0);}
 static bool app_font_retry_active(void){bool changed=face!=requested_face;face=requested_face;return changed;}
 '''
 unit+=function('app_media_retry_font',root/'main/app/app_media.c')+'\n'
-for name in ['lock_draw','unlock_draw','invalidate_prep','reader_prefetch_target','reader_neighbor_allowed','reader_reverse_edge','kick_prep',
+for name in ['lock_draw','unlock_draw','invalidate_prep','reader_prefetch_target','reader_neighbor_allowed','kick_prep',
              'idle_input_pending','reader_prefetch_tools_presented','reader_prefetch_tools_idle','reader_prefetch_neighbor_idle','reader_prefetch_idle']:
  if name=='reader_prefetch_target': unit+='#define ESP_PLATFORM 1\n'
  if name=='idle_input_pending':
@@ -310,10 +316,27 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  s_page=33;assert(!kick_prep());reader_prefetch_idle(&ctx);assert(edge_warms==2);
  // 反向翻到第二页保留首页帧，不能在推屏期间试排上章，切片内也不能跨章。
  // Preserve the first page on a reverse turn. Do not paginate during output or cross an internal slice.
- s_page=1;s_reader_turn_pending=true;s_reader_turn_backward=true;assert(!reader_reverse_edge());
- slice_index=0;expected_fragment=4;expected_last=true;finish_scan();check_edge_frame(0);assert(edge_warms==2);
+ s_page=1;s_reader_turn_pending=true;s_reader_turn_backward=true;
+ finish_scan();check_edge_frame(0);reader_prefetch_idle(&ctx);assert(edge_warms==2);
+ invalidate_prep();
+ s_reader_turn_pending=true;slice_index=0;expected_fragment=4;expected_last=true;finish_scan();check_edge_frame(0);assert(edge_warms==2);
  reader_prefetch_idle(&ctx);assert(edge_warms==3);check_edge_frame(0);
  s_page=0;s_reader_turn_pending=true;assert(!kick_prep());reader_prefetch_idle(&ctx);assert(edge_warms==3);
+ // 连续后退优先上一页，普通短章不在八页外开工。长章则逐轮推进，用户输入暂停。
+ // Reverse inside the chapter. Only a large chapter can start eight pages out. Resume later and yield to input.
+ s_page=8;++generation;finish_scan();check_edge_frame(7);reader_prefetch_idle(&ctx);assert(edge_warms==3);
+ chapter_bytes=419477;parked=true;reader_prefetch_idle(&ctx);assert(edge_warms==4);
+ pending=true;reader_prefetch_idle(&ctx);assert(edge_warms==4);pending=false;
+ s_reader_turn_pending=true;s_page=7;finish_scan();check_edge_frame(6);assert(edge_warms==4);
+ parked=false;reader_prefetch_idle(&ctx);assert(edge_warms==5);
+ reader_prefetch_idle(&ctx);assert(edge_warms==5);
+ s_reader_turn_backward=false;++generation;expected_fragment=6;expected_last=false;slice_index=1;
+ s_page=24;finish_scan();check_edge_frame(25);reader_prefetch_idle(&ctx);assert(edge_warms==5);
+ s_page=25;finish_scan();check_edge_frame(26);reader_prefetch_idle(&ctx);assert(edge_warms==6);
+ // 用户转向离开章界，只在空闲后回收，输入时不等待。/ Reap abandoned work on idle, never while an input is pending.
+ parked=true;pending=true;s_reader_turn_pending=true;s_reader_turn_backward=true;s_page=24;
+ finish_scan();reader_prefetch_idle(&ctx);assert(parked);
+ pending=false;reader_prefetch_idle(&ctx);assert(!parked&&edge_warms==6);
  s_reader_turn_pending=false;s_reader_turn_backward=false;neighbor.format=0;
  assert(reader_prefetch_trim()&&!s_next_fb);
  assert(reader_prefetch_trim());

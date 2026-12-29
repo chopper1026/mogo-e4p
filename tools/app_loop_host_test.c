@@ -1012,7 +1012,9 @@ static app_redraw_t weather_leave_on_tick(app_ctx_t *ctx) {
 static int buffered_turns;
 static const struct {
     int duration_ms, lift_age_ms, turns;
-    enum { REPEAT, REVERSE, CHAPTER, HELD, GAP, BURST, LONG_HOLD, MULTI, NEW_TOUCH, LATE, SWIPE } input;
+    enum { REPEAT, REVERSE, CHAPTER, HELD, GAP, BURST, LONG_HOLD, MULTI, NEW_TOUCH, LATE, SWIPE,
+           CROSS, CROSS_LIVE, CROSS_OLD, CROSS_REVERSE, CROSS_SLIDE, CROSS_GAP, CROSS_MULTI, CROSS_NEW,
+           CROSS_EDGE, CROSS_SCOPE, CROSS_CHAPTER } input;
 } turn_cases[] = {
     {180, 110, 2, REPEAT}, {180, 110, 1, REVERSE}, {450, 380, 1, REPEAT},
     {1220, 30, 1, CHAPTER}, {731, 27, 1, HELD}, {731, 27, 1, GAP},
@@ -1020,6 +1022,10 @@ static const struct {
     {817, 0, 2, REPEAT}, {731, 27, 1, LONG_HOLD}, {731, 27, 1, MULTI},
     {731, 27, 1, NEW_TOUCH}, {731, 27, 1, LATE}, {731, 27, 2, SWIPE},
     {731, 27, 1, REVERSE},
+    {739, -53, 2, CROSS_LIVE}, {739, -53, 1, CROSS_SCOPE}, {739, -53, 1, CROSS_CHAPTER},
+    {739, -80, 2, CROSS}, {739, -81, 1, CROSS}, {739, -1, 1, CROSS_OLD},
+    {739, -29, 1, CROSS_REVERSE}, {739, -31, 1, CROSS_SLIDE}, {739, -29, 1, CROSS_MULTI},
+    {739, -37, 1, CROSS_GAP}, {739, -9, 1, CROSS_NEW}, {739, -29, 1, CROSS_EDGE},
 };
 static unsigned turn_case;
 static unsigned layer_id;
@@ -1037,6 +1043,19 @@ static int turn_intent(const ui_gesture_event_t *event) {
     return event->x0 > 342 ? 1 : -1;
 }
 
+static int64_t crossing_lift;
+static void lift_after_ticks(void) {
+    if (!crossing_lift) return;
+    const int64_t now = esp_timer_get_time()/1000;
+    if (now < crossing_lift) {
+        if (turn_cases[turn_case].input == CROSS_SCOPE && now + 25 >= crossing_lift) ++layer_id;
+        touch_sampler_test_push(now,510,480,1);
+    } else {
+        touch_sampler_test_push(crossing_lift,0,0,0);
+        crossing_lift = 0;
+    }
+}
+
 // 模拟同步刷屏。预留翻页本身也收到新点按，用来验证不会递归补翻。
 // Inject another tap during the extra refresh to check that it cannot chain.
 static app_redraw_t simulate_turn(app_ctx_t *ctx, int dir) {
@@ -1047,9 +1066,23 @@ static app_redraw_t simulate_turn(app_ctx_t *ctx, int dir) {
     const int64_t lift = end - turn_cases[turn_case].lift_age_ms;
     const int input = turn_cases[turn_case].input;
     ctx->turn_started_ms = start;
-    ctx->turn_direction = input == CHAPTER ? 2 : dir;
+    ctx->turn_direction = (input == CHAPTER || input == CROSS_CHAPTER) ? 2 : dir;
     if (buffered_turns > 1) {
         push_tap(end-40,510,480);
+    } else if (input >= CROSS) {
+        // 真机落屏前 11 ms 按下，抬手可能已在队列或仍需数轮才采到。
+        // Press 11 ms before presentation. The lift may be queued or arrive several ticks later.
+        touch_sampler_test_push(end-(input==CROSS_OLD ? 81 : 11), input==CROSS_REVERSE ? 120 : 510,
+                                input==CROSS_EDGE ? 12 : 480,1);
+        if (input==CROSS_LIVE || input==CROSS_SCOPE) {
+            crossing_lift=lift;
+            between_ticks=lift_after_ticks;
+        } else {
+            if (input==CROSS_SLIDE) touch_sampler_test_push(end+1,350,480,1);
+            if (input==CROSS_MULTI) touch_sampler_test_push(end+1,510,480,2);
+            touch_sampler_test_push_frame(lift,0,0,0,input==CROSS_GAP);
+            if (input==CROSS_NEW) push_tap(lift+1,300,480);
+        }
     } else if (input == BURST) {
         // 按真机连点间隔模拟同向短按，仅最后一次抬手在有效期内。
         // Use measured intervals between taps. Only the last same-direction lift is fresh.
@@ -1231,11 +1264,13 @@ static void test_backlog(void) {
         if (turn_cases[turn_case].input == LATE) time_step = 310000;
         first.on_gesture=turn_on_tap;first.buffered_turn_direction=turn_intent;
         first.buffered_turn=simulate_turn;
+        first.touch_scope=layer_scope;
         touch_sampler_test_enable(true);push_tap(time_step / 1000,510,480);
-        for(int i=0;i<5;++i)add(0,0,0,0);
-        run();touch_sampler_test_enable(false);
+        for(int i=0;i<14;++i)add(0,0,0,0);
+        run();touch_sampler_test_enable(false);between_ticks=NULL;
+        assert(!crossing_lift);
         assert(buffered_turns == turn_cases[turn_case].turns);
-        assert(events[UI_GESTURE_TAP] == 1 + (turn_cases[turn_case].input == NEW_TOUCH));
+        assert(events[UI_GESTURE_TAP] == 1 + (turn_cases[turn_case].input == NEW_TOUCH || turn_cases[turn_case].input == CROSS_NEW));
     }
     puts("PASS: stalled taps, ordered typing, confirmation boundaries and one nonrecursive reader turn");
 }

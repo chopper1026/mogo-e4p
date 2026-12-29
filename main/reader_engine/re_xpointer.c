@@ -70,13 +70,19 @@ bool re_xpointer_from_text(const re_dom_t *dom, uint16_t fragment, uint32_t logi
     uint32_t off, id = re_dom_text_seek(dom, logical, &off);
     return id && re_xpointer_make(dom, fragment, id, align_offset(dom, id, off), out);
 }
-static uint32_t child(const re_dom_t *dom, uint32_t id, uint32_t ord) {
-    for (uint32_t at = re_dom_node(dom, id)->first_child; at; at = re_dom_node(dom, at)->next_sibling) {
+static uint32_t child_from(const re_dom_t *dom,uint32_t id,uint32_t ord,uint32_t previous) {
+    const re_node_t *n=previous?re_dom_node(dom,previous):NULL;
+    uint32_t first=n && n->parent==id && re_dom_ordinal(dom,previous)<=ord ?
+        previous : re_dom_node(dom,id)->first_child;
+    for (uint32_t at = first; at; at = re_dom_node(dom, at)->next_sibling) {
         uint32_t index = re_dom_ordinal(dom, at);
         if (index == ord) return at;
         if (index > ord) break;
     }
     return 0;
+}
+static uint32_t child(const re_dom_t *dom, uint32_t id, uint32_t ord) {
+    return child_from(dom,id,ord,0);
 }
 static bool below(const re_dom_t *dom, uint32_t id, uint32_t ancestor) {
     for (; id && id != ancestor; id = re_dom_node(dom, id)->parent) {}
@@ -90,17 +96,22 @@ static re_xp_target_t by_hint(const re_dom_t *dom, uint32_t logical) {
     return found;
 }
 re_xp_target_t re_xpointer_resolve(const re_dom_t *dom, uint16_t fragment, const re_xpointer_t *xp) {
+    return re_xpointer_resolve_next(dom,fragment,xp,NULL);
+}
+re_xp_target_t re_xpointer_resolve_next(const re_dom_t *dom,uint16_t fragment,const re_xpointer_t *xp,re_xp_cursor_t *cursor) {
     // 只有已验证的兼容桥知道该命名空间对应哪个 DOM。/ Only the verified bridge knows which DOM owns this namespace.
     if (!re_dom_count(dom) || !re_xpointer_valid(xp) || (xp->flags & RE_XP_HYBRID_KF8) ||
         fragment != xp->fragment) return (re_xp_target_t){0};
     if (xp->flags == RE_XP_HINT_ONLY) return by_hint(dom, xp->text_off_hint);
     uint32_t body = re_dom_body(dom), id = body;
     bool complete = true;
+    size_t depth=0;
     for (size_t at = 0; at < xp->path_len;) {
         uint32_t index;
         if (!re_xp_read_index(xp->path, xp->path_len, &at, &index)) return (re_xp_target_t){0};
-        uint32_t next = child(dom, id, index);
+        uint32_t next=child_from(dom,id,index,cursor?cursor->child[depth]:0);
         if (!next) { complete = false; break; }
+        if (cursor) cursor->child[depth++]=next;
         id = next;
     }
     const re_node_t *n = re_dom_node(dom, id);

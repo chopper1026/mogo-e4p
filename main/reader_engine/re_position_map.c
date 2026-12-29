@@ -63,8 +63,9 @@ static bool has_break(const re_dom_t *dom,uint32_t prev,uint32_t next,bool asset
 
 static esp_err_t match_spans(const re_dom_t *dom, const char *old, uint32_t len, re_position_skip_fn skip,
                             void *ctx, bool strict, re_position_span_t **out, uint32_t cap,
-                            uint32_t *count,uint32_t *part_end,re_dom_window_t *window) {
+                            uint32_t *count,uint32_t *part_end,re_dom_window_t *window,const re_work_guard_t *guard) {
     re_position_span_t span = {0};
+    unsigned scanned=0;
     uint32_t at=0,n=0,previous_block=0,previous_text=0,last=0,next=0;
     bool boundary=false;
     const uint32_t first=window?window->first:0;
@@ -78,6 +79,7 @@ static esp_err_t match_spans(const re_dom_t *dom, const char *old, uint32_t len,
         const char *text = re_dom_text(dom, id);
         uint32_t base = re_dom_text_offset(dom, id), size = re_dom_node(dom, id)->text_len;
         for (uint32_t i = 0; i < size;) {
+            if (guard && !(scanned++%1024u) && re_work_cancelled(guard)) return ESP_ERR_NOT_FINISHED;
             size_t ws = re_position_space_bytes(text + i, size - i);
             if (ws) { boundary=true; i += (uint32_t)ws; continue; }
             uint32_t gap_start=at;
@@ -87,6 +89,7 @@ static esp_err_t match_spans(const re_dom_t *dom, const char *old, uint32_t len,
                 if (next != at) { at = next; continue; }
                 ws = re_position_space_bytes(old + at, len - at);
                 if (!ws) break;
+                if (guard && !(scanned++%1024u) && re_work_cancelled(guard)) return ESP_ERR_NOT_FINISHED;
                 at += (uint32_t)ws;
             }
             if (window) {
@@ -113,6 +116,7 @@ static esp_err_t match_spans(const re_dom_t *dom, const char *old, uint32_t len,
     }
     bool seam=false;
     while (at < len) {
+        if (guard && !(scanned++%1024u) && re_work_cancelled(guard)) return ESP_ERR_NOT_FINISHED;
         uint32_t next = skip ? skip(ctx, at) : at;
         if (next < at || next > len) return ESP_ERR_INVALID_ARG;
         if (next != at) { at = next; continue; }
@@ -141,10 +145,10 @@ end:
 
 static esp_err_t build_map(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
                            const char *old,uint32_t len,re_position_skip_fn skip,void *ctx,bool strict,
-                           uint32_t start,uint32_t *end,re_dom_window_t *window) {
+                           uint32_t start,uint32_t *end,re_dom_window_t *window,const re_work_guard_t *guard) {
     uint32_t count=0,used=len;
     uint32_t *part_end=end?&used:NULL;
-    esp_err_t err=match_spans(dom,old+start,len-start,skip,ctx,strict,NULL,UINT32_MAX,&count,part_end,window);
+    esp_err_t err=match_spans(dom,old+start,len-start,skip,ctx,strict,NULL,UINT32_MAX,&count,part_end,window,guard);
     if (err!=ESP_OK) return err;
     if (out) {
         re_arena_mark_t mark=re_arena_mark(arena);
@@ -152,7 +156,7 @@ static esp_err_t build_map(re_position_map_t *out,re_arena_t *arena,const re_dom
         if (count) {
             pages=span_pages(arena,count);
             if (!pages) { re_arena_rewind(arena,mark); return ESP_ERR_NO_MEM; }
-            err=match_spans(dom,old+start,len-start,skip,ctx,strict,pages,count,&count,part_end,window);
+            err=match_spans(dom,old+start,len-start,skip,ctx,strict,pages,count,&count,part_end,window,guard);
             if (err!=ESP_OK) { re_arena_rewind(arena,mark); return err; }
         }
         if (start) for (uint32_t i=0;i<count;++i) span_at(pages,i)->old+=start;
@@ -170,22 +174,27 @@ static esp_err_t build_map(re_position_map_t *out,re_arena_t *arena,const re_dom
 esp_err_t re_position_map_build(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
                                 const char *old,uint32_t len,re_position_skip_fn skip,void *ctx) {
     if (!out || !arena || !dom || !old || re_dom_is_slice(dom)) return ESP_ERR_INVALID_ARG;
-    return build_map(out,arena,dom,old,len,skip,ctx,false,0,NULL,NULL);
+    return build_map(out,arena,dom,old,len,skip,ctx,false,0,NULL,NULL,NULL);
+}
+esp_err_t re_position_map_build_trial(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
+                                      const char *old,uint32_t len,const re_work_guard_t *guard) {
+    if (!out || !arena || !dom || !old || re_dom_is_slice(dom) || !guard) return ESP_ERR_INVALID_ARG;
+    return build_map(out,arena,dom,old,len,NULL,NULL,false,0,NULL,NULL,guard);
 }
 bool re_position_equivalent(const re_dom_t *dom,const char *old,uint32_t len,re_position_skip_fn skip,void *ctx) {
     uint32_t n;
     return dom && old && !re_dom_is_slice(dom) &&
-        match_spans(dom,old,len,skip,ctx,true,NULL,UINT32_MAX,&n,NULL,NULL)==ESP_OK;
+        match_spans(dom,old,len,skip,ctx,true,NULL,UINT32_MAX,&n,NULL,NULL,NULL)==ESP_OK;
 }
 esp_err_t re_position_map_build_equivalent(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
     const char *old,uint32_t len,re_position_skip_fn skip,void *ctx) {
     if (!out || !arena || !dom || !old || re_dom_is_slice(dom)) return ESP_ERR_INVALID_ARG;
-    return build_map(out,arena,dom,old,len,skip,ctx,true,0,NULL,NULL);
+    return build_map(out,arena,dom,old,len,skip,ctx,true,0,NULL,NULL,NULL);
 }
 esp_err_t re_position_map_build_slice(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
     const char *local,uint32_t len,re_position_skip_fn skip,void *ctx) {
     if (!out || !arena || !dom || !local || !re_dom_is_slice(dom)) return ESP_ERR_INVALID_ARG;
-    return build_map(out,arena,dom,local,len,skip,ctx,false,0,NULL,NULL);
+    return build_map(out,arena,dom,local,len,skip,ctx,false,0,NULL,NULL,NULL);
 }
 
 typedef struct {
@@ -387,7 +396,7 @@ esp_err_t re_position_map_match_part(re_position_map_t *out,re_arena_t *arena,co
     const char *old,uint32_t len,uint32_t start,uint32_t *end) {
     if ((out!=NULL)!=(arena!=NULL) || !dom || !old || !end || start>=len || re_dom_is_slice(dom)) return ESP_ERR_INVALID_ARG;
     if (!part_start(old,len,start)) return ESP_ERR_NOT_FOUND;
-    return build_map(out,arena,dom,old,len,NULL,NULL,true,start,end,NULL);
+    return build_map(out,arena,dom,old,len,NULL,NULL,true,start,end,NULL,NULL);
 }
 
 esp_err_t re_position_map_match_window(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
@@ -407,7 +416,7 @@ esp_err_t re_position_map_match_window(re_position_map_t *out,re_arena_t *arena,
     const re_node_t *root=first?re_dom_node(dom,first):NULL;
     if (!root || root->parent!=re_dom_body(dom) || body_block(dom,first)!=first) return ESP_ERR_NOT_FOUND;
     re_dom_window_t matched={.first=first};
-    esp_err_t err=build_map(out,arena,dom,old,len,NULL,NULL,true,0,NULL,&matched);
+    esp_err_t err=build_map(out,arena,dom,old,len,NULL,NULL,true,0,NULL,&matched,NULL);
     if (err==ESP_OK) *window=matched;
     return err;
 }

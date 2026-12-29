@@ -6,6 +6,7 @@
  */
 #pragma once
 #include "re_xpointer.h"
+#include "re_doc.h"
 
 typedef struct re_position_span re_position_span_t;
 typedef struct {
@@ -23,6 +24,10 @@ size_t re_position_space_bytes(const char *s,size_t left);
 /// Require all non-space content to agree in sequence. Do not persist approximate maps after other differences.
 esp_err_t re_position_map_build(re_position_map_t *out, re_arena_t *arena, const re_dom_t *dom,
                                 const char *old, uint32_t old_len, re_position_skip_fn skip, void *ctx);
+/// 在试排过程中按同一规则匹配无图片正文，可交还或取消，失败不发布映射。
+/// Match text-only trial content under the same rules, allowing handoff and cancellation. Publish only on success.
+esp_err_t re_position_map_build_trial(re_position_map_t *out,re_arena_t *arena,const re_dom_t *dom,
+                                      const char *old,uint32_t len,const re_work_guard_t *guard);
 /// 只核对整段文字和词界，不分配坐标表；只用于预筛选，不能证明资源或内链。/ Verify text and word boundaries without allocating coordinates. A prefilter, not proof of media or links.
 bool re_position_equivalent(const re_dom_t *dom,const char *old,uint32_t len,re_position_skip_fn skip,void *ctx);
 /// 另一个容器分支必须连词界一致；只归并同一位置的空白长度及块换行。

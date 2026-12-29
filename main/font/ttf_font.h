@@ -285,6 +285,9 @@ bool ttf_warm_bounds_leaf_px(int pixel_height, const char *text, size_t bytes);
 void ttf_measure_line(int size, const char* text, int* above, int* below);
 /// 相对落笔点的墨迹半开区间，复用纵向度量的字框与描边。/ Pen-relative half-open ink bounds using the same box and stroke as vertical metrics.
 bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]);
+/// 供横排同时读取单字步进和上下墨迹；多字、字体段和特殊符号沿用行测量。
+/// Return horizontal advance and ink extents together. Runs, symbols and longer text use line measurement.
+int ttf_measure_cell_px(int pixel_height, const char *text, int *above, int *below);
 void ttf_measure_line_px(int pixel_height, const char* text, int* above, int* below);
 int ttf_text_width_px(int pixel_height, const char* text);
 

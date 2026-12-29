@@ -677,7 +677,7 @@ static void heading_overlay(re_style_t *style,const re_css_prefs_t *pref) {
     for (unsigned i=0;i<4;++i) v[RE_CSS_BORDER_STYLE_T+i]=RE_CSS_BORDER_NONE;
 }
 static esp_err_t compute(re_arena_t *arena, const re_css_t *css, const re_dom_t *dom,
-                         const re_css_prefs_t *prefs, re_css_styles_t **result) {
+                         const re_css_prefs_t *prefs, re_css_styles_t **result,const re_work_guard_t *guard) {
     if (!arena || !result || !re_dom_count(dom)) return ESP_ERR_INVALID_ARG;
     re_css_styles_t *s = re_arena_calloc(arena, 1, sizeof(*s));
     if (!s) return ESP_ERR_NO_MEM;
@@ -700,6 +700,7 @@ static esp_err_t compute(re_arena_t *arena, const re_css_t *css, const re_dom_t 
     initial(&start, rem, s->prefs.font_family);
     bool scan_heading=s->prefs.heading_theme && !re_dom_text_start(dom);
     for (uint32_t i = 0; i < s->node_count; ++i) {
+        if (!(i%16u) && re_work_cancelled(guard)) return ESP_ERR_NOT_FINISHED;
         const re_node_t *n = re_dom_node(dom, i);
         const re_style_t *parent = i ? &entry(s, s->nodes[n->parent])->style : NULL;
         compute_node(&computed, &start, parent, &s->prefs, css, dom, i, &rem);
@@ -722,8 +723,12 @@ static esp_err_t compute(re_arena_t *arena, const re_css_t *css, const re_dom_t 
 }
 esp_err_t re_css_compute(re_arena_t *arena, const re_css_t *css, const re_dom_t *dom,
                          const re_css_prefs_t *prefs, re_css_styles_t **result) {
+    return re_css_compute_guarded(arena,css,dom,prefs,result,NULL);
+}
+esp_err_t re_css_compute_guarded(re_arena_t *arena,const re_css_t *css,const re_dom_t *dom,
+                                 const re_css_prefs_t *prefs,re_css_styles_t **result,const re_work_guard_t *guard) {
     re_arena_mark_t mark = re_arena_mark(arena);
-    esp_err_t err = compute(arena, css, dom, prefs, result);
+    esp_err_t err = compute(arena, css, dom, prefs, result,guard);
     if (err != ESP_OK) re_arena_rewind(arena, mark);
     return err;
 }
@@ -762,6 +767,7 @@ esp_err_t re_css_add_dom(re_css_t *css, const re_doc_t *doc, size_t frag, const 
     esp_err_t result = ESP_OK;
     unsigned sources = 0;
     for (uint32_t id = 1; id < re_dom_count(dom) && sources < 32; ++id) {
+        if (doc && !(id%64u) && re_work_cancelled(doc->guard)) { result=ESP_ERR_NOT_FINISHED; break; }
         const re_node_t *n = re_dom_node(dom, id);
         if (n->tag != RE_TAG_STYLE && n->tag != RE_TAG_LINK) continue;
         if (n->flags & (RE_NODE_CONTINUED | RE_NODE_TAIL_OPEN)) continue;
@@ -800,6 +806,7 @@ esp_err_t re_css_add_dom(re_css_t *css, const re_doc_t *doc, size_t frag, const 
                 }
             }
         }
+        if (err==ESP_ERR_NOT_FINISHED && doc && doc->guard) { result=err; break; }
         if (err==ESP_OK && in.err==ESP_OK && (in.expected==SIZE_MAX || in.len==in.expected))
             err=re_css_add_sheet(css,in.data,in.len);
         if (err == ESP_ERR_NO_MEM || in.err == ESP_ERR_NO_MEM) { result = ESP_ERR_NO_MEM; break; }

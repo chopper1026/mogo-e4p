@@ -258,6 +258,16 @@ static void check_ideographic_space(int advance){
  ttf_draw_text_px(pixels,20+2*(advance+2),70,px,"字",EPD_DRAW_ALIGN_LEFT,0,15);
  assert(painted&&!memcmp(expected,pixels,sizeof(pixels)));
 }
+static void check_cell_metrics(int px){
+ const char *cells[]={"风","船","j"," ", "　","，","“","—","1","g","◆","Ⅸ","𠮷","双字",""};
+ for(unsigned i=0;i<sizeof(cells)/sizeof(cells[0]);++i){
+  int a,b,top,bottom;
+  const int advance=ttf_measure_cell_px(px,cells[i],&a,&b);
+  ttf_measure_line_px(px,cells[i],&top,&bottom);
+  assert(advance==ttf_text_width_px(px,cells[i])&&a==top&&b==bottom);
+  assert(advance==ttf_measure_cell_px(px,cells[i],NULL,NULL));
+ }
+}
 static void check_packed_builtin(const char *file){
  const char *sample="字体 Aa 12",*column="字体A。";
  const int sizes[]={18,28,35};
@@ -267,9 +277,19 @@ static void check_packed_builtin(const char *file){
  assert(ttf_font_open_stream(file)==ESP_OK&&!ttf_font_is_builtin()&&active_fd==1);
  key=ttf_font_layout_key();assert(key);
  for(unsigned i=0;i<3;++i){
+  check_cell_metrics(sizes[i]);
   widths[i]=ttf_text_width_px(sizes[i],sample);
   ttf_measure_line_px(sizes[i],sample,&above[i],&below[i]);
+  ttf_bench_stats_t stats={0};
+  ttf_bench_begin();
   heights[i]=ttf_vertical_text_height_px(sizes[i],column,0);
+  ttf_bench_end(&stats);
+  assert(!stats.glyphs && !stats.misses && !stats.raster_us);
+  const char *mixed[]={"　读","“风”","《山》","〔字〕","A123","。"};
+  for(size_t k=0;k<sizeof(mixed)/sizeof(mixed[0]);++k){
+   const int measured=ttf_vertical_text_height_px(sizes[i],mixed[k],2);
+   assert(measured==ttf_draw_text_px_vertical(pixels,60,4,sizes[i],mixed[k],2,0,15));
+  }
   for(int vert=0;vert<2;++vert){
    memset(pixels,15,sizeof(pixels));painted=0;
    if(vert)ttf_draw_text_px_vertical(pixels,140,10,sizes[i],column,0,0,15);
@@ -291,6 +311,7 @@ static void check_packed_builtin(const char *file){
  assert(atomic_load(&test_inflates)==before);
 #endif
  for(unsigned i=0;i<3;++i){
+  check_cell_metrics(sizes[i]);
   assert(ttf_text_width_px(sizes[i],sample)==widths[i]&&ttf_vertical_text_height_px(sizes[i],column,0)==heights[i]);
   for(int vert=0;vert<2;++vert){
    memset(pixels,15,sizeof(pixels));painted=0;
@@ -329,7 +350,7 @@ int main(int argc,char **argv){
   ui_text_set_system_font(!face);ui_text_set_system_scale(!face);
   const int sizes[]={32,40,48};
   for(unsigned i=0;i<3;++i){
-   int px=sizes[i];char title[64];strcpy(title,text);
+   int px=sizes[i];check_cell_metrics(px);char title[64];strcpy(title,text);
    assert(ui_text_title_fit(title,px,300,text)==px&&!strcmp(title,text));
    int above,below;ttf_measure_line_px(px,text,&above,&below);
    assert((unsigned)(above+below)>old_height);old_height=above+below;

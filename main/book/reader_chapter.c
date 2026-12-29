@@ -56,6 +56,10 @@ static esp_err_t finish_read(reader_chapter_t *out,size_t chapter,esp_err_t err)
 }
 
 esp_err_t reader_chapter_read_source(reader_chapter_t *out,size_t chapter,const char *anchor,size_t source_offset) {
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+    if (source_offset==SIZE_MAX && book_layout_take_neighbor_flow(chapter,anchor,&out->anchor_offset,&out->content))
+        return finish_read(out,chapter,ESP_OK);
+#endif
     return finish_read(out,chapter,book_chapter_load_flow_target(chapter,anchor,source_offset,&out->anchor_offset,&out->content));
 }
 

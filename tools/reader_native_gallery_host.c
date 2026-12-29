@@ -38,7 +38,11 @@ static size_t arena_single_limit=SIZE_MAX, arena_free_capacity=SIZE_MAX, recover
 static bool arena_denied;
 void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t size, size_t align, size_t reserve){
     assert(owner==MM_OWNER_READER&&pool==MM_POOL_PSRAM&&align<=_Alignof(max_align_t));
+#ifdef READER_NEIGHBOR_TEST
+    assert(reserve<=RE_ARENA_READER_RESERVE || reserve==3u*1024u*1024u);
+#else
     assert(reserve<=RE_ARENA_READER_RESERVE);
+#endif
     if (arena_calls++==arena_fault || arena_denied || size>arena_single_limit || size>arena_limit-psram ||
         psram>arena_free_capacity || reserve>arena_free_capacity-psram || size>arena_free_capacity-psram-reserve) return NULL;
     void *p=heap_caps_malloc(size+sizeof(max_align_t),MALLOC_CAP_SPIRAM);
@@ -6271,9 +6275,266 @@ static void product_chunked_face(const char *fixture) {
     ttf_font_unload();
 }
 
+#ifdef READER_NEIGHBOR_TEST
+#include <sched.h>
+#include <stdatomic.h>
+#include "book/reader_art_trial.h"
+extern bool neighbor_deny_task;
+extern unsigned neighbor_workers,neighbor_starts;
+extern size_t gallery_free;
+
+static bool neighbor_interrupted(void *ctx) { return *(const bool *)ctx; }
+
+static unsigned finish_trial(const re_doc_t *doc,uint16_t chapter,int px,bool last) {
+    bool stop=false;
+    const uint32_t generation=book_layout_generation();
+    const unsigned before=neighbor_starts;
+    unsigned steps=0;
+    for (;;) {
+        assert(++steps<10000);
+        bool ok=book_layout_warm_neighbor(doc,chapter,last,dense_body,px,NULL,neighbor_interrupted,&stop);
+        assert(book_layout_generation()==generation);
+        if (ok) break;
+        assert(book_layout_neighbor_pending() && neighbor_workers==1 &&
+               !book_layout_neighbor_ready(doc,chapter,dense_body,px) && !book_layout_has_neighbor_slice(doc,chapter));
+        stop=true;
+        size_t resident=psram;
+        assert(!book_layout_warm_neighbor(doc,chapter,last,dense_body,px,NULL,neighbor_interrupted,&stop));
+        assert(book_layout_neighbor_pending() && resident==psram && neighbor_workers==1);
+        stop=false;
+    }
+    assert(steps>10 && neighbor_starts==before+1 && !neighbor_workers && !book_layout_neighbor_pending());
+    assert(book_layout_neighbor_ready(doc,chapter,dense_body,px));
+    return steps;
+}
+
+static atomic_bool hold_decoder;
+
+esp_err_t reader_art_decode_buffer(uint8_t *encoded,size_t size,bool png,re_img_key_t key,
+                                   uint8_t *dest,uint16_t stride,bool (*cancelled)(void *),void *ctx) {
+    assert(png && size>50000 && !memcmp(encoded,"\x89PNG",4) && stride==12 && key.height==24);
+    while (atomic_load(&hold_decoder) && !cancelled(ctx)) sched_yield();
+    free(encoded);
+    if (cancelled(ctx)) return ESP_ERR_NOT_FINISHED;
+    memset(dest,0x66,(size_t)stride*key.height);
+    return ESP_OK;
+}
+
+static esp_err_t submit_art(re_img_cache_t *cache,re_img_key_t key) {
+    for (unsigned i=0;i<200;++i) {
+        esp_err_t err=reader_art_trial_start(cache,key,0,"art.png");
+        if (err!=ESP_ERR_NOT_FINISHED) return err;
+    }
+    abort();
+}
+
+static void trial_art(void) {
+    re_img_cache_t cache={.limit_bytes=288};
+    re_img_key_t key={.resource=1,.width=24,.height=24};
+    re_img_view_t view;
+    const size_t before=psram;
+    atomic_store(&hold_decoder,true);
+    assert(reader_art_trial_start(&cache,key,0,"art.png")==ESP_ERR_NOT_FINISHED);
+    reader_art_trial_cancel_read();
+    assert(!neighbor_workers && !cache.used && psram==before);
+    assert(submit_art(&cache,key)==ESP_OK && neighbor_workers==1);
+    reader_art_trial_collect(&cache,false);
+    assert(!cache.used && neighbor_workers==1 && !re_img_cache_find(&cache,key,&view));
+    atomic_store(&hold_decoder,false);
+    for (int i=0;i<100000 && neighbor_workers;++i) {
+        sched_yield();
+        reader_art_trial_collect(&cache,false);
+    }
+    assert(!neighbor_workers && cache.used==288 && re_img_cache_find(&cache,key,&view) && view.data[287]==0x66);
+    assert(submit_art(&cache,key)==ESP_OK && !neighbor_workers);
+    key.resource=2;
+    assert(submit_art(&cache,key)==ESP_ERR_NO_MEM && cache.used==288 && view.data[0]==0x66);
+    re_img_cache_reset(&cache);
+    atomic_store(&hold_decoder,true);
+    assert(submit_art(&cache,key)==ESP_OK && neighbor_workers==1);
+    reader_art_trial_collect(&cache,true);
+    assert(!neighbor_workers && !cache.used && psram==before);
+    atomic_store(&hold_decoder,false);
+}
+
+static void product_neighbor(const char *path) {
+    reader_session_t session={0};
+    assert(reader_session_open(&session,path)==ESP_OK && book_chapter_count()==5);
+    const re_doc_t *doc=reader_session_document(&session);
+    const int px=78;
+    book_layout_set_spacing(130,0);
+    html_text_t active={0},large={0};
+    size_t anchor=0;
+    assert(book_chapter_load_flow(1,&active)==ESP_OK);
+    assert(book_chapter_load_flow_target(0,"part7",SIZE_MAX,&anchor,&large)==ESP_OK && anchor>large.len/2);
+    assert(reader_session_build_layout_at(&session,&active,1,dense_body,px));
+    const size_t base=psram;
+    const uint32_t generation=book_layout_generation();
+    bool stop=false;
+    assert(!book_layout_warm_neighbor(doc,2,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    assert(neighbor_starts==1 && book_layout_neighbor_pending());
+    assert(!book_layout_warm_neighbor(doc,4,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    assert(!book_layout_neighbor_pending() && !neighbor_workers && psram==base);
+    neighbor_deny_task=true;
+    assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    neighbor_deny_task=false;
+    assert(!neighbor_workers && !book_layout_neighbor_pending() && psram==base);
+    // 不完整流、换字号、主动回收和可用内存下降都不得改变当前页。
+    // Preserve the active page on incomplete streams, font changes, explicit trim and pressure.
+    for (int mode=0;mode<4;++mode) {
+        assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+        assert(book_layout_neighbor_pending() && neighbor_workers==1);
+        if (mode==1) {
+            unsigned old=neighbor_starts;
+            assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px-2,NULL,neighbor_interrupted,&stop));
+            assert(neighbor_starts==old+1 && neighbor_workers==1);
+        } else if (mode==2) {
+            gallery_free=2u*1024u*1024u;
+            assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+            gallery_free=24u*1024u*1024u;
+            assert(!neighbor_workers);
+        } else if (mode==3) {
+            arena_denied=true;
+            while (book_layout_neighbor_pending())
+                assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+            arena_denied=false;
+        }
+        book_layout_discard_neighbor();
+        assert(!neighbor_workers && !book_layout_neighbor_pending() && psram==base &&
+               book_layout_page_ready(0) && book_layout_generation()==generation);
+    }
+    const size_t cold=arena_calls;
+    assert(reader_session_build_layout_at(&session,&large,0,dense_body,px));
+    const size_t cost=arena_calls-cold,pages=book_layout_page_count();
+    assert(pages>=700 && pages<RE_CHAPTER_PAGE_LIMIT);
+    size_t starts[RE_CHAPTER_PAGE_LIMIT],anchor_page=book_layout_page_for_offset(anchor);
+    for (size_t i=0;i<pages;++i) starts[i]=book_layout_page_start_offset(i);
+    size_t local=SIZE_MAX,target=SIZE_MAX;
+    const size_t before_seek=arena_calls;
+    assert(!book_layout_active_anchor(&large,"missing",dense_body,px,&local,&target));
+    assert(!book_layout_active_anchor(&large,"part7",dense_body,px-2,&local,&target));
+    assert(!book_layout_active_anchor(&active,"part7",dense_body,px,&local,&target));
+    assert(local==SIZE_MAX && target==SIZE_MAX);
+    assert(book_layout_active_anchor(&large,"part7",dense_body,px,&local,&target));
+    assert(local==anchor && target==anchor_page && arena_calls==before_seek);
+    html_text_t clipped=large;
+    clipped.anchor_count=HTML_ANCHOR_MAX;
+    assert(!book_layout_active_anchor(&clipped,"part7",dense_body,px,&local,&target));
+    clipped=large;
+    clipped.strings_len=HTML_STRING_MAX;
+    assert(!book_layout_active_anchor(&clipped,"part7",dense_body,px,&local,&target));
+    clipped=large;
+    html_anchor_t duplicate[2]={large.anchors[7],large.anchors[7]};
+    clipped.anchors=duplicate;clipped.anchor_count=2;
+    assert(!book_layout_active_anchor(&clipped,"part7",dense_body,px,&local,&target));
+    for (unsigned last=0;last<2;++last) {
+        const size_t page=last?pages-1:0;
+        memset(frames,0xff,sizeof(frames));
+        book_layout_draw_page(frames[0],page,dense_body,px);
+        assert(reader_session_build_layout_at(&session,&active,1,dense_body,px));
+        unsigned steps=finish_trial(doc,0,px,last);
+        const size_t prepared=arena_calls;
+        reader_chapter_t staged={0};
+        if (!last) {
+            extern size_t gallery_heap_limit;
+            gallery_heap_limit=0;
+            assert(reader_chapter_read_source(&staged,0,"part7",SIZE_MAX)==ESP_OK);
+            gallery_heap_limit=SIZE_MAX;
+            assert(staged.anchor_offset==anchor && staged.content.len==large.len &&
+                staged.content.anchor_count==large.anchor_count && staged.content.count==large.count &&
+                !memcmp(staged.content.utf8,large.utf8,large.len));
+        }
+        assert(reader_session_build_layout_at(&session,last?&large:&staged.content,0,dense_body,px));
+        assert(arena_calls-prepared<cost && book_layout_page_count()==pages && book_layout_page_for_offset(anchor)==anchor_page);
+        for (size_t i=0;i<pages;++i) assert(book_layout_page_start_offset(i)==starts[i]);
+        assert(book_layout_prepare_page(page));
+        book_layout_draw_page(frames[1],page,dense_body,px);
+        assert(!memcmp(frames[0],frames[1],FRAME));
+        printf("PASS: %zu page starts, nested heading and %s pixels match across %u parked steps, foreground Arena %zu -> %zu\n",
+               pages,last?"last":"first",steps,cost,arena_calls-prepared);
+        if (!last) {
+            assert(arena_calls==prepared);
+            reader_session_release_layout(&session);
+            html_text_free(&staged.content);
+            assert(reader_session_build_layout_at(&session,&large,0,dense_body,px));
+        }
+        // 用户在开头或最后几轮跨章。复用已完成阶段，不使用半份正文或坐标。
+        // Cross after one step or just before completion. Reuse only complete phases.
+        assert(reader_session_build_layout_at(&session,&active,1,dense_body,px));
+        for (unsigned j=0;j<(last?steps-1:1);++j)
+            assert(!book_layout_warm_neighbor(doc,0,last,dense_body,px,NULL,neighbor_interrupted,&stop));
+        assert(book_layout_neighbor_pending());
+        book_layout_prepare_neighbor_load(doc,0,dense_body,px);
+        assert(!book_layout_neighbor_pending() && !neighbor_workers);
+        assert(book_layout_neighbor_ready(doc,0,dense_body,px)==(bool)last);
+        assert(reader_session_build_layout_at(&session,&large,0,dense_body,px));
+        assert(book_layout_page_count()==pages && book_layout_page_for_offset(anchor)==anchor_page);
+        for (size_t i=0;i<pages;++i) assert(book_layout_page_start_offset(i)==starts[i]);
+    }
+    // 超长、可验证的多片正文只保留历史凭证。前台仍验证选中切片和页码。
+    // Oversized multi-slice prose retains only a verified receipt. Foreground still verifies the selected slice and page.
+    assert(reader_session_build_layout_at(&session,&active,1,dense_body,px));
+    re_doc_t bad=*doc;
+    re_doc_ops_t bad_ops=*doc->ops;
+    compat_fixture_stream=bad_ops.stream;
+    bad_ops.stream=bad_compat_crc;
+    bad.ops=&bad_ops;
+    const uint32_t before_failure=book_layout_generation();
+    do {
+        assert(!book_layout_warm_neighbor(&bad,3,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    } while (book_layout_neighbor_pending());
+    assert(!book_layout_neighbor_ready(&bad,3,dense_body,px) && !neighbor_workers && psram==base &&
+           book_layout_generation()==before_failure && book_layout_page_ready(0));
+    trial_art();
+    const unsigned proof_steps=finish_trial(doc,3,px,false);
+    assert(!book_layout_has_neighbor_slice(doc,3) && book_layout_generation() && psram==base);
+    html_text_t meta={0};struct book_slice_history *proof=NULL;
+    arena_denied=true;
+    assert(book_layout_prove_history(doc,3,&meta,&proof)==ESP_OK);
+    arena_denied=false;
+    assert(proof && !meta.utf8 && meta.len>256u*1024u && !book_layout_neighbor_ready(doc,3,dense_body,px));
+    html_text_free(&meta);free(proof);
+    printf("PASS: in-chapter TOC, early/late crossing, and oversized source receipt across %u steps\n",proof_steps);
+    assert(!book_layout_warm_neighbor(doc,0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    assert(neighbor_workers==1);
+    reader_session_close(&session);
+    html_text_free(&active);html_text_free(&large);
+    assert(!neighbor_workers && !psram);
+    // 尚未发布第一页也必须交还挂起的流。/ Return a parked stream even before the first page is published.
+    assert(reader_session_open(&session,path)==ESP_OK);
+    assert(!book_layout_warm_neighbor(reader_session_document(&session),0,false,dense_body,px,NULL,neighbor_interrupted,&stop));
+    assert(neighbor_workers==1);
+    reader_session_close(&session);
+    assert(!neighbor_workers && !psram);
+    // 通过产品控制器验证凭证交接，两种方向都必须只打开目标切片。
+    // Exercise receipt handoff through the product controller. Only the selected slice should open in either direction.
+    const reader_chapter_load_ops_t ops={.context=&session,.rect=dense_body,.px=34,.load_slice=history_apply};
+    for (unsigned last=0;last<=1;++last) {
+        assert(reader_session_open(&session,path)==ESP_OK);
+        doc=reader_session_document(&session);
+        const unsigned reads=flat_source_reads;
+        finish_trial(doc,3,34,last);
+        const reader_chapter_request_t request={.chapter=3,.last=last,.source_offset=SIZE_MAX};
+        assert(reader_controller_load_chapter(&session,&request,&ops).state==READER_LOAD_READY);
+        uint32_t index=0,count=0;
+        assert(session.sliced && session.slice_history && !session.identity && session.slice_meta.len);
+        assert(session.position.chapter==3 && book_layout_slice_info(&index,&count,NULL) && count>1);
+        assert(session.slice==index && index==(last?count-1:0));
+        assert(session.position.page==(last?book_layout_page_count()-1:0) && book_layout_page_ready(session.position.page));
+        assert(flat_source_reads==reads && !book_layout_neighbor_ready(doc,3,dense_body,34));
+        reader_session_close(&session);
+        assert(!neighbor_workers && !psram);
+    }
+    puts("PASS: failed CRC keeps active page, pre-layout close reaps parked task, verified entry lands on first/last slice");
+}
+#endif
+
 int main(int argc,char **argv){
     setvbuf(stdout,NULL,_IOLBF,0);
     assert((argc==2 || argc==3 || argc==4 || argc==61) && ttf_font_open_builtin()==ESP_OK);
+#ifdef READER_NEIGHBOR_TEST
+    if(argc==3 && !strcmp(argv[2],"neighbor")){product_neighbor(argv[1]);return 0;}
+#endif
     if(argc==3 && !strcmp(argv[2],"chunked-face")){product_chunked_face(argv[1]);return 0;}
     if(argc==3 && !strcmp(argv[2],"reader-indent")){product_reader_indent(argv[1]);return 0;}
     if (argc==4) {

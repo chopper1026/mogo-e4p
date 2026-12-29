@@ -2609,13 +2609,17 @@ static bool css_append_entry(book_epub_t *book, int index, const char *chapter_p
 // Load bounded in-book stylesheets; oversized CSS never blocks chapter text, and matching stylesheet
 // sequences at the same directory depth reuse the cross-chapter cache. The same pass records @font-face
 // entries because the stylesheet is already in hand.
+static bool matches_cached_css(const book_epub_t *book,size_t depth,const int *links,size_t link_count) {
+    return book->css_cache && book->css_cache_depth==depth && book->css_cache_link_count==link_count &&
+        !memcmp(book->css_cache_links,links,link_count*sizeof(links[0]));
+}
+
 static char *chapter_css(book_epub_t *book,const char *chapter_path,const int *links,size_t link_count,
     size_t *css_len,bool *borrowed) {
     if (!book->fonts_scanned) epub_scan_faces(book);
     if (!link_count) return NULL;
     const size_t depth=path_depth(chapter_path);
-    if (book->css_cache && book->css_cache_depth==depth && book->css_cache_link_count==link_count &&
-        !memcmp(book->css_cache_links,links,link_count*sizeof(links[0]))) {
+    if (matches_cached_css(book,depth,links,link_count)) {
         *css_len=book->css_cache_len;
         *borrowed=true;
         return book->css_cache;
@@ -3210,7 +3214,7 @@ static esp_err_t __attribute__((cold)) stream_prose(const re_doc_t *doc,size_t f
         const re_html_slice_input_t observer={feed_prose,end_prose,&input};
         err=re_html_walk_observed(doc,fragment,&observer,proof->windows->visit,proof->windows->ctx);
     } else {
-        err=ops->stream(doc->state,fragment,feed_prose,&input);
+        err=re_doc_stream_fragment(doc,fragment,feed_prose,&input);
         if (err==ESP_OK) err=end_prose(&input);
     }
     free(input.window.data);
@@ -3254,6 +3258,7 @@ typedef struct {
     book_epub_t *book;
     size_t chapter;
     const char *path;
+    const re_doc_t *trial;
     html_styles_t sheet;
     html_window_t link;
     css_link_scratch_t *scratch;
@@ -3303,17 +3308,21 @@ static esp_err_t feed_chapter_styles(void *ctx,const uint8_t *data,size_t len) {
 
 static esp_err_t replay_epub_chapter(void *ctx,re_doc_sink_fn sink,void *out) {
     epub_chapter_read_t *r=ctx;
+    if (r->trial) return re_doc_stream_fragment(r->trial,r->chapter,sink,out);
     return book_epub_stream(r->book,r->chapter,sink,out);
 }
 
-esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anchor,
-                                size_t source_offset, size_t *anchor_offset, html_text_t *out,html_body_output_t output) {
+static esp_err_t load_projection(book_epub_t *book, size_t i, const char *anchor,
+    size_t source_offset, size_t *anchor_offset, html_text_t *out,html_body_output_t output,const re_doc_t *trial) {
     if (!out) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
     const int index=book->chapters[i].zip_index;
     if (re_zip_entry_size(book->zip,index)>BOOK_EPUB_FLAT_CHAPTER_LIMIT) return ESP_ERR_INVALID_SIZE;
     if (anchor_offset) *anchor_offset=0;
-    epub_chapter_read_t r={.book=book,.chapter=i,.path=re_zip_entry_name(book->zip,index)};
+    // 试读不能发现或装入新字体。无论字体开关状态如何，有嵌字的书均留给前台。
+    // A trial cannot discover or install faces. Defer books with embedded faces regardless of the font setting.
+    if (trial && (!book->fonts_scanned || book->face_count)) return ESP_ERR_NOT_SUPPORTED;
+    epub_chapter_read_t r={.book=book,.chapter=i,.path=re_zip_entry_name(book->zip,index),.trial=trial};
     esp_err_t err=replay_epub_chapter(&r,feed_chapter_styles,&r);
     if (err==ESP_OK) { feed_chapter_styles(&r,NULL,0); err=r.rejected; }
     free(r.sheet.window.data);
@@ -3322,7 +3331,18 @@ esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anc
     if (err!=ESP_OK) goto done;
     size_t css_len=0;
     bool css_borrowed=false;
-    char *css=chapter_css(book,r.path,r.links,r.count,&css_len,&css_borrowed);
+    char *css=NULL;
+    if (!trial) css=chapter_css(book,r.path,r.links,r.count,&css_len,&css_borrowed);
+    else if (r.count) {
+        // 挂起时不借用可能被换出的样式缓存。样式未命中时仍由前台解析。
+        // A parked task cannot borrow evictable styles. Leave a cache miss to the foreground.
+        if (!matches_cached_css(book,path_depth(r.path),r.links,r.count)) { err=ESP_ERR_NOT_SUPPORTED; goto done; }
+        css_len=book->css_cache_len;
+        css=psram(css_len+1u);
+        if (!css) { err=ESP_ERR_NO_MEM; goto done; }
+        memcpy(css,book->css_cache,css_len);
+        css[css_len]=0;
+    }
     epub_font_plan_t plan = {.book = book};
     html_font_map_t fonts = {.resolve = epub_face_slot, .ctx = &plan};
     bool use_fonts = book->fonts_enabled && book->face_count != 0;
@@ -3349,8 +3369,22 @@ esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anc
 done:
     free(r.links);
     free(r.sheet.saved);
-    if (err==ESP_OK) chapter_heading_from_projection(book,i,out);
+    if (err==ESP_OK && !trial) chapter_heading_from_projection(book,i,out);
     return err;
+}
+
+esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anchor,
+                                size_t source_offset, size_t *anchor_offset, html_text_t *out,html_body_output_t output) {
+    return load_projection(book,i,anchor,source_offset,anchor_offset,out,output,NULL);
+}
+
+esp_err_t book_epub_prepare_flow(const re_doc_t *trial,size_t i,html_text_t *out) {
+    if (!trial || trial->format!=RE_DOC_EPUB || !trial->guard) return ESP_ERR_INVALID_ARG;
+    return load_projection(trial->state,i,NULL,SIZE_MAX,NULL,out,HTML_BODY_FLOW,trial);
+}
+
+void book_epub_accept_flow(book_epub_t *book,size_t i,const html_text_t *text) {
+    if (book && i<book->count && text) chapter_heading_from_projection(book,i,text);
 }
 
 esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
@@ -3369,6 +3403,31 @@ static bool raster_signature(const uint8_t *bytes,size_t n,bool *png) {
     *png=n>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8);
     return *png || (n>=3 && bytes[0]==0xff && bytes[1]==0xd8 && bytes[2]==0xff) ||
         (n>=12 && !memcmp(bytes,"RIFF",4) && !memcmp(bytes+8,"WEBP",4));
+}
+
+typedef struct { uint8_t *data; size_t used,capacity; } trial_raster_t;
+static esp_err_t trial_raster_bytes(void *ctx,const uint8_t *bytes,size_t n) {
+    trial_raster_t *out=ctx;
+    if (n>out->capacity-out->used) return ESP_ERR_INVALID_SIZE;
+    memcpy(out->data+out->used,bytes,n);
+    out->used+=n;
+    return ESP_OK;
+}
+
+esp_err_t book_epub_trial_raster(const re_doc_t *trial,size_t chapter,const char *src,size_t limit,
+                                uint8_t **data,size_t *bytes,bool *png) {
+    if (!trial || trial->format!=RE_DOC_EPUB || !trial->guard || !src || !data || !bytes || !png) return ESP_ERR_INVALID_ARG;
+    *data=NULL; *bytes=0; *png=false;
+    size_t n=re_doc_resource_size(trial,chapter,src);
+    if (!n || n>limit || n>RE_ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
+    trial_raster_t out={.data=psram(n),.capacity=n};
+    if (!out.data) return ESP_ERR_NO_MEM;
+    esp_err_t err=re_doc_stream_resource(trial,chapter,src,n,trial_raster_bytes,&out);
+    if (err==ESP_OK && out.used!=n) err=ESP_ERR_INVALID_SIZE;
+    if (err==ESP_OK && !raster_signature(out.data,n,png)) err=ESP_ERR_NOT_SUPPORTED;
+    if (err!=ESP_OK) { free(out.data); return err; }
+    *data=out.data; *bytes=n;
+    return ESP_OK;
 }
 
 esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src,
@@ -3556,7 +3615,7 @@ esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *
     return book_epub_cover_bounded(path, data, size, is_png, RE_ZIP_OUTPUT_MAX);
 }
 
-esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const char *src, unsigned *width, unsigned *height) {
+static esp_err_t image_dimensions(book_epub_t *book,size_t chapter,const char *src,unsigned *width,unsigned *height,bool trial) {
     if (!book || chapter >= book->count || !src || !width || !height) return ESP_ERR_INVALID_ARG;
     *width = *height = 0;
     int entry=epub_resource_index(book,chapter,src);
@@ -3587,6 +3646,7 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
             }
         }
         free(header);
+        if (trial) return err;
         if (err != ESP_ERR_NOT_SUPPORTED || !retry_jpeg) break;
     }
     if (err == ESP_ERR_NOT_SUPPORTED) {
@@ -3600,6 +3660,16 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
         free(image);
     }
     return err;
+}
+
+esp_err_t book_epub_image_dimensions(book_epub_t *book,size_t chapter,const char *src,unsigned *width,unsigned *height) {
+    return image_dimensions(book,chapter,src,width,height,false);
+}
+
+esp_err_t book_epub_trial_image_dimensions(const re_doc_t *trial,size_t chapter,const char *src,unsigned *width,unsigned *height) {
+    if (!trial || !trial->guard || trial->format!=RE_DOC_EPUB) return ESP_ERR_INVALID_ARG;
+    if (re_work_cancelled(trial->guard)) return ESP_ERR_NOT_FINISHED;
+    return image_dimensions(trial->state,chapter,src,width,height,true);
 }
 
 uint64_t book_epub_image_key(book_epub_t *book, size_t chapter, const char *src) {

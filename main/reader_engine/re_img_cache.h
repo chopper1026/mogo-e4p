@@ -38,6 +38,11 @@ typedef esp_err_t (*re_img_small_load_fn)(void *ctx, re_img_key_t key, uint8_t *
 void re_img_cache_reset(re_img_cache_t *cache);
 /// 只查，不触发解码、分配或 LRU 写入；借用持续到下一次准备/清空。/ Read-only lookup; no decode, allocation or LRU write. Valid until mutation or reset.
 bool re_img_cache_find(const re_img_cache_t *cache, re_img_key_t key, re_img_view_t *out);
+/// 只为未命中且无须逐出其他条目的候选返回真。/ Accept a speculative miss only if no eviction is needed.
+bool re_img_cache_has_spare(const re_img_cache_t *cache,re_img_key_t key);
+/// 仅成功时接管由 mm_alloc 分配的完整像素，已有同键或空间不足时保留原缓存。
+/// Take complete mm_alloc pixels only on success. Leave the cache unchanged on a duplicate or insufficient room.
+bool re_img_cache_adopt_spare(re_img_cache_t *cache,re_img_key_t key,uint8_t *pixels,size_t size);
 /// 非绘制阶段调用。命中更新 LRU，不重复解码；失败不发布像素。
 /// Prepare outside painting. Hits are promoted without decoding, and failed loads do not publish pixels.
 esp_err_t re_img_cache_prepare(re_img_cache_t *cache, re_img_key_t key, re_img_small_load_fn load, void *ctx);

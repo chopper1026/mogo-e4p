@@ -501,6 +501,7 @@ def main():
                 *objs,
                 main_dir / "font/ttf_glyph_cache.c",
                 main_dir / "book/book_layout.c",
+                main_dir / "book/html_text.c",
                 main_dir / "book/reader_native_draw.c",
                 main_dir / "book/book_hyphen_en.c",
                 ROOT / "tools/book_epub_stubs/reader_arena_mm.c",

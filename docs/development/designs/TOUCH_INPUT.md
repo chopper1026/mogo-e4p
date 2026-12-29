@@ -56,15 +56,15 @@ A captured rail tap or drag ends on its first valid lift, even when a preview de
 
 [正文翻页](../../../main/apps/app_book.c)只在同章、正文布局稳定、同方向相邻页可见且已在当前排版内时允许预输入。越过章界、切片边界或遇到隐藏页时，需要在新画面重新操作。
 
-[主循环](../../../main/app/app_loop.c)检查翻页开始后起手、呈现完成前或完成时抬手的整段手势。同向点按或滑动合并为一次，最后一次有效抬手距呈现完成最多 200 ms。呈现完成以软件推屏返回为准。若主循环随后再次阻塞，处理时距抬手超过 300 ms 也丢弃。预留翻页期间不再预留。
+[主循环](../../../main/app/app_loop.c)只检查本次翻页开始后起手的手势，以软件推屏返回为落屏时刻。落屏前完成的同向点按或滑动最多合并为一次，最后一次有效抬手须在落屏前 200 ms 内。若手指在落屏前 80 ms 内按下且仍未抬起，后续轮次只跟踪这个触点，允许在落屏后 80 ms 内以同向短点按结束。主循环不等抬手，跨过落屏的滑动不补翻。处理时抬手已超过 300 ms 也丢弃。
 
-只传递翻页方向，旧坐标不能触发新页的链接或控件。九格只承认上一页和下一页。快捷层、边缘返回和底部上滑工具栏优先。反向或其他动作、达到 500 ms 的接触、触摸禁用、采样中断、多指、未抬手及落屏后的新触摸都会取消预留。
+只传递翻页方向，旧坐标不能触发新页的链接或控件。九格只承认上一页和下一页。快捷层、边缘返回和底部上滑工具栏优先。反向、其他动作、达到 500 ms 的接触、触摸禁用、采样中断、多指、超时未抬手、界面或方向变化及新的触摸都会取消预留。补翻期间不能再预留。
 
 [快捷层前光](../../../main/app/app_quick_layer.c)实时操作即时跟随，积压拖动保留最新硬件值，正常释放或批末应用，沿用松手、关闭或读错保存当前预览的规则。排版滑杆继续按[显示刷新契约](DISPLAY_REFRESH.md)局部预览，正常松手才提交。
 
-A stable same-chapter turn can buffer one more turn to a visible adjacent page in the current layout. Only direction is reused. Merge matching taps or swipes that start after the turn begins and finish by presentation. The last lift must fall within 200 ms of software presentation and be no older than 300 ms when processed. The extra turn cannot queue another.
+A stable same-chapter turn may buffer one visible adjacent page in the same layout and slice. Accept contacts that begin after the turn starts. Merge matching taps or swipes completed within the final 200 ms before software presentation returns. A contact starting in the last 80 ms may finish as a matching tap in the next 80 ms. Check subsequent ticks without waiting. Reject swipes spanning presentation and lifts older than 300 ms.
 
-Cancel on a reversal, a non-turn action, a contact lasting at least 500 ms, a gap, multiple fingers, touch lock, an incomplete contact or newer input. Respect system edges, the toolbar and the configured grid actions.
+Pass only the direction. Respect edge actions, toolbar gestures and configured turn zones. Cancel on reversal, another action, a contact lasting 500 ms or longer, touch lock, sampling gaps, multiple fingers, expiry, screen or orientation changes, or newer touch input. A buffered turn cannot queue another.
 
 Frontlight replay applies the final value on release or batch completion. Live feedback and existing persistence rules remain in effect.
 

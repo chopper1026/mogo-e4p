@@ -645,7 +645,12 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
     const bool uniform=plain && l->g->uniform_plain && !n->parent;
     uint32_t warmed=l->m && l->m->warm_bounds ? 0 : n->text_len;
     const uint32_t start=box(l)->trim_indent && box(l)->first_line?re_indent_start(p,n->text_len,ws):0;
+    unsigned batch=0;
     for(uint32_t off=start;off<n->text_len&&l->err==ESP_OK;){
+        if (l->m && l->m->guard && !(batch++%32u) && re_work_cancelled(l->m->guard)) {
+            failure(l,ESP_ERR_NOT_FINISHED);
+            return;
+        }
         uint32_t cp;unsigned step=re_utf8_read_nonzero(p+off,n->text_len-off,&cp);
         if(!step){failure(l,ESP_ERR_INVALID_RESPONSE);return;}
         if(uniform && re_plain_skip(cp,&l->plain_in_line)){off+=step;continue;}

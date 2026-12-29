@@ -29,6 +29,14 @@ bool re_xpointer_from_text(const re_dom_t *dom, uint16_t fragment, uint32_t logi
 /// Resolve against this fragment; wrong fragment, invalid encoding or an unanchored empty tree is MISSING.
 /// 混合分支的标记仅由兼容桥校验，通用解析拒绝。/ Only the compatibility bridge may verify the hybrid namespace; generic resolution rejects it.
 re_xp_target_t re_xpointer_resolve(const re_dom_t *dom, uint16_t fragment, const re_xpointer_t *xp);
+/// 同一只读 DOM 的批量解析游标。首次使用及切换 DOM 前清零，不持有节点指针。
+/// Cursor for a batch on one immutable DOM. Zero before use and when changing DOMs. Holds no node pointers.
+typedef struct {
+    uint32_t child[RE_XP_PATH_MAX_BYTES]; ///< 每层最近命中的子节点 / Most recently resolved child at each depth
+} re_xp_cursor_t;
+/// 顺序解析与单次解析采用相同验证，回退或换父节点时从该层起点重查。
+/// Retain ordinary validation. Restart the level on backward seeks or parent changes.
+re_xp_target_t re_xpointer_resolve_next(const re_dom_t *dom,uint16_t fragment,const re_xpointer_t *xp,re_xp_cursor_t *cursor);
 /// 人类可读路径保持题签名；片段和同名层级在字符串中均一起，末尾为 UTF-8 字节而非字符数。
 /// Readable typed path; displayed fragment and typed sibling ordinals are one-based, with a trailing UTF-8 byte offset.
 /// 混合分支标记仅支持二进制协议，不格式化成无来源的路径。/ The hybrid flag is wire-only; do not format it as an originless path.

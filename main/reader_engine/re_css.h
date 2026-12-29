@@ -98,6 +98,9 @@ uint32_t re_css_family_key(const char *name, size_t len);
 /// Compute an interned per-node index. With author styles off, skip both sheets and inline styles, without altering resources or semantics.
 esp_err_t re_css_compute(re_arena_t *arena, const re_css_t *css, const re_dom_t *dom,
                          const re_css_prefs_t *prefs, re_css_styles_t **out);
+/// 试排时按节点分组交还，放弃时回卷未提交的样式。/ Yield between node groups during speculation and rewind unpublished styles on cancellation.
+esp_err_t re_css_compute_guarded(re_arena_t *arena,const re_css_t *css,const re_dom_t *dom,
+                                 const re_css_prefs_t *prefs,re_css_styles_t **result,const re_work_guard_t *guard);
 const re_style_t *re_css_style(const re_css_styles_t *styles, uint32_t node);
 /// 仅普通正文的起始段使用阅读器缩进替代段首空白；零缩进也有效。
 /// Only fresh prose paragraphs replace leading blanks with reader indentation, including zero.

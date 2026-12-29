@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- EPUB 顺翻和倒翻都会在接近章界时分段准备邻章，长章内跳转到已定位的子标题可直接用当前分页。连续翻页时，落屏前后跨过刷新时刻的同向短按最多补翻一页。/ EPUB prepares the next or previous chapter in short steps near a boundary. Known subsection targets can reuse the current pagination. A same-direction tap spanning a refresh can advance one extra page.
+
 - 阅读时将周期进度、书摘和统计保存移到后台，翻页优先于后续写入和预绘。/ Periodic progress, excerpt and statistics saves now run in the background. Page turns take priority over subsequent writes and prefetch work.
 
 - 重设计「设置 → 系统 → 系统升级」页面为留白画报卡片布局，集中展示状态徽章、版本与构建日期、新版本确认卡、下载写入进度卡及自动检查开关；新增最近一次 OTA 升级记录预览与独立「更新日志」全页视图，升级日志采用两阶段原子写入存放在 TF 卡 `.readpico/`（不占用 NVS）。/ Redesign Settings → System → System Upgrade in a clean editorial card layout with a centered status emblem, build metadata, update confirmation sheet, incremental download progress card and auto-check toggle; add a latest-upgrade preview card and full Release Notes view backed by two-stage atomic TF-card storage under `.readpico/` (zero NVS).

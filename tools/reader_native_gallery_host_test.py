@@ -167,9 +167,45 @@ def flat_gallery_prose(links=False):
                     for i in range(90)) + '</body></html>')
 
 
+def neighbor_worker(work, units, flags):
+    # 只有布局入口走板端任务分支，其余模块仍链接相同的宿主书源与 TTF。
+    # Select the device scheduler only at the layout boundary. Keep the same host source and TTF everywhere else.
+    (work / 'freertos').mkdir(exist_ok=True)
+    for header in ('freertos/FreeRTOS.h', 'freertos/semphr.h', 'freertos/task.h', 'freertos/idf_additions.h'):
+        (work / header).write_text('#pragma once\n')
+    (work / 'device_layout.c').write_text('#define ESP_PLATFORM 1\n#include "book/book_layout.c"\n')
+    units.remove('main/book/book_layout.c')
+    units.extend([str(work / 'device_layout.c'), 'tools/reader_neighbor_thread.c', 'main/reader_engine/re_img_cache.c'])
+    flags.extend(['-pthread', '-DREADER_NEIGHBOR_TEST'])
+
+
+def make_neighbor_epub(path):
+    with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as book:
+        book.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
+        book.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+        names = ['large', 'small', 'oversize', 'verified', 'beyond']
+        manifest = ''.join(f'<item id="{n}" href="{n}.xhtml" media-type="application/xhtml+xml"/>' for n in names)
+        manifest += '<item id="art" href="art.png" media-type="image/png"/>'
+        book.writestr('art.png', png(42, 50) + bytes(50000))
+        spine = ''.join(f'<itemref idref="{n}"/>' for n in names)
+        book.writestr('book.opf', f'<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>')
+        row = '清晨港边的渔船已经出海，码头旁的茶馆刚刚打开窗。' * 3
+        parts = [f'<h2 id="part{i}">港口日记 {i}</h2>' + ''.join(f'<p>{j}{row}</p>' for j in range(180)) for i in range(10)]
+        body = '<html><body><div>' + ''.join(parts) + '</div></body></html>'
+        assert 320*1024 < len(body.encode()) < 512*1024
+        book.writestr('large.xhtml', body)
+        book.writestr('small.xhtml', '<html><body><p>Quiet morning.</p></body></html>')
+        book.writestr('oversize.xhtml', '<html><body>' + ''.join(parts*2) + '</body></html>')
+        verified = '<html><body>' + long_compat_paragraphs() + '</body></html>'
+        assert 512*1024 < len(verified.encode()) < 1024*1024
+        book.writestr('verified.xhtml', verified)
+        book.writestr('beyond.xhtml', '<html><body><p>' + 'Z'*(4*1024*1024) + '</p></body></html>')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', default=ROOT / 'build/reader-native-gallery', type=Path)
+    parser.add_argument('--neighbor', action='store_true', help='Run a real-thread long-chapter trial with resumable pagination')
     parser.add_argument('--art-pressure', action='store_true', help='Run only the many-illustration pressure fixture')
     parser.add_argument('--authored-art-pressure', action='store_true', help='Run only the authored DOM illustration pressure fixture')
     parser.add_argument('--slice-reflow', action='store_true', help='Run only the active long-EPUB slice reflow fixture')
@@ -184,7 +220,7 @@ def main():
     parser.add_argument('--identity', action='store_true', help='Check direct EPUB chapter admission and old byte identity')
     parser.add_argument('--palmdoc-pressure', action='store_true', help='Check record decoding and indexed PalmDOC pagination')
     args = parser.parse_args()
-    if not (args.compat_note or args.admitted_replay or args.identity_links or args.identity or args.palm_identity or args.art_pressure or args.authored_art_pressure or args.slice_reflow or args.cold_history or args.fragmented_layout or args.dense_admission or args.hybrid_pressure or args.palmdoc_pressure):
+    if not (args.neighbor or args.compat_note or args.admitted_replay or args.identity_links or args.identity or args.palm_identity or args.art_pressure or args.authored_art_pressure or args.slice_reflow or args.cold_history or args.fragmented_layout or args.dense_admission or args.hybrid_pressure or args.palmdoc_pressure):
         args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='mogo-reader-gallery-') as folder:
         work = Path(folder)
@@ -224,6 +260,8 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
         flags = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-fno-omit-frame-pointer', '-DREADER_NATIVE_TEXT_HOST', '-ffunction-sections', '-fdata-sections', '-I' + str(work),
                  *['-I' + str(ROOT / sub) for sub in ('main', 'main/font', 'main/diagnostics', 'main/settings', 'tools/book_epub_stubs', 'tools/zip_host_stubs', 'components/mobi_codec/include')]]
+        if args.neighbor:
+            neighbor_worker(work, units, flags)
         exe = work / 'gallery'
         chapter = work / 'reader-chapter.o'
         subprocess.run(flags + ['-Dreader_chapter_read_source=gallery_read_chapter_source',
@@ -234,6 +272,11 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                                 '-c', 'main/book/book_source.c', '-o', str(source)], cwd=ROOT, check=True)
         subprocess.run(flags + units + [str(source), str(chapter), str(work / 'assets.c'), str(work / 'host_heap.c'), '-lm', '-lz', gc,
                                        '-o', str(exe)], cwd=ROOT, check=True)
+        if args.neighbor:
+            fixture = work / 'neighbor.epub'
+            make_neighbor_epub(fixture)
+            subprocess.run([str(exe), str(fixture), 'neighbor'], cwd=ROOT, check=True)
+            return
         if args.compat_note:
             icons = work / 'icon-notes.mobi'
             for variant in ICON_VARIANTS:

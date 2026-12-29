@@ -67,6 +67,17 @@ bool re_img_cache_find(const re_img_cache_t *c, re_img_key_t k, re_img_view_t *v
     *view = (re_img_view_t){.data = c->item[i].data, .width = k.width, .height = k.height, .stride = stride(k)};
     return true;
 }
+bool re_img_cache_has_spare(const re_img_cache_t *c,re_img_key_t k) {
+    return c && valid(c,k) && c->used<=cache_bytes(c) && bytes(k)<=cache_bytes(c)-c->used &&
+        lookup(c,k)==RE_IMG_CACHE_COUNT && vacant(c)<RE_IMG_CACHE_COUNT;
+}
+bool re_img_cache_adopt_spare(re_img_cache_t *c,re_img_key_t k,uint8_t *pixels,size_t n) {
+    if (!pixels || n!=bytes(k) || !re_img_cache_has_spare(c,k)) return false;
+    unsigned i=vacant(c);
+    c->item[i]=(re_img_entry_t){.key=k,.data=pixels,.age=next_age(c)};
+    c->used+=n;
+    return true;
+}
 esp_err_t re_img_cache_prepare(re_img_cache_t *c, re_img_key_t k, re_img_small_load_fn load, void *ctx) {
     if (!c || !load || !valid(c, k)) return ESP_ERR_INVALID_ARG;
     unsigned i = lookup(c,k);

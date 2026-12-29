@@ -5,8 +5,10 @@
  * 中文：借用章节 UTF-8 文本，生成分页并绘制正文。
  * English: Paginate borrowed chapter UTF-8 text and draw its body.
  *
- * 冻结：不释放原文、不刷新屏幕；调用方串行化字体访问，推屏期间的预绘必须在返回UI前交还。
- * Frozen: Never free source text or present the display; the caller serializes font access and hands any output-overlapped prefetch back before UI work resumes.
+ * 冻结：不释放调用方的原文、不刷新屏幕；调用方串行化字体访问，推屏期间的预绘必须在返回 UI 前交还。
+ * Frozen: Never free the caller's text or present the display. Serialize font access and return any overlapping prefetch before resuming UI work.
+ * 修订：为避免大章在翻页时再次读卡，邻章可独占一份尚未交给会话的私有正文，未命中时自行释放。
+ * Amendment: A neighbor may own one private projection until handoff to avoid rereading long chapters on a turn. Release it on a miss.
  */
 #pragma once
 #include <stdbool.h>
@@ -30,13 +32,27 @@ bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const ht
 bool book_layout_build_hybrid_doc(const struct re_doc *doc,const struct re_doc *alternate,uint16_t fragment,
                                   const html_text_t *content,EpdRect rect,int px);
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
-/// 使用独占的绘制锁和书源借用，试排一个小型 EPUB 邻章并在临时帧预热字形，不发布正文或命中表。
-/// With exclusive draw and source access, paginate one small EPUB neighbor and warm glyphs in scratch, without publishing text or hit maps.
+/// 空闲时推进一个 EPUB 邻章候选。每次调用独占字体与书源直至交还，未完成时可用相同目标续做。
+/// Advance one EPUB candidate at idle with exclusive font and source use until handoff. Resume a pending trial with the same target.
 /// scratch 为空时仅试排，保留同章预绘帧。/ A null scratch requests pagination only, preserving a same-chapter frame.
 bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,EpdRect rect,int px,
                                uint8_t *scratch,bool (*cancelled)(void *),void *ctx);
+/// false 返回后区分挂起与拒绝；挂起结果不能用于翻页。/ Distinguish a parked job from rejection after false. Never use unfinished work for a turn.
+bool book_layout_neighbor_pending(void);
+/// 前台载章前交还挂起任务。只保留相符且完整的阶段，不等待试排余下工作。
+/// Reap parked work before a load. Keep only matching, complete stages without waiting for further layout.
+void book_layout_prepare_neighbor_load(const struct re_doc *doc,size_t fragment,EpdRect rect,int px);
+/// 将已验证的正文交给空 out，须保持原样直至同步建版或丢弃候选。仅在锚点唯一且完整时复用。
+/// Move complete flow to empty out. Keep it intact until synchronous layout or discard. Require unambiguous anchors.
+bool book_layout_take_neighbor_flow(size_t fragment,const char *anchor,size_t *offset,html_text_t *out);
+/// 查询活动正文内的唯一锚点，仅命中已物化的页面，不读卡、不改变页表。
+/// Look up an unambiguous anchor in a resident page of the active flow without I/O or layout changes.
+bool book_layout_active_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page);
 /// 查询邻章缓存是否已持有匹配片段的切片候选。/ Query whether the neighbor cache holds a slice candidate for this fragment.
 bool book_layout_has_neighbor_slice(const struct re_doc *doc,uint16_t fragment);
+/// 候选已由书源验证器明确判定不能使用纯正文切片。读错、内存不足与未完成均为假。
+/// True only for explicit prose rejection by the source verifier. Unfinished work, I/O and memory errors never qualify.
+bool book_layout_neighbor_rejected_prose(const struct re_doc *doc,uint16_t fragment);
 /// 查询邻章缓存是否已按当前版心和字体就绪。/ Query whether the neighbor cache is ready for the current layout rect and font.
 bool book_layout_neighbor_ready(const struct re_doc *doc,uint16_t fragment,EpdRect rect,int px);
 typedef struct {

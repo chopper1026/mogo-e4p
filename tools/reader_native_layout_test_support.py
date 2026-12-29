@@ -13,7 +13,7 @@ def native_layout_flags():
 
 
 def native_layout_units():
-    paths = [f'main/book/{name}.c' for name in ('book_layout', 'book_hyphen_en', 'reader_native_draw')]
+    paths = [f'main/book/{name}.c' for name in ('book_layout', 'book_hyphen_en', 'reader_native_draw', 'html_text')]
     paths += [f'main/reader_engine/re_{name}.c' for name in (
         'arena', 'chapter', 'css', 'css_lex', 'css_match', 'css_selector', 'css_values',
         'doc', 'dom', 'footnote', 'html', 'html_entity', 'layout_h', 'layout_v', 'line_edge',

@@ -77,7 +77,9 @@ static esp_err_t make_styles(re_arena_t *memory,const re_doc_t *doc,uint16_t fra
         css=sheet?re_css_add_dom(sheet,doc,fragment,dom):ESP_ERR_NO_MEM;
     }
     re_arena_reset(head_storage);
-    esp_err_t err=recovery && doc && css!=ESP_OK?css:re_css_compute(memory,sheet,dom,prefs,out);
+    const re_work_guard_t *guard=doc?doc->guard:NULL;
+    esp_err_t err=(recovery || guard) && doc && css!=ESP_OK?css:
+        re_css_compute_guarded(memory,sheet,dom,prefs,out,guard);
     re_arena_reset(&rules);
     return err;
 }

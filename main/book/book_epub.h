@@ -65,6 +65,11 @@ esp_err_t book_epub_load_anchor(book_epub_t *book, size_t index, const char *anc
 /// 按需生成 EPUB 正文流或精简定位证据。/ Produce EPUB flow or compact position evidence as requested.
 esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anchor,
                                 size_t source_offset, size_t *anchor_offset, html_text_t *out,html_body_output_t output);
+/// 分轮预读无嵌入字体且样式已就绪的章节。不更新题头、样式缓存或字库，调用方持有结果。
+/// Read a chapter in steps with resolved CSS and no embedded fonts. Leave heading, CSS and font caches untouched.
+esp_err_t book_epub_prepare_flow(const re_doc_t *trial,size_t i,html_text_t *out);
+/// 前台按原加载顺序更新后备题头，不接管正文。/ Update the fallback heading at foreground handoff without taking ownership.
+void book_epub_accept_flow(book_epub_t *book,size_t i,const html_text_t *text);
 esp_err_t book_epub_load_target(book_epub_t *book, size_t index, const char *anchor,
                                  size_t source_offset, size_t *text_offset, html_text_t *out);
 #ifdef MOGO_EPUB_TEST_PROSE
@@ -109,6 +114,11 @@ esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, ch
 esp_err_t book_epub_metadata_cached(const char *path, char *title, size_t title_cap,
                                     char *author, size_t author_cap);
 
+/// 邻章只取常见图片的首个 1 KiB，较晚帧头或包装交回前台。/ Probe only the first KiB at idle, deferring late headers and wrappers.
+esp_err_t book_epub_trial_image_dimensions(const re_doc_t *trial,size_t chapter,const char *src,unsigned *width,unsigned *height);
+/// 空闲分轮读取指定大小内的裸光栅，成功交付前校验完整资源。/ Read a bounded raster in idle steps. Verify the full resource before handoff.
+esp_err_t book_epub_trial_raster(const re_doc_t *trial,size_t chapter,const char *src,size_t limit,
+                                uint8_t **data,size_t *bytes,bool *png);
 /// 有界头部读取，仅探测插图尺寸。/ Probe image dimensions from a bounded header.
 esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const char *src, unsigned *width, unsigned *height);
 /// 返回插图在 ZIP 中的规范资源键（不执行 I/O），同包跨章复用相同键；未命中返回 0。

@@ -154,16 +154,41 @@ re_fragment_kind_t re_doc_fragment_kind(const re_doc_t *doc) {
     return doc && doc->ops ? doc->ops->kind(doc->state) : RE_FRAGMENT_TEXT_UTF8;
 }
 
+typedef struct {
+    const re_work_guard_t *guard;
+    re_doc_sink_fn sink;
+    void *ctx;
+} guarded_stream_t;
+
+// ZIP 可能整窗交付 32 KiB。只在读取返回后分块让路，不跨文件调用持锁。
+// ZIP can deliver a full 32 KiB window. Yield in smaller units after reads, outside file operations.
+static esp_err_t feed_guarded(void *ctx,const uint8_t *bytes,size_t len) {
+    const guarded_stream_t *stream=ctx;
+    while (len) {
+        if (re_work_cancelled(stream->guard)) return ESP_ERR_NOT_FINISHED;
+        size_t take=len>512u?512u:len;
+        esp_err_t err=stream->sink(stream->ctx,bytes,take);
+        if (err!=ESP_OK) return err;
+        bytes+=take;
+        len-=take;
+    }
+    return ESP_OK;
+}
+
 esp_err_t re_doc_stream_fragment(const re_doc_t *doc, size_t i, re_doc_sink_fn sink, void *ctx) {
     if (!sink || i >= re_doc_count(doc)) return ESP_ERR_INVALID_ARG;
-    return doc->ops->stream(doc->state, i, sink, ctx);
+    guarded_stream_t trial={doc->guard,sink,ctx};
+    return doc->guard ? doc->ops->stream(doc->state,i,feed_guarded,&trial) :
+                        doc->ops->stream(doc->state,i,sink,ctx);
 }
 
 esp_err_t re_doc_stream_resource(const re_doc_t *doc, size_t i, const char *href, size_t limit,
                                   re_doc_sink_fn sink, void *ctx) {
     if (!sink || !href || !*href || !limit || i >= re_doc_count(doc)) return ESP_ERR_INVALID_ARG;
     if (!doc->ops->resource) return ESP_ERR_NOT_SUPPORTED;
-    return doc->ops->resource(doc->state, i, href, limit, sink, ctx);
+    guarded_stream_t trial={doc->guard,sink,ctx};
+    return doc->guard ? doc->ops->resource(doc->state,i,href,limit,feed_guarded,&trial) :
+                        doc->ops->resource(doc->state,i,href,limit,sink,ctx);
 }
 
 size_t re_doc_resource_size(const re_doc_t *doc,size_t i,const char *href) {

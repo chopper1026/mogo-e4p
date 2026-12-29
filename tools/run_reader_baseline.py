@@ -77,6 +77,7 @@ SUITES = {
     "reader_epub_identity_links": [sys.executable, "tools/reader_native_gallery_host_test.py", "--identity-links"],
     "reader_palm_identity": [sys.executable, "tools/reader_native_gallery_host_test.py", "--palm-identity"],
     "reader_epub_identity": [sys.executable, "tools/reader_native_gallery_host_test.py", "--identity"],
+    "reader_neighbor": [sys.executable, "tools/reader_native_gallery_host_test.py", "--neighbor"],
     "reader_native_gallery": [sys.executable, "tools/reader_native_gallery_host_test.py"],
     "reader_dense_admission": [sys.executable, "tools/reader_native_gallery_host_test.py", "--dense-admission"],
     "reader_slice_reflow": [sys.executable, "tools/reader_native_gallery_host_test.py", "--slice-reflow"],

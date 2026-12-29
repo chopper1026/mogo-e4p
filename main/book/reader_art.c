@@ -16,6 +16,7 @@
 #include "freertos/task.h"
 #ifdef ESP_PLATFORM
 #include "ui_image_dither.h"
+#include "reader_art_trial.h"
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,7 @@ size_t reader_art_memory_bytes(size_t (*owned)(const void *)) {
 void reader_art_clear(void) {
     reader_art_release();
 #ifdef ESP_PLATFORM
+    reader_art_trial_collect(&s_inline_image_cache,true);
     re_img_cache_reset(&s_inline_image_cache);
 #endif
 }
@@ -150,15 +152,8 @@ const uint8_t *reader_art_native_pixels(size_t chapter,size_t page,unsigned slot
     return view.data;
 }
 
-static esp_err_t reader_art_decode_impl(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,
-                                        uint16_t stride,bool (*cancelled)(void *),void *cancel_ctx) {
-    if (size!=(size_t)stride*key.height || stride!=(key.width+1u)/2u) return ESP_ERR_INVALID_ARG;
-    if (cancelled && cancelled(cancel_ctx)) return ESP_ERR_NOT_FINISHED;
-    uint8_t *encoded=NULL;
-    size_t encoded_size=0;
-    bool png=false;
-    esp_err_t err=book_chapter_image(chapter,path,&encoded,&encoded_size,&png);
-    if (err!=ESP_OK) { free(encoded); return err; }
+esp_err_t reader_art_decode_buffer(uint8_t *encoded,size_t encoded_size,bool png,re_img_key_t key,
+                                   uint8_t *dest,uint16_t stride,bool (*cancelled)(void *),void *cancel_ctx) {
     if (cancelled && cancelled(cancel_ctx)) { free(encoded); return ESP_ERR_NOT_FINISHED; }
     size_t pixels=(size_t)key.width*key.height;
     uint8_t *gray=heap_caps_malloc(pixels,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -181,14 +176,20 @@ static esp_err_t reader_art_decode_impl(size_t chapter,const char *path,re_img_k
 }
 
 esp_err_t reader_art_decode_at(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride) {
-    return reader_art_decode_impl(chapter,path,key,dest,size,stride,NULL,NULL);
+    if (size!=(size_t)stride*key.height || stride!=(key.width+1u)/2u) return ESP_ERR_INVALID_ARG;
+    uint8_t *encoded=NULL;
+    size_t encoded_size=0;
+    bool png=false;
+    esp_err_t err=book_chapter_image(chapter,path,&encoded,&encoded_size,&png);
+    if (err!=ESP_OK) { free(encoded); return err; }
+    return reader_art_decode_buffer(encoded,encoded_size,png,key,dest,stride,NULL,NULL);
 }
 
-typedef struct { size_t chapter; const char *path; bool (*cancelled)(void *); void *cancel_ctx; } art_decode_t;
+typedef struct { size_t chapter; const char *path; } art_decode_t;
 
 static esp_err_t reader_native_image_decode(void *ctx,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride) {
     const art_decode_t *request=ctx;
-    return reader_art_decode_impl(request->chapter,request->path,key,dest,size,stride,request->cancelled,request->cancel_ctx);
+    return reader_art_decode_at(request->chapter,request->path,key,dest,size,stride);
 }
 
 static uint64_t reader_native_image_key(const char *path,size_t chapter) {
@@ -211,11 +212,13 @@ esp_err_t reader_art_predecode_cached(size_t chapter,const char *path,int width,
     if (bytes>READER_ART_CACHE_BYTES) return ESP_ERR_INVALID_SIZE;
     re_img_key_t key={.resource=reader_native_image_key(path,chapter),
         .width=(uint16_t)width,.height=(uint16_t)height};
-    re_img_view_t existing;
-    if (re_img_cache_find(&s_inline_image_cache,key,&existing)) return ESP_OK;
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)<3u*1024u*1024u) return ESP_ERR_NO_MEM;
-    art_decode_t request={chapter,path,cancelled,ctx};
-    return re_img_cache_prepare(&s_inline_image_cache,key,reader_native_image_decode,&request);
+    if (cancelled && cancelled(ctx)) return ESP_ERR_NOT_FINISHED;
+    return reader_art_trial_start(&s_inline_image_cache,key,chapter,path);
+}
+
+void reader_art_poll(bool leave) {
+    if (leave) reader_art_trial_cancel_read();
+    reader_art_trial_collect(&s_inline_image_cache,false);
 }
 
 static void prepare_native_page_images(size_t chapter,size_t page,int count,size_t psram_before) {
@@ -234,7 +237,7 @@ static void prepare_native_page_images(size_t chapter,size_t page,int count,size
         const bool cacheable=w<=(int)READER_ART_CACHE_EDGE && h<=(int)READER_ART_CACHE_EDGE && bytes<=READER_ART_CACHE_BYTES;
         re_img_view_t view;
         bool hit=cacheable && re_img_cache_find(&s_inline_image_cache,key,&view);
-        art_decode_t request={chapter,path,NULL,NULL};
+        art_decode_t request={chapter,path};
         if (cacheable && !hit) {
             // 缓存内存不足时仍允许直接解码到页位图，避免压力下插图消失。
             // Fall back to direct page decode if the LRU cannot admit under pressure.
@@ -263,6 +266,9 @@ static void prepare_native_page_images(size_t chapter,size_t page,int count,size
 
 void reader_art_prepare(size_t chapter,size_t page,char *const *paths,size_t path_count,
                         bool hidden,void (*invalidate)(void)) {
+#ifdef ESP_PLATFORM
+    reader_art_poll(false);
+#endif
     if (hidden) {
         reader_art_release();
         return;
