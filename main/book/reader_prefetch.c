@@ -127,14 +127,14 @@ bool reader_prefetch_resume(size_t page) {
 const uint8_t *reader_prefetch_frame(size_t page) {
     return s_next_page == (int)page && s_next_generation == book_layout_generation() ? s_next_fb : NULL;
 }
-void reader_prefetch_work_idle(size_t page, bool (*pending)(void)) {
-    if (s_prep_page != (int)page || reader_prefetch_frame(page)) return;
-    if (!reader_prefetch_buffer()) return;
+bool reader_prefetch_work_idle(size_t page, bool (*pending)(void)) {
+    if (s_prep_page != (int)page || reader_prefetch_frame(page) || !reader_prefetch_buffer()) return false;
     const int64_t deadline = esp_timer_get_time() + BOOK_PREP_IDLE_US;
     for (unsigned row = 0; row < 8; ++row) {
         if (pending && pending()) break;
         if (reader_prefetch_step() != 0 || esp_timer_get_time() >= deadline) break;
     }
+    return true;
 }
 void reader_prefetch_discard(void) {
     reader_prefetch_invalidate();

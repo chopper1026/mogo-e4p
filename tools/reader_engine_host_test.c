@@ -2190,6 +2190,140 @@ static void long_justified_chapter(void) {
     block_limit=SIZE_MAX;
     puts("PASS: leading empty break skipped, dense chapter retained under budget with identical commands and an authored final break");
 }
+typedef struct {
+    const re_chapter_t *chapter;
+    uint32_t published,mapped;
+    bool reject,cancel;
+} prefix_probe_t;
+static bool reject_byte(void *ctx,const re_page_t *page,uint32_t *byte) {
+    prefix_probe_t *test=ctx;
+    assert(re_chapter_page_count(test->chapter)==test->published);
+    assert(!re_chapter_page(test->chapter,test->published));
+    re_xpointer_t start;
+    assert(re_page_start(page,&start) && start.text_off_hint!=RE_XP_NO_HINT);
+    *byte=start.text_off_hint;
+    ++test->mapped;
+    return !test->reject || test->mapped<4;
+}
+static bool cancel_suffix(void *ctx) {
+    prefix_probe_t *test=ctx;
+    assert(re_chapter_page_count(test->chapter)==test->published);
+    return test->cancel && test->mapped>=3;
+}
+
+static void progressive_prose(void) {
+    static const re_doc_ops_t ops={.count=fake_count,.kind=fake_kind,.stream=huge_stream};
+    static const char row[]="<p>昨夜下过一阵小雨。<a href='#last'>轻舟沿着两岸青山慢慢前行，</a>"
+        "旅人读着信。<ruby>山<rt>shan</rt></ruby>边的树影很长。 Morning light beside the river.</p>";
+    large_book_t src={.head="<style>div{border:1px solid #777}p{margin:4px 0;text-align:justify}</style>"
+        "<body><section> <div><h2>题头</h2>",.row=row,.count=480,.step=37,
+        .tail="<p id='last' style='page-break-before:always'>最后一页</p></div></section></body>"};
+    re_doc_t doc={.ops=&ops,.state=&src,.format=RE_DOC_EPUB};
+    for (unsigned vertical=0;vertical<2;++vertical) {
+        re_chapter_options_t opts={.vertical=vertical,.style={.book_style=true,.font_px=24},
+            .geometry={.width=248,.height=314,.reading_guides=true},.index_on_pressure=true};
+        re_chapter_t full={0},part={0};
+        assert(re_chapter_load(&full,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK);
+        const uint32_t count=re_chapter_page_count(&full);
+        assert(count>100 && !re_chapter_pending(&full));
+        opts.first_pages=8;
+        assert(re_chapter_load(&part,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK);
+        const uint32_t first=re_chapter_page_count(&part);
+        const re_page_t *borrow=re_chapter_page(&part,0);
+        const size_t resident=live_bytes,reads=src.streams;
+        assert(first==8 && re_chapter_pending(&part) && borrow);
+        re_xpointer_t xp;
+        uint32_t found=UINT32_MAX;
+        assert(re_chapter_page_start(&part,first-1,&xp) && !re_chapter_locate(&part,&xp,&found) && found==UINT32_MAX);
+        replay_fixture_t replay={.full=&full};
+        assert(re_chapter_replay_index(&part,&opts.metrics,verify_replay_page,&replay)==ESP_ERR_NOT_FINISHED && !replay.seen);
+        prefix_probe_t probe={.chapter=&part,.published=first,.reject=true};
+        assert(re_chapter_extend(&part,&opts,12,reject_byte,&probe)==ESP_ERR_INVALID_STATE && probe.mapped==4);
+        assert(re_chapter_page_count(&part)==first && live_bytes==resident && re_chapter_page(&part,0)==borrow);
+        probe.reject=false;probe.mapped=0;probe.cancel=true;
+        const re_work_guard_t guard={cancel_suffix,&probe};
+        opts.metrics.guard=&guard;
+        assert(re_chapter_extend(&part,&opts,12,reject_byte,&probe)==ESP_ERR_NOT_FINISHED && probe.mapped==3);
+        assert(re_chapter_page_count(&part)==first && live_bytes==resident && re_chapter_page(&part,0)==borrow);
+        probe.cancel=false;
+        fail_after=calls;
+        assert(re_chapter_extend(&part,&opts,12,reject_byte,&probe)==ESP_ERR_NO_MEM);
+        fail_after=SIZE_MAX;
+        assert(re_chapter_page_count(&part)==first && live_bytes==resident && re_chapter_pending(&part));
+        // 直接限制余下的章预算，要求混合驻留和按需物化同时可用。
+        // Limit the remaining chapter arena. Resident commands and on-demand reconstruction must coexist.
+        part.storage.budget=part.storage.committed+RE_ARENA_BLOCK_SMALL;
+        unsigned batches=0;
+        while (re_chapter_pending(&part)) {
+            probe.mapped=0;probe.published=re_chapter_page_count(&part);
+            const uint32_t steps[]={1,4,12,37};
+            assert(re_chapter_extend(&part,&opts,steps[batches++%4],reject_byte,&probe)==ESP_OK);
+            assert(probe.published+probe.mapped==re_chapter_page_count(&part) && batches<=count);
+            assert(re_chapter_page(&part,0)==borrow);
+        }
+        opts.metrics.guard=NULL;
+        assert(re_chapter_page_count(&part)==count && src.streams==reads && !re_chapter_page(&part,count-1));
+        assert(re_chapter_locate(&part,&xp,&found) && found==first-1);
+        re_chapter_view_t view={0};
+        for (uint32_t i=0;i<count;++i) {
+            uint32_t a=0,b=0;
+            assert(re_chapter_page_origin(&part,i,&a)==re_chapter_page_origin(&full,i,&b) && a==b);
+            if (i>=first) {
+                assert(re_chapter_page_start(&full,i,&xp));
+                assert(re_chapter_page_byte(&part,i)==xp.text_off_hint);
+            }
+            const re_page_t *page=re_chapter_page(&part,i);
+            if (!page) {
+                assert(re_chapter_materialize(&part,i,&opts,&view)==ESP_OK);
+                page=view.page;
+            }
+            assert(paint_digest(page)==paint_digest(re_chapter_page(&full,i)));
+        }
+        assert(re_chapter_replay_index(&part,&opts.metrics,verify_replay_page,&replay)==ESP_OK && replay.seen==count);
+        re_arena_reset(&view.storage);
+        re_chapter_reset(&part);re_chapter_reset(&full);
+        assert(!blocks);
+    }
+    // 大段落、图文、非 EPUB 和短章都保留一次完成的行为。
+    // Keep single-pass behavior for giant lone paragraphs, art, non-EPUB formats and short chapters.
+    re_chapter_options_t opts={.first_pages=8,.index_on_pressure=true,.style={.font_px=22},
+        .geometry={.width=240,.height=320}};
+    for (unsigned kind=0;kind<4;++kind) {
+        re_chapter_t chapter={0};
+        src.head=kind==0?"<body><p>":kind==1?"<body><img src='test.png'>":"<body>";
+        src.row=kind==0?"雨後清晨小舟沿岸航行。":row;
+        src.count=kind==0?3600:kind==3?48:480;
+        src.tail=kind==0?"</p></body>":"</body>";
+        doc.format=kind==2?RE_DOC_KF8:RE_DOC_EPUB;
+        assert(re_chapter_load(&chapter,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK);
+        assert(!re_chapter_pending(&chapter) && re_chapter_page_count(&chapter)>8);
+        re_chapter_reset(&chapter);assert(!blocks);
+    }
+    // 后段可能出现无书位的整页，必须完整检查原书。过密章节也不能先交出无法完成的前缀。
+    // A late page can lack an origin. Check the whole layout, including dense chapters that exceed the page limit.
+    src.head="<body>";src.count=480;src.row=row;doc.format=RE_DOC_EPUB;
+    opts.style.book_style=true;
+    const char *tails[]={"<p><br/><br/><br/></p></body>","<p>　</p></body>",
+        "<pre>行末</pre></body>","<p style='white-space:pre-wrap'>保留换行</p></body>",
+        "<table><tr><td>题注</td></tr></table></body>"};
+    for (size_t i=0;i<sizeof(tails)/sizeof(*tails);++i) {
+        re_chapter_t chapter={0};
+        src.tail=tails[i];
+        assert(re_chapter_load(&chapter,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK);
+        assert(!re_chapter_pending(&chapter) && re_chapter_page_count(&chapter)>100);
+        re_chapter_reset(&chapter);assert(!blocks);
+    }
+    src.tail="</body>";
+    re_chapter_t active={0};
+    assert(re_chapter_load(&active,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK && re_chapter_pending(&active));
+    const re_page_t *old=re_chapter_page(&active,0);
+    opts.geometry=(re_layout_geometry_t){.width=60,.height=36};
+    assert(re_chapter_load(&active,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_ERR_INVALID_SIZE);
+    assert(re_chapter_page(&active,0)==old && re_chapter_pending(&active));
+    re_chapter_reset(&active);assert(!blocks);
+    puts("PASS: stable horizontal/vertical prefixes, private cancellation and byte validation, sparse reconstruction and whole-chapter fallbacks");
+}
+
 static void bounded_page_index(void) {
     static char text[16u*1024u+1];
     static const char prose[]="Thirty-seven letters were found under the old bridge. ";
@@ -2286,6 +2420,24 @@ static void replay_bank_transactions(void) {
     assert(!bank.used && live_bytes==RE_ARENA_REPLAY_BANK_BYTES);
     re_arena_bank_release(&bank);
     assert(!bank.base && !blocks);
+    // 章内双页周转区不另记账、不越过借用范围。/ A two-view bank never double charges or exceeds its parent span.
+    re_arena_t parent={0},left={0},right={0};
+    re_arena_init(&parent,RE_ARENA_BLOCK_SMALL,3u*RE_ARENA_BLOCK_SMALL,RE_ARENA_READER_RESERVE);
+    assert(!re_arena_bank_borrow(&bank,&parent,0) && !re_arena_bank_borrow(&bank,&parent,1));
+    assert(!re_arena_bank_borrow(&bank,&parent,RE_ARENA_REPLAY_BANK_BYTES+8192u));
+    assert(re_arena_bank_borrow(&bank,&parent,2u*RE_ARENA_BLOCK_SMALL));
+    assert(!re_arena_bank_borrow(&bank,&parent,RE_ARENA_BLOCK_SMALL));
+    const size_t admitted=live_bytes;
+    re_arena_init(&left,RE_ARENA_BLOCK_SMALL,admitted,RE_ARENA_READER_RESERVE);
+    right=left;left.bank=right.bank=&bank;
+    assert(re_arena_alloc(&left,30000) && re_arena_alloc(&right,30000));
+    assert(!re_arena_alloc(&left,8192) && bank.used==255u && admitted==live_bytes);
+    re_arena_bank_release(&bank);assert(bank.base);
+    re_arena_reset(&left);
+    assert(re_arena_alloc(&right,8192) && admitted==live_bytes);
+    re_arena_reset(&right);
+    re_arena_bank_release(&bank);assert(!bank.base && live_bytes==admitted);
+    re_arena_reset(&parent);assert(!blocks);
     puts("PASS: admitted replay bank rolls back exhausted page preparation and returns every loan without a fresh grant");
 }
 static esp_err_t whole_borrowed_leaf(void *ctx,re_dom_t *dom) {
@@ -3223,5 +3375,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); compact_punctuation(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); long_justified_chapter(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); compact_punctuation(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); long_justified_chapter(); progressive_prose(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

@@ -84,6 +84,8 @@ static bool book_file_path_supported(const char *path){return path&&*path;}
 static EpdRect body_rect(void){return(EpdRect){0,0,684,s_chrome_visible[0]?100:150};}
 static size_t book_layout_page_start_offset(size_t page){return page*layout_span;}
 static size_t book_layout_page_for_offset(size_t off){return off/layout_span;}
+static bool unfinished;
+static bool book_layout_pending(void){return unfinished;}
 static size_t book_layout_page_count(void){return (s_text_len+layout_span-1)/layout_span;}
 static bool test_build_chapter(const char *text,size_t len,const void *blocks,size_t count,EpdRect r,int px){
  (void)text;(void)len;(void)blocks;(void)count;(void)px;assert(draw_locked);++reflows;
@@ -344,6 +346,12 @@ int main(void){
  assert(!saves&&s_checkpoint.unsaved==READER_PROGRESS_SAVE_TURNS&&!s_checkpoint.frame_ms);
  reset(false,true,0,1);assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE&&s_chapter==0&&s_page==8&&s_chrome_visible[0]&&!s_toolbar);
  assert(excerpt_repositions==1&&!saves&&s_checkpoint.unsaved==READER_PROGRESS_SAVE_TURNS&&!s_checkpoint.frame_ms);
+ // 未确认的尾页需在下一次主动翻页时补足，不能预留。/ Never buffer a turn onto an unconfirmed last start.
+ for (int pending=0;pending<2;++pending) {
+  reset(true,false,3,0);s_reader_slider=-1;unfinished=pending;
+  assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&s_page==4&&ctx.turn_direction==(pending?2:1));
+ }
+ unfinished=false;
  reset(false,true,8,0);load_failed=true;assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!s_stats_pending_turns&&saves==1);
  assert(!excerpt_repositions);
  reset(false,true,0,1);load_failed=true;assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE&&s_view==TOC&&!paints&&!excerpt_repositions&&saves==1);

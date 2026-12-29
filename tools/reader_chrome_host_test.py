@@ -154,6 +154,11 @@ static void check_layout(reader_chrome_data_t *d){
 }
 int main(void){
  reader_chrome_data_t data={.title="这是一本标题非常长的测试图书用于确认排布",.chapter="这是一个需要截短的章节名称防止覆盖页码",.clock="12:34",.date="11-01 周日",.page=122,.page_count=123,.percent=99,.battery=100};
+ char counter[64];
+ data.page_count=0;
+ reader_chrome_slot_text(&data,APP_READER_SLOT_PAGE,counter,sizeof(counter));assert(!strcmp(counter,"123/--"));
+ reader_chrome_slot_text(&data,APP_READER_SLOT_PAGE_PROGRESS,counter,sizeof(counter));assert(!strcmp(counter,"123/-- · 99%"));
+ data.page_count=123;
  items[1][0]=APP_READER_SLOT_CHAPTER;items[1][1]=APP_READER_SLOT_BLANK;items[1][2]=APP_READER_SLOT_PAGE_PROGRESS;
  check_layout(&data);
  for(unsigned a=0;a<APP_READER_SLOT_COUNT;++a)for(unsigned b=0;b<APP_READER_SLOT_COUNT;++b)for(unsigned c=0;c<APP_READER_SLOT_COUNT;++c){

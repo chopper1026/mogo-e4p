@@ -42,7 +42,8 @@ static ttf_slot_t s_stashed_slot;
 static bool s_stashed_valid;
 static void *work,*s_catalog,*s_images,*s_next_fb,*s_gray;
 enum { CHAPTER_ARENA=311, NEXT_CHAPTER_ARENA=313, VIEW_ARENA=317 };
-typedef struct {struct {size_t committed;} storage;} arena_view_t;
+#include "reader_engine/re_arena.h"
+typedef struct {re_arena_t storage;} arena_view_t;
 static struct {arena_view_t chapter;} s_native[2];
 static struct {arena_view_t chapter; html_text_t projection; void *history;} s_neighbor;
 static unsigned s_native_parts;
@@ -171,6 +172,12 @@ int main(void){
  assert(captured.prefetch_worker==1&&captured.prefetch_stack_free==1234);
  reader_memory_stats_t old=captured;reader_memory_snapshot("test");assert(!memcmp(&old,&captured,sizeof(old)));
  check_inventory();
+ // 章内借出的页不重复累计，独立重放页仍按原方式计入。/ Count chapter loans once and independent replay pages separately.
+ re_arena_bank_t loan={.borrowed_slots=8};
+ s_bounded_view.storage.bank=&loan;
+ reader_memory_stats_t sample={0};
+ book_layout_memory_stats(&sample);assert(sample.layout+VIEW_ARENA==old.layout);
+ s_bounded_view.storage.bank=NULL;
  s_neighbor.chapter.storage.committed=s_native[1].chapter.storage.committed;s_native[1].chapter.storage.committed=0;
  s_neighbor.history=own(137);
  html_text_t *trial=&s_neighbor.projection;

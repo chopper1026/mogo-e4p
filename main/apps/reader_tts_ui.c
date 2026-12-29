@@ -277,8 +277,9 @@ void reader_tts_draw_player(uint8_t *fb, const reader_tts_view_t *v) {
         ui_fill_round_rect(fb, (EpdRect){pbar.x, pbar.y, pw, pbar.height}, 3, UI_GRAY_BLACK);
     }
     char left_pg[48], right_info[64];
-    snprintf(left_pg, sizeof(left_pg), ui_tr("第 %u / %u 页"), v->page_num ? v->page_num : 1u,
-             v->page_count ? v->page_count : 1u);
+    if (v->page_count)
+        snprintf(left_pg, sizeof(left_pg), ui_tr("第 %u / %u 页"), v->page_num ? v->page_num : 1u, v->page_count);
+    else snprintf(left_pg, sizeof(left_pg), "%u/--", v->page_num ? v->page_num : 1u);
     if (v->timer_mode == READER_TTS_TIMER_CHAPTER)
         snprintf(right_info, sizeof(right_info), ui_tr("本章末停 · %u%%"), v->progress_pct);
     else if (v->timer_mode != READER_TTS_TIMER_OFF && v->timer_remaining_min > 0)

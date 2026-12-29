@@ -297,6 +297,7 @@ esp_err_t book_layout_build_slice_history(const re_doc_t *doc,uint16_t fragment,
 bool book_layout_slice_info(uint32_t *slice,uint32_t *count,uint32_t *base) {
     assert(layout==SLICE && slice && !count && !base); *slice=2; return true;
 }
+bool book_layout_ensure_offset(size_t offset) { assert(layout==FLAT && offset==6); return true; }
 size_t book_layout_page_count(void) { assert(layout==FLAT); return 5; }
 size_t book_layout_page_for_offset(size_t offset) { assert(layout==FLAT && offset==6); ++lookups; return 2; }
 bool book_layout_prepare_page(size_t page) {

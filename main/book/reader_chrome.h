@@ -24,7 +24,7 @@ typedef struct {
     const char *title;   ///< 书名样本（空时调用方已回退章节名）/ Title sample (caller already fell back)
     const char *chapter; ///< 章节名，含「未保存 ·」前缀 / Chapter name incl. the unsaved prefix
     unsigned page;       ///< 本章 0 基页码 / Zero-based chapter page
-    unsigned page_count; ///< 本章总页数 / Chapter page count
+    unsigned page_count; ///< 本章总页数，续排中为零 / Chapter total, zero while pending
     unsigned percent;    ///< 全书字节百分比 / Whole-book byte percentage
     const char *clock;   ///< "HH:MM"，未对时为 "--:--" / "HH:MM", "--:--" when unsynced
     int battery;         ///< 电量百分比，负值未知 / Battery percent, negative when unknown

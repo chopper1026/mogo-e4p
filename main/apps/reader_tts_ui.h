@@ -41,7 +41,7 @@ typedef struct {
     int cover_h;
     uint8_t contrast;           ///< 系统对比度（用于封面渲染） / System contrast for cover rendering
     unsigned page_num;          ///< 1-based 当前页码 / 1-based current page
-    unsigned page_count;        ///< 当前章总页数 / Total pages in chapter
+    unsigned page_count;        ///< 当前章总页数，续排中为零 / Total pages, zero while pending
     unsigned progress_pct;      ///< 全书进度百分比 0..100 / Book progress percent
     tts_state_t state;
     bool busy;

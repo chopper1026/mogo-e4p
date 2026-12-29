@@ -25,6 +25,7 @@
 typedef struct {
     unsigned char *base; ///< 单笔阅读方 PSRAM 分配 / Single reader-owned PSRAM allocation
     uint32_t used; ///< 已借出的 8 KiB 槽 / Borrowed 8 KiB slots
+    uint8_t borrowed_slots; ///< 非零时存储归父 Arena，限用前若干槽 / Nonzero limits access to a parent arena's borrowed span
 } re_arena_bank_t;
 /// 健康时登记储备；归还须晚于全部 Arena 借用。/ Admit while healthy; release after all arena loans return.
 bool re_arena_bank_prepare(re_arena_bank_t *bank);
@@ -47,6 +48,9 @@ void re_arena_init(re_arena_t *arena, size_t block_bytes, size_t budget, size_t 
 /// 分配支持 max_align_t 的非零空间；地址在 reset 前稳定，失败不消耗 Arena 配额。
 /// Allocate nonzero max_align_t-aligned storage with a stable address until reset; failure consumes no arena quota.
 void *re_arena_alloc(re_arena_t *arena, size_t bytes);
+/// 从父 Arena 划出小型周转区，所有页借用均须在父 Arena 释放前归还。
+/// Carve a smaller bank from the parent. Return all view loans before releasing the parent arena.
+bool re_arena_bank_borrow(re_arena_bank_t *bank,re_arena_t *parent,size_t bytes);
 /// 清零数组；拒绝乘法溢出。/ Allocate a zeroed array, rejecting multiplication overflow.
 void *re_arena_calloc(re_arena_t *arena, size_t count, size_t size);
 typedef struct {

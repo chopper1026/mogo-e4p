@@ -1713,7 +1713,8 @@ static unsigned percent(size_t page) {
         return reader_controller_slice_percent(total,book_chapter_byte_offset(s_reader_session.position.chapter),
             chapter_end(),begin,end,page,book_layout_page_count(),slice+1==slices);
 #endif
-    if (s_reader_session.position.chapter + 1 == book_chapter_count() && page + 1 == book_layout_page_count()) return 100;
+    if (s_reader_session.position.chapter + 1 == book_chapter_count() && page + 1 == book_layout_page_count() &&
+        !book_layout_pending()) return 100;
     uint32_t off = book_position_bytes(book_chapter_byte_offset(s_reader_session.position.chapter), chapter_end(),
                                        reader_page_offset(page), s_text_len);
     return (unsigned)((uint64_t)off * 100 / total);
@@ -2455,6 +2456,14 @@ static app_redraw_t reader_progress_tick(const app_ctx_t *ctx) {
 static void invalidate_prep(void) { reader_prefetch_invalidate(); }
 
 #ifdef ESP_PLATFORM
+static bool reader_ensure_offset(size_t offset) {
+    if (!book_layout_pending()) return true;
+    lock_draw();
+    const bool ready=book_layout_ensure_offset(offset);
+    unlock_draw();
+    return ready;
+}
+
 static bool reader_prepare_page(size_t page) {
     if (book_layout_page_ready(page)) return book_layout_prepare_page(page);
     lock_draw();
@@ -2798,7 +2807,7 @@ static void tts_build_view(reader_tts_view_t *v, int64_t now_ms) {
     v->cover_h = s_tts_cover ? BOOK_COVER_H : 0;
     v->contrast = app_settings_system_contrast();
     v->page_num = (unsigned)s_reader_session.position.page + 1u;
-    v->page_count = (unsigned)book_layout_page_count();
+    v->page_count = book_layout_pending()?0u:(unsigned)book_layout_page_count();
     v->progress_pct = s_text ? (unsigned)percent(s_reader_session.position.page) : 0u;
     v->state = tts_state();
     v->busy = tts_busy();
@@ -3385,7 +3394,7 @@ static void draw_reader_stats(uint8_t *fb) {
         .percent=percent(s_reader_session.position.page), .elapsed_ms=s_session_read_ms,
         .turns=s_session_turns, .bookmarks=(unsigned)reader_bookmarks_count(),
         .page=(unsigned)s_reader_session.position.page,
-        .pages=book_chapter_count()==1?(unsigned)book_layout_page_count():0,
+        .pages=book_chapter_count()==1 && !book_layout_pending()?(unsigned)book_layout_page_count():0,
     });
 }
 
@@ -3652,7 +3661,7 @@ static void reader_chrome_data(reader_chrome_data_t *data) {
                                                 : s_reader_session.book.chapter_title,
         .chapter = s_reader_chrome_chapter,
         .page = (unsigned)s_reader_session.position.page,
-        .page_count = (unsigned)book_layout_page_count(),
+        .page_count = book_layout_pending()?0u:(unsigned)book_layout_page_count(),
         .percent = percent(s_reader_session.position.page),
         .clock = s_reader_chrome_clock,
         .battery = pmu_battery_percent(pmu),
@@ -3839,16 +3848,17 @@ static void reader_prefetch_tools_idle(app_ctx_t *ctx) {
 
 static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
     if (ctx->now_ms - s_last_turn_ms < 200 || idle_input_pending(ctx)) return;
-    if (s_reader_panel != READER_PANEL_NONE || !reader_neighbor_allowed()) goto away;
     const size_t pages = book_layout_page_count(), page = s_reader_session.position.page;
     const size_t chapter = s_reader_session.position.chapter;
-    if (!pages || page >= pages) goto away;
-    // 优先保证下一翻有帧。按相邻源文件大小提前 2～8 页，不能从内部切片越过物理章界。
-    // Secure the immediate frame first. Look ahead 2–8 pages by source size and never jump across an internal slice.
     const bool last = s_prefetch_backward;
+    const bool active = s_reader_panel == READER_PANEL_NONE && reader_neighbor_allowed() && page < pages;
+    const bool pending = active && book_layout_pending();
+    // 已知前缀不能触发顺向跨章预排。回翻到真实章首可先准备上一章，交还后再续排本章。
+    // A prefix cannot start a forward trial. At the true leading edge, warm the previous chapter before resuming this one.
+    if (!active || (pending && !last)) goto away;
     const size_t distance = last ? page : pages - page - 1;
     if ((last && !chapter) || distance > 8) goto away;
-    if (distance && !reader_prefetch_frame(last ? page-1 : page+1)) return;
+    if (distance && !reader_prefetch_frame(last ? page-1 : page+1)) goto current;
     uint32_t slice_idx, slice_cnt;
     if (book_layout_slice_info(&slice_idx, &slice_cnt, NULL) && (last ? slice_idx > 0 : slice_idx + 1 < slice_cnt)) goto away;
     const size_t target = last ? chapter - 1 : chapter + 1;
@@ -3871,15 +3881,15 @@ static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
     }
     const EpdRect body = body_rect();
     if (!book_layout_neighbor_ready(doc, (uint16_t)target, body, s_px)) {
-        if (s_idle_neighbor.layout_done) return;
+        if (s_idle_neighbor.layout_done) goto current;
         if (!book_layout_neighbor_pending() &&
-            heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) return;
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) goto current;
         const bool ok = book_layout_warm_neighbor(doc, (uint16_t)target, last, body, s_px, NULL, idle_input_pending, ctx);
         if (ok || (!book_layout_neighbor_pending() && !idle_input_pending(ctx))) s_idle_neighbor.layout_done = true;
         return;
     }
     s_idle_neighbor.layout_done = true;
-    if (last || distance > 1 || s_idle_neighbor.art_done || reader_images_hidden()) return;
+    if (last || distance > 1 || s_idle_neighbor.art_done || reader_images_hidden()) goto current;
     book_layout_neighbor_art_t arts[4];
     const size_t art_count = book_layout_neighbor_page_images(doc, (uint16_t)target, false, arts, 4);
     // 每轮至多预解一张图，中断后仍从该图继续。/ Decode at most one image per tick and retry the interrupted image.
@@ -3898,6 +3908,15 @@ away:
     // 读者已经离开章界，空闲时回收挂起的解压窗口和任务栈。保留已完成的跳章候选。
     // Reap a parked inflater and stack on idle after moving away. Keep completed chapter jumps.
     if (book_layout_neighbor_pending()) book_layout_discard_neighbor();
+current:
+    if (!pending || idle_input_pending(ctx) || !reader_prefetch_try_lock()) return;
+    const bool advanced=book_layout_progress_idle(page);
+    unlock_draw();
+    // 推屏时还没有确认的相邻页，留到下一轮空闲补画。
+    // Arm a newly confirmed adjacent page for row painting on the next idle tick.
+    size_t next_page;
+    if (advanced && !last && page+2==pages && reader_prefetch_target(&next_page))
+        (void)reader_prefetch_start(next_page,body_rect(),s_px,fb_bytes(),true);
 }
 #endif
 
@@ -3911,8 +3930,12 @@ static void reader_prefetch_idle(app_ctx_t *ctx) {
 #endif
     if (reader_writer_card_running() || system_log_writing()) return;
     if (reader_prefetch_target(&target) && !reader_prefetch_frame(target)) {
-        reader_prefetch_work_idle(target, ctx->input_pending);
-        return;
+        if (reader_prefetch_work_idle(target, ctx->input_pending)) return;
+#ifdef ESP_PLATFORM
+        // 缺少预绘帧时仍可补当前章，不能借此提前读取邻章。
+        // A missing frame may allow current pagination, never speculative reads of another chapter.
+        if (!book_layout_pending()) return;
+#endif
     }
 #ifdef ESP_PLATFORM
     // 预热邻章会重新读书源，避开手账或书摘的卡写入。/ Neighbor warming reopens the source. Avoid overlapping card writes.
@@ -4497,7 +4520,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // 先收齐界面查询，再把书源和字库独占借给本次推屏的预绘任务。
     // Finish UI queries before lending the source and fonts exclusively to this presentation's worker.
     const uint32_t full_before = display_full_refresh_count();
-    const unsigned pages = output_request.reader_body ? (unsigned)book_layout_page_count() : 0;
+    const unsigned pages = output_request.reader_body && !book_layout_pending() ? (unsigned)book_layout_page_count() : 0;
     const bool opening_tools = s_reader_panel == READER_PANEL_TOOLS && s_presented_panel != READER_PANEL_TOOLS;
     const char *op = opening_tools ? "tools_open" :
                      output_request.closing_tools_to_text ? "tools_close" :
@@ -4956,14 +4979,14 @@ static bool reader_load_chapter(app_ctx_t *ctx, size_t chapter, size_t offset,
     dictionary_cancel();
 #ifdef ESP_PLATFORM
     reader_close_rich_note();
-    // 同一物理章的目录子标题只移动到已就绪的页。源字节跳转和分片仍由原载章事务核对。
-    // Jump directly to a ready page for a nested TOC entry. Source offsets and slices retain the full transaction.
+    // 同章唯一锚点先按需补足分页。源字节跳转和分片仍由原载章事务核对。
+    // Extend to an unambiguous local anchor first. Source offsets and slices retain the full transaction.
     if (anchor && source_offset==SIZE_MAX && !last_page && !offset && !seek && !saved &&
         s_reader_session.layout_owned && !s_reader_session.sliced && chapter==s_reader_session.position.chapter &&
         book_kind()==BOOK_KIND_EPUB && reader_font_layout_matches(&s_font_layout)) {
         size_t at,page;
-        if (book_layout_active_anchor(&s_reader_session.content,anchor,body_rect(),s_px,&at,&page)) {
-            lock_draw();
+        lock_draw();
+        if (book_layout_prepare_anchor(&s_reader_session.content,anchor,body_rect(),s_px,&at,&page)) {
             invalidate_prep();
             release_page_images();
             s_reader_session.position.page=page;
@@ -4973,6 +4996,7 @@ static bool reader_load_chapter(app_ctx_t *ctx, size_t chapter, size_t offset,
             unlock_draw();
             return true;
         }
+        unlock_draw();
     }
 #endif
     chapter_layout_undo_t undo;
@@ -5121,7 +5145,7 @@ typedef struct {
 } reader_jump_context_t;
 static bool reader_jump_probe(const re_xpointer_t *target,reader_landing_t *out) {
     size_t offset=0;
-    if (!book_layout_native_landing(target,target->fragment,&offset)) return false;
+    if (!book_layout_native_landing(target,target->fragment,&offset) || !reader_ensure_offset(offset)) return false;
     size_t page=book_layout_page_for_offset(offset);
     if (page>=book_layout_page_count() || book_layout_page_is_hidden_image(page) || !reader_prepare_page(page)) return false;
     *out=(reader_landing_t){.page=page,.offset=offset};
@@ -5234,6 +5258,10 @@ static bool toc_jump_to_progress(app_ctx_t *ctx, int pct) {
     size_t local_pages=book_layout_page_count();
 #ifdef ESP_PLATFORM
     if (s_reader_session.sliced) local_pages=0;
+    else if (target.chapter==s_reader_session.position.chapter && book_layout_pending()) {
+        const size_t at=target.last?SIZE_MAX:book_offset_from_bytes(target.begin,target.end,target.byte,s_text_len);
+        local_pages=reader_ensure_offset(at)?book_layout_page_count():0;
+    }
 #endif
     const reader_turn_result_t land=reader_turn_land_progress(&s_reader_session.position,&target,s_text,s_text_len,local_pages,&ops);
     if (land!=READER_TURN_MOVED) {
@@ -5269,6 +5297,11 @@ static EXT_RAM_BSS_ATTR reader_jump_origin_t s_chapter_scrubber_rollback;
 
 static unsigned reader_chapter_sliced_percent(size_t page) {
 #ifdef ESP_PLATFORM
+    // 本次滑动保持同一单位，即使途中已补到章末。/ Keep a single unit throughout the gesture, even after reaching EOF.
+    if (!s_reader_session.sliced) {
+        if (!book_layout_pending() && page+1==book_layout_page_count()) return 100u;
+        return s_text_len?(unsigned)((uint64_t)book_layout_page_start_offset(page)*100u/s_text_len):0;
+    }
     uint32_t slice = 0, slices = 0, begin = 0, end = 0;
     const uint32_t ch_start = book_chapter_byte_offset(s_reader_session.position.chapter);
     const uint32_t ch_end = chapter_end();
@@ -5288,7 +5321,7 @@ static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t 
     *out = (reader_controls_chapter_progress_t){0};
     if (s_view != READING || !s_text) return false;
 #ifdef ESP_PLATFORM
-    if (s_reader_session.sliced) {
+    if (s_reader_session.sliced || book_layout_pending()) {
         const uint32_t ch_start = book_chapter_byte_offset(s_reader_session.position.chapter);
         const uint32_t ch_end = chapter_end();
         if (ch_end <= ch_start) return false;
@@ -5429,6 +5462,16 @@ static app_redraw_t reader_chapter_scrubber_commit_value(app_ctx_t *ctx, unsigne
         return reader_chapter_scrubber_commit_finish(ctx);
     }
     if (value > 100u) value = 100u;
+#ifdef ESP_PLATFORM
+    if (!s_reader_session.sliced) {
+        const size_t offset=(size_t)((uint64_t)s_text_len*value/100u);
+        if (!reader_ensure_offset(offset)) return APP_REDRAW_NONE;
+        const size_t target=book_layout_page_for_offset(offset);
+        if (target==SIZE_MAX || target==s_reader_session.position.page || !toc_progress_select_local(target))
+            return APP_REDRAW_NONE;
+        return reader_chapter_scrubber_commit_finish(ctx);
+    }
+#endif
     const size_t ch = s_reader_session.position.chapter;
     const uint32_t ch_start = book_chapter_byte_offset(ch);
     const uint32_t ch_end = chapter_end();
@@ -5506,7 +5549,8 @@ static void reader_apply_saved_structure(const re_xpointer_t *position) {
     // Compatible slices already validated structure and legacy fallback during loading; do not overwrite that result with an unchecked resolve.
     if (book_layout_slice_has_legacy_coordinates()) return;
     size_t offset;
-    if (!book_layout_native_resolve(position,(uint16_t)s_reader_session.position.chapter,&offset)) return;
+    if (!book_layout_native_resolve(position,(uint16_t)s_reader_session.position.chapter,&offset) ||
+        !reader_ensure_offset(offset)) return;
     size_t page=book_layout_page_for_offset(offset);
     if (book_layout_page_is_hidden_image(page) || !reader_prepare_page(page)) return;
     const bool moved=page!=s_reader_session.position.page;
@@ -6603,7 +6647,8 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     // 首翻和预留都不能跨章。遇到隐藏页或切片边界，等用户在新画面主动翻页。
     // Neither turn may cross chapters. Require fresh input at hidden pages and slice boundaries.
     const size_t page = s_reader_session.position.page;
-    const bool adjacent = dir > 0 ? page + 1 < book_layout_page_count() : page > 0;
+    const bool adjacent = dir > 0 ? page + 1 < book_layout_page_count() &&
+        (page+2<book_layout_page_count() || !book_layout_pending()) : page > 0;
     ctx->turn_started_ms = turn_started_ms;
     ctx->turn_direction = !chapter_changed && !chrome_changed && app_book_reader_body_visible() &&
         adjacent && !book_layout_page_is_hidden_image(dir > 0 ? page + 1 : page - 1) ? dir : 2;

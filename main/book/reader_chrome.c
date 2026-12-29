@@ -71,10 +71,12 @@ void reader_chrome_slot_text(const reader_chrome_data_t *d, app_reader_slot_item
         chrome_copy(buf, cap, d->chapter ? d->chapter : "");
         break;
     case APP_READER_SLOT_PAGE:
-        snprintf(buf, cap, "%u/%u", d->page + 1, d->page_count);
+        if (d->page_count) snprintf(buf, cap, "%u/%u", d->page + 1, d->page_count);
+        else snprintf(buf, cap, "%u/--", d->page + 1);
         break;
     case APP_READER_SLOT_PAGE_PROGRESS:
-        snprintf(buf, cap, ui_tr("%u/%u · 全书 %u%%"), d->page + 1, d->page_count, d->percent);
+        if (d->page_count) snprintf(buf, cap, ui_tr("%u/%u · 全书 %u%%"), d->page + 1, d->page_count, d->percent);
+        else snprintf(buf, cap, "%u/-- · %u%%", d->page + 1, d->percent);
         break;
     case APP_READER_SLOT_PERCENT:
         snprintf(buf, cap, "%u%%", d->percent);

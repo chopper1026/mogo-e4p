@@ -163,6 +163,8 @@ static void new_page(layout_t *l) {
         // Reset geometry at a leading break without publishing an empty, unaddressable first page.
         if(l->visual && (l->pages || re_page_command_count(l->page)))
             failure(l,l->visit(l->ctx,l->pages++,l->page));
+        // 停在封页时，外层块退出前仍需访问装饰占位。/ Retain tracked borders until the outer boxes unwind on a stop.
+        if(l->err!=ESP_OK)return;
         re_arena_reset(&l->page_memory);
         l->page=NULL;
     }
@@ -1092,7 +1094,25 @@ static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
             inline_item(l,(inline_t){.node=id,.kind=I_MARK,.width=(uint16_t)min(b->w/3,g.advance*(count>=10?4:3)),
                               .ascent=g.ascent,.descent=g.descent,.note=(uint16_t)count});
         }
-        for(uint32_t c=n->first_child;c && l->err==ESP_OK;c=node(l,c)->next_sibling){
+        re_layout_flow_t *flow=l->m?l->m->flow:NULL;
+        if (flow && (id!=flow->container || l->measure_only || l->table_row)) flow=NULL;
+        uint32_t child=n->first_child;
+        if (flow && flow->start.child) {
+            const re_layout_mark_t *at=&flow->start;
+            child=at->child;
+            if (!node(l,child) || node(l,child)->parent!=id) failure(l,ESP_ERR_INVALID_STATE);
+            l->pages=at->page; l->y=at->edge; l->visual=at->visual;
+            l->float_x=at->float_x; l->float_bottom=at->float_bottom;
+            b->last_margin=at->margin; b->first_line=at->first; b->trim_indent=at->trim;
+            // 入口总在续页，不能把祖先的首页上边框再次搬到后一页。
+            // The overlap is a continuation, so never carry a newly opened ancestor top border forward.
+            for (unsigned i=1;i<l->depth;++i) l->stack[i].edge[0]=NULL;
+        }
+        for(uint32_t c=child;c && l->err==ESP_OK;c=node(l,c)->next_sibling){
+            if (flow && l->pages && !l->count && !l->rubies && !l->space_pending)
+                re_layout_record(flow,(re_layout_mark_t){.child=c,.page=l->pages,.edge=l->y,.visual=l->visual,
+                    .margin=b->last_margin,.first=b->first_line,.trim=b->trim_indent,
+                    .float_x=l->float_x,.float_bottom=l->float_bottom});
             walk(l,c,link,0,depth+1);
             // 退回单列时仍分隔相邻标签与数值。/ Keep adjacent labels and values separate in single-column fallback.
             if(d==RE_CSS_FLEX)flush(l,false);
@@ -1579,6 +1599,7 @@ esp_err_t re_layout_h(const re_dom_t *d,const re_css_styles_t *styles,uint16_t f
         for(uint32_t id=node(l,0)->first_child;id&&l->err==ESP_OK;id=node(l,id)->next_sibling)walk(l,id,0,0,1);
     }
     flush(l,false);
+    if (m && m->flow) m->flow->final=true;
     if(l->err==ESP_OK && l->visual){re_page_seal(l->page);failure(l,visit(ctx,l->pages,l->page));}
     esp_err_t err=l->err;
     re_arena_reset(&l->page_memory);re_arena_reset(&scratch);

@@ -235,6 +235,7 @@ static int e0470_page_turn_tick_us(void){return test_tick_us;}
 static void e0470_page_turn_set_tick_us(int us){test_tick_us=us;++test_tick_sets;}
 static int book_layout_page_image_count(unsigned page){return !test_hide_images&&test_types[s_chapter][page]?1:0;}
 static size_t book_layout_page_count(void){return 2;}
+static bool book_layout_pending(void){return false;}
 static unsigned book_chapter_count(void){return 2;}
 static bool app_settings_reader_hide_images(void){return test_hide_images;}
 static uint8_t app_settings_reader_full_pages(void){return test_full_pages;}

@@ -94,6 +94,14 @@ void book_layout_enable_replay_bank(bool enabled) {
 }
 static size_t s_bounded_page;
 static bool s_bounded_compat_breaks;
+enum { FIRST_PAGES=8, NEAR_PAGES=12, IDLE_PAGES=48, SEEK_PAGES=128 };
+static struct {
+    uint64_t font_key;
+    re_xp_cursor_t cursor;
+    uint32_t idle_pages;
+    bool idle_failed;
+} s_progress;
+static void cancel_progress(void);
 // 单章和分组共用页表；查页或旧正文偏移都选中各自拥有的 DOM。
 // Whole fragments and groups share the page table; page and legacy offsets select their owning DOM.
 static const native_part_t *native_part(size_t at,bool by_offset) {
@@ -105,7 +113,7 @@ static const native_part_t *native_part(size_t at,bool by_offset) {
     return &s_native[0];
 }
 static const re_page_t *native_page(size_t page) {
-    if (s_bounded_view.page) return page==s_bounded_page?s_bounded_view.page:NULL;
+    if (s_bounded_view.page && page==s_bounded_page) return s_bounded_view.page;
     const native_part_t *part=native_part(page,false);
     return page<=UINT32_MAX?re_chapter_page(&part->chapter,(uint32_t)(page-part->first)):NULL;
 }
@@ -450,8 +458,12 @@ static __attribute__((noinline)) bool valid_layout_rect(EpdRect rect) {
 }
 
 static void book_layout_free_active(void) {
+    cancel_progress();
+    memset(&s_progress,0,sizeof(s_progress));
+    s_bounded_compat_breaks=false;
     ++s_generation;
-    re_arena_reset(&s_bounded_view.storage);s_bounded_view.page=NULL;
+    re_arena_reset(&s_bounded_view.storage);
+    s_bounded_view=(re_chapter_view_t){0};
     for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i) {
         re_chapter_reset(&s_native[i].chapter);
         s_native[i]=(native_part_t){0};
@@ -1050,12 +1062,16 @@ static esp_err_t record_native_page_images(void *ctx,uint32_t index,const re_pag
     return err==ESP_OK && !done?ESP_ERR_INVALID_STATE:err;
 }
 
-static bool prepare_bounded_page(uint32_t page,bool compat_breaks) {
-    const re_chapter_options_t options={.metrics={.ctx=&s_native_fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+static re_layout_metrics_t replay_metrics(bool compat_breaks) {
+    return (re_layout_metrics_t){.ctx=&s_native_fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
         .horizontal_ink=reader_native_horizontal_ink,
         .vertical_advance=reader_native_vertical_advance,.vertical_ink=reader_native_vertical_ink,
         .hyphen=book_hyphen_en_breaks,.image=s_native_asset_count?bounded_image_dimensions:NULL,
-        .plain_no_paragraph_gap=compat_breaks?native_flow_no_paragraph_gap:NULL}};
+        .plain_no_paragraph_gap=compat_breaks?native_flow_no_paragraph_gap:NULL};
+}
+
+static bool prepare_bounded_page(uint32_t page,bool compat_breaks) {
+    const re_chapter_options_t options={.metrics=replay_metrics(compat_breaks)};
     if (re_chapter_materialize(&s_native[0].chapter,page,&options,&s_bounded_view)!=ESP_OK) return false;
     s_bounded_page=page;
     s_bounded_compat_breaks=compat_breaks;
@@ -1730,16 +1746,26 @@ static bool flow_anchor(const html_text_t *text,const char *anchor,size_t *out) 
     return true;
 }
 
-bool book_layout_active_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page) {
+static bool active_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page,
+                          bool prepare) {
     size_t at;
     if (!text || !offset || !page || text->utf8!=s_text || text->len!=s_len || !s_count ||
         px!=s_px || rect.x!=s_rect.x || rect.y!=s_rect.y || rect.width!=s_rect.width || rect.height!=s_rect.height ||
         !flow_anchor(text,anchor,&at)) return false;
+    if (prepare && !book_layout_ensure_offset(at)) return false;
     const size_t target=book_layout_page_for_offset(at);
-    if (!book_layout_page_ready(target)) return false;
+    if (prepare?!book_layout_prepare_page(target):!book_layout_page_ready(target)) return false;
     *page=target;
     *offset=at;
     return true;
+}
+
+bool book_layout_active_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page) {
+    return active_anchor(text,anchor,rect,px,offset,page,false);
+}
+
+bool book_layout_prepare_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page) {
+    return active_anchor(text,anchor,rect,px,offset,page,book_layout_pending());
 }
 
 bool book_layout_take_neighbor_flow(size_t fragment,const char *anchor,size_t *offset,html_text_t *out) {
@@ -1769,6 +1795,7 @@ bool book_layout_neighbor_ready(const re_doc_t *doc,uint16_t fragment,EpdRect re
 }
 
 void book_layout_prepare_neighbor_load(const re_doc_t *doc,size_t fragment,EpdRect rect,int px) {
+    cancel_progress();
     if (!s_neighbor.doc) return;
 #ifdef ESP_PLATFORM
     if (book_layout_neighbor_pending() && s_neighbor.doc==doc && s_neighbor.fragment==fragment && s_neighbor.whole) {
@@ -2158,6 +2185,18 @@ static bool hybrid_image_positions(const re_dom_t *dom) {
     return true;
 }
 
+// 先核对完整正文并保留书位表，再让可丢弃的绘制指令使用余量。失败时表随候选章一起回收。
+// Verify and reserve the whole coordinate bridge ahead of optional paint commands. Failed candidates own the discarded map.
+typedef struct {
+    const html_text_t *text;
+    re_position_map_t map;
+} prose_map_t;
+
+static esp_err_t prepare_prose_map(void *ctx,re_arena_t *storage,const re_dom_t *dom) {
+    prose_map_t *p=ctx;
+    return re_position_map_build(&p->map,storage,dom,p->text->utf8,(uint32_t)p->text->len,NULL,NULL);
+}
+
 static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t physical,const html_text_t *content,
                                 EpdRect rect,int px,int pitch,const re_doc_t *shadow) {
     const re_fragment_kind_t kind=re_doc_fragment_kind(doc);
@@ -2209,7 +2248,21 @@ static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t p
         loaded=ESP_OK;
     } else {
         book_layout_discard_neighbor();
+        // 仅冷开整章 EPUB 纯正文可分批。已完成的邻章、切片、混合章和插图章保留原事务。
+        // Batch cold whole EPUB prose only. Reuse complete neighbors and leave slices, hybrids and art intact.
+        prose_map_t prose={.text=content};
+        if (!shadow && !total && doc->format==RE_DOC_EPUB) {
+            options.first_pages=FIRST_PAGES;
+            options.prepare_prose=prepare_prose_map;
+            options.prepare_ctx=&prose;
+        }
         loaded=re_chapter_load(&s_native[0].chapter,doc,physical,RE_CHAPTER_WHOLE,&options);
+        if (loaded==ESP_OK && prose.map.count) {
+            s_native[0].map=prose.map;
+            mapped=true;
+        }
+        options.prepare_prose=NULL;
+        options.prepare_ctx=NULL;
     }
     // 无图整章可从原始流重建同一作者树，保留 CSS，不先降格到平铺投影。
     // A text-only whole chapter may rebuild the authored DOM and CSS instead of immediately degrading to projected text.
@@ -2254,6 +2307,10 @@ static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t p
         if (re_chapter_replay_index(&s_native[0].chapter,&options.metrics,record_native_page_images,NULL)!=ESP_OK) goto fallback;
     }
     if (by_index && !prepare_bounded_page(0,false)) goto fallback;
+    if (re_chapter_pending(&s_native[0].chapter)) {
+        s_progress.cursor=path;
+        s_progress.font_key=ttf_font_layout_key();
+    }
     s_native_fragment=fragment; s_native[0].physical=physical; s_native_doc=doc; s_native_hybrid=shadow!=NULL;
     s_native_strings=content->strings; s_native_strings_len=content->strings_len;
     s_count=pages;
@@ -3739,10 +3796,106 @@ bool book_layout_build_doc(const struct re_doc *doc,uint16_t fragment,const html
     return book_layout_build_hybrid_doc(doc,NULL,fragment,content,rect,px);
 }
 
+/* ---- 整章正文续排 / Incremental whole-chapter prose ---- */
+
 size_t book_layout_page_count(void) { return s_count; }
 
+bool book_layout_pending(void) {
+    return re_chapter_pending(&s_native[0].chapter);
+}
+
+typedef struct {
+    re_xp_cursor_t cursor;
+    uint32_t previous;
+} page_mapping_t;
+
+static bool map_next_page(void *ctx,const re_page_t *page,uint32_t *byte) {
+    page_mapping_t *m=ctx;
+    const native_part_t *part=&s_native[0];
+    re_xpointer_t start;
+    if (!re_page_start(page,&start) ||
+        !restore_offset(re_page_dom(page),&start,part->physical,&part->map,NULL,0,byte,&m->cursor) ||
+        *byte<=m->previous || *byte>=s_len) return false;
+    m->previous=*byte;
+    return true;
+}
+
+static bool append_pages(uint32_t pages,const re_work_guard_t *guard) {
+    if (!s_count || s_progress.font_key!=ttf_font_layout_key()) return false;
+    re_chapter_t *chapter=&s_native[0].chapter;
+    page_mapping_t map={.cursor=s_progress.cursor,.previous=re_chapter_page_byte(chapter,s_count-1)};
+    re_chapter_options_t options={.metrics=replay_metrics(false)};
+    if (guard) {
+        options.metrics.guard=guard;
+        options.cancelled=guard->cancelled;
+        options.cancel_ctx=guard->ctx;
+    }
+    if (re_chapter_extend(chapter,&options,pages,map_next_page,&map)!=ESP_OK) return false;
+    s_progress.cursor=map.cursor;
+    s_count=re_chapter_page_count(chapter);
+    s_progress.idle_failed=false;
+    return true;
+}
+
+#ifdef ESP_PLATFORM
+// 让路时仅有私有的段落状态和未提交的尾部。UI 可以读取旧页，换章、重排和前台续排先收回任务。
+// Only private layout state and an unpublished suffix span yields. Reap before replacement, reflow or foreground extension.
+static bool extend_idle(bool (*checkpoint)(void *),void *ctx) {
+    const re_work_guard_t guard={.cancelled=checkpoint,.ctx=ctx};
+    return append_pages(s_progress.idle_pages,&guard);
+}
+#endif
+
+static void cancel_progress(void) {
+#ifdef ESP_PLATFORM
+    if (reader_neighbor_parked(extend_idle)) reader_neighbor_cancel();
+#endif
+}
+
+bool book_layout_progress_idle(size_t visible_page) {
+    if (!book_layout_pending() || visible_page>=s_count-1 || s_progress.idle_failed ||
+        book_layout_neighbor_pending()) return false;
+    if (s_progress.font_key!=ttf_font_layout_key()) {
+        cancel_progress();
+        return false;
+    }
+    // 余下可读页不足首批时先交付小批。余量足时减少重复的段首度量，仍按原时限让路。
+    // Publish sooner near the frontier. Farther out, amortize overlap while keeping the same yield deadline.
+    const uint32_t pages=s_count-2-visible_page<FIRST_PAGES?NEAR_PAGES:IDLE_PAGES;
+#ifdef ESP_PLATFORM
+    if (!reader_neighbor_parked(extend_idle)) s_progress.idle_pages=pages;
+    const esp_err_t err=reader_neighbor_step(extend_idle);
+    if (err==ESP_ERR_NOT_FINISHED) return true;
+    if (err==ESP_ERR_INVALID_STATE) return false;
+    s_progress.idle_failed=err!=ESP_OK;
+#else
+    s_progress.idle_failed=!append_pages(pages,NULL);
+#endif
+    return !s_progress.idle_failed;
+}
+
+bool book_layout_ensure_offset(size_t offset) {
+    while (book_layout_pending()) {
+        const size_t at=book_layout_page_start_offset(s_count-1);
+        if (offset<at) break;
+        cancel_progress();
+        // 估算值只定本轮工作量。跳转必须等到严格晚于目标的页首或真实章尾。
+        // Estimate work only. A landing still requires a strictly later start or a confirmed end.
+        uint32_t batch=RE_CHAPTER_PAGE_LIMIT;
+        if (offset<s_len) {
+            const uint64_t delta=(uint64_t)(offset-at)*(s_count-1)/(at?at:1u);
+            batch=delta>SEEK_PAGES?SEEK_PAGES:delta<FIRST_PAGES?FIRST_PAGES:(uint32_t)delta;
+        }
+        if (!append_pages(batch,NULL)) return false;
+    }
+    return true;
+}
+
 size_t book_layout_page_start_offset(size_t page) {
-    if (page>=s_count) return s_len;
+    if (page>=s_count) {
+        if (!book_layout_pending()) return s_len;
+        page=s_count-1;
+    }
     if (!s_pages) {
         const native_part_t *part=native_part(page,false);
         return re_chapter_page_byte(&part->chapter,(uint32_t)(page-part->first));
@@ -3766,8 +3919,8 @@ const char *book_layout_native_image_path(size_t page,unsigned slot) {
 }
 
 bool book_layout_page_ready(size_t page) {
-    if (page>=s_count) return false;
-    return !s_bounded_view.page || page==s_bounded_page;
+    if (page>=s_count || (page+1==s_count && book_layout_pending())) return false;
+    return s_pages || native_page(page);
 }
 
 bool book_layout_can_prefetch_page(size_t page) {
@@ -3780,16 +3933,22 @@ int book_layout_prefetch_step(size_t page) {
 }
 
 bool book_layout_prepare_page(size_t page) {
-    if (page>=s_count) return false;
-    if (s_bounded_view.page && page!=s_bounded_page) {
-        if (!prepare_bounded_page((uint32_t)page,s_bounded_compat_breaks)) return false;
-        ++s_generation;
+    if (page>=PAGE_MAX) return false;
+    while (page+1>=s_count && book_layout_pending()) {
+        cancel_progress();
+        const size_t needed=page+2-s_count;
+        if (!append_pages(needed<FIRST_PAGES?FIRST_PAGES:(uint32_t)needed,NULL)) return false;
     }
+    if (page>=s_count) return false;
+    if (s_pages || native_page(page)) return true;
+    cancel_progress();
+    if (!prepare_bounded_page((uint32_t)page,s_bounded_compat_breaks)) return false;
+    ++s_generation;
     return true;
 }
 
 bool book_layout_uses_native(size_t page) {
-    return s_bounded_view.page?page<s_count:native_page(page)!=NULL;
+    return page<s_count && !s_pages;
 }
 
 bool book_layout_native_images(size_t page) {
@@ -3985,6 +4144,7 @@ bool book_layout_native_range(uint16_t fragment,const re_xpointer_t *start,const
 }
 
 size_t book_layout_page_for_offset(size_t off) {
+    if (book_layout_pending() && off>=book_layout_page_start_offset(s_count-1)) return SIZE_MAX;
     size_t lo = 0, hi = s_count;
     while (lo + 1 < hi) {
         size_t mid = lo + (hi - lo) / 2;
@@ -4062,6 +4222,8 @@ void book_layout_memory_stats(reader_memory_stats_t *stats) {
     book_layout_visit_allocations(count_layout_bytes,&stats->layout);
     for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i)
         stats->layout += s_native[i].chapter.storage.committed;
-    stats->layout += s_bounded_view.storage.committed+s_neighbor.chapter.storage.committed;
+    stats->layout += s_neighbor.chapter.storage.committed;
+    if (!s_bounded_view.storage.bank || !s_bounded_view.storage.bank->borrowed_slots)
+        stats->layout += s_bounded_view.storage.committed;
 }
 #endif

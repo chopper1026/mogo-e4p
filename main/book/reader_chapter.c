@@ -68,7 +68,8 @@ reader_chapter_result_t reader_chapter_apply_locked(reader_session_t *session,
                                                    EpdRect rect, int px,
                                                    const reader_chapter_rollback_t *rollback) {
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
-    bool applied=reader_session_build_flat_candidate(session,&candidate->content,candidate->fragment,rect,px);
+    bool applied=reader_session_build_flat_candidate(session,&candidate->content,candidate->fragment,rect,px) &&
+        book_layout_ensure_offset(candidate->last_page?SIZE_MAX:candidate->landing);
 #else
     bool applied=reader_session_build_layout(session,&candidate->content,rect,px);
 #endif

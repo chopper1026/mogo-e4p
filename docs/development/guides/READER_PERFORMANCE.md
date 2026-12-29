@@ -32,8 +32,8 @@ With an intact directory, the EPUB reader tries exact member paths, then a uniqu
 横排章首空行遇到分页时，若当前页没有绘制指令，阅读器从新页顶开始排首段，避免空页缺少书位而触发整章兼容排版。原书样式得以保留，页数可能随之改变。正文中的分页、插图和装饰仍按原规则处理。
 On a horizontal break before any paint commands, the first paragraph starts at the fresh page top. This avoids retrying the chapter in compatibility layout because of a missing first position. Keeping authored styling can change the page count. Interior breaks, illustrations and decorations keep their existing behavior.
 
-两端对齐的长章可能为每个汉字生成一条指令。封页副本把能无损表示的文字指令从 28 字节缩为 16 字节，每个混合编码段另用 8 字节位图。其他指令原样保存。重放不分配内存。普通章仍共用 4 MiB 的章树、样式和页面预算；若仍无法保留所有页面，索引模式下翻到后段仍可能需要从章首重排。测量时应分别比较进入章节、按旧书位续读和连续翻页。
-Justified prose can emit one command per ideograph. Retained pages store eligible text commands losslessly in 16 bytes instead of 28, with an 8-byte bitmap per packed block. Other records stay intact. Replay allocates no memory. The normal chapter budget remains 4 MiB shared by the DOM, styles and pages. If full retention still fails, an indexed turn may lay out the chapter from its start. Measure chapter entry, resume by legacy byte and consecutive turns separately.
+两端对齐的长章可能为每个汉字生成一条指令。封页副本把能无损表示的文字指令从 28 字节缩为 16 字节，每个混合编码段另用 8 字节位图。其他指令原样保存。重放不分配内存。普通章仍共用 4 MiB 的章树、样式和页面预算；非分批章在索引模式下翻到后段仍可能需要从章首重排。测量时应分别比较进入章节、按旧书位续读和连续翻页。
+Justified prose can emit one command per ideograph. Retained pages store eligible text commands losslessly in 16 bytes instead of 28, with an 8-byte bitmap per packed block. Other records stay intact. Replay allocates no memory. The normal chapter budget remains 4 MiB shared by the DOM, styles and pages. An indexed turn in a non-batched chapter may still lay out the chapter from its start. Measure chapter entry, resume by legacy byte and consecutive turns separately.
 
 长章即使未达字节上限，也可能先耗尽全局 64 笔分配记录。普通整章按需扩块，详见[内存管理](../designs/MEMORY_MANAGEMENT.md)。评估时同时检查登记失败、可用内存、每页就绪状态与重排耗时。页数本身不是降级条件。
 A chapter can exhaust the shared 64 allocation records before reaching the byte limit. Whole chapters grow their blocks as described in [memory management](../designs/MEMORY_MANAGEMENT.md). Check tracking failures, available memory, page readiness and layout time together. Page count alone does not trigger fallback.
@@ -228,6 +228,20 @@ Page observation allocates nothing, performs no storage IO and retains no text b
 
 `controls` 覆盖全屏/窗口化翻页、跨章边界、字号与间距重排、正文点击、缓存接管后的时钟及缩进长按。当前章和当前页属于 `reader_session.position`；解析候选失败不会替换位置，成功加载与重排仍由 UI 按原顺序提交。进度文件继续使用章节和字节偏移，布局页码不作为持久位置。
 `controls` covers full-screen/windowed turns, chapter boundaries, size/spacing reflow, body taps, cached-page clocks and indent holds. The current chapter and page belong to `reader_session.position`; failed parse candidates never replace position, and the UI commits successful loads and reflows in the existing order. Progress files retain chapter and byte offsets rather than layout page numbers.
+
+### EPUB 长章分批排版 / Batched pagination for long EPUB chapters
+
+只有未命中完整试排的 EPUB 整章原书布局才尝试分批。先验证书源、样式和全章旧正文映射。规范正文至少 32 KiB，沿唯一的外层包装块找到至少 64 个直接段落块（`p` 或 `div`）。短章、单个长段、切片、混合章、图文、表格、列表、保留换行和连续空白可能造成无书位页的章节沿用原路径。首批密度若提示接近 4,096 页上限，先核验至章尾。估算值只用于安排工作量。
+Only cold whole authored EPUB chapters qualify. Verify the source, styles and full legacy text map first. Require at least 32 KiB of normalized text and 64 direct paragraph blocks (`p` or `div`) after descending single wrappers. Short chapters, a single long paragraph, slices, hybrids, art, tables, lists, preserved line breaks and risky runs of blank lines keep the existing path. If initial density approaches the 4,096-page limit, verify to EOF before handoff. Estimates guide scheduling only.
+
+首批目标为 8 页。未到章末时最后一个页首只用于确定前一页的结束位置。翻页到达边界时先补排，再移动书位。普通顺翻优先预绘同章下一帧。距上次翻页至少 200 ms 且没有输入或写卡冲突时，空闲任务按每轮约 4 ms 让路。前方可读页不足 8 页时目标为 12 页，否则为 48 页。单段跨页且缺少新恢复点时允许超出目标。回翻接近真实章首时可优先准备上一章。
+The initial target is eight pages. Until EOF, the last start only establishes the previous page's end. A turn at that boundary extends layout before moving the reading position. Prepaint takes priority. At least 200 ms after a turn, with no input or card writer waiting, the worker yields at checkpoints targeting 4 ms per grant. Batches target 12 pages with fewer than eight readable pages ahead and 48 otherwise. An unbroken paragraph may exceed the target to reach a safe restart point. Reverse turns near the true start may prepare the previous chapter first.
+
+跨批只保留段间恢复点。每批核对页首和原文字节后一起发布。输入打断时可在检查点暂停，前台需要同一任务或替换布局时先撤销未交付的部分。普通追加不改变布局代次。页码槽的总数暂为 `--`，章节滑杆按 UTF-8 正文字节百分比跳转，单次手势保持同一单位。全书进度、书签与续读仍用原坐标。反向进入末页必须排到真实章尾。
+Between batches, retain only block restart information. Publish a batch after validating page origins and legacy bytes. Pause at checkpoints, cancelling unpublished work before foreground use or layout replacement. An append preserves the layout generation. Until completion the page counter shows `--` for the total. The chapter slider maps percentages to UTF-8 bytes and keeps its units for the entire gesture. Book progress, bookmarks and resume keep existing coordinates. Reverse entry requires the actual last page.
+
+测量时分别记录冷开章首、复用邻章、进入章中或章尾、首次越过已知边界及分页完成。宿主用 `reader_neighbor`、`reader_engine_torture` 和 `reader_native_gallery` 对照完整排版。设备还需测量输入响应、推屏、TF 竞争及最大内存占用。
+Measure cold entry, neighbor reuse, mid-chapter and last-page entry, the first frontier crossing and completion separately. Host suites compare results against whole pagination. Input response, panel refresh, card contention and peak memory still need device measurements.
 
 ### 同章预绘与邻章试排 / Page prepaint and neighbor trials
 

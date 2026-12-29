@@ -302,7 +302,23 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
     const bool plain_title=l->geo->uniform_plain && n->tag==RE_TAG_H3;
     if(plain_title)l->indent=0;
     if(heading){l->heading=id;l->align=vprop(l,id,RE_CSS_TEXT_ALIGN);}
-    for(uint32_t c=n->first_child;c&&l->err==ESP_OK;c=node(l,c)->next_sibling)walk(l,c,link,depth+1);
+    re_layout_flow_t *flow=l->metrics?l->metrics->flow:NULL;
+    if (flow && id!=flow->container) flow=NULL;
+    uint32_t child=n->first_child;
+    if (flow && flow->start.child) {
+        const re_layout_mark_t *at=&flow->start;
+        child=at->child;
+        if (!node(l,child) || node(l,child)->parent!=id) { fail(l,ESP_ERR_INVALID_STATE); return; }
+        l->page_no=at->page; l->right=at->edge; l->count=at->visual;
+        l->pending=at->margin; l->first_column=at->first;
+    }
+    for(uint32_t c=child;c&&l->err==ESP_OK;c=node(l,c)->next_sibling) {
+        // 只在没有未排列、待定空格和标题占位时记录。/ Never split a column, deferred space or heading box.
+        if (flow && l->page_no && !l->n && !l->space && !l->heading && !l->heading_box)
+            re_layout_record(flow,(re_layout_mark_t){.child=c,.page=l->page_no,.edge=l->right,
+                .visual=l->count,.margin=l->pending,.first=l->first_column});
+        walk(l,c,link,depth+1);
+    }
     if(block)flush(l);
     if(heading){
         if(l->heading_box)l->right-=HEADING_SIDE;
@@ -338,7 +354,9 @@ esp_err_t re_layout_v(const re_dom_t *d,const re_css_styles_t *styles,uint16_t f
     l->page_arena.bank=g->bounded_recovery?g->replay_bank:NULL;
     start(l);
     for(uint32_t c=node(l,0)->first_child;c&&l->err==ESP_OK;c=node(l,c)->next_sibling)walk(l,c,0,1);
-    flush(l);send(l,false);
+    flush(l);
+    if (m && m->flow) m->flow->final=true;
+    send(l,false);
     esp_err_t err=l->err;
     re_arena_reset(&l->page_arena);re_arena_reset(&temporary);
     return err;

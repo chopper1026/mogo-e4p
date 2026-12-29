@@ -183,7 +183,7 @@ def make_neighbor_epub(path):
     with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_DEFLATED) as book:
         book.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
         book.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
-        names = ['large', 'small', 'oversize', 'verified', 'beyond']
+        names = ['large', 'small', 'oversize', 'verified', 'beyond', 'blank']
         manifest = ''.join(f'<item id="{n}" href="{n}.xhtml" media-type="application/xhtml+xml"/>' for n in names)
         manifest += '<item id="art" href="art.png" media-type="image/png"/>'
         book.writestr('art.png', png(42, 50) + bytes(50000))
@@ -194,6 +194,9 @@ def make_neighbor_epub(path):
         body = '<html><body><div>' + ''.join(parts) + '</div></body></html>'
         assert 320*1024 < len(body.encode()) < 512*1024
         book.writestr('large.xhtml', body)
+        # 后半章有整页空白，只有回退排版才能为每页找到旧书位。
+        # A full blank page late in the chapter requires fallback before publishing any pages.
+        book.writestr('blank.xhtml', '<html><body>' + parts[0] + '<p><br/></p>'*100 + parts[1] + '</body></html>')
         book.writestr('small.xhtml', '<html><body><p>Quiet morning.</p></body></html>')
         book.writestr('oversize.xhtml', '<html><body>' + ''.join(parts*2) + '</body></html>')
         verified = '<html><body>' + long_compat_paragraphs() + '</body></html>'

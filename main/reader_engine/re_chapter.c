@@ -22,7 +22,18 @@ _Static_assert(sizeof(slot_t)==sizeof(void*)+2u*sizeof(uint32_t),"page slot must
 static uint32_t local_offset(const slot_t *s) {
     return s->origin>=ORIGIN_EXTENDED?s->value:s->origin>>ORIGIN_NODE_BITS;
 }
+// 固定页表与稀疏段间位置先于页指令准入，避免驻留不足时整章重排。
+// Admit a fixed index and sparse block positions up front so command pressure never forces a second pass.
+enum { MARK_STEP=4 };
+typedef struct {
+    re_layout_mark_t resume;
+    re_arena_bank_t views;
+    re_layout_mark_t *marks[RE_CHAPTER_PAGE_LIMIT/PAGE_GROUP];
+    uint32_t container;
+    bool pending,index_only;
+} progress_t;
 struct re_chapter_data {
+    progress_t *progress;
     const re_dom_t *dom;
     const re_css_styles_t *styles;
     slot_t *slots[RE_CHAPTER_PAGE_LIMIT/PAGE_GROUP];
@@ -36,26 +47,62 @@ typedef struct {
     re_chapter_data_t *data;
     const re_chapter_options_t *opts;
     bool index_only, retention_failed;
+    re_layout_flow_t *flow;
+    re_chapter_map_fn map;
+    void *map_ctx;
+    uint32_t next,limit;
+    bool paused;
 } builder_t;
 static slot_t *slot(const re_chapter_data_t *d,uint32_t page){return &d->slots[page/PAGE_GROUP][page%PAGE_GROUP];}
+static bool matches_start(const re_chapter_data_t *data,uint32_t page,const re_page_t *source);
+static re_layout_mark_t *mark_for(const progress_t *progress,uint32_t page) {
+    return &progress->marks[page/PAGE_GROUP][(page%PAGE_GROUP)/MARK_STEP];
+}
 static esp_err_t retain_page(void *ctx,uint32_t page,const re_page_t *source){
     builder_t *b=ctx;
     if(b->opts->cancelled&&b->opts->cancelled(b->opts->cancel_ctx))return ESP_ERR_NOT_FINISHED;
+    re_layout_flow_t *flow=b->flow;
+    if (flow && page<b->data->count) {
+        // 重叠首张可能从半页开始。其余重放页必须与已提交的页首一致。
+        // The first overlap can be partial. All later overlaps must match published origins.
+        return page==flow->start.page || matches_start(b->data,page,source)?ESP_OK:ESP_ERR_INVALID_STATE;
+    }
+    if (page!=(flow?b->next:b->data->count)) return ESP_ERR_INVALID_STATE;
     if(page>=RE_CHAPTER_PAGE_LIMIT)return ESP_ERR_INVALID_SIZE;
-    if(page%PAGE_GROUP==0){
+    if(!flow && page%PAGE_GROUP==0){
         slot_t *entries=re_arena_calloc(b->memory,PAGE_GROUP,sizeof(*entries));
         if(!entries){b->retention_failed=true;return ESP_ERR_NO_MEM;}
         b->data->slots[page/PAGE_GROUP]=entries;
     }
     slot_t *e=slot(b->data,page);
     esp_err_t err=b->index_only?ESP_OK:re_page_clone(b->memory,source,&e->page);
+    if (flow && err==ESP_ERR_NO_MEM) {
+        // clone 已撤销未完成的复制，保留先前指令，后续只追加索引。
+        // Clone already rewound the failed copy. Keep earlier commands and append only origins from here.
+        b->index_only=true;
+        err=ESP_OK;
+    }
     if(err==ESP_OK){
+        if (b->index_only) e->page=NULL;
         uint32_t offset=0;
         const uint32_t node=re_page_start_node(source,&offset);
         const bool extended=offset>=(ORIGIN_EXTENDED>>ORIGIN_NODE_BITS);
         e->origin=node|(extended?ORIGIN_EXTENDED:offset<<ORIGIN_NODE_BITS);
         e->value=extended?offset:RE_DOM_NO_OFFSET;
-        b->data->count=page+1;
+        if (!flow) b->data->count=page+1;
+        else {
+            if (b->map && (extended || !b->map(b->map_ctx,source,&e->value))) return ESP_ERR_INVALID_STATE;
+            if (!(page%MARK_STEP))
+                *mark_for(b->data->progress,page)=flow->latest.page<page?flow->latest:flow->prior;
+            b->next=page+1;
+            // 超长段落跨越多个批次时继续向前，直到取得新的近端恢复点，避免反复重排同一段。
+            // Pass a long unbroken block once instead of restarting each batch at the same distant boundary.
+            if (!flow->final && b->next>=b->limit && b->next<RE_CHAPTER_PAGE_LIMIT &&
+                flow->latest.child!=flow->start.child && page-flow->latest.page<=2u) {
+                b->paused=true;
+                return ESP_ERR_NOT_FINISHED;
+            }
+        }
     } else b->retention_failed=true;
     return err;
 }
@@ -134,6 +181,133 @@ static esp_err_t paginate(const re_chapter_data_t *data,const re_layout_metrics_
     return data->vertical?re_layout_v(dom,styles,fragment,&data->geometry,metrics,visit,ctx):
                           re_layout_h(dom,styles,fragment,NULL,&data->geometry,metrics,visit,ctx);
 }
+// 逐层跳过唯一的正文包装块。仅接纳有足够直接段落的整章，图片仍走完整的尺寸与坐标验证。
+// Descend sole wrappers and require enough direct paragraphs. Keep illustrated chapters on full geometry verification.
+static uint32_t prose_container(const re_chapter_data_t *d) {
+    const re_dom_t *dom=d->dom;
+    uint32_t parent=re_dom_body(dom);
+    if (!parent || d->geometry.window.first || d->geometry.bounded_recovery || re_dom_is_slice(dom) ||
+        re_dom_text_bytes(dom)<32u*1024u) return 0;
+    // 空白页、独立标记和保留换行可能没有可用的正文页首。这样的章须先验证全部页再交接。
+    // Blank pages, standalone markers and preserved breaks can lack a text origin. Verify all pages up front in those cases.
+    unsigned breaks=0,forced=0;
+    for (uint32_t i=1;i<re_dom_count(dom);++i) {
+        const re_node_t *n=re_dom_node(dom,i);
+        if (n->tag==RE_TAG_IMG || n->tag==RE_TAG_IMAGE || n->tag==RE_TAG_SVG || n->tag==RE_TAG_HR ||
+            (n->flags&RE_NODE_PROJECTED_IMAGE)) return 0;
+        if (n->flags&RE_NODE_HIDDEN) continue;
+        const re_style_t *style=re_css_style(d->styles,i);
+        const int display=style->value[RE_CSS_DISPLAY],ws=style->value[RE_CSS_WHITE_SPACE];
+        if (display==RE_CSS_NONE) continue;
+        if ((display!=RE_CSS_BLOCK && display!=RE_CSS_INLINE && display!=RE_CSS_INLINE_BLOCK) ||
+            (ws!=RE_CSS_WS_NORMAL && ws!=RE_CSS_WS_NOWRAP)) return 0;
+        if (n->tag==RE_TAG_BR && ++breaks>2u) return 0;
+        if (n->tag==RE_TAG_TEXT) {
+            const char *text=re_dom_text(dom,i);
+            if (re_indent_start(text,n->text_len,ws)<n->text_len) breaks=0;
+            else for (uint32_t j=0;j<n->text_len;++j) if ((unsigned char)text[j]>0x20u) return 0;
+        } else if (style->value[RE_CSS_BREAK_BEFORE]==RE_CSS_BREAK_ALWAYS ||
+                   style->value[RE_CSS_BREAK_AFTER]==RE_CSS_BREAK_ALWAYS) {
+            if (++forced>=RE_CHAPTER_PAGE_LIMIT) return 0;
+        }
+    }
+    while (re_css_style(d->styles,parent)->value[RE_CSS_DISPLAY]==RE_CSS_BLOCK) {
+        uint32_t children=0,wrapper=0,blocks=0;
+        for (uint32_t i=re_dom_node(dom,parent)->first_child;i;i=re_dom_node(dom,i)->next_sibling) {
+            const re_node_t *n=re_dom_node(dom,i);
+            if (n->tag==RE_TAG_TEXT) {
+                const char *text=re_dom_text(dom,i);
+                uint32_t j=0;
+                while (j<n->text_len && (unsigned char)text[j]<=' ') ++j;
+                if (j==n->text_len) continue;
+            }
+            ++children;
+            if (re_css_style(d->styles,i)->value[RE_CSS_DISPLAY]!=RE_CSS_BLOCK) continue;
+            if (n->tag==RE_TAG_P || n->tag==RE_TAG_DIV) ++blocks;
+            if (n->tag==RE_TAG_DIV || n->tag==RE_TAG_SECTION || n->tag==RE_TAG_ARTICLE || n->tag==RE_TAG_MAIN)
+                wrapper=i;
+        }
+        if (blocks>=64) return blocks<RE_CHAPTER_PAGE_LIMIT?parent:0;
+        if (children!=1 || !wrapper) break;
+        parent=wrapper;
+    }
+    return 0;
+}
+
+// 首页密度提示接近页数上限时在交接前核对至章尾，不用估算值作页码或书位。
+// If initial density suggests a near-limit chapter, verify to EOF before handoff. Never use the estimate as a page or position.
+static bool near_page_limit(const re_chapter_data_t *d) {
+    if (!d->progress->pending || d->count<2) return false;
+    const slot_t *last=slot(d,d->count-1);
+    const uint32_t offset=re_dom_text_offset(d->dom,last->origin&ORIGIN_NODE_MASK);
+    if (offset==RE_DOM_NO_OFFSET) return true;
+    const uint64_t bytes=(uint64_t)offset+local_offset(last);
+    return (uint64_t)re_dom_text_bytes(d->dom)*(d->count-1)>=bytes*(RE_CHAPTER_PAGE_LIMIT*7u/8u);
+}
+
+static bool reserve_progress(re_arena_t *memory,re_chapter_data_t *d,uint32_t container) {
+    const re_arena_mark_t before=re_arena_mark(memory);
+    progress_t *p=re_arena_calloc(memory,1,sizeof(*p));
+    if (!p) return false;
+    for (unsigned i=0;i<RE_CHAPTER_PAGE_LIMIT/PAGE_GROUP;++i) {
+        d->slots[i]=re_arena_calloc(memory,PAGE_GROUP,sizeof(slot_t));
+        p->marks[i]=re_arena_calloc(memory,PAGE_GROUP/MARK_STEP,sizeof(re_layout_mark_t));
+        if (!d->slots[i] || !p->marks[i]) {
+            re_arena_rewind(memory,before);
+            return false;
+        }
+    }
+    // 尾页命令不足时，旧页与候选必须能够同时存在。两个小块计入本章总预算。
+    // Budget two regular views inside the chapter so replacing an indexed page can preserve the old one.
+    if (!re_arena_bank_borrow(&p->views,memory,2u*RE_ARENA_BLOCK_SMALL)) {
+        re_arena_rewind(memory,before);
+        return false;
+    }
+    // 4 MiB 章的后续指令优先按 128 KiB 申请，避免吃满全局 64 笔登记。碎片时仍可缩块。
+    // Prefer 128 KiB spans for the suffix of a full-budget chapter to spare ledger slots. Fragmented grants can shrink.
+    if (memory->budget==RE_ARENA_CHAPTER_BUDGET) memory->block_bytes=2u*RE_ARENA_BLOCK_LARGE;
+    p->container=container;
+    p->pending=true;
+    d->progress=p;
+    return true;
+}
+
+static esp_err_t extend_pages(re_arena_t *memory,re_chapter_data_t *d,const re_chapter_options_t *options,
+                              uint32_t pages,re_chapter_map_fn map,void *ctx) {
+    progress_t *p=d->progress;
+    re_layout_flow_t flow={.container=p->container,.start=p->resume,.latest=p->resume};
+    re_layout_metrics_t metrics=options->metrics;
+    metrics.flow=&flow;
+    const re_arena_mark_t before=re_arena_mark(memory);
+    builder_t b={.memory=memory,.data=d,.opts=options,.flow=&flow,.index_only=p->index_only,
+        .next=d->count,.limit=pages>RE_CHAPTER_PAGE_LIMIT-d->count?RE_CHAPTER_PAGE_LIMIT:d->count+pages,
+        .map=map,.map_ctx=ctx};
+    esp_err_t err=paginate(d,&metrics,retain_page,&b);
+    if (err==ESP_ERR_NOT_FINISHED && b.paused) err=ESP_OK;
+    if (err!=ESP_OK) {
+        re_arena_rewind(memory,before);
+        return err;
+    }
+    // 包括让路期间，外部始终只看到此前核验的前缀。新指令与旧字节一起发布。
+    // Readers see only the former prefix during every yield. Publish commands and legacy bytes together.
+    p->resume=flow.latest;
+    p->index_only=b.index_only;
+    p->pending=b.paused;
+    d->count=b.next;
+    return ESP_OK;
+}
+
+bool re_chapter_pending(const re_chapter_t *chapter) {
+    return chapter && chapter->data && chapter->data->progress && chapter->data->progress->pending;
+}
+
+esp_err_t re_chapter_extend(re_chapter_t *chapter,const re_chapter_options_t *options,uint32_t pages,
+                            re_chapter_map_fn map,void *ctx) {
+    if (!chapter || !chapter->data || !options || !pages) return ESP_ERR_INVALID_ARG;
+    if (!re_chapter_pending(chapter)) return ESP_OK;
+    return extend_pages(&chapter->storage,chapter->data,options,pages,map,ctx);
+}
+
 // 共同的唯一发布点；封装页失败时归还整份候选章。/ The single publish point reclaims the whole candidate if sealing pages fails.
 static esp_err_t finish(re_chapter_t *chapter,re_arena_t *work,const re_doc_t *doc,uint16_t fragment,
     const re_html_slice_t *meta,re_arena_t *head_storage,const re_dom_t *head,const re_chapter_options_t *opts,
@@ -147,8 +321,18 @@ static esp_err_t finish(re_chapter_t *chapter,re_arena_t *work,const re_doc_t *d
         *data=(re_chapter_data_t){.dom=dom,.styles=styles,.fragment=fragment,.slice=meta->index,.slice_count=meta->count,
             .source_begin=meta->source_start,.source_end=meta->source_end,.vertical=opts->vertical,.geometry=opts->geometry};
         builder_t b={.memory=work,.data=data,.opts=opts,.index_only=opts->index_only};
+        const uint32_t container=opts->first_pages && doc && doc->format==RE_DOC_EPUB && !doc->hybrid &&
+            !target && opts->index_on_pressure && !opts->index_only?prose_container(data):0;
+        if (container && opts->prepare_prose) err=opts->prepare_prose(opts->prepare_ctx,work,dom);
         const re_arena_mark_t before=re_arena_mark(work);
-        err=paginate(data,&opts->metrics,retain_page,&b);
+        if (err==ESP_OK && container) {
+            if (reserve_progress(work,data,container)) {
+                err=extend_pages(work,data,opts,opts->first_pages,NULL,NULL);
+                if (err==ESP_OK && near_page_limit(data))
+                    err=extend_pages(work,data,opts,RE_CHAPTER_PAGE_LIMIT,NULL,NULL);
+            } else err=ESP_ERR_NO_MEM;
+            b.retention_failed=err==ESP_ERR_NO_MEM;
+        } else if (err==ESP_OK) err=paginate(data,&opts->metrics,retain_page,&b);
         if (b.retention_failed && opts->index_on_pressure && !b.index_only) {
             // 只释放未发布的页，复用已校验的 DOM、样式和源坐标；不重新打开书源。
             // Reclaim unpublished pages only. Retry with the verified DOM, styles and coordinates without reopening the source.
@@ -156,6 +340,7 @@ static esp_err_t finish(re_chapter_t *chapter,re_arena_t *work,const re_doc_t *d
             work->block_bytes=RE_ARENA_BLOCK_SMALL;
             // 次轮从第 0 页重新登记每组；只访问新 count 内的索引。
             // The next pass replaces each group from page zero; only slots below the new count are accessible.
+            data->progress=NULL;
             data->count=0;
             b.index_only=true;
             err=paginate(data,&opts->metrics,retain_page,&b);
@@ -320,6 +505,7 @@ static esp_err_t replay_index_page(void *ctx,uint32_t page,const re_page_t *sour
 esp_err_t re_chapter_replay_index(const re_chapter_t *chapter,const re_layout_metrics_t *metrics,
                                   re_layout_page_fn visit,void *ctx) {
     if (!re_chapter_page_count(chapter) || !metrics || !visit) return ESP_ERR_INVALID_ARG;
+    if (re_chapter_pending(chapter)) return ESP_ERR_NOT_FINISHED;
     index_replay_t r={.data=chapter->data,.visit=visit,.ctx=ctx};
     esp_err_t err=paginate(r.data,metrics,replay_index_page,&r);
     return err==ESP_OK && r.count!=r.data->count?ESP_ERR_INVALID_STATE:err;
@@ -330,7 +516,16 @@ static esp_err_t materialize_page(void *ctx,uint32_t page,const re_page_t *sourc
     if (m->opts->cancelled && m->opts->cancelled(m->opts->cancel_ctx)) return ESP_ERR_NOT_FINISHED;
     if (page!=m->wanted) return ESP_OK;
     if (!matches_start(m->data,page,source)) return ESP_ERR_INVALID_STATE;
-    const esp_err_t err=re_page_clone(&m->next.storage,source,&m->next.page);
+    const size_t budget=m->next.storage.budget;
+    if (m->data->progress && budget>RE_ARENA_BLOCK_SMALL) m->next.storage.budget=RE_ARENA_BLOCK_SMALL;
+    esp_err_t err=re_page_clone(&m->next.storage,source,&m->next.page);
+    m->next.storage.budget=budget;
+    if (err==ESP_ERR_NO_MEM && m->data->progress && m->next.storage.bank) {
+        // 超过一块的复杂页按普通准入重试复制，不重新走文字，不覆盖正在显示的页。
+        // A complex page can exceed a single block. Retry only the clone without replacing the visible page.
+        m->next.storage.bank=NULL;
+        err=re_page_clone(&m->next.storage,source,&m->next.page);
+    }
     // 找到目标即可退出；仅真的复制成功时把该退出和取消区分开。
     // Stop after the target; distinguish intentional termination from cancellation by a successful clone.
     return err==ESP_OK?ESP_ERR_NOT_FINISHED:err;
@@ -345,7 +540,17 @@ esp_err_t re_chapter_materialize(const re_chapter_t *c,uint32_t page,const re_ch
     if (recovery && budget>RE_ARENA_REPLAY_PAGE_BUDGET) budget=RE_ARENA_REPLAY_PAGE_BUDGET;
     re_arena_init(&m.next.storage,RE_ARENA_BLOCK_SMALL,budget,recovery?RE_ARENA_REPLAY_RESERVE:RE_ARENA_READER_RESERVE);
     m.next.storage.bank=c->data->geometry.replay_bank;
-    const esp_err_t err=paginate(c->data,&opts->metrics,materialize_page,&m);
+    progress_t *p=c->data->progress;
+    if (p) m.next.storage.bank=&p->views;
+    re_layout_flow_t flow={0};
+    re_layout_metrics_t metrics=opts->metrics;
+    if (p) {
+        flow.container=p->container;
+        flow.start=*mark_for(p,page);
+        flow.latest=flow.start;
+        metrics.flow=&flow;
+    }
+    const esp_err_t err=paginate(c->data,&metrics,materialize_page,&m);
     if (err==ESP_ERR_NOT_FINISHED && m.next.page) {
         re_arena_reset(&view->storage);
         *view=m.next;
@@ -367,6 +572,7 @@ bool re_chapter_locate(const re_chapter_t *c,const re_xpointer_t *xp,uint32_t *p
         if(!node||node>t.node||(node==t.node&&offset>t.offset))continue;
         if(node>last_node||(node==last_node&&offset>=last_at)){best=i;last_node=node;last_at=offset;}
     }
+    if (re_chapter_pending(c) && best+1==n) return false;
     *page=best;
     return true;
 }

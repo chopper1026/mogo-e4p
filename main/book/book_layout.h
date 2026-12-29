@@ -48,6 +48,8 @@ bool book_layout_take_neighbor_flow(size_t fragment,const char *anchor,size_t *o
 /// 查询活动正文内的唯一锚点，仅命中已物化的页面，不读卡、不改变页表。
 /// Look up an unambiguous anchor in a resident page of the active flow without I/O or layout changes.
 bool book_layout_active_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page);
+/// 目录确认跳转时在绘制锁下按需续排至唯一锚点。/ On TOC commit, extend to a unique active anchor under the draw lock.
+bool book_layout_prepare_anchor(const html_text_t *text,const char *anchor,EpdRect rect,int px,size_t *offset,size_t *page);
 /// 查询邻章缓存是否已持有匹配片段的切片候选。/ Query whether the neighbor cache holds a slice candidate for this fragment.
 bool book_layout_has_neighbor_slice(const struct re_doc *doc,uint16_t fragment);
 /// 候选已由书源验证器明确判定不能使用纯正文切片。读错、内存不足与未完成均为假。
@@ -233,13 +235,21 @@ bool book_layout_page_is_hidden_image(size_t page);
 uint32_t book_layout_generation(void);
 /// 释放页表，不释放原文。/ Free layout storage, never the borrowed text.
 void book_layout_free(void);
-/// 返回页数；未建立布局时为零。/ Return page count, zero without a layout.
+/// 已封页数，续排中最后一页仅作边界，不能当作章末。/ Sealed count. The last start of a pending prefix is a boundary only.
 size_t book_layout_page_count(void);
+/// 尚未排到章尾；查询不推进排版。/ Pure query for an unfinished chapter.
+bool book_layout_pending(void);
+/// 在绘制锁下补到目标后的真实页首或章尾。SIZE_MAX 要求完整页数。
+/// Under the draw lock, establish a following page start or EOF. SIZE_MAX requests the whole chapter.
+bool book_layout_ensure_offset(size_t offset);
+/// 空闲时独占字体推进一次，保持所有可见页和预绘帧有效。/ Advance an idle step with exclusive font access, preserving visible pages and prefetch.
+bool book_layout_progress_idle(size_t visible_page);
 /// 使用建立布局时的宽高与字号绘图；不匹配或越界时不绘制。/ Draw with the built dimensions and size; mismatches or invalid pages do nothing.
 void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
 /// 仅改变正文边缘；调用方串行设置并作废预绘，不必重排。/ Changes body edges only; serialize with drawing and invalidate prefetch without reflowing.
 void book_layout_set_weak_antialias(bool weak);
-/// 查找字节偏移所属页，越界偏移夹到末页。/ Find page containing a byte offset; excessive offsets clamp to the last page.
+/// 纯查询，完整章的越界偏移夹到末页，未确认的落点返回 SIZE_MAX。
+/// Pure lookup. Clamp to the last page only at EOF. Return SIZE_MAX for an unconfirmed landing.
 size_t book_layout_page_for_offset(size_t off);
 /// 查询已可绘制的页；不分配、不重排。/ Is the page ready to draw? No allocation or layout.
 bool book_layout_page_ready(size_t page);
@@ -251,7 +261,7 @@ bool book_layout_can_prefetch_page(size_t page);
 int book_layout_prefetch_step(size_t page);
 /// 在绘制锁下交还预绘后准备页；失败不释放原页。/ Prepare under the draw lock after returning prefetch borrows; keep the old page on failure.
 bool book_layout_prepare_page(size_t page);
-/// 返回页首续读锚点；越界页返回文本长度。/ Return the source resume anchor for the page; invalid pages return text length.
+/// 返回页首续读锚点；越界时返回已确认的结束边界。/ Return the page anchor or the end of the confirmed range.
 size_t book_layout_page_start_offset(size_t page);
 /// 可用时按已验证的旧字节映射建立结构坐标。/ Use the verified legacy byte map to create a structured coordinate when available.
 bool book_layout_native_position(size_t offset, uint16_t fragment, re_xpointer_t *out);

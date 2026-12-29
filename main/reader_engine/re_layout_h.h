@@ -53,6 +53,29 @@ static inline bool re_plain_skip(uint32_t cp, bool *in_line) {
     *in_line = true;
     return false;
 }
+/// 仅在同一章树的块间复用，不保存行缓冲、装饰指针或字体借用。
+/// Restart between blocks in the same DOM without keeping lines, decoration pointers or font borrows.
+typedef struct {
+    uint32_t child, page; ///< 容器内的下一个子节点和重叠页 / Next container child and overlapping page
+    int edge, visual, margin; ///< 横排纵坐标或竖排右沿、已排数量与间距 / Cursor, visible count and pending gap
+    int float_x, float_bottom; ///< 横排浮动边界 / Horizontal float bounds
+    bool first; ///< 段首行或列 / First line or column
+    bool trim; ///< 横排是否还需跳过段首空格 / Pending horizontal indent trimming
+} re_layout_mark_t;
+/// 单轮分页的私有游标，横竖排共用。/ Private cursor for one pass of horizontal or vertical layout.
+typedef struct {
+    uint32_t container; ///< 可恢复的块容器 / Restartable block parent
+    re_layout_mark_t start, prior, latest; ///< 入口、前一页与最近的安全点 / Entry, prior page and latest safe boundary
+    bool final; ///< 正在交付最后一页 / Delivering the final page
+} re_layout_flow_t;
+
+/// 补画完整页必须从它之前恢复，保留跨页前最后一个安全点。
+/// Keep a boundary strictly before the requested page for full-page reconstruction.
+static inline void re_layout_record(re_layout_flow_t *flow,re_layout_mark_t mark) {
+    if (mark.page!=flow->latest.page) flow->prior=flow->latest;
+    flow->latest=mark;
+}
+
 typedef struct { uint16_t advance, ascent, descent; } re_glyph_metrics_t;
 typedef struct {
     void *ctx; ///< 调用者提供的字体、图片头或语言适配 / Caller-owned metrics and language adapter
@@ -67,6 +90,7 @@ typedef struct {
     /// Optional bounds hint. Borrow a span without requiring NUL; return bytes covered. Scalar metrics stay authoritative.
     size_t (*warm_bounds)(void *ctx, const re_style_t *style, const char *text, size_t bytes);
     const re_work_guard_t *guard; ///< 不随封页保留的试排交还点 / Speculative checkpoints never retained with sealed pages
+    re_layout_flow_t *flow; ///< 可选，仅分页期间借用的段间游标 / Optional block cursor borrowed for one pass
 } re_layout_metrics_t;
 /// 已封页借用在回调结束时归还；可在回调中重放或复制命令。/ Page borrows end on callback return; replay or copy commands within the callback.
 typedef esp_err_t (*re_layout_page_fn)(void *ctx, uint32_t index, const re_page_t *page);

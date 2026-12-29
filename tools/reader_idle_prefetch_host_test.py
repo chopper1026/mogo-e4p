@@ -75,7 +75,11 @@ static bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *bas
 static uint16_t expected_fragment;
 static bool expected_last;
 static size_t page_count=500;
-static bool book_layout_can_prefetch_page(size_t page){return page<500;}
+static bool unfinished;
+static unsigned extensions;
+static bool book_layout_pending(void){return unfinished;}
+static bool book_layout_can_prefetch_page(size_t page){return page<500&&(!unfinished||page+1<page_count);}
+static bool book_layout_progress_idle(size_t visible){assert(visible==s_page&&unfinished&&!current_task);++extensions;page_count+=12;return true;}
 static bool reader_art_cached_ready(size_t chapter,size_t page){assert(chapter==s_chapter&&page<page_count);return !images;}
 static unsigned edge_warms;
 static unsigned tools_warms;
@@ -276,6 +280,21 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  s_page=499;assert(!kick_prep());
  neighbor.format=RE_DOC_EPUB;s_chapter=5;slices=2;ctx.now_ms=1000;ctx.input_pending=input_pending;
  expected_fragment=6;expected_last=false;
+ // 已知前缀最后一个页首仅为边界。安静后先续排，再按行预绘刚刚确认的相邻页。
+ // The prefix tail is a boundary. Extend at idle, then paint the newly confirmed adjacent page in rows.
+ unfinished=true;page_count=8;s_page=6;invalidate_prep();assert(!kick_prep());
+ pending=true;reader_prefetch_idle(&ctx);pending=false;assert(!extensions);
+ log_batch=true;reader_prefetch_idle(&ctx);log_batch=false;assert(!extensions);
+ reader_prefetch_idle(&ctx);assert(extensions==1&&!edge_warms&&s_prep_page==7);
+ for(unsigned i=0;i<12&&!reader_prefetch_frame(7);++i)reader_prefetch_idle(&ctx);
+ check_edge_frame(7);assert(extensions==1);
+ reader_prefetch_idle(&ctx);assert(extensions==2&&!edge_warms);check_edge_frame(7);
+ // 回收或分配失败后，不能一直等一张无法绘制的帧。/ Do not wait forever on a missing or evicted frame.
+ reader_prefetch_discard();assert(!s_next_fb);
+ reader_prefetch_idle(&ctx);assert(extensions==3&&!edge_warms);
+ fail_alloc=true;assert(!kick_prep());reader_prefetch_idle(&ctx);assert(!s_next_fb&&extensions==4&&!edge_warms);
+ fail_alloc=false;
+ unfinished=false;page_count=500;s_page=499;invalidate_prep();
  assert(!kick_prep());reader_prefetch_idle(&ctx);assert(!edge_warms);
  slice_index=1;comic=true;reader_prefetch_idle(&ctx);assert(!edge_warms);comic=false;
  free_space=BOOK_PREP_RESERVE;reader_prefetch_idle(&ctx);assert(!edge_warms);free_space=4u*1024u*1024u;
@@ -320,8 +339,11 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  finish_scan();check_edge_frame(0);reader_prefetch_idle(&ctx);assert(edge_warms==2);
  invalidate_prep();
  s_reader_turn_pending=true;slice_index=0;expected_fragment=4;expected_last=true;finish_scan();check_edge_frame(0);assert(edge_warms==2);
- reader_prefetch_idle(&ctx);assert(edge_warms==3);check_edge_frame(0);
- s_page=0;s_reader_turn_pending=true;assert(!kick_prep());reader_prefetch_idle(&ctx);assert(edge_warms==3);
+ unfinished=true;
+ reader_prefetch_idle(&ctx);assert(edge_warms==3&&extensions==4);check_edge_frame(0);
+ s_page=0;s_reader_turn_pending=true;assert(!kick_prep());reader_prefetch_idle(&ctx);
+ assert(edge_warms==3&&extensions==5);
+ unfinished=false;page_count=34;
  // 连续后退优先上一页，普通短章不在八页外开工。长章则逐轮推进，用户输入暂停。
  // Reverse inside the chapter. Only a large chapter can start eight pages out. Resume later and yield to input.
  s_page=8;++generation;finish_scan();check_edge_frame(7);reader_prefetch_idle(&ctx);assert(edge_warms==3);

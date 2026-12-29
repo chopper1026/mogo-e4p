@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 部分 EPUB 长章打开后即可先读前几页，余下内容在空闲时继续排版。总页数暂显示为 `--`，章内进度条先用百分比，排完后恢复页码。/ Long EPUB chapters with regular paragraphs can open on the first few pages while pagination continues at idle. Until the total is known, the page counter shows `--` and the chapter slider uses percentages.
+
 - EPUB 顺翻和倒翻都会在接近章界时分段准备邻章，长章内跳转到已定位的子标题可直接用当前分页。连续翻页时，落屏前后跨过刷新时刻的同向短按最多补翻一页。/ EPUB prepares the next or previous chapter in short steps near a boundary. Known subsection targets can reuse the current pagination. A same-direction tap spanning a refresh can advance one extra page.
 
 - 阅读时将周期进度、书摘和统计保存移到后台，翻页优先于后续写入和预绘。/ Periodic progress, excerpt and statistics saves now run in the background. Page turns take priority over subsequent writes and prefetch work.

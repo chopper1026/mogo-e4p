@@ -579,6 +579,9 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
 /* ---- 重排与方向事务 / Reflow and orientation transaction ---- */
 
 bool reader_controller_prepare_offset(size_t offset,size_t *page) {
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+    if (!book_layout_ensure_offset(offset)) return false;
+#endif
     const size_t count=book_layout_page_count();
     if (!count) return false;
     const size_t target=book_layout_page_for_offset(offset);

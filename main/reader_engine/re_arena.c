@@ -27,8 +27,17 @@ bool re_arena_bank_prepare(re_arena_bank_t *bank) {
     return bank->base!=NULL;
 }
 
+bool re_arena_bank_borrow(re_arena_bank_t *bank,re_arena_t *parent,size_t bytes) {
+    if (!bank || bank->base || !bytes || bytes%SLOT_BYTES || bytes>RE_ARENA_REPLAY_BANK_BYTES) return false;
+    unsigned char *base=re_arena_alloc(parent,bytes);
+    if (!base) return false;
+    *bank=(re_arena_bank_t){.base=base,.borrowed_slots=(uint8_t)(bytes/SLOT_BYTES)};
+    return true;
+}
+
 void re_arena_bank_release(re_arena_bank_t *bank) {
-    if (!bank->used && bank->base && mm_free(bank->base)) bank->base=NULL;
+    if (bank->used || !bank->base) return;
+    if (bank->borrowed_slots || mm_free(bank->base)) *bank=(re_arena_bank_t){0};
 }
 
 static uint32_t bank_mask(unsigned first,unsigned count) {
@@ -36,13 +45,14 @@ static uint32_t bank_mask(unsigned first,unsigned count) {
 }
 
 static void *bank_lend(re_arena_bank_t *bank,size_t *preferred,size_t minimum,size_t remaining) {
-    if (!bank->base || minimum>RE_ARENA_REPLAY_BANK_BYTES) return NULL;
+    const unsigned slots=bank->borrowed_slots?bank->borrowed_slots:SLOT_COUNT;
+    if (!bank->base || minimum>slots*SLOT_BYTES) return NULL;
     const unsigned need=(unsigned)((minimum+SLOT_BYTES-1u)/SLOT_BYTES);
     size_t want=(*preferred+SLOT_BYTES-1u)/SLOT_BYTES;
     if (want>remaining/SLOT_BYTES) want=remaining/SLOT_BYTES;
-    if (want>SLOT_COUNT) want=SLOT_COUNT;
+    if (want>slots) want=slots;
     for (unsigned n=(unsigned)want;n>=need;--n) {
-        for (unsigned i=0;i+n<=SLOT_COUNT;++i) {
+        for (unsigned i=0;i+n<=slots;++i) {
             uint32_t mask=bank_mask(i,n);
             if (bank->used&mask) continue;
             bank->used|=mask;

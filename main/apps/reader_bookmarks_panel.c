@@ -219,7 +219,10 @@ static void bookmark_sheet_refresh(const reader_session_t *session,bool titles) 
             item->chapter=(unsigned)mark->chapter+1;
             item->page=0;
             size_t offset;
-            if (bookmark_local_offset(session,marks,index,&offset)) item->page=(unsigned)book_layout_page_for_offset(offset)+1;
+            if (bookmark_local_offset(session,marks,index,&offset)) {
+                const size_t page=book_layout_page_for_offset(offset);
+                if (page!=SIZE_MAX) item->page=(unsigned)page+1;
+            }
             if (book_chapter_title(mark->chapter,item->title,sizeof(item->title))!=ESP_OK)
                 snprintf(item->title,sizeof(item->title),ui_tr("第 %u 节"),item->chapter);
         }

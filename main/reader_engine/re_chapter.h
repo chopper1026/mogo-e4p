@@ -23,7 +23,7 @@
 typedef struct re_chapter_data re_chapter_data_t;
 typedef struct {
     re_arena_t storage; ///< 章树、样式和驻留页共享的 PSRAM Arena / Shared PSRAM arena for DOM, styles, and retained pages
-    const re_chapter_data_t *data; ///< 不透明只读索引 / Opaque immutable chapter index
+    re_chapter_data_t *data; ///< 仅追加封页的不透明索引 / Opaque, append-only index of sealed pages
 } re_chapter_t;
 typedef struct {
     re_css_prefs_t style; ///< 用户排版设置的快照 / Snapshot of reader typography choices
@@ -35,6 +35,11 @@ typedef struct {
     bool index_on_pressure; ///< 仅在驻留封页内存不足时用同一树重试索引；度量必须可重放 / On retained page OOM retry with the same tree; metrics must be replayable
     bool (*cancelled)(void *ctx); ///< 可选，建立下一页前检查 / Optionally queried before retaining another page
     void *cancel_ctx;
+    uint32_t first_pages; ///< 长篇 EPUB 正文首批目标，零表示排完整章 / Initial long EPUB prose batch, zero for a complete pass
+    /// 仅在分批准入前借用，优先在章内保留坐标；回调输出仅在整次加载成功后有效。
+    /// Stage required coordinates ahead of batch admission. Use them only if the whole load succeeds.
+    esp_err_t (*prepare_prose)(void *ctx,re_arena_t *storage,const re_dom_t *dom);
+    void *prepare_ctx; ///< 仅在首批加载时借给 prepare_prose / Borrowed by prepare_prose for the initial load only
 } re_chapter_options_t;
 
 /// 变量初次置零；成功后替换前一章，失败、取消、CRC 错误不动旧章。
@@ -66,7 +71,18 @@ bool re_chapter_slice_bytes(const re_chapter_t *chapter,uint32_t *begin,uint32_t
 void re_chapter_reset(re_chapter_t *chapter);
 const re_dom_t *re_chapter_dom(const re_chapter_t *chapter);
 const re_css_styles_t *re_chapter_styles(const re_chapter_t *chapter);
+/// 已封页数。仍在续排时，最后一个页首仅用作前页的结束边界。
+/// Sealed count. While pending, use the last start only as the preceding page's end.
 uint32_t re_chapter_page_count(const re_chapter_t *chapter);
+/// 纯查询，返回 true 表示章尾尚未确认。/ True until the final page is confirmed. Does not advance layout.
+bool re_chapter_pending(const re_chapter_t *chapter);
+/// 可选，同步验证新增页的旧字节。拒绝任意一页即回滚整批。
+/// Optionally map each new page to a verified legacy byte. Rejecting one rolls back the batch.
+typedef bool (*re_chapter_map_fn)(void *ctx,const re_page_t *page,uint32_t *byte);
+/// 用原字体度量续排，取消时已发布页、数量、Arena 与恢复点均保持原样。批次间不得并发修改章树。
+/// Resume with the original metrics. Cancellation preserves published pages, count, arena and cursor. Serialize mutations.
+esp_err_t re_chapter_extend(re_chapter_t *chapter,const re_chapter_options_t *options,uint32_t pages,
+                            re_chapter_map_fn map,void *ctx);
 const re_page_t *re_chapter_page(const re_chapter_t *chapter, uint32_t page);
 /// 页首节点（仅当前 DOM 有效）；找到时写出节点内偏移，调用方须提供地址。
 /// Page origin node (only valid in the current DOM); writes the local offset to a required output when found.

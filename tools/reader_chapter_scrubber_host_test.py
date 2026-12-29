@@ -208,6 +208,20 @@ static uint32_t mock_last_target_byte;
 static bool mock_last_target_last;
 
 static size_t book_layout_page_count(void) { return mock_pages; }
+static const size_t s_text_len=10000;
+static bool unfinished, refuse_seek;
+static bool book_layout_pending(void) { return unfinished; }
+static size_t book_layout_page_start_offset(size_t page) { return 100u*page; }
+static bool reader_ensure_offset(size_t at) {
+    if (refuse_seek) return false;
+    if (at>=s_text_len) { mock_pages=100; unfinished=false; }
+    else if (at/100u+2>mock_pages) mock_pages=at/100u+2;
+    return true;
+}
+static size_t book_layout_page_for_offset(size_t at) {
+    assert(!unfinished || at<(mock_pages-1)*100u);
+    return at>=s_text_len?99:at/100u;
+}
 static bool book_layout_page_is_hidden_image(size_t page) { return page == mock_hidden_page; }
 static uint32_t book_chapter_byte_offset(size_t ch) { (void)ch; return mock_ch_start; }
 static uint32_t chapter_end(void) { return mock_ch_end; }
@@ -556,6 +570,30 @@ static void test_sliced_chapter_flow(uint8_t *fb) {
     assert(s_reader_session.slice == 1 && s_reader_session.position.page == 0 && !reader_chapter_scrubber_can_undo());
 }
 
+static void test_pending_chapter_flow(uint8_t *fb) {
+    app_ctx_t ctx={.fb=fb,.now_ms=2400};
+    s_reader_session.sliced=false;
+    s_reader_session.identity=false;
+    s_reader_session.position.page=6;
+    mock_pages=8;
+    unfinished=true;
+    reader_chapter_scrubber_reset();
+    reader_controls_chapter_progress_t progress={0};
+    assert(reader_chapter_progress_snapshot(&progress) && progress.sliced && progress.current==6 && progress.total==100);
+    assert(reader_chapter_scrubber_open_now()==APP_REDRAW_PAGE);
+    const unsigned loads=mock_slice_loads;
+    refuse_seek=true;
+    assert(reader_chapter_scrubber_commit_value(&ctx,75)==APP_REDRAW_NONE && s_reader_session.position.page==6);
+    refuse_seek=false;
+    assert(reader_chapter_scrubber_commit_value(&ctx,75)==APP_REDRAW_PAGE && s_reader_session.position.page==75);
+    assert(reader_chapter_scrubber_commit_value(&ctx,100)==APP_REDRAW_PAGE && s_reader_session.position.page==99);
+    assert(reader_chapter_scrubber_current_value()==100 && !unfinished);
+    assert(reader_chapter_scrubber_commit_value(&ctx,0)==APP_REDRAW_PAGE && !s_reader_session.position.page);
+    assert(reader_chapter_scrubber_undo(&ctx)==APP_REDRAW_PAGE && s_reader_session.position.page==6);
+    assert(reader_chapter_progress_snapshot(&progress) && !progress.sliced && progress.current==7 && progress.total==100);
+    assert(mock_slice_loads==loads);
+}
+
 int main(void) {
     uint8_t *fb = calloc(1, 1216 * 684 / 2);
     assert(fb);
@@ -563,6 +601,7 @@ int main(void) {
     test_normal_chapter_flow(fb);
     test_scrubber_drift(fb);
     test_sliced_chapter_flow(fb);
+    test_pending_chapter_flow(fb);
     free(fb);
     puts("PASS: chapter scrubber geometry, hit-testing, paint, drag preview coalescing, hidden-page snap, sliced seek/rollback and origin restore");
     return 0;

@@ -36,7 +36,8 @@ const uint8_t *reader_prefetch_frame(size_t page);
 /// UI 空闲且后台已交还时，最多补画八行或四毫秒；只续画已准备的目标。
 /// With the UI idle and worker returned, draw up to eight rows or four milliseconds of the prepared target.
 /// 每行前检查新输入，不等本次时间片结束。/ Check for fresh input before every row, even within the current budget.
-void reader_prefetch_work_idle(size_t page, bool (*pending)(void));
+/// 无有效目标或无法分配帧时返回 false，允许本章续排。/ Return false when no target or frame is available, allowing chapter pagination.
+bool reader_prefetch_work_idle(size_t page, bool (*pending)(void));
 /// 后台已交还时清空目标和代次；调用方仍须保护布局与字体变更。
 /// Clear target and generation after worker handoff; callers still protect layout and font changes.
 void reader_prefetch_invalidate(void);

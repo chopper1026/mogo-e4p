@@ -1519,6 +1519,9 @@ static void product_markup_pressure(const char *fixture,bool projected,bool illu
         if (illustrated) book_layout_set_image_dims(projected?pressure_projection_dimensions:NULL,&probe);
         assert(reader_session_build_layout_at(&session,&chapter_text,chapter,rect,px) &&
                book_layout_uses_native(0));
+        const bool progress=book_layout_pending();
+        assert(progress==(!projected && !illustrated));
+        assert(book_layout_ensure_offset(SIZE_MAX) && !book_layout_pending());
         const size_t pages=book_layout_page_count(),page=pages-3,offset=book_layout_page_start_offset(page);
         const size_t full_peak=arena_peak,full_resident=psram;
         assert(pages>40 && book_layout_page_ready(page));
@@ -1553,8 +1556,9 @@ static void product_markup_pressure(const char *fixture,bool projected,bool illu
         assert(full_peak>cap);
         arena_limit=cap;arena_peak=0;probe.probes=0;
         if (illustrated) book_layout_set_image_dims(projected?pressure_projection_dimensions:NULL,&probe);
-        assert(reader_session_build_layout_at(&session,&chapter_text,chapter,rect,px) &&
-               book_layout_uses_native(page) && !book_layout_page_ready(page));
+        assert(reader_session_build_layout_at(&session,&chapter_text,chapter,rect,px));
+        assert(book_layout_ensure_offset(SIZE_MAX) && !book_layout_pending());
+        assert(book_layout_uses_native(page) && !book_layout_page_ready(page));
         assert(book_layout_page_count()==pages);
         if (semantic) assert(book_layout_page_start_offset(0)==0);
         for (size_t i=0;i<pages;++i) assert(book_layout_page_start_offset(i)==starts[i]);
@@ -6359,12 +6363,20 @@ static void trial_art(void) {
 
 static void product_neighbor(const char *path) {
     reader_session_t session={0};
-    assert(reader_session_open(&session,path)==ESP_OK && book_chapter_count()==5);
+    assert(reader_session_open(&session,path)==ESP_OK && book_chapter_count()==6);
     const re_doc_t *doc=reader_session_document(&session);
     const int px=78;
     book_layout_set_spacing(130,0);
     html_text_t active={0},large={0};
     size_t anchor=0;
+    html_text_t blank={0};
+    assert(book_chapter_load_flow(5,&blank)==ESP_OK);
+    assert(reader_session_build_layout_at(&session,&blank,5,dense_body,px) && !book_layout_pending());
+    const size_t blank_pages=book_layout_page_count();
+    assert(blank_pages>100 && book_layout_prepare_page(blank_pages-1));
+    reader_session_release_layout(&session);
+    html_text_free(&blank);
+    assert(!psram);
     assert(book_chapter_load_flow(1,&active)==ESP_OK);
     assert(book_chapter_load_flow_target(0,"part7",SIZE_MAX,&anchor,&large)==ESP_OK && anchor>large.len/2);
     assert(reader_session_build_layout_at(&session,&active,1,dense_body,px));
@@ -6405,6 +6417,45 @@ static void product_neighbor(const char *path) {
     }
     const size_t cold=arena_calls;
     assert(reader_session_build_layout_at(&session,&large,0,dense_body,px));
+    // 同一位置先读首批，轮流交还、取消和在前台补足；已发布页不能随任务增减。
+    // Verify first access, idle yields, cancellation and foreground demand against stable published pages.
+    const size_t first=book_layout_page_count(),boundary=book_layout_page_start_offset(first-1);
+    const uint32_t prefix_generation=book_layout_generation();
+    const size_t prefix_memory=psram;
+    assert(first==8 && book_layout_pending() && book_layout_page_ready(0));
+    assert(book_layout_page_for_offset(boundary-1)==first-2 && book_layout_page_for_offset(boundary)==SIZE_MAX);
+    assert(book_layout_page_start_offset(first)==boundary && !book_layout_can_prefetch_page(first-1));
+    assert(book_layout_page_for_offset(anchor)==SIZE_MAX);
+    size_t at=SIZE_MAX,found=SIZE_MAX;
+    assert(!book_layout_active_anchor(&large,"part7",dense_body,px,&at,&found));
+    assert(book_layout_progress_idle(0) && neighbor_workers==1 && book_layout_page_count()==first);
+    assert(!book_layout_neighbor_pending() && book_layout_page_ready(first-2));
+    book_layout_discard_neighbor();
+    assert(!neighbor_workers && psram==prefix_memory && book_layout_page_count()==first);
+    // 前台临时分配失败不移动边界，下一次仍能恢复。/ Foreground OOM keeps the frontier available for retry.
+    arena_denied=true;
+    assert(!book_layout_prepare_page(first-1) && book_layout_page_ready(first-2));
+    arena_denied=false;
+    assert(book_layout_page_count()==first && psram==prefix_memory);
+    assert(book_layout_progress_idle(0) && neighbor_workers==1);
+    assert(book_layout_prepare_page(first-1) && !neighbor_workers && book_layout_pending());
+    assert(book_layout_page_for_offset(boundary)==first-1 && book_layout_page_start_offset(first-1)==boundary);
+    assert(book_layout_page_start_offset(first)>boundary && book_layout_generation()==prefix_generation);
+    const size_t advanced=book_layout_page_count();
+    unsigned ticks=0;
+    while (book_layout_page_count()==advanced) {
+        assert(book_layout_progress_idle(0) && ++ticks<2000);
+        assert(book_layout_generation()==prefix_generation && book_layout_page_ready(0));
+    }
+    assert(ticks>1 && book_layout_pending() && !neighbor_workers && book_layout_page_count()==advanced+48);
+    const size_t near=book_layout_page_count();
+    assert(!book_layout_progress_idle(near-1));
+    while (book_layout_page_count()==near) assert(book_layout_progress_idle(near-2) && ++ticks<4000);
+    assert(book_layout_page_count()==near+12 && !neighbor_workers);
+    assert(book_layout_prepare_anchor(&large,"part7",dense_body,px,&at,&found) && at==anchor &&
+           book_layout_page_for_offset(at)==found && book_layout_page_start_offset(found+1)>anchor);
+    assert(book_layout_pending() && book_layout_generation()==prefix_generation);
+    assert(book_layout_ensure_offset(SIZE_MAX) && !book_layout_pending());
     const size_t cost=arena_calls-cold,pages=book_layout_page_count();
     assert(pages>=700 && pages<RE_CHAPTER_PAGE_LIMIT);
     size_t starts[RE_CHAPTER_PAGE_LIMIT],anchor_page=book_layout_page_for_offset(anchor);
@@ -6468,6 +6519,8 @@ static void product_neighbor(const char *path) {
         assert(!book_layout_neighbor_pending() && !neighbor_workers);
         assert(book_layout_neighbor_ready(doc,0,dense_body,px)==(bool)last);
         assert(reader_session_build_layout_at(&session,&large,0,dense_body,px));
+        assert(book_layout_pending()==!last);
+        assert(book_layout_ensure_offset(SIZE_MAX) && !book_layout_pending());
         assert(book_layout_page_count()==pages && book_layout_page_for_offset(anchor)==anchor_page);
         for (size_t i=0;i<pages;++i) assert(book_layout_page_start_offset(i)==starts[i]);
     }
@@ -6499,6 +6552,34 @@ static void product_neighbor(const char *path) {
     assert(neighbor_workers==1);
     reader_session_close(&session);
     html_text_free(&active);html_text_free(&large);
+    assert(!neighbor_workers && !psram);
+    // 从中段恢复，在任务挂起时改字号，再按原始字节定位；回翻上一章必须拿到真正的末页。
+    // Resume deep into the source, reflow with a parked task and verify the same bytes. Reverse entry needs the real last page.
+    assert(reader_session_open(&session,path)==ESP_OK);
+    const size_t middle=pages/2,byte=starts[middle]+1;
+    load_check_t check={.session=&session,.expected_page=middle};
+    const reader_chapter_load_ops_t flat={.context=&check,.rect=dense_body,.px=px,
+        .begin_flat=checked_flat_begin,.end_flat=checked_flat_end,.rollback={.restore_images=reject_unneeded_rollback}};
+    reader_chapter_request_t resume={.chapter=0,.source_offset=SIZE_MAX,.offset=byte};
+    assert(reader_controller_load_chapter(&session,&resume,&flat).state==READER_LOAD_READY && check.stage==2);
+    assert(!session.sliced && book_layout_pending() && book_layout_page_start_offset(middle)==starts[middle]);
+    neighbor_deny_task=true;
+    assert(!book_layout_progress_idle(session.position.page) && !neighbor_workers && book_layout_page_ready(middle));
+    neighbor_deny_task=false;
+    assert(book_layout_prepare_page(book_layout_page_count()-1) && book_layout_pending());
+    assert(book_layout_progress_idle(session.position.page) && neighbor_workers==1);
+    size_t reflowed=SIZE_MAX;
+    assert(reader_controller_reflow_at(&session,dense_body,px-12,byte,&reflowed));
+    assert(!neighbor_workers && book_layout_pending() && book_layout_page_ready(reflowed) &&
+           book_layout_page_start_offset(reflowed)<=byte && book_layout_page_start_offset(reflowed+1)>byte);
+    session.position.page=reflowed;
+    assert(book_layout_progress_idle(session.position.page) && neighbor_workers==1);
+    check.stage=0;check.expected_page=pages-1;
+    resume.offset=0;resume.last=true;
+    assert(reader_controller_load_chapter(&session,&resume,&flat).state==READER_LOAD_READY && check.stage==2);
+    assert(!neighbor_workers && !book_layout_pending() && book_layout_page_count()==pages &&
+        book_layout_page_start_offset(pages-1)==starts[pages-1]);
+    reader_session_close(&session);
     assert(!neighbor_workers && !psram);
     // 尚未发布第一页也必须交还挂起的流。/ Return a parked stream even before the first page is published.
     assert(reader_session_open(&session,path)==ESP_OK);
