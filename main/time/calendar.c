@@ -9,8 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-typedef struct { int32_t serial; int16_t year; int8_t month; uint8_t days; } calendar_lunar_month_t;
-typedef struct { uint16_t offset; uint8_t cycle; } calendar_month_cycle_t;
 #include "assets/calendar_data.h"
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 static const char *const month_names[] = {"正月","二月","三月","四月","五月","六月","七月","八月","九月","十月","冬月","腊月"};
@@ -29,18 +27,24 @@ const char *calendar_month_name(int month) {
     return month>=1&&month<=12?names[month-1]:"";
 }
 const char *calendar_cycle_name(int cycle) { return cycle>=0&&cycle<60?calendar_ganzhi[cycle]:""; }
+// 每年六个字节，每个节气相对其百年最早日期的差值占两位。
+// Six bytes per year store two-bit offsets from each term's earliest day.
+static int term_day(int year,int term) {
+    uint8_t packed=calendar_term_delta[(year-2000)*6+term/4];
+    return calendar_term_min[term]+((packed>>((term%4)*2))&3);
+}
 const char *calendar_term(int year,int month,int which,int *day) {
     if(day)*day=0;
     if(year<2000||year>2099||month<1||month>12||which<0||which>1)return "";
     int i=(month-1)*2+which;
-    if(day)*day=calendar_term_days[year-2000][i];
+    if(day)*day=term_day(year,i);
     return calendar_terms[i];
 }
 int calendar_solar_term_for_date(int year,int month,int day) {
     if(year<2000||year>2099||month<1||month>12||day<1||day>days_in_month(year,month))return -1;
     int first=(month-1)*2;
-    int day0=calendar_term_days[year-2000][first];
-    int day1=calendar_term_days[year-2000][first+1];
+    int day0=term_day(year,first);
+    int day1=term_day(year,first+1);
     // calendar_terms 从一月小寒(0)起排；转换为立春(0)..大寒(23)的季节顺序。
     // calendar_terms starts at Xiaohan (0); convert to seasonal order Lichun (0)..Dahan (23).
     int raw=day>=day1?first+1:day>=day0?first:(first+23)%24;
@@ -73,17 +77,25 @@ bool calendar_date(int year,int month,int day,calendar_date_t *out) {
     if(year<2000||year>2099||month<1||month>12||day<1||day>days_in_month(year,month))return false;
     int32_t serial=civil_serial(year,month,day);
     unsigned lo=0,hi=COUNT(calendar_lunar_months);
-    while(lo+1<hi){unsigned mid=(lo+hi)/2;if(calendar_lunar_months[mid].serial<=serial)lo=mid;else hi=mid;}
-    const calendar_lunar_month_t *l=&calendar_lunar_months[lo];
-    if(serial<l->serial||serial>=l->serial+l->days)return false;
+    while(lo+1<hi){
+        unsigned mid=(lo+hi)/2;
+        if((uint16_t)calendar_lunar_months[mid]<=serial)lo=mid;else hi=mid;
+    }
+    // 低 16 位为月首日期，负月份表示闰月。/ Low 16 bits hold the start day. Negative months denote leap months.
+    uint32_t lunar=calendar_lunar_months[lo];
+    int start=(uint16_t)lunar, length=29+(int)((lunar>>28)&1u);
+    if(serial<start||serial>=start+length)return false;
     int offset=serial-10957;
-    unsigned a=0,b=COUNT(calendar_month_cycles);
-    while(a+1<b){unsigned mid=(a+b)/2;if(calendar_month_cycles[mid].offset<=offset)a=mid;else b=mid;}
     out->year=year;out->month=month;out->day=day;out->weekday=(serial+4)%7;out->days=days_in_month(year,month);
-    out->first_weekday=(civil_serial(year,month,1)+4)%7;out->lunar_year=l->year;out->lunar_month=l->month;
-    out->lunar_day=serial-l->serial+1;out->year_cycle=(l->year-4)%60;out->month_cycle=calendar_month_cycles[a].cycle;
+    out->first_weekday=(civil_serial(year,month,1)+4)%7;
+    out->lunar_year=1998+(int)((lunar>>16)&127u);
+    out->lunar_month=(int)((lunar>>23)&31u)-12;
+    out->lunar_day=serial-start+1;out->year_cycle=(out->lunar_year-4)%60;
+    // 2000 年初月柱序号为 12，每月第一个节气当天递进。
+    // Cycle 12 at the start of 2000 advances on each month's first solar term.
+    out->month_cycle=(12+(year-2000)*12+month-1+(day>=term_day(year,(month-1)*2)))%60;
     out->day_cycle=(offset+54)%60;
-    unsigned pair=(unsigned)(out->month_cycle*60+out->day_cycle);
+    unsigned pair=(unsigned)(out->month_cycle%12*60+out->day_cycle);
     out->yi=expand_tokens(calendar_yiji_vocab,calendar_yiji_offsets,calendar_yiji_tokens,
                           calendar_yiji_pairs[pair][0],out->yi_buf,sizeof(out->yi_buf));
     out->ji=expand_tokens(calendar_yiji_vocab,calendar_yiji_offsets,calendar_yiji_tokens,
@@ -92,13 +104,12 @@ bool calendar_date(int year,int month,int day,calendar_date_t *out) {
     static const char *const animals[]={"鼠","牛","虎","兔","龙","蛇","马","羊","猴","鸡","狗","猪"};
     static const char *const sha[]={"南","东","北","西"};
     out->wealth=wealth[out->day_cycle%10];out->clash=animals[(out->day_cycle+6)%12];out->sha=sha[out->day_cycle%4];
-    unsigned spirit=(unsigned)(out->month_cycle%12*60+out->day_cycle);
     unsigned role=(unsigned)(out->month_cycle%12*12+out->day_cycle%12);
     out->joy=calendar_joy[out->day_cycle%10];out->fortune=calendar_fortune[out->day_cycle%10];
     out->auspicious=expand_tokens(calendar_folk_vocab,calendar_folk_offsets,calendar_folk_tokens,
-                                  calendar_spirit_pairs[spirit][0],out->auspicious_buf,sizeof(out->auspicious_buf));
+                                  calendar_spirit_pairs[pair][0],out->auspicious_buf,sizeof(out->auspicious_buf));
     out->inauspicious=expand_tokens(calendar_folk_vocab,calendar_folk_offsets,calendar_folk_tokens,
-                                    calendar_spirit_pairs[spirit][1],out->inauspicious_buf,sizeof(out->inauspicious_buf));
+                                    calendar_spirit_pairs[pair][1],out->inauspicious_buf,sizeof(out->inauspicious_buf));
     out->officer=calendar_folk_vocab[calendar_day_roles[role][0]];
     out->guardian=calendar_folk_vocab[calendar_day_roles[role][1]];
     out->guardian_type=calendar_folk_vocab[calendar_day_roles[role][2]];

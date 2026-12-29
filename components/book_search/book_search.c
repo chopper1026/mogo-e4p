@@ -61,6 +61,17 @@ static size_t stem_length(const char* name, size_t n) {
     if (n >= 5 && equal_ascii(name + n - 5, ".azw3", 5)) return n - 5;
     return n;
 }
+// 三个独立字节避免非对齐访问，生成表末尾保留两个零字节。
+// Read three bytes without unaligned loads. Generated tables include two trailing zeros.
+static inline uint16_t packed_value(const uint8_t *data, size_t index, unsigned width) {
+    size_t bit = index * width;
+    const uint8_t *p = data + (bit >> 3);
+    uint32_t word = p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+    return (uint16_t)((word >> (bit & 7u)) & ((1u << width) - 1u));
+}
+static const char *reading_at(size_t index) {
+    return search_syllables + search_syllable_offsets[packed_value(search_reading_bits, index, 9)];
+}
 static int lookup(uint32_t cp) {
     const size_t pages = sizeof(search_pages) / sizeof(search_pages[0]);
     size_t low = 0, high = pages;
@@ -76,7 +87,7 @@ static int lookup(uint32_t cp) {
     if (!(mask & bit)) return -1;
     size_t index = search_page_starts[low] + search_page_ranks[word] +
         (unsigned)__builtin_popcount(mask & (bit - 1u));
-    return search_groups[index];
+    return packed_value(search_group_bits, index, 13);
 }
 // 位j表示已匹配查询前j字节；每步允许重新开始子串。/ Bit j means j matched query bytes; every step can start a new substring.
 static bool advance(uint64_t* state, unsigned char c, const uint64_t masks[128], uint64_t finish) {
@@ -130,7 +141,7 @@ bool book_search_match(const char* filename, const char* query) {
         if (group < 0) { full = initials = 1; continue; }
         uint64_t next_full = 1, next_initials = 1;
         for (unsigned j = search_group_offsets[group]; j < search_group_offsets[group + 1]; ++j) {
-            const char* syllable = search_syllables + search_syllable_offsets[search_readings[j]];
+            const char* syllable = reading_at(j);
             uint64_t branch = full, initial_branch = initials;
             if (advance(&initial_branch, (unsigned char)syllable[0], masks, finish)) return true;
             next_initials |= initial_branch;
@@ -166,7 +177,8 @@ size_t book_search_candidates(const char* syllable, uint32_t* out, size_t cap, s
     size_t begin = ime_character_offsets[low], count = ime_character_offsets[low + 1] - begin;
     if (skip >= count) return 0;
     count -= skip; if (count > cap) count = cap;
-    for (size_t i = 0; i < count; ++i) out[i] = ime_characters[begin + skip + i];
+    for (size_t i = 0; i < count; ++i)
+        out[i] = 0x4e00u + packed_value(ime_character_bits, begin + skip + i, 15);
     return count;
 }
 
@@ -200,7 +212,7 @@ static bool is_ignorable_punct(uint32_t cp) {
 static uint32_t group_initials_mask(int group) {
     uint32_t mask = 0;
     for (unsigned j = search_group_offsets[group]; j < search_group_offsets[group + 1]; ++j) {
-        const char *syllable = search_syllables + search_syllable_offsets[search_readings[j]];
+        const char *syllable = reading_at(j);
         unsigned char c = (unsigned char)syllable[0];
         if (letter(c)) mask |= UINT32_C(1) << (c - 'a');
     }
@@ -325,7 +337,7 @@ static uint32_t name_sort_next(name_sort_cursor_t *cur) {
         int group = lookup(cp);
         if (group >= 0) {
             if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }
-            cur->syl = search_syllables + search_syllable_offsets[search_readings[search_group_offsets[group]]];
+            cur->syl = reading_at(search_group_offsets[group]);
             return (unsigned char)*cur->syl++;
         }
         if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }

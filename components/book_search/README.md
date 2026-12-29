@@ -8,15 +8,15 @@ The matcher is reentrant, allocation-free and performs no file access. Inputs ar
 
 Three independent channels match literal substrings (ASCII case-insensitive), toneless pinyin substrings and Chinese/English initials. Pinyin queries may have separating whitespace; `v` or `ü` means ü. English initials follow ASCII word boundaries; digits are retained individually. ASCII separators are skipped in pinyin channels. Unknown non-ASCII characters break those channels but remain searchable literally. Full pinyin substrings may begin inside syllables; full pinyin and initials are not mixed in one channel.
 
-逐字尝试全部字典读音，不做分词或上下文消歧。因此重庆可匹配`chongqing`和`zhongqing`。64位状态集合合并多音分支，不生成读音笛卡尔积。只读字表131,793字节，覆盖41,923字符、4,479读音组合及425音节。
+逐字尝试全部字典读音，不做分词或上下文消歧。因此重庆可匹配`chongqing`和`zhongqing`。64位状态集合合并多音分支，不生成读音笛卡尔积。只读字表107,222字节，覆盖41,923字符、4,479读音组合及425音节。
 
-All dictionary readings are considered per character, without segmentation or contextual disambiguation: 重庆 matches both `chongqing` and `zhongqing`. A 64-bit state set merges branches without generating a Cartesian product. Read-only tables use 131,793 bytes for 41,923 characters, 4,479 reading groups and 425 syllables.
+All dictionary readings are considered per character, without segmentation or contextual disambiguation: 重庆 matches both `chongqing` and `zhongqing`. A 64-bit state set merges branches without generating a Cartesian product. Read-only tables use 107,222 bytes for 41,923 characters, 4,479 reading groups and 425 syllables.
 
-字符索引使用366个Unicode页，每页256码点；二分查页后，位图判断字符存在，再用页起点、32位字的前缀计数及popcount定位原读音组。无需展开整表或动态分配；补充平面汉字仍完整保留。再生成输入法索引时从同一位图恢复码点顺序。
+字符索引使用366个Unicode页，每页256码点；二分查页后，位图判断字符存在，再用页起点、32位字的前缀计数及popcount定位原读音组。无需展开整表或动态分配；补充平面汉字仍完整保留。读音组号和音节编号分别使用 13 位和 9 位。再生成输入法索引时从同一位图恢复码点顺序。
 
 同一只读字表还提供 `book_search_initials_prefix(filename, prefix, &next_mask)`（供书架首字母快捷抽屉做连续首字母前缀匹配与下一步可用字母 27 位掩码计算，自动跳过前导空白与常见书名号/括号）与 `book_search_compare_name(a, b)`（供书架「按名称」排序使用拼音字母序，A–Z 排在数字与符号之前并保证严格弱序）。
 The same read-only tables also back `book_search_initials_prefix(filename, prefix, &next_mask)` (consecutive initials prefix matching and 27-bit next-letter masks for the shelf quick-initials drawer, skipping leading whitespace/brackets) and `book_search_compare_name(a, b)` (pinyin alphabetical ordering for shelf Name sort with A-Z before digits/symbols and a strict total order).
-The index uses 366 Unicode pages of 256 codepoints. Binary page lookup and membership bitmaps select the original reading group using a page start, a per-word rank and popcount. No decompression buffer or allocation is needed; supplementary-plane characters remain supported. IME regeneration reconstructs codepoint order from the same bitmaps.
+The index uses 366 Unicode pages of 256 codepoints. Binary page lookup and membership bitmaps select the original reading group using a page start, a per-word rank and popcount. No decompression buffer or allocation is needed; supplementary-plane characters remain supported. Group and syllable IDs use 13 and 9 bits respectively. IME regeneration reconstructs codepoint order from the same bitmaps.
 
 ## 数据来源与再生成 / Provenance and regeneration
 
@@ -31,7 +31,7 @@ The index uses 366 Unicode pages of 256 codepoints. Binary page lookup and membe
 python -m pip download --no-deps pypinyin==0.55.0 -d build/search-deps
 python tools/generate_search_table.py build/search-deps/pypinyin-0.55.0-py2.py3-none-any.whl
 python tools/generate_search_table.py build/search-deps/pypinyin-0.55.0-py2.py3-none-any.whl --check
-python tools/test_search.py build/search-deps/pypinyin-0.55.0-py2.py3-none-any.whl
+python tools/generate_ime_dictionary.py --check
 python tools/run_reader_baseline.py compact_assets search
 ```
 
@@ -41,19 +41,18 @@ Generation uses only the Python standard library and verifies the wheel digest; 
 
 ## 输入法反向索引 / IME reverse index
 
-`search_candidates.h` 从同一官方字表生成，只为精确拼音候选提供直接查找，支持 `skip` 继续取同音字；保留全部 20,924 个基本汉字、27,317 个读音映射。常用字优先，随后为 GB2312 一级/二级字和其余汉字。书名匹配的多音字规则不变。词组由 `main/ui/ui_ime_phrases.h` 单独维护。
+`search_candidates.h` 从同一官方字表生成，只为精确拼音候选提供直接查找，支持 `skip` 继续取同音字；保留全部 20,924 个基本汉字、27,317 个读音映射。候选以 U+4E00 为基址，使用 15 位差值和 16 位分组偏移，共 52,074 字节。常用字优先，随后为 GB2312 一级/二级字和其余汉字。书名匹配的多音字规则不变。词组由 `main/ui/ui_ime_phrases.h` 单独维护。
 
-The reverse index provides exact-syllable candidate lookup with `skip` pagination, retaining 20,924 basic Han characters and 27,317 reading mappings. It prefers common glyphs, GB2312 level one/two and then other Han glyphs. Filename matching and its polyphonic rules are unchanged; the separately maintained IME lexicon owns phrases.
+The reverse index provides exact-syllable candidate lookup with `skip` pagination, retaining 20,924 basic Han characters and 27,317 reading mappings. 15-bit deltas from U+4E00 and 16-bit group offsets occupy 52,074 bytes. It prefers common glyphs, GB2312 level one/two and then other Han glyphs. Filename matching and its polyphonic rules are unchanged; the separately maintained IME lexicon owns phrases.
 
 ```sh
 python3 tools/generate_ime_dictionary.py
 ```
 
-内建字形补充从同一 OFL 黑体生成，字形分块存储；不是外置字体包。需要 FontTools 和 C 编译器才能重新生成，设备运行无需这些工具。
-The glyph supplement is generated from the same OFL black face in small blocks, rather than distributing a separate font package. Regeneration needs FontTools and a C compiler; the device does not.
+内建字形补充使用 [OFL 字体](../../THIRD_PARTY_NOTICES.md)，PIF2 格式按 32 字分块。`--repack-existing` 无需字体即可重排已有记录。只增加界面缺字时使用 `--extend-existing --src /path/to/font.ttf`，保留原字形，按[本机环境约束](../../docs/ONBOARDING.md)使用 FontTools 和宿主编译器。
+The OFL bitmap supplement uses 32-glyph PIF2 blocks. Repack existing records without a font or extend the pack from a licensed font while keeping all prior glyphs intact. Follow the host environment rules when rasterizing additions.
 
 ```sh
-python3 tools/gen_builtin_font.py
-python3 tools/gen_ui_hanzi.py
-python3 tools/ui_hanzi_host_test.py
+python3 tools/gen_ui_hanzi.py --repack-existing
+python3 tools/run_reader_baseline.py ui_hanzi setup_ui
 ```

@@ -16,7 +16,7 @@ static size_t s_cached = SIZE_MAX;
 static uint32_t word(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static int index_for(uint32_t cp) {
     size_t bytes = ui_hanzi_end - ui_hanzi_start;
-    if (cp > 0xffff || bytes < 16 || memcmp(ui_hanzi_start, "PIF1", 4)) return -1;
+    if (cp > 0xffff || bytes < 16 || memcmp(ui_hanzi_start, "PIF2", 4)) return -1;
     size_t count = word(ui_hanzi_start + 4), blocks = (count + BLOCK - 1) / BLOCK;
     if (count > 6763 || word(ui_hanzi_start + 8) != UI_HANZI_BASE_PX || word(ui_hanzi_start + 12) != BLOCK ||
         16 + count * 2 + (blocks + 1) * 4 > bytes) return -1;
@@ -33,15 +33,17 @@ bool ui_hanzi_has(uint32_t cp) { return index_for(cp) >= 0; }
 bool ui_hanzi_get(uint32_t cp, uint8_t record[UI_HANZI_RECORD]) {
     int index = index_for(cp); if (index < 0 || !record) return false;
     size_t block = (unsigned)index / BLOCK;
+    size_t count = word(ui_hanzi_start + 4);
+    size_t entries = count - block * BLOCK;
+    if (entries > BLOCK) entries = BLOCK;
     if (!s_block) s_block = heap_caps_malloc(BLOCK * UI_HANZI_RECORD, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_inflate) s_inflate = heap_caps_malloc(sizeof(*s_inflate), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_block || !s_inflate) return false;
     if (s_cached != block) {
-        size_t count = word(ui_hanzi_start + 4), blocks = (count + BLOCK - 1) / BLOCK;
+        size_t blocks = (count + BLOCK - 1) / BLOCK;
         const uint8_t *offsets = ui_hanzi_start + 16 + count * 2;
         const uint8_t *data = offsets + (blocks + 1) * 4;
         size_t start = word(offsets + block * 4), end = word(offsets + (block + 1) * 4);
-        size_t entries = count - block * BLOCK; if (entries > BLOCK) entries = BLOCK;
         s_cached = SIZE_MAX;
         if (end < start || end > (size_t)(ui_hanzi_end - data)) return false;
         // 解压器也放 PSRAM；便利解压函数的大型栈变量不适合 UI 任务。
@@ -53,6 +55,13 @@ bool ui_hanzi_get(uint32_t cp, uint8_t record[UI_HANZI_RECORD]) {
         if (status != TINFL_STATUS_DONE || output != entries * UI_HANZI_RECORD || input != end - start) return false;
         s_cached = block;
     }
-    memcpy(record, s_block + ((unsigned)index % BLOCK) * UI_HANZI_RECORD, UI_HANZI_RECORD);
+    // PIF2 按块分离度量和每行的三个字节，末块按实际字数定位。
+    // PIF2 separates metrics and three byte columns. The final block may hold fewer glyphs.
+    size_t slot = (unsigned)index % BLOCK;
+    memcpy(record, s_block + slot * 5, 5);
+    for (unsigned column = 0; column < 3; ++column) {
+        const uint8_t *rows = s_block + entries * 5 + (column * entries + slot) * UI_HANZI_BASE_PX;
+        for (unsigned y = 0; y < UI_HANZI_BASE_PX; ++y) record[5 + 3 * y + column] = rows[y];
+    }
     return record[2] > 0 && record[2] <= 24 && record[3] > 0 && record[3] <= 24 && record[4] > 0;
 }

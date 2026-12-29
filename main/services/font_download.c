@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "board_sd.h"
 #include "esp_crt_bundle.h"
@@ -16,6 +17,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "network_service.h"
+#include "settings.h"
+#include "time_sync_policy.h"
 #include "wifi_transfer.h"
 
 #define DIR "/sdcard/fonts"
@@ -190,7 +193,15 @@ static font_job_state_t receive_font(void) {
     struct ifreq iface = { 0 };
     esp_netif_t* sta = wifi_transfer_netif();
     font_job_state_t result = FONT_FAILED;
-    if (sta && esp_netif_get_netif_impl_name(sta, iface.ifr_name) == ESP_OK) {
+    // 首次引导可能早于空闲对时。仅在用户开启自动对时且时钟无效时复用当前 STA。
+    // Setup can precede idle time sync. Borrow only the current STA with auto-sync enabled and no usable clock.
+    bool ready = sta && esp_netif_get_netif_impl_name(sta, iface.ifr_name) == ESP_OK;
+    if (ready && !atomic_load(&cancelled) && time(NULL) < APP_TIME_SYNC_CLOCK_FLOOR) {
+        uint32_t utc = 0;
+        ready = app_settings_auto_time_sync() && wifi_transfer_sync_time_online(&utc) == ESP_OK &&
+                app_time_sync_clock_valid(utc);
+    }
+    if (ready) {
         for (unsigned i = 0; i < MIRROR_COUNT && !atomic_load(&cancelled); ++i) {
             result = download_from_mirror(mirrors[i], &iface, card.free_bytes);
             if (result == FONT_READY || result == FONT_NO_SPACE || result == FONT_CANCELLED) break;

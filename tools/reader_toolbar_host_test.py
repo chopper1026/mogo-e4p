@@ -20,6 +20,16 @@ unit = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int leaf;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
+#define MOGO_TTS 1
+#define MOGO_READER_NIGHT_27 1
+static bool s_night_enabled, night_visible;
+static unsigned player_opens, night_toggles;
+static bool book_is_epub_comic(void){return false;}
+static bool reader_night_switch_visible(void){return night_visible;}
+static app_redraw_t reader_night_toggle(app_ctx_t *ctx){assert(ctx);++night_toggles;return APP_REDRAW_FULL;}
+static app_redraw_t tts_enter_player(app_ctx_t *ctx, bool autoplay){
+ assert(ctx&&!autoplay);++player_opens;return APP_REDRAW_PAGE;
+}
 enum {READING,TOC};
 enum {UI_READER_SETTINGS_INPUT,UI_READER_SETTINGS_PAGE,UI_READER_SETTINGS_REFRESH};
 static int width=684,height=1216;
@@ -123,6 +133,7 @@ unit += 'static int s_view=READING;\nstatic int feedback_at(int x,int y,EpdRect 
 unit += 'return -1;}\n'
 unit += r'''
 static void reset(void){
+ player_opens=night_toggles=0;
  s_reader_panel=READER_PANEL_TOOLS;s_reader_settings_group=UI_READER_SETTINGS_PAGE;
  s_line_spacing=99;s_reader_slider=5;s_reader_tools_toggle=false;
  s_toc_jump_open=s_toc_jump_drag=s_toc_partial_pending=true;strcpy(s_message,"old message");
@@ -150,7 +161,7 @@ int main(void){
  app_ctx_t ctx={0};
  assert(BOOK_TOOL_COUNT==5&&!tool_rect(-1).width&&!tool_rect(5).width);
  assert(!reader_chapter_jump_rect(-1).width&&!reader_chapter_jump_rect(2).width);
- assert(!reader_more_rect(-1).width&&!reader_more_rect(2).width);
+ assert(!reader_more_rect(-1).width&&!reader_more_rect(reader_more_rows()).width);
  for(int landscape=0;landscape<2;++landscape){
   width=landscape?1216:684;height=landscape?684:1216;
   for(int x=0;x<width;++x)for(int y=READER_BAR_TOP;y<height;++y){
@@ -203,19 +214,29 @@ int main(void){
   assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&invalidated==1&&!saved&&!bookmarked);
  }
  width=684;height=1216;
- for(int i=0;i<2;++i){
-  EpdRect r=reader_more_rect(i);
-  for(int corner=0;corner<4;++corner){
-   reset();s_reader_panel=READER_PANEL_MORE;
-   app_redraw_t redraw=tap(&ctx,r.x+((corner&1)?r.width-1:0),r.y+((corner&2)?r.height-1:0));
-   assert(!saved&&!bookmarked);
-   if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
-   if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
-  }
-  const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
-  for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
-   reset();s_reader_panel=READER_PANEL_MORE;
-   assert(tap(&ctx,gaps[point][0],gaps[point][1])==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
+ // 夜间入口显隐不能抢占末行听书点击。/ The optional night row must not intercept read-aloud.
+ for(int show_night=0;show_night<=1;++show_night){
+  night_visible=show_night;
+  assert(reader_more_rows()==3+show_night&&!reader_more_rect(reader_more_rows()).width);
+  for(int i=0;i<reader_more_rows();++i){
+   EpdRect r=reader_more_rect(i);
+   assert(r.height==88 && r.y+r.height<=height);
+   for(int corner=0;corner<4;++corner){
+    reset();s_reader_panel=READER_PANEL_MORE;
+    app_redraw_t redraw=tap(&ctx,r.x+((corner&1)?r.width-1:0),r.y+((corner&2)?r.height-1:0));
+    assert(!saved&&!bookmarked);
+    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
+    if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
+    if(i==2&&show_night)assert(redraw==APP_REDRAW_FULL&&night_toggles==1);
+    assert(player_opens==(unsigned)(i==reader_more_rows()-1));
+    if(player_opens)assert(redraw==APP_REDRAW_PAGE&&!night_toggles);
+   }
+   const int gaps[][2]={{35,r.y},{648,r.y},{36,r.y-1},{36,r.y+r.height}};
+   for(unsigned point=0;point<sizeof(gaps)/sizeof(gaps[0]);++point){
+    reset();s_reader_panel=READER_PANEL_MORE;
+    assert(tap(&ctx,gaps[point][0],gaps[point][1])==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
+    assert(!player_opens&&!night_toggles);
+   }
   }
  }
  // 阅读统计里的「查看书签」改为直达目录页的书签 Tab。/ Stats "View bookmarks" opens TOC on the Bookmarks tab.
@@ -224,7 +245,7 @@ int main(void){
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,64,reader_more_top()+57);assert(s_reader_panel==READER_PANEL_TOOLS&&invalidated==1);
  reset();s_reader_panel=READER_PANEL_MORE;assert(tap(&ctx,342,1200)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_MORE&&!invalidated);
  reset();s_reader_panel=READER_PANEL_MORE;tap(&ctx,342,reader_more_top()-1);assert(s_reader_panel==READER_PANEL_NONE&&invalidated==1);
- puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations/reset, inert gutters and dismiss without turning");
+ puts("PASS: five actual toolbar actions, every portrait/landscape bar pixel, feedback geometry, TOC anchor, typography initialization, More destinations with/without night and read-aloud last, inert gutters and dismiss without turning");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:

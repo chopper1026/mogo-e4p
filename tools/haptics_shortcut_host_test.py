@@ -53,6 +53,7 @@ typedef struct {
 static network_status_t s_network_snapshot;
 static void network_service_get_status(network_status_t *out){ memset(out,0,sizeof(*out)); }
 static bool s_upgrade_confirm,s_upgrade_online,s_upgrade_shortcut_back;
+static enum {UI_UPGRADE_VIEW_MAIN, UI_UPGRADE_VIEW_CONFIRM, UI_UPGRADE_VIEW_HISTORY} s_upgrade_mode;
 enum {PICO_UPDATE_AVAILABLE};
 static struct {int state;bool busy;} s_update;
 static void upgrade_open(void){}

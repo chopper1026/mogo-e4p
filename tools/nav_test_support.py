@@ -10,11 +10,10 @@ def nav_source():
     settings = (ROOT / "main/settings/settings.h").read_text()
     start = settings.rindex("typedef enum {", 0, settings.index("} app_nav_theme_t;"))
     end = settings.index("} app_nav_background_t;") + len("} app_nav_background_t;")
-    data = (ROOT / "main/assets/nav_themes.bin").read_bytes()
-    source = settings[start:end]
-    source += "\nstatic const uint8_t nav_tiles[] = {" + ",".join(map(str, data)) + "};\n"
+    nav = (ROOT / "main/ui/ui_nav.c").read_text()
+    source = settings[start:end] + '\n#include "ui_packed_art.h"\n'
+    source += nav[nav.rindex("typedef struct", 0, nav.index("} nav_tile_t;")):nav.index("static bool paint_nav_tile")]
     source += """
-static const uint8_t *const nav_tiles_end = nav_tiles + sizeof(nav_tiles);
 static bool ui_nav_bg_draw(uint8_t *fb, unsigned slot, int x, int y, int w) {
     (void)fb; (void)slot; (void)x; (void)y; (void)w; return false;
 }
@@ -23,6 +22,6 @@ static app_nav_background_t nav_background;
 static app_nav_background_t app_settings_nav_background(void) { return nav_background; }
 static app_nav_theme_t app_settings_nav_theme(void) { return nav_theme; }
 """
-    for name in ("icon", "nav_art", "ui_nav_draw_background", "ui_nav_draw", "ui_nav_hit"):
+    for name in ("icon", "paint_nav_tile", "nav_art", "ui_nav_draw_background", "ui_nav_draw", "ui_nav_hit"):
         source += function(name, ROOT / "main/ui/ui_nav.c") + "\n"
     return source

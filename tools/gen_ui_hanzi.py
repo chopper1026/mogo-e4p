@@ -12,7 +12,7 @@ RECORD=77
 def read_pack(path):
     data=path.read_bytes()
     magic,count,base,block=struct.unpack_from('<4sIII',data)
-    if (magic,base,block)!=(b'PIF1',BASE,BLOCK) or not 0<count<=6763:
+    if magic not in (b'PIF1',b'PIF2') or (base,block)!=(BASE,BLOCK) or not 0<count<=6763:
         raise ValueError(f'invalid UI Han header: {path}')
     chars=struct.unpack_from(f'<{count}H',data,16)
     blocks=(count+BLOCK-1)//BLOCK
@@ -27,20 +27,54 @@ def read_pack(path):
         group=chars[index*BLOCK:(index+1)*BLOCK]
         if len(chunk)!=len(group)*RECORD:
             raise ValueError(f'invalid UI Han block {index}: {path}')
-        records.update((cp,chunk[i*RECORD:(i+1)*RECORD]) for i,cp in enumerate(group))
+        if magic==b'PIF1':
+            records.update((cp,chunk[i*RECORD:(i+1)*RECORD]) for i,cp in enumerate(group))
+            continue
+        n=len(group)
+        for i,cp in enumerate(group):
+            record=bytearray(RECORD)
+            record[:5]=chunk[i*5:i*5+5]
+            for column in range(3):
+                at=5*n+(column*n+i)*BASE
+                record[5+column::3]=chunk[at:at+BASE]
+            records[cp]=bytes(record)
     return records
 
 
+def encode_pack(records):
+    chars=sorted(records)
+    if not 0<len(chars)<=6763 or any(len(r)!=RECORD for r in records.values()):
+        raise ValueError('invalid UI Han records')
+    offsets=[0]
+    blocks=bytearray()
+    for start in range(0,len(chars),BLOCK):
+        group=[records[cp] for cp in chars[start:start+BLOCK]]
+        # 块内先存字形度量，再将每行的三个字节分别按字形聚合，保留所有位。
+        # Group metrics, then each of the three row bytes by glyph. Preserve every bitmap bit.
+        chunk=b''.join(r[:5] for r in group)
+        chunk+=b''.join(r[5+column::3] for column in range(3) for r in group)
+        blocks.extend(zlib.compress(chunk,9))
+        offsets.append(len(blocks))
+    header=struct.pack('<4sIII',b'PIF2',len(chars),BASE,BLOCK)
+    return header+struct.pack(f'<{len(chars)}H',*chars)+struct.pack(f'<{len(offsets)}I',*offsets)+blocks
+
+
 def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--src',type=Path,default=ROOT/'sdcard/fonts/Hei.ttf')
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--extend-existing',action='store_true',
+                       help='add missing localized glyphs without rerasterizing the shipped records')
+    modes.add_argument('--repack-existing',action='store_true',
+                       help='repack PIF1 or PIF2 without reading a font or rasterizing')
+    args=parser.parse_args()
+    out=ROOT/'main/assets/ui-hanzi.bin'
+    if args.repack_existing:
+        out.write_bytes(encode_pack(read_pack(out)))
+        return
     from fontTools import subset
     from fontTools.ttLib import TTFont
     from fontTools.varLib.instancer import instantiateVariableFont
-    parser=argparse.ArgumentParser()
-    parser.add_argument('--src',type=Path,default=ROOT/'sdcard/fonts/Hei.ttf')
-    parser.add_argument('--extend-existing',action='store_true',
-                        help='add missing localized glyphs without rerasterizing the shipped records')
-    args=parser.parse_args()
-    out=ROOT/'main/assets/ui-hanzi.bin'
     wanted=set()
     for line in (ROOT/'main/ui/locale_catalog.inc').read_text().splitlines():
         if line.startswith('{'):
@@ -101,14 +135,8 @@ int render(uint32_t cp,uint8_t *out){
     for cp in chars:
         assert lib.render(cp,record),f'missing source glyph {cp:x}'
         records[cp]=bytes(record)
-    chars=sorted(records)
-    raw=[records[cp] for cp in chars]
-    offsets=[0];blocks=b''
-    for start in range(0,len(raw),BLOCK):
-        blocks+=zlib.compress(b''.join(raw[start:start+BLOCK]),9);offsets.append(len(blocks))
-    data=struct.pack('<4sIII',b'PIF1',len(chars),BASE,BLOCK)
-    data+=struct.pack('<'+'H'*len(chars),*chars)+struct.pack('<'+'I'*len(offsets),*offsets)+blocks
+    data=encode_pack(records)
     out.write_bytes(data)
-    print(f'UI black font: {len(chars)} supplemental Han characters, {len(data)} bytes, at most {BLOCK*RECORD} bytes decoded per block')
+    print(f'UI black font: {len(records)} supplemental Han characters, {len(data)} bytes, at most {BLOCK*RECORD} bytes decoded per block')
 
 if __name__=='__main__':main()

@@ -60,6 +60,7 @@ SUITES = {
     "architecture": [sys.executable, "tools/architecture_host_test.py"],
     "image_page": [sys.executable, "tools/image_page_host_test.py"],
     "builtin_images": [sys.executable, "tools/builtin_image_host_test.py"],
+    "packed_art": [sys.executable, "tools/packed_art_host_test.py"],
     "compact_assets": [sys.executable, "tools/compact_assets_host_test.py"],
     "icon_generator": [sys.executable, "tools/ui_icon_generator_host_test.py"],
     "search": [sys.executable, "tools/test_search.py"],

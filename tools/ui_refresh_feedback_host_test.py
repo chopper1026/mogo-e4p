@@ -2,6 +2,7 @@
 SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
+from ui_art_test_support import art_flags
 import re
 import subprocess
 import sys
@@ -934,6 +935,30 @@ int main(void){
        ui_nav_draw(fb,i);
        assert(fwrite(fb,1,sizeof fb,stdout)==sizeof fb);
      }
+ // 原图逐排对照 PNG，另用右端点采样独立核对缩图、选中态和边缘留白。
+ // Compare full rows to the PNG and independently sample preview endpoints, selections and margins.
+ const int widths[]={4,57,170,171,172,341,342,379,580,683};
+ for(int row=0;row<8;row++)for(int active=-1;active<((row==0||row==2)?4:0);active++){
+   memset(original,15,sizeof original);
+   assert(nav_art(original,row,active,(EpdRect){0,UI_NAV_TOP,684,104}));
+   if(active<0)assert(fwrite(original,1,sizeof original,stdout)==sizeof original);
+   for(unsigned w=0;w<sizeof(widths)/sizeof(*widths);w++){
+     int width=widths[w],height=(width*104+342)/684;
+     int left=(684-width)/2,top=(104-height)/2;
+     memset(fb,13,sizeof fb);
+     assert(nav_art(fb,row,active,(EpdRect){left,UI_NAV_TOP+top,width,height}));
+     for(int y=0;y<104;y++)for(int x=0;x<684;x++){
+       int expected=13;
+       if(x>=left && x<left+width && y>=top && y<top+height){
+         int sx=((x-left+1)*684-1)/width,sy=((y-top+1)*104-1)/height;
+         int gray=original[sy*684+sx];
+         if(gray!=15)expected=gray;
+       }
+       assert(fb[y*684+x]==expected);
+     }
+   }
+ }
+ puts("PASS: 32 source tiles, 60 navigation combinations, 160 scaled rows including seams, selections, transparency and margins");
  puts("PASS: aligned content refresh stops above marker and actual navigation masks; fixed region starts at actual footer, no extra cleared rows, icon layout retained");
 }
 '''
@@ -1004,6 +1029,7 @@ with tempfile.TemporaryDirectory() as folder:
         source, binary = Path(folder) / (name + ".c"), Path(folder) / name
         source.write_text(unit)
         extras = [str(root / "main/ui/ui_image_dither.c")] if name == "image-bw" else []
+        if name == "nav-modes": extras = art_flags(Path(folder))
         if name == "status": extras = ["-include", str(root / "main/time/device_zone.h"), str(root / "main/time/device_zone.c")]
         subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-g",
@@ -1041,6 +1067,8 @@ with tempfile.TemporaryDirectory() as folder:
                                     target.paste(9, (0, 0, 684, 2))
                             plain[theme, active] = target
                         assert pixels == target.tobytes()
+            assert result[:684*832] == sheet.point(lambda v: v//17).tobytes()
+            result = result[684*832:]
             print(result.decode().strip())
         else:
             subprocess.run([str(binary)], check=True, env=env)

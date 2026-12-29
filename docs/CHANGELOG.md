@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.4.0 · 2026-12-29
 
 - 部分 EPUB 长章打开后即可先读前几页，余下内容在空闲时继续排版。总页数暂显示为 `--`，章内进度条先用百分比，排完后恢复页码。/ Long EPUB chapters with regular paragraphs can open on the first few pages while pagination continues at idle. Until the total is known, the page counter shows `--` and the chapter slider uses percentages.
 
@@ -12,7 +12,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 - 阅读时将周期进度、书摘和统计保存移到后台，翻页优先于后续写入和预绘。/ Periodic progress, excerpt and statistics saves now run in the background. Page turns take priority over subsequent writes and prefetch work.
 
 - 重设计「设置 → 系统 → 系统升级」页面为留白画报卡片布局，集中展示状态徽章、版本与构建日期、新版本确认卡、下载写入进度卡及自动检查开关；新增最近一次 OTA 升级记录预览与独立「更新日志」全页视图，升级日志采用两阶段原子写入存放在 TF 卡 `.readpico/`（不占用 NVS）。/ Redesign Settings → System → System Upgrade in a clean editorial card layout with a centered status emblem, build metadata, update confirmation sheet, incremental download progress card and auto-check toggle; add a latest-upgrade preview card and full Release Notes view backed by two-stage atomic TF-card storage under `.readpico/` (zero NVS).
-- E4 Plus 本地实验构建可在「更多 → 听书」使用小米 MiMo 连续朗读和自动翻页，支持按网速调整起播缓冲、暂停续播、定时关闭、切换音色和音量。公开发行版未启用。[设置说明](../tools/tts/README.md) / Local E4 Plus builds support MiMo read-aloud with adaptive buffering, automatic page turns, pause and resume, a sleep timer and voice and volume controls. Disabled in public releases.
+- 普通版加入[小米 MiMo 听书](../tools/tts/README.md)。配置个人密钥后，在「阅读工具栏 → 更多 → 听书」点播放，正文将分段发送给小米。支持连续朗读、自动翻页、定时暂停、音色和音量调节。/ The standard build includes MiMo read-aloud. Playback sends text segments to Xiaomi using your own key and supports automatic turns, a sleep timer, voice selection and volume control.
+- 修复升级页繁体「穩」在内置字体中缺字的问题。/ Added the missing Traditional Chinese glyph 穩 to the built-in update screen font.
 - 待机和关机的书架拼贴优先展示不同的书，减少书少时相邻封面重复，修复 10 本书时相邻两排相同的问题。/ Standby and shutdown collages show more distinct books and space repeated covers apart, fixing identical neighboring rows on shelves of 10 books.
 
 ## v1.3.9 · 2026-12-26

@@ -6,6 +6,7 @@ English: Real file-page rendering, touch boundaries and font regressions with op
 """
 import argparse
 from pathlib import Path
+from ui_art_test_support import art_flags
 import platform
 import subprocess
 import tempfile
@@ -181,7 +182,7 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
         units = [work / "test.c", work / "assets.c", ROOT / "main/time/device_zone.c"] + [ROOT / "main/font" / name for name in (
             "ttf_font.c", "ttf_font_source.c", "ttf_block_cache.c", "ttf_glyph_cache.c", "ui_font.c", "ui_hanzi.c")]
         linker = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
-        subprocess.run(flags + list(map(str, units)) + [linker, "-lm", "-lz", "-o", str(work / "test")], env=env, check=True)
+        subprocess.run(flags + list(map(str, units)) + art_flags(work) + [linker, "-lm", "-o", str(work / "test")], env=env, check=True)
         subprocess.run([str(work / "test"), str(output)], env=env, check=True)
     for raw in output.glob("*.raw"):
         image = Image.frombytes("L", (684, 1216), raw.read_bytes()).point(lambda v: v * 17 // 16)

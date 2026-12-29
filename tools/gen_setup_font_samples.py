@@ -46,7 +46,7 @@ def specimen(path, text):
 
 
 def encode(data):
-    # 跳过空白，墨迹保留原始灰度；设备端无需解压缓冲。/ Skip blank pairs, preserving ink without a decode buffer.
+    # 跳过空白，保留墨迹灰度，构建时再无损压缩。/ Preserve ink levels and skip blank pairs before lossless build-time packing.
     start = 0
     while start < len(data):
         ink = bool(data[start])

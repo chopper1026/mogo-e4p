@@ -117,6 +117,12 @@ static bool reader_auto_turn_active(void){return false;}
 static uint8_t app_settings_reader_auto_turn_sec(void){return 10;}
 
 static bool app_settings_reader_statusbar(void){return true;}
+// 标准版竖屏文字书的「更多」同时提供夜间模式和听书。
+// A portrait text book in the standard build offers both night mode and read-aloud.
+#define MOGO_READER_NIGHT_27 1
+#define MOGO_TTS 1
+static bool reader_night_switch_visible(void){return true;}
+static bool tts_busy(void){return false;}
 static bool reader_night_active(void){return guide_night;}
 static bool reader_images_hidden(void){return false;}
 static bool app_settings_book_vertical(void){return false;}
@@ -426,6 +432,7 @@ int main(int argc,char **argv){
  assert(!ttf_get_antialias() && ttf_get_stroke_adjust_fine()==2);
  ttf_set_antialias(true);ttf_set_stroke_adjust_fine_scoped(0);
  assert(ttf_font_open(argv[2])==ESP_OK);app_font_prepare_reader_panel();
+ assert(reader_more_rows()==4 && reader_more_rect(3).y+reader_more_rect(3).height<=1216);
  static const char *const names[]={"toolbar","typography","settings-input","settings-page","settings-refresh","more","book-display"};
  for(font_scale=100;font_scale<=200;font_scale+=50)for(int frame=0;frame<7;++frame){
   background(fb);

@@ -1,6 +1,7 @@
 """原生引导像素、三语文字边界及局刷等价性。/ Native setup pixels, localized fit and partial-frame equivalence."""
 import argparse
 from pathlib import Path
+from locale_test_support import locale_source
 import tempfile
 
 import file_ui_host_test as native
@@ -23,7 +24,7 @@ def unit():
     code += source[source.index('static app_setup_mode_t mode;'):source.index('const app_desc_t* app_setup_start')]
     code += host.function('ui_language_name', ROOT / 'main/settings/settings.c')
     # 测试只传固定文案；设备的只读地址边界在行为测试中单独验证。/ All inputs here are literals; the behavior suite covers the rodata guard.
-    locale = (ROOT / 'main/ui/ui_locale.c').read_text()
+    locale = locale_source()
     code += locale[locale.index('typedef struct'):locale.index('const char* ui_tr(const')].replace(
         '    extern const char _rodata_start[], _rodata_end[];', '').replace(
         ' || (uintptr_t)key < (uintptr_t)_rodata_start ||\n        (uintptr_t)key >= (uintptr_t)_rodata_end', '')

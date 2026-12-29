@@ -25,6 +25,7 @@ typedef struct {int64_t now_ms;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE, APP_REDRAW_FULL} app_redraw_t;
 enum {READER_PANEL_NONE, READER_PANEL_KEY_SETTINGS, READER_PANEL_KEY_PICKER, READER_PANEL_REFRESH_SETTINGS};
 #define APP_KEY_UP 3
+#define MOGO_TTS 1
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 static int s_reader_panel;
@@ -63,6 +64,13 @@ a = function('reader_panel_action',book)
 unit += 'static int hit(app_ctx_t *ctx,int x,int y){\n'+a[a.index('    if (s_reader_panel == READER_PANEL_KEY_SETTINGS ||'):a.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS)')]+'return APP_REDRAW_NONE;}\n'
 unit += r'''
 static bool body_visible, night_switch_visible;
+static const char *s_text;
+static bool s_tts_active;
+static unsigned player_opens, player_toggles;
+static app_redraw_t tts_enter_player(app_ctx_t *ctx,bool autoplay){
+ assert(ctx&&!autoplay);++player_opens;return APP_REDRAW_PAGE;
+}
+static app_redraw_t tts_toggle_play_pause(app_ctx_t *ctx){assert(ctx);++player_toggles;return APP_REDRAW_PAGE;}
 static unsigned night_toggles;
 static int64_t s_stats_activity_ms;
 static int s_reader_slider;
@@ -108,15 +116,19 @@ int main(void){
    assert(picked==(index==2?APP_READER_KEY_PREV_CHAPTER:APP_READER_KEY_NEXT_CHAPTER));
    EpdRect lock=reader_key_action_card(s_key_tab,KEY_ACTION_COUNT-1);
    s_reader_panel=READER_PANEL_KEY_PICKER;
-   assert(reader_key_action_count(s_key_tab)==12+MOGO_READER_NIGHT_27+(t==3));
+   assert(reader_key_action_count(s_key_tab)==13+MOGO_READER_NIGHT_27+(t==3));
 #if MOGO_READER_NIGHT_27
    EpdRect night=reader_key_action_card(s_key_tab,11);
    assert(hit(&ctx,night.x+1,night.y+1)==APP_REDRAW_PAGE);
    assert(picked==APP_READER_KEY_NIGHT&&seen[order[t]][g]==2);
    s_reader_panel=READER_PANEL_KEY_PICKER;
 #endif
+   EpdRect listen=reader_key_action_card(s_key_tab,11+MOGO_READER_NIGHT_27);
+   assert(hit(&ctx,listen.x+1,listen.y+1)==APP_REDRAW_PAGE);
+   assert(picked==APP_READER_KEY_TTS&&seen[order[t]][g]==2+MOGO_READER_NIGHT_27);
+   s_reader_panel=READER_PANEL_KEY_PICKER;
    assert(hit(&ctx,lock.x+1,lock.y+1)==(t==3?APP_REDRAW_PAGE:APP_REDRAW_NONE));
-   if(t==3) assert(picked==APP_READER_KEY_LOCK&&seen[APP_KEY_UP][g]==2+MOGO_READER_NIGHT_27);
+   if(t==3) assert(picked==APP_READER_KEY_LOCK&&seen[APP_KEY_UP][g]==3+MOGO_READER_NIGHT_27);
    s_reader_panel=READER_PANEL_KEY_SETTINGS;
   }
  }
@@ -131,7 +143,13 @@ int main(void){
     assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
   }
  }
- assert(s_reader_key_order[10]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[11+MOGO_READER_NIGHT_27]==APP_READER_KEY_NONE);
+ assert(s_reader_key_order[10]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[12+MOGO_READER_NIGHT_27]==APP_READER_KEY_NONE);
+ assert(APP_READER_KEY_TTS==18 && reader_key_action(&ctx,APP_READER_KEY_TTS)==APP_REDRAW_NONE);
+ assert(!player_opens&&!player_toggles);
+ s_text="book";
+ assert(reader_key_action(&ctx,APP_READER_KEY_TTS)==APP_REDRAW_PAGE&&player_opens==1&&!player_toggles);
+ s_tts_active=true;
+ assert(reader_key_action(&ctx,APP_READER_KEY_TTS)==APP_REDRAW_PAGE&&player_opens==1&&player_toggles==1);
  night_switch_visible=true;
  assert(reader_key_action(&ctx,APP_READER_KEY_NIGHT)==APP_REDRAW_NONE && night_toggles==0);
  body_visible=true;night_switch_visible=false;
@@ -148,7 +166,7 @@ int main(void){
  fail_reverse=true;ctx.now_ms=50;EpdRect rev=reader_key_row_rect(4);
  assert(hit(&ctx,rev.x+1,rev.y+1)==APP_REDRAW_PAGE && reverse && s_reader_panel==READER_PANEL_KEY_SETTINGS);
  assert(s_reader_notice_until==2050 && strstr(s_reader_notice,"设置未保存"));
- puts("PASS: physical tab order, all twelve hit targets, failure stays in picker, contextual return and volume controls");
+ puts("PASS: physical tab order, all twelve read-aloud bindings, open/pause routing, failure stays in picker, contextual return and volume controls");
 }
 '''
 with tempfile.TemporaryDirectory() as folder:

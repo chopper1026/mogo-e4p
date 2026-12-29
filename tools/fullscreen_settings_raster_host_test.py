@@ -41,6 +41,7 @@ static bool s_batt_calibration_confirm,s_network_shortcut_back;
 static int64_t s_config_ignore_through_ms;
 static struct {bool busy;} s_update;
 static int s_upgrade_job; enum {UPGRADE_JOB_NONE};
+static enum {UI_UPGRADE_VIEW_MAIN, UI_UPGRADE_VIEW_CONFIRM, UI_UPGRADE_VIEW_HISTORY} s_upgrade_mode;
 static bool pico_online_busy(void){return false;}
 static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     (void)ctx; assert(!home && !s_config_confirm); s_page=SETTINGS_MAIN; return APP_REDRAW_PAGE;
@@ -64,6 +65,10 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     back=settings_edge_back(&ctx);
     assert(back.accepted && back.redraw==APP_REDRAW_PAGE && s_recovery==RECOVERY_IDLE && s_page==SETTINGS_CONFIG);
     assert(settings_edge_back(&ctx).accepted && s_page==SETTINGS_MAIN && !settings_edge_back(&ctx).accepted);
+    s_page=SETTINGS_UPGRADE; s_upgrade_mode=UI_UPGRADE_VIEW_HISTORY;
+    assert(settings_edge_back(&ctx).accepted && s_upgrade_mode==UI_UPGRADE_VIEW_MAIN && s_page==SETTINGS_UPGRADE);
+    s_upgrade_confirm=true; s_upgrade_mode=UI_UPGRADE_VIEW_CONFIRM;
+    assert(settings_edge_back(&ctx).accepted && !s_upgrade_confirm && s_upgrade_mode==UI_UPGRADE_VIEW_MAIN);
     uint8_t *fb=malloc(684*1216/2); assert(fb); char path[1024];
     for(int scale=100;scale<=200;scale+=10)for(int state=0;state<=3;++state){
         enabled=state>0; preset=enabled?(unsigned)state-1:1; font_percent=scale;

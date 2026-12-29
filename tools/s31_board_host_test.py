@@ -15,10 +15,10 @@ source = BOARD.read_text()
 # 保留实际引脚和寄存器定义，合并多行宏后提取。/ Keep real pins/registers and join continued macros before extraction.
 defines = "\n".join(line for line in source.replace("\\\n", "").splitlines()
                     if not line.startswith("#define P0_AUDIO_MASK ") and re.match(r"#define (?:IOE_|IO_|P0_|P1_|TPS_REG_|BOARD_TCA_ADDR\b|BOARD_IOE_INT\b|BOARD_RAIL_SETTLE_MS\b|EPD_PIN_XOE\b|EPD_PIN_MODE\b)", line))
-# 保留音频分支的条件，避免把两种固件的端口掩码同时编入宿主。/ Keep the audio conditional so only one port mask is defined.
+# 按标准固件启用音频引脚。/ Enable the audio pin as in the standard firmware.
 audio = re.search(r"^#ifdef MOGO_TTS\n[^#]*#define P0_AUDIO_MASK .*?^#endif", source, re.M | re.S)
 assert audio
-defines += "\n" + audio.group()
+defines += "\n#define MOGO_TTS 1\n" + audio.group()
 unit = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -276,6 +276,7 @@ int main(void) {
         reset(); board_poweron(&ctrl_state); assert(board_motor(true) == ESP_OK);
         s_p1_out |= IOE_BIT(IO_PWR_PULSE);
         assert(board_ioe_sleep(host_off) == ESP_OK);
+        assert(P0_AUDIO_MASK == IOE_BIT(6) && !((config[0] | output[0]) & P0_AUDIO_MASK));
         assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR))));
         assert((output[0] & (IOE_BIT(IO_PA_EN) | IOE_BIT(IO_CAM_SCR))) == s_p0_extra);
         assert(!(output[1] & (IOE_BIT(IO_PWR_PULSE) | IOE_BIT(IO_BT_PA_PWR))));
@@ -287,6 +288,7 @@ int main(void) {
         assert(!(output[1] & IOE_BIT(IO_BT_PA_PWR)) && (output[1] & IOE_BIT(IO_TP_RST)));
         unsigned wake_waits = waits;
         assert(board_ioe_wake() == ESP_OK && waits - wake_waits == BOARD_RAIL_SETTLE_MS);
+        assert(!((config[0] | output[0]) & P0_AUDIO_MASK));
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert((output[1] & P1_RAIL_MASK) == P1_RAIL_MASK && clears == 3);
     }

@@ -11,14 +11,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--without-tts", action="store_true", help="Omit the local read-aloud setup link")
     args = parser.parse_args()
     page = args.source.read_bytes()
-    if args.without_tts:
-        start, end = b"<!-- MOGO_TTS -->", b"<!-- /MOGO_TTS -->"
-        if page.count(start) != 1 or page.count(end) != 1 or page.index(start) > page.index(end):
-            parser.error("Expected one read-aloud navigation block")
-        page = page[:page.index(start)] + page[page.index(end) + len(end):]
     buffer = BytesIO()
     # 不写源文件名和构建时间，避免重建产生无意义差异。/ Omit source names and timestamps for reproducible builds.
     with gzip.GzipFile(filename="", fileobj=buffer, mode="wb", compresslevel=9, mtime=0) as output:

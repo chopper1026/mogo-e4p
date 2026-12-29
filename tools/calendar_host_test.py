@@ -6,6 +6,7 @@ English: Exhaustively check a century of lunar/almanac data and timezone bounds 
 """
 import ctypes as c
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -29,6 +30,20 @@ def main():
         lib=c.CDLL(str(library));lib.calendar_date.argtypes=[c.c_int,c.c_int,c.c_int,c.POINTER(Date)];lib.calendar_date.restype=c.c_bool
         lib.calendar_from_utc.argtypes=[c.c_int64,c.POINTER(Date)];lib.calendar_from_utc.restype=c.c_bool
         lib.calendar_term.argtypes=[c.c_int,c.c_int,c.c_int,c.POINTER(c.c_int)];lib.calendar_term.restype=c.c_char_p
+        lib.calendar_solar_term_for_date.argtypes=[c.c_int,c.c_int,c.c_int]
+        lib.calendar_solar_term_for_date.restype=c.c_int
+        # 对照压缩前的整张 100×24 节气表，并核对交节日切换。
+        # Check the full pre-packing 100×24 table and each solar-term boundary.
+        terms=bytearray()
+        for year in range(2000,2100):
+            for index in range(24):
+                value=c.c_int()
+                month=index//2+1
+                assert lib.calendar_term(year,month,index%2,c.byref(value))
+                terms.append(value.value)
+                assert lib.calendar_solar_term_for_date(year,month,value.value-1)==(index+21)%24
+                assert lib.calendar_solar_term_for_date(year,month,value.value)==(index+22)%24
+        assert hashlib.sha256(terms).hexdigest()=='b4882aaac0e710ca6fe2a8a6f3082dbb0161b757c2a5e5175afc6e21c4820642'
         data=json.loads(oracle.read_text());d=Date()
         for row in data:
             y,m,day,ly,lm,ld,mc,dc,yi,ji,wealth,clash,sha,*folk=row
@@ -56,6 +71,6 @@ def main():
         for month,names,days in [(11,('立冬','小雪'),(7,22)),(12,('大雪','冬至'),(7,22))]:
             for i in range(2):
                 value=c.c_int();assert lib.calendar_term(2026,month,i,c.byref(value)).decode()==names[i] and value.value==days[i]
-        print(f'PASS: {len(data)} dates (2000–2099), lunar new years/leap month, Ganzhi/Yi/Ji/folk data, 2026 terms, invalid dates and Beijing midnight/range boundaries')
+        print(f'PASS: {len(data)} dates (2000–2099), lunar new years/leap month, Ganzhi/Yi/Ji/folk data, {len(terms)} solar terms, invalid dates and Beijing midnight/range boundaries')
 
 if __name__=='__main__': main()

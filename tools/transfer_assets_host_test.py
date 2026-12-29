@@ -26,20 +26,23 @@ with tempfile.TemporaryDirectory(prefix="transfer-assets-") as directory:
     stamp = packed.stat().st_mtime_ns
     subprocess.run(command, check=True)
     assert packed.stat().st_mtime_ns == stamp
-    # 标准版不提供听书密钥入口，其他导航和传书脚本保持一致。
-    # The standard build omits only the read-aloud setup link.
-    standard = work / "standard.html.gz"
-    subprocess.run([*command[:-1], str(standard), "--without-tts"], check=True)
-    before, link = raw.split(b"<!-- MOGO_TTS -->")
-    link, after = link.split(b"<!-- /MOGO_TTS -->")
-    assert b'href="/tts"' in link and b'href="/tts"' not in before + after
-    assert gzip.decompress(standard.read_bytes()) == before + after
-    source = (ROOT / "components/wifi_transfer/wifi_transfer.c").read_text()
-    declarations = "\n".join(line for line in source.splitlines()
-                             if line.startswith("extern const char upload_"))
-    (work / "page.S").write_text('.data\n.globl _binary_upload_html_gz_start\n'
-        '_binary_upload_html_gz_start:\n.incbin "' + str(packed) + '"\n'
-        '.globl _binary_upload_html_gz_end\n_binary_upload_html_gz_end:\n')
+    # 两个入口始终同时交付。/ Both pages ship together in every build.
+    assert raw.count(b'href="/tts"') == 1
+    setup = ROOT / "components/wifi_transfer/tts_setup.html"
+    setup_gz = work / "tts_setup.html.gz"
+    subprocess.run([*command[:3], str(setup), "--output", str(setup_gz)], check=True)
+    assert gzip.decompress(setup_gz.read_bytes()) == setup.read_bytes()
+    assert b"/api/tts-key" in setup.read_bytes()
+    source = ROOT / "components/wifi_transfer/wifi_transfer.c"
+    declarations = "\n".join(line for line in source.read_text().splitlines()
+                             if line.startswith(("extern const char upload_", "extern const char tts_setup_")))
+    # 模拟两个嵌入资源的实际符号边界。/ Reproduce both embedded linker ranges.
+    asm = [".data"]
+    for page, path in (("upload", packed), ("tts_setup", setup_gz)):
+        symbol = f"_binary_{page}_html_gz"
+        asm.extend([f".globl {symbol}_start", f"{symbol}_start:", f'.incbin "{path}"',
+                    f".globl {symbol}_end", f"{symbol}_end:"])
+    (work / "page.S").write_text("\n".join(asm) + "\n")
     unit = r'''
 #include <assert.h>
 #include <stddef.h>
@@ -62,17 +65,23 @@ static int httpd_resp_send(httpd_req_t *req,const char *data,ssize_t size){
     assert(req&&headers==1&&size>0);++sent;body=data;body_size=size;return send_error;
 }
 '''
-    unit += declarations + "\n" + function("index_handler", ROOT / "components/wifi_transfer/wifi_transfer.c")
+    unit += declarations + "\n" + function("index_handler", source) + "\n" + function("tts_setup_page_handler", source)
     unit += r'''
-int main(int argc,char **argv){
-    assert(argc==2);httpd_req_t req={0};
-    type_error=-2;assert(index_handler(&req)==-2&&headers==0&&sent==0);
-    type_error=0;header_error=-3;assert(index_handler(&req)==-3&&sent==0);
-    header_error=0;headers=0;assert(index_handler(&req)==ESP_OK&&sent==1);
-    assert(body==upload_start&&body_size==upload_end-upload_start);
-    FILE *out=fopen(argv[1],"wb");assert(out);
+static void check_page(esp_err_t (*handler)(httpd_req_t *), const char *start, const char *end, const char *path) {
+    httpd_req_t req={0};
+    headers=sent=header_error=send_error=0;
+    type_error=-2;assert(handler(&req)==-2&&headers==0&&sent==0);
+    type_error=0;header_error=-3;assert(handler(&req)==-3&&sent==0);
+    header_error=0;headers=0;assert(handler(&req)==ESP_OK&&sent==1);
+    assert(body==start&&body_size==end-start);
+    FILE *out=fopen(path,"wb");assert(out);
     assert(fwrite(body,1,(size_t)body_size,out)==(size_t)body_size);assert(!fclose(out));
-    headers=0;send_error=-4;assert(index_handler(&req)==-4&&sent==2);
+    headers=0;send_error=-4;assert(handler(&req)==-4&&sent==2);
+}
+int main(int argc,char **argv){
+    assert(argc==3);
+    check_page(index_handler,upload_start,upload_end,argv[1]);
+    check_page(tts_setup_page_handler,tts_setup_start,tts_setup_end,argv[2]);
     return 0;
 }
 '''
@@ -82,8 +91,11 @@ int main(int argc,char **argv){
         "-fsanitize=address,undefined", str(work / "test.c"), str(work / "page.S"),
         "-o", str(work / "test")], env=env, check=True)
     response = work / "response.gz"
-    subprocess.run([str(work / "test"), str(response)], env=env, check=True)
+    setup_response = work / "setup-response.gz"
+    subprocess.run([str(work / "test"), str(response), str(setup_response)], env=env, check=True)
     assert response.read_bytes() == packed.read_bytes()
     assert gzip.decompress(response.read_bytes()) == raw
+    assert setup_response.read_bytes() == setup_gz.read_bytes()
+    assert gzip.decompress(setup_response.read_bytes()) == setup.read_bytes()
     print(f"PASS: transfer page {len(raw)} -> {packed.stat().st_size} bytes; reproducible gzip, "
-          "real handler headers/body, byte-identical HTML and response errors (ASan/UBSan)")
+          "both transfer and read-aloud handlers, byte-identical HTML and response errors (ASan/UBSan)")

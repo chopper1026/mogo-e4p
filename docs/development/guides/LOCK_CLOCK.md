@@ -25,12 +25,12 @@ Style 5 and orientation share the atomic `lock_face` key. Switching styles prese
 
 ## 维护与验证 / Maintenance and verification
 
-数字原始字体、完整SIL OFL许可和SHA-256在 [clock-font](../../../main/assets/clock-font/README.md)。离线生成 `tools/generate_clock_digits.py` 输出竖屏224px、横屏320px数字与278px冒号的4bpp游程掩码；设备只链接生成数据，不加载该TTF或增大字体引擎上限。
-The font source, license and digest are retained alongside the assets. Offline generation produces 224px portrait and 320px landscape digit masks plus a 278px colon; firmware embeds only the generated data.
+数字原始字体、完整SIL OFL许可和SHA-256在 [clock-font](../../../main/assets/clock-font/README.md)。离线生成 `tools/generate_clock_digits.py` 输出竖屏224px、横屏320px数字与278px冒号的4bpp游程掩码；构建时用 [pack_ui_art.py](../../../tools/pack_ui_art.py) 按字模无损压缩，绘制时用共用的外部静态缓冲逐字还原游程，不加载该TTF或增大字体引擎上限。
+The font source, license and digest are retained alongside the assets. Offline generation produces 224px portrait and 320px landscape digit masks plus a 278px colon; each mask is losslessly compressed at build time and decoded into shared static PSRAM as needed.
 
 ```sh
 python3 tools/generate_clock_digits.py --check
-python3 tools/run_reader_baseline.py lock_clock lock_clock_ui lock_style_ui lock_style lock sleep_power metalio_drivers power_key settings_backup calendar_settings_ui
+python3 tools/run_reader_baseline.py packed_art lock_clock lock_clock_ui lock_style_ui lock_style lock sleep_power metalio_drivers power_key settings_backup calendar_settings_ui
 python3 tools/lock_clock_ui_host_test.py --output build/clock-native
 ```
 

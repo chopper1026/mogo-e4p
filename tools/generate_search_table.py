@@ -34,6 +34,28 @@ def array(name, ctype, values):
     return "\n".join(lines + ["};", ""])
 
 
+def pack_values(values, width):
+    # 低位在前，尾部补两字节，让最后一项也能安全读取三个字节。
+    # Pack low bits first. Two trailing bytes allow a three-byte load at the final index.
+    if not 1 <= width <= 16:
+        raise ValueError(f"Invalid field width: {width}")
+    data = bytearray()
+    bits = pending = 0
+    for value in values:
+        if not 0 <= value < 1 << width:
+            raise ValueError(f"{value} exceeds {width}-bit table field")
+        pending |= value << bits
+        bits += width
+        while bits >= 8:
+            data.append(pending & 255)
+            pending >>= 8
+            bits -= 8
+    if bits:
+        data.append(pending)
+    data.extend(b"\0\0")
+    return data
+
+
 def page_index(chars):
     pages, starts, masks, ranks = [], [], [], []
     for index, cp in enumerate(chars):
@@ -86,14 +108,16 @@ def main():
  */
 """
     pages, starts, masks, ranks = page_index(chars)
-    output += "// 256-codepoint pages; eight bitmap words with per-word ranks into search_groups.\n"
+    output += "// 每页 256 个码点，按位图排名定位读音组。/ Rank within a 256-codepoint bitmap page locates each reading group.\n"
     output += array("search_pages", "uint16_t", pages)
     output += array("search_page_starts", "uint16_t", starts)
     output += array("search_page_masks", "uint32_t", masks)
     output += array("search_page_ranks", "uint8_t", ranks)
-    output += array("search_groups", "uint16_t", [group_ids[pronunciations[cp]] for cp in chars])
+    group_bits = pack_values((group_ids[pronunciations[cp]] for cp in chars), 13)
+    reading_bits = pack_values(readings, 9)
+    output += array("search_group_bits", "uint8_t", group_bits)
     output += array("search_group_offsets", "uint16_t", offsets)
-    output += array("search_readings", "uint16_t", readings)
+    output += array("search_reading_bits", "uint8_t", reading_bits)
     output += array("search_syllable_offsets", "uint16_t", syllable_offsets)
     output += array("search_syllables", "char", list(data))
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -103,7 +127,7 @@ def main():
         else:
             (ROOT / name).write_text(content, encoding="utf-8", newline="\n")
     size = (len(pages) + len(starts)) * 2 + len(masks) * 4 + len(ranks)
-    size += (len(chars) + len(offsets) + len(readings) + len(syllable_offsets)) * 2 + len(data)
+    size += len(group_bits) + len(reading_bits) + (len(offsets) + len(syllable_offsets)) * 2 + len(data)
     print(f"pypinyin {VERSION}; wheel sha256={digest}")
     print(f"{len(chars)} codepoints; {len(groups)} groups; {len(syllables)} syllables; const data {size} bytes")
 

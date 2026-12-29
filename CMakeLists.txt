@@ -11,15 +11,11 @@ idf_build_set_property(MINIMAL_BUILD ON)
 if(DEFINED ENV{PICO_PROJECT_VER} AND NOT "$ENV{PICO_PROJECT_VER}" STREQUAL "")
     set(PROJECT_VER "$ENV{PICO_PROJECT_VER}")
 else()
-    set(PROJECT_VER "1.3.9")
+    set(PROJECT_VER "1.4.0")
 endif()
 # 正式发布单独使用 Actions Secret，不读取本机 CloudZao 配置。
 # Public releases use the Actions secret and never read local CloudZao configuration.
 option(MOGO_PUBLIC_RELEASE "Build firmware for public distribution" OFF)
-option(MOGO_TTS "Enable experimental E4 Plus read-aloud" OFF)
-if(MOGO_TTS AND MOGO_PUBLIC_RELEASE)
-    message(FATAL_ERROR "Read-aloud is for local verification only")
-endif()
 project(Read_Pico)
 
 # 中文：检查最终链接位置，防止升级 SDK 或改动链接布局后重现缓存关闭时取指崩溃。

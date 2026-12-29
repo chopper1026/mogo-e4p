@@ -15,6 +15,7 @@
 #include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_locale.h"
+#include "ui_packed_art.h"
 #include "weather_service.h"
 #include "wifi_transfer.h"
 
@@ -220,6 +221,32 @@ static void draw_wifi(uint8_t* fb) {
         left(fb, detail, 28, wifi_ready ? "可以继续设置系统字体。" : "TF 卡已有推荐字体时可直接使用。");
     rule(fb, 708);
 }
+static bool paint_specimen(const uint8_t *sample, size_t bytes, void *ctx) {
+    uint8_t *fb = ctx;
+    const uint8_t *end = sample + bytes;
+    enum { PAIRS = SETUP_SAMPLE_WIDTH / 2, TOTAL = PAIRS * SETUP_SAMPLE_HEIGHT };
+    _Static_assert(SETUP_SAMPLE_WIDTH <= WIDTH && SETUP_SAMPLE_WIDTH % 2 == 0, "Specimen width");
+    _Static_assert(UI_LANG_CN == 0 && UI_LANG_TW == 1 && UI_LANG_EN == 2 && UI_LANG_COUNT == 3, "Specimen order");
+    for (int pos = 0; pos < TOTAL;) {
+        if (sample == end) return false;
+        uint8_t token = *sample++;
+        int count = (token & 127) + 1;
+        if (count > TOTAL - pos) return false;
+        if (!(token & 128)) {
+            pos += count;
+            continue;
+        }
+        if (count > end - sample) return false;
+        while (count--) {
+            uint8_t pair = *sample++;
+            int x = LEFT + 2 * (pos % PAIRS), y = SAMPLE_TOP + pos / PAIRS;
+            if (pair >> 4) epd_draw_pixel(x, y, 255 - 17 * (pair >> 4), fb);
+            if (pair & 15) epd_draw_pixel(x + 1, y, 255 - 17 * (pair & 15), fb);
+            ++pos;
+        }
+    }
+    return sample == end;
+}
 static void draw_font(uint8_t* fb) {
     char meta[64];
     rule(fb, 346);
@@ -229,24 +256,8 @@ static void draw_font(uint8_t* fb) {
         meta, sizeof(meta), "Screen   /   %.1f MiB",
         font_download_bytes() / 1048576.0);
     left(fb, (EpdRect){ LEFT, 469, WIDTH, 45 }, 28, meta);
-    enum { PAIRS = SETUP_SAMPLE_WIDTH / 2 };
-    _Static_assert(SETUP_SAMPLE_WIDTH <= WIDTH && SETUP_SAMPLE_WIDTH % 2 == 0, "Specimen width");
-    const uint8_t* sample = setup_samples[preview];
-    for (int pos = 0; pos < PAIRS * SETUP_SAMPLE_HEIGHT;) {
-        uint8_t token = *sample++;
-        int count = (token & 127) + 1;
-        if (!(token & 128)) {
-            pos += count;
-            continue;
-        }
-        while (count--) {
-            uint8_t pair = *sample++;
-            int x = LEFT + 2 * (pos % PAIRS), y = SAMPLE_TOP + pos / PAIRS;
-            if (pair >> 4) epd_draw_pixel(x, y, 255 - 17 * (pair >> 4), fb);
-            if (pair & 15) epd_draw_pixel(x + 1, y, 255 - 17 * (pair & 15), fb);
-            ++pos;
-        }
-    }
+    if (!ui_packed_art_paint(UI_ART_SETUP, preview, paint_specimen, fb))
+        ui_clear_rect_fast(fb, (EpdRect){LEFT, SAMPLE_TOP, SETUP_SAMPLE_WIDTH, SETUP_SAMPLE_HEIGHT});
     rule(fb, 708);
     ui_draw_icon(fb, 56, 752, 30, UI_ICON_WIFI, 0);
     left(fb, (EpdRect){ 88, 718, WIDTH - 48, 68 }, 25, "通过 Wi-Fi 下载到 TF 卡");

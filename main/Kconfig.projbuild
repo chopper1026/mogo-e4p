@@ -1,4 +1,11 @@
 menu "Built-in components"
+    # 听书随固件提供，已存在的 sdkconfig 也必须校验证书有效期。
+    # Read-aloud ships in all builds, including upgrades from older sdkconfig files.
+    config MOGO_TTS
+        bool
+        default y
+        select MBEDTLS_HAVE_TIME_DATE if MBEDTLS_HAVE_TIME
+
     config MOGO_READING_SYNC
         bool "Local reader-to-reader progress sync"
         depends on ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2

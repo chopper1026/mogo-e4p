@@ -8,8 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "font_download.h"
+#include "../main/time/time_sync_policy.h"
 
 #define ESP_OK 0
 
@@ -110,7 +112,24 @@ static void esp_http_client_cleanup(esp_http_client_handle_t h) {
     --clients;
 }
 
+static time_t now = APP_TIME_SYNC_CLOCK_FLOOR;
+static bool sync_enabled = true, sync_failed;
+static unsigned sync_calls;
+static time_t mock_time(time_t *value) {
+    assert(!value);
+    return now;
+}
+static bool app_settings_auto_time_sync(void) { return sync_enabled; }
+static int wifi_transfer_sync_time_online(uint32_t *utc) {
+    assert(wifi && leases == 1 && !clients && !requests);
+    ++sync_calls;
+    if (sync_failed) return -1;
+    now = *utc = APP_TIME_SYNC_CLOCK_FLOOR;
+    return ESP_OK;
+}
+#define time mock_time
 #include "receive.inc"
+#undef time
 
 static int esp_http_client_open(esp_http_client_handle_t h, int size) {
     assert(h && !size);
@@ -212,6 +231,17 @@ int main(int argc, char** argv) {
     run(FONT_NEEDS_WIFI);
     assert(!requests);
     wifi = true;
+    // 没有可用 RTC 时先校时，既有用户关闭自动对时的选择仍有效。
+    // Bootstrap TLS on a new device while respecting a disabled auto-sync preference.
+    now = 0;
+    sync_enabled = false;
+    run(FONT_FAILED);
+    assert(!requests && !sync_calls);
+    sync_enabled = true;
+    sync_failed = true;
+    run(FONT_FAILED);
+    assert(!requests && sync_calls == 1);
+    sync_failed = false;
 
     // 响应声明体积超过剩余空间时直接中止，不再尝试后续镜像。
     // Stop immediately on FONT_NO_SPACE without retrying remaining mirrors.
@@ -219,6 +249,7 @@ int main(int argc, char** argv) {
     set_uniform_plan("valid.ttf", FONT_MIN_BYTES + 1048576u, 200, 0);
     run(FONT_NO_SPACE);
     assert(requests == 1);
+    assert(sync_calls == 2);
     card.free_bytes = UINT64_C(1) << 30;
 
     // 所有镜像返回异常大小、错误状态、OTF/魔数错/表越界/截断均应失败且不留文件。
@@ -262,9 +293,11 @@ int main(int argc, char** argv) {
     assert(font_download_percent() == 100);
 
     // 已存在合法 TTF 时离线复用，不发起任何网络请求。
+    now = 0;
     wifi = false;
     run(FONT_READY);
-    assert(!requests);
+    assert(!requests && sync_calls == 2);
+    now = APP_TIME_SYNC_CLOCK_FLOOR;
 
     // 同名文件不是合法 TrueType 时报冲突且绝不覆盖。
     write_raw(FONT_PATH, "bad");

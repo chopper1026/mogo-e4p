@@ -132,7 +132,7 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
 
 [扫描诊断](../components/epdiy/src/epd_scan_diag.h)只在失败分支锁存首次供数异常。DMA 和供数任务汇合、退出供电锁后，回调将其与阅读推屏上下文、操作轨迹及日志写卡区间关联。普通写卡批次启动前检查扫描状态；扫描不等日志，既有写入不取消。诊断不改变波形、频率或恢复策略。/ [Scan diagnostics](../components/epdiy/src/epd_scan_diag.h) latch the first feed failure. After DMA/feeder join and power-lock release, the observer adds presentation context, operation history and log-write overlap. Ordinary batches check scan state before starting; scans never wait for logging or cancel existing writes. Diagnostics do not select waveforms, clocks or recovery.
 
-仅本地构建启用的[听书服务](../main/services/tts/tts.c)在用户点击播放后复制当前页和至多一页预读文字。密钥由专用接口管理，TF 卡根目录的 `mimo.key` 及暂存文件不参与普通网页文件管理。Wi-Fi 等待与[静音外放](../components/board_support/board_speaker.c)准备并行，均就绪后才向[小米 MiMo](../main/services/tts/tts_provider.c)发起至多两路请求。任务通过信号唤醒，将 16 kHz PCM 分片按原文次序交给单一播放器，由协调任务回收已播放分片。主任务提前确认翻页，重排后核对已交付的页文。翻页受阻超过 30 秒或页面准备失败时暂停。/ Local builds send at most the visible page and its successor to MiMo. Wi-Fi and muted audio must be ready before synthesis. Two workers publish ordered 16 kHz PCM slabs to one player. Only the reader task changes pages and verifies reflowed text. Ordinary web file operations exclude the root credential and its staging file.
+普通版和发布构建均包含的[听书服务](../main/services/tts/tts.c)在用户点击播放后复制当前页和至多一页预读文字。密钥由专用接口管理，TF 卡根目录的 `mimo.key` 及暂存文件不参与普通网页文件管理。Wi-Fi 等待与[静音外放](../components/board_support/board_speaker.c)准备并行，均就绪后才向[小米 MiMo](../main/services/tts/tts_provider.c)发起至多两路请求。任务通过信号唤醒，将 16 kHz PCM 分片按原文次序交给单一播放器，由协调任务回收已播放分片。主任务提前确认翻页，重排后核对已交付的页文。翻页受阻超过 30 秒或页面准备失败时暂停。/ Standard and public builds send at most the visible page and its successor to MiMo during playback. Wi-Fi and muted audio must be ready before synthesis. Two workers publish ordered 16 kHz PCM slabs to one player. Only the reader task changes pages and verifies reflowed text. Ordinary web file operations exclude the root credential and its staging file.
 
 [日志上传服务](../main/services/log_upload.c)只接受设置页的单次确认。`system_log` 在写卡互斥区内按旧到新分块生成脱敏副本并同步计算 SHA-256，退出互斥区再联网。服务负责承载租约、HTTPS、回执和清理；页面只展示状态、确认或取消，存储交接通过 `storage_jobs` 有界等待。/ Single-use consent starts the upload worker. The log writer serializes snapshot creation and incremental hashing, not networking. The worker owns the bearer, HTTPS, receipt and cleanup; storage handoff waits via `storage_jobs`.
 
@@ -257,6 +257,12 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
   Ownership is part of the API: return prefetch borrows before freeing fonts/chapters, and return USB/worker storage ownership before remounting. Moves preserve cancellation, failure and retry paths.
 
 ## 构建与验证 / Build and verification
+
+[界面译文打包](../tools/pack_ui_locale.py)保留简中原文索引，按语言去重繁中和英文。译文存放在只读区，块内用 16 位偏移，超出范围时自动拆块。补充汉字采用 PIF2 格式，按 32 字一块交错保存度量和点阵字节，绘制端沿用原有单块缓存。
+[Locale packing](../tools/pack_ui_locale.py) keeps the Simplified Chinese keys and deduplicates each translation pool. Read-only blocks use 16-bit offsets and split automatically as the catalog grows. PIF2 stores glyph metrics and bitmap byte planes in blocks of 32 and reuses the existing one-block cache.
+
+[内置图块打包](../tools/pack_ui_art.py)对时钟数字、引导字体样张和导航装饰图原始游程逐块做无损 zlib 压缩。[绘制入口](../main/ui/ui_packed_art.c)使用外部静态内存中的一块游程缓冲和一个解压器。同步回调结束即释放使用权，禁止保留指针。重入或校验失败时由调用方回退，不等待另一绘制任务。
+[Art packing](../tools/pack_ui_art.py) applies lossless zlib to each original run stream for clock digits, setup specimens and navigation tiles. The [painter](../main/ui/ui_packed_art.c) shares one run buffer and one inflater in static PSRAM. The callback may only read the buffer synchronously. Contention and invalid streams return immediately to the caller's fallback.
 
 内嵌资源在构建目录生成压缩副本，源图片和 HTML 保留在源码树。开机/锁屏图使用 zlib；天气背景使用逐行游程编码，绘制只需77字节行缓冲；传书网页使用 gzip，由浏览器解码，设备发送原始压缩字节及 `Content-Encoding: gzip`。CMake 跟踪源资源与打包脚本，内容不变时不重写产物；压缩方式不改变 OTA 分区布局。
 Embedded assets are packed in the build directory while source images and HTML remain in the source tree. Splash/lock art uses zlib; weather masks use row-wise run-length encoding with a 77-byte row buffer; the transfer page is browser-decoded gzip sent with `Content-Encoding: gzip`. CMake tracks source assets and packers, avoids rewriting unchanged output and preserves the OTA partition layout.

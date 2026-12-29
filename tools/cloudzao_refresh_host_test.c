@@ -9,8 +9,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define CONFIG_MOGO_CLOUDZAO_TRANSFER 1
+#define CONFIG_MOGO_OTA_SIGNED 1
 #define ESP_TLS_ERR_SSL_WANT_READ (-1)
 #define ESP_TLS_ERR_SSL_WANT_WRITE (-2)
 #define ESP_OK 0
@@ -37,7 +39,7 @@ enum scenario { CONNECT_CANCEL, MARK_CANCEL, MARK_FAIL, PARTIAL_SEND_CANCEL, REP
 static enum scenario scenario;
 static esp_tls_t tls;
 static int64_t clock_us;
-static unsigned connects, refresh_writes, reads, marks, saves, commits, restarts, list_writes;
+static unsigned connects, refresh_writes, reads, marks, saves, stages, commits, restarts, list_writes;
 static bool refresh_connection;
 static cz_session_record_t durable;
 static const cz_session_record_t first = {.state = CZ_SESSION_AUTHORIZED, .issued_at = 1794786600,
@@ -86,7 +88,7 @@ static ssize_t esp_tls_conn_read(esp_tls_t *conn, void *out, size_t max) {
         return sizeof(denied) - 1;
     }
     if (!message_read && scenario == OTA_WAIT) {
-        assert(ota_tick() == APP_REDRAW_NONE && !commits && !restarts && atomic_load(&s_cancel));
+        assert(ota_tick() == APP_REDRAW_NONE && !stages && !commits && !restarts && atomic_load(&s_cancel));
     }
     size_t n = message_length - message_read;
     if (scenario == REPLY_TIMEOUT || scenario == JOB_TIMEOUT) {
@@ -103,8 +105,18 @@ static ssize_t esp_tls_conn_read(esp_tls_t *conn, void *out, size_t max) {
 
 #include "cloudzao_refresh_service.inc"
 
-static struct { int state; bool busy; } s_update;
-static int pico_online_commit(void) { assert(!atomic_load(&s_busy)); ++commits; return ESP_OK; }
+static struct { int state; bool busy; int release; } s_update;
+// 云传书退出后才能暂存签名更新日志。/ Stage signed release notes only after transfer quiescence.
+static time_t settings_now(void) { return 1704067200; }
+static time_t device_local_seconds(time_t epoch) { return epoch - 3600; }
+static bool ota_history_stage(const int *release, const char *date, bool verified) {
+    assert(!atomic_load(&s_busy) && release == &s_update.release && verified);
+    assert(!strcmp(date, "2023-12-31") && !commits && !restarts);
+    ++stages;
+    return true;
+}
+static void ota_history_clear_staged(void) { assert(false); }
+static int pico_online_commit(void) { assert(!atomic_load(&s_busy) && stages == 1); ++commits; return ESP_OK; }
 static void rp_restart_note_record(int cause, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, const char *detail) {
     (void)cause; (void)a0; (void)a1; (void)a2; (void)a3; (void)detail;
 }
@@ -143,7 +155,7 @@ static void run(enum scenario mode) {
     scenario = mode;
     s_update.state = PICO_UPDATE_READY;
     clock_us = 1000;
-    connects = refresh_writes = reads = marks = saves = commits = restarts = list_writes = 0;
+    connects = refresh_writes = reads = marks = saves = stages = commits = restarts = list_writes = 0;
     message_read = 0;
     durable = first;
     atomic_store(&s_cancel, false);
@@ -184,7 +196,7 @@ static void run(enum scenario mode) {
             break;
     }
     atomic_store(&s_busy, false);
-    if (mode == OTA_WAIT) assert(ota_tick() == APP_REDRAW_NONE && commits == 1 && restarts == 1);
+    if (mode == OTA_WAIT) assert(ota_tick() == APP_REDRAW_NONE && stages == 1 && commits == 1 && restarts == 1);
 }
 
 void cloudzao_refresh_transport_regression(void) {

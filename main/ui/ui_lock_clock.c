@@ -7,6 +7,7 @@
 #include "display_orientation.h"
 #include "settings.h"
 #include "ui_nav.h"
+#include "ui_packed_art.h"
 #include "ttf_font.h"
 #include "assets/clock_digits.h"
 #include <stdio.h>
@@ -16,13 +17,29 @@ EpdRect ui_lock_clock_area(void) {
     // Clear and present in portrait coordinates; landscape ink fits x=128..1087, y=156..555.
     return app_settings_clock_landscape() ? (EpdRect){128,128,400,960} : (EpdRect){160,288,384,672};
 }
+typedef struct { uint8_t *fb; const clock_digit_t *glyph; int x, top; } clock_mask_t;
+
+static bool paint_mask(const uint8_t *runs, size_t bytes, void *ctx) {
+    const clock_mask_t *mask = ctx;
+    const clock_digit_t *glyph = mask->glyph;
+    if (bytes != glyph->length) return false;
+    unsigned pixel = 0, pixels = (unsigned)glyph->width * glyph->height;
+    for (size_t i = 0; i < bytes; ++i) {
+        const uint8_t run = runs[i];
+        unsigned count = (run >> 4) + 1u;
+        if (count > pixels - pixel) return false;
+        for (unsigned j = 0; j < count; ++j, ++pixel)
+            epd_draw_pixel(mask->x + (int)(pixel % glyph->width), mask->top + (int)(pixel / glyph->width),
+                           (uint8_t)((run & 15) << 4), mask->fb);
+    }
+    return pixel == pixels;
+}
 static void mask_draw(uint8_t *fb, const clock_digit_t *glyph, int x, int top) {
-    unsigned pixel = 0;
-    for (unsigned i = 0; i < glyph->length; ++i) {
-        const uint8_t run = clock_digit_runs[glyph->offset + i];
-        for (unsigned j = 0; j < (unsigned)(run >> 4) + 1; ++j, ++pixel)
-            epd_draw_pixel(x + (int)(pixel % glyph->width), top + (int)(pixel / glyph->width),
-                           (uint8_t)((run & 15) << 4), fb);
+    clock_mask_t mask = {fb, glyph, x, top};
+    if (!ui_packed_art_paint(UI_ART_CLOCK, (unsigned)(glyph - clock_digits), paint_mask, &mask)) {
+        // 损坏的数字不能留下错误时间。/ Replace a failed digit with a dash instead of displaying a partial time.
+        ui_fill_rect_fast((EpdRect){x, top, glyph->width, glyph->height}, UI_GRAY_WHITE, fb);
+        ui_fill_rect_fast((EpdRect){x, top + glyph->height / 2 - 6, glyph->width, 12}, UI_GRAY_BLACK, fb);
     }
 }
 static void digit_draw(uint8_t *fb, unsigned digit, int column, int baseline) {

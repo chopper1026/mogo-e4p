@@ -3,6 +3,7 @@
 """Render the production lock clock with native 4bpp pixels, fonts and battery icon; check numeral masks and refresh bounds."""
 import argparse
 from pathlib import Path
+from ui_art_test_support import art_flags
 import re
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ size_t heap_caps_get_free_size(int c){(void)c;return 16*1024*1024;}
 size_t heap_caps_get_largest_free_block(int c){(void)c;return 16*1024*1024;}
 void lock_pin_wipe(void *p,unsigned n){memset(p,0,n);}
 '''+code[end:]
-    code+='\n#undef UI_ICON_CHEVRON_RIGHT\n#undef UI_ICON_CHEVRON_LEFT\n#undef UI_ICON_ANIMATE_CIRCLE_CHEVRON_LEFT\n#include "assets/ui_icons.h"\n#include "ui_lock_clock.h"\n'
+    code+='\n#undef UI_ICON_CHEVRON_RIGHT\n#undef UI_ICON_CHEVRON_LEFT\n#undef UI_ICON_ANIMATE_CIRCLE_CHEVRON_LEFT\n#include "assets/ui_icons.h"\n#include "ui_lock_clock.h"\n#include "ui_packed_art.h"\n'
     code=code.replace('int epd_rotated_display_width(void){return 684;}',host.function('epd_rotated_display_width',ROOT/'components/epdiy/src/epdiy.c'))
     code=code.replace('int epd_rotated_display_height(void){return 1216;}',host.function('epd_rotated_display_height',ROOT/'components/epdiy/src/epdiy.c'))
     code+=host.function('epd_set_rotation',ROOT/'components/epdiy/src/epdiy.c')+'\n#include "display_orientation.c"\n'
@@ -181,7 +182,7 @@ int main(int argc,char **argv){
     flags=compiler+['-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function','-fsanitize=address,undefined','-g']
     for path in (work,ROOT/'main',ROOT/'main/ui',ROOT/'main/font',ROOT/'main/boot',ROOT/'main/diagnostics',ROOT/'main/display',ROOT/'main/settings'):flags+=['-I'+str(path)]
     units=[work/'test.c',work/'assets.c']+[ROOT/'main/font'/name for name in ('ttf_font.c','ttf_font_source.c','ttf_block_cache.c','ttf_glyph_cache.c')]
-    subprocess.run(flags+list(map(str,units))+['-Wl,-dead_strip','-lm','-o',str(work/'test')],env=env,check=True)
+    subprocess.run(flags+list(map(str,units))+art_flags(work)+['-Wl,-dead_strip','-lm','-o',str(work/'test')],env=env,check=True)
     subprocess.run([str(work/'test'),str(work)],env=env,check=True)
     for raw in work.glob('clock*.raw'):
         image=Image.frombytes('L',(684,1216),raw.read_bytes()).point(lambda v:v*17//16)

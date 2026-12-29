@@ -41,7 +41,7 @@ def fixtures():
     # Wi-Fi 掩模与固定 SVG 重新同步，单独校验；其余旧图标保留独立基线。
     # Pin the regenerated Wi-Fi mask separately from the otherwise unchanged legacy icons.
     mask_bytes = 72 * 36
-    assert len(raw) == 57 * mask_bytes
+    assert len(raw) == 67 * mask_bytes
     assert hashlib.sha256(raw[7 * mask_bytes:8 * mask_bytes]).hexdigest() == '08e7b9df7d2b9c73e712896cb913d579e9f466575962f9d874480172ff4eb709'
     unchanged = raw[:7 * mask_bytes] + raw[8 * mask_bytes:51 * mask_bytes]
     assert hashlib.sha256(unchanged).hexdigest() == '8d11eda5d5a076c0b29161cc2625a08a7c8e4d3b6765b53dfb31fd07f998c658'
@@ -55,7 +55,9 @@ def fixtures():
     for index, digest in enumerate(settings_hashes, start=53):
         assert hashlib.sha256(raw[index * mask_bytes:(index + 1) * mask_bytes]).hexdigest() == digest
     # 单独固定书架删除图标的 SVG 栅格结果。/ Pin the shelf trash SVG raster independently.
-    assert hashlib.sha256(raw[56 * mask_bytes:]).hexdigest() == 'f6f7df315b2dbe28930def9751a1db7a314aec79bc93030bcdc10f263f82959f'
+    assert hashlib.sha256(raw[56 * mask_bytes:57 * mask_bytes]).hexdigest() == 'f6f7df315b2dbe28930def9751a1db7a314aec79bc93030bcdc10f263f82959f'
+    # 另存十个听书图标的原始像素基线。/ Pin the original pixels of all ten read-aloud icons.
+    assert hashlib.sha256(raw[57 * mask_bytes:]).hexdigest() == '7db7e9b563bd026b546a12ae9766f9ba19e992c8b8cdf3df64681ceac12843e1'
     result = array('reference_icons', 'uint8_t', raw)
     digits = ROOT / 'main/assets/calendar_digits.h'
     widths, offsets, data = [values(digits, n) for n in (
@@ -78,8 +80,29 @@ def fixtures():
     assert hashlib.sha256(raw).hexdigest() == '2663b07e912832e6b97d65d49332c8bde2b1db8a136e3c91fd0872142f7b898a'
     result += array('reference_digits', 'uint8_t', raw) + array('reference_digit_offsets', 'uint32_t', raw_offsets)
     table = ROOT / 'components/book_search/search_table.h'
-    pages, masks, starts, ranks, groups = [values(table, n) for n in (
-        'search_pages', 'search_page_masks', 'search_page_starts', 'search_page_ranks', 'search_groups')]
+    candidates = table.with_name('search_candidates.h')
+    pages, masks, starts, ranks = [values(table, n) for n in (
+        'search_pages', 'search_page_masks', 'search_page_starts', 'search_page_ranks')]
+    # 独立逐位展开，固定压缩前的顺序和内容。/ Unpack bit by bit against the pre-compression order and values.
+    def unpack(path, name, width, count, bias=0):
+        data = values(path, name)
+        assert len(data) == (width * count + 7) // 8 + 2 and data[-2:] == [0, 0]
+        return [bias + sum(((data[i // 8] >> (i % 8)) & 1) << (i - start)
+                           for i in range(start, start + width)) for start in range(0, count * width, width)]
+
+    groups = unpack(table, 'search_group_bits', 13, 41923)
+    readings = unpack(table, 'search_reading_bits', 9, 10119)
+    chars = unpack(candidates, 'ime_character_bits', 15, 27317, 0x4e00)
+    offsets = values(candidates, 'ime_character_offsets')
+    for seq, expected in (
+        (readings, '64d83b3e341906beef747f2616f011ce62f4c56c6366422b533f76a95dd20230'),
+        (chars, 'bf96e8d7def6383e9acbfb55553094cdbf436f06950e139f6033789644cd20dc'),
+        (offsets, '2cb09b4a510328d02023c96e76602266e0bb7852aca74621590e46d46c34b3ac'),
+    ):
+        assert hashlib.sha256(struct.pack(f'<{len(seq)}H', *seq)).hexdigest() == expected
+    result += array('reference_groups', 'uint16_t', groups)
+    result += array('reference_readings', 'uint16_t', readings)
+    result += array('reference_candidates', 'uint16_t', chars)
     cps = []
     for i, page in enumerate(pages):
         assert starts[i] == len(cps)
@@ -103,7 +126,7 @@ def unit():
 #include <time.h>
 #include "assets/ui_icons.h"
 #include "assets/calendar_digits.h"
-#include "search_table.h"
+#include "book_search.c"
 #define UI_GRAY_BLACK 0
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_LIGHT 0x90
@@ -132,7 +155,6 @@ static uint8_t epd_get_pixel(int x,int y,int width,int height,const uint8_t *fb)
     for name in ('ui_read_pixel', 'icon_row_decode', 'icon_nibble', 'ui_draw_icon'):
         code += host.function(name, kit) + '\n'
     code += host.function('number', ROOT / 'main/ui/ui_calendar.c') + '\n'
-    code += host.function('lookup', ROOT / 'components/book_search/book_search.c') + '\n'
     code += fixtures()
     code += r'''
 static int old_nibble(const uint8_t *mask,int x,int y){
@@ -166,7 +188,7 @@ static void old_number(uint8_t *fb,int value,int x,int top,int height){
 static int old_lookup(uint32_t cp){
     size_t lo=0,hi=41923;
     while(lo<hi){size_t mid=lo+(hi-lo)/2;if(reference_codepoints[mid]<cp)lo=mid+1;else hi=mid;}
-    return lo<41923&&reference_codepoints[lo]==cp?search_groups[lo]:-1;
+    return lo<41923&&reference_codepoints[lo]==cp?reference_groups[lo]:-1;
 }
 static uint8_t actual[192*160/2+32],expected[sizeof(actual)];
 static void background(unsigned seed){
@@ -208,10 +230,22 @@ int main(void){
     size_t index=0;
     for(uint32_t cp=0;cp<0x110000;++cp){
         int expected_group=-1;
-        if(index<41923&&reference_codepoints[index]==cp)expected_group=search_groups[index++];
+        if(index<41923&&reference_codepoints[index]==cp)expected_group=reference_groups[index++];
         assert(lookup(cp)==expected_group);
     }
     assert(index==41923&&lookup(UINT32_MAX)==-1);
+    for(unsigned i=0;i<10119;++i)
+        assert(reading_at(i)==search_syllables+search_syllable_offsets[reference_readings[i]]);
+    for(unsigned s=0;s<425;++s){
+        size_t begin=ime_character_offsets[s],n=ime_character_offsets[s+1]-begin;
+        uint32_t page[17];
+        for(size_t skip=0;skip<n;skip+=17){
+            size_t got=book_search_candidates(book_search_syllable(s),page,17,skip);
+            assert(got==(n-skip>17?17:n-skip));
+            for(size_t j=0;j<got;++j)assert(page[j]==reference_candidates[begin+skip+j]);
+        }
+        assert(book_search_candidates(book_search_syllable(s),page,17,n)==0);
+    }
     volatile unsigned sum=0;clock_t start=clock();
     for(unsigned n=0;n<20;++n)for(unsigned i=0;i<41923;++i)sum+=old_lookup(reference_codepoints[i]);
     double old_seconds=(double)(clock()-start)/CLOCKS_PER_SEC;start=clock();
@@ -229,5 +263,6 @@ if __name__ == '__main__':
         subprocess.run(['cc', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                         '-I' + str(ROOT / 'main'), '-I' + str(ROOT / 'components/book_search'),
+                        '-I' + str(ROOT / 'components/book_search/include'),
                         str(path / 'test.c'), '-o', str(path / 'test')], check=True)
         subprocess.run([str(path / 'test')], check=True)

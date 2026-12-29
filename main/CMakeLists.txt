@@ -4,10 +4,6 @@ if(NOT IDF_TARGET STREQUAL "esp32s31")
     message(FATAL_ERROR "mogo E-INK4 Plus requires IDF_TARGET=esp32s31")
 endif()
 
-if(MOGO_TTS)
-    set(tts_sources "services/tts/tts.c" "services/tts/tts_audio.c" "services/tts/tts_provider.c" "apps/reader_tts_ui.c")
-endif()
-
 set(main_requires
     protocomm
     protobuf-c
@@ -99,6 +95,22 @@ execute_process(COMMAND "${image_python}" "${builtin_font_packer}" "${builtin_fo
 if(NOT builtin_font_result EQUAL 0)
     message(FATAL_ERROR "Built-in font compression failed")
 endif()
+# 译文只读索引随原词典更新。/ Regenerate the read-only translation index when the catalog changes.
+set(ui_generated_dir "${CMAKE_CURRENT_BINARY_DIR}/ui_generated")
+set(locale_source "${CMAKE_CURRENT_LIST_DIR}/ui/locale_catalog.inc")
+set(locale_packer "${CMAKE_CURRENT_LIST_DIR}/../tools/pack_ui_locale.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${locale_source}" "${locale_packer}")
+execute_process(COMMAND "${image_python}" "${locale_packer}" "${locale_source}" "${ui_generated_dir}/locale_packed.inc"
+    COMMAND_ERROR_IS_FATAL ANY)
+# 只嵌入原始行程数据的压缩块，保留资源生成器和输入文件。
+# Embed only compressed runs. Keep the original assets and their generators as inputs.
+set(art_packer "${CMAKE_CURRENT_LIST_DIR}/../tools/pack_ui_art.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${art_packer}"
+    "${CMAKE_CURRENT_LIST_DIR}/assets/clock_digits.h"
+    "${CMAKE_CURRENT_LIST_DIR}/assets/setup_font_samples.h"
+    "${CMAKE_CURRENT_LIST_DIR}/assets/nav_themes.bin")
+execute_process(COMMAND "${image_python}" "${art_packer}" "${CMAKE_CURRENT_LIST_DIR}/assets" "${ui_generated_dir}/ui_art_data.inc"
+    COMMAND_ERROR_IS_FATAL ANY)
 file(SIZE "${CMAKE_CURRENT_LIST_DIR}/assets/weather_backgrounds.bin" weather_background_size)
 if(NOT weather_background_size EQUAL 310464)
     message(FATAL_ERROR "Weather masks must be regenerated with tools/generate_weather_backgrounds.py")
@@ -143,7 +155,10 @@ idf_component_register(
         "services/network_policy.c"
         "services/network_service.c"
         "services/network_http.c"
-        ${tts_sources}
+        "services/tts/tts.c"
+        "services/tts/tts_audio.c"
+        "services/tts/tts_provider.c"
+        "apps/reader_tts_ui.c"
         ${cellular_sources}
         "services/lock_style_images.c"
         "services/wallpaper_order.c"
@@ -205,6 +220,7 @@ idf_component_register(
         "ui/ui_reader_tap_grid.c"
         "ui/ui_reader_notice.c"
         "ui/ui_builtin_image.c"
+        "ui/ui_packed_art.c"
         "ui/ui_text_edit.c"
         "ui/ui_text_input.c"
         "ui/ui_ime.c"
@@ -378,26 +394,26 @@ idf_component_register(
     REQUIRES ${main_requires}
     LDFRAGMENTS "platform/s31_cache_safe.lf"
     PRIV_INCLUDE_DIRS
+        "${ui_generated_dir}"
         "." "app" "apps" "book" "image" "font" "ui" "services" "services/cellular" "platform" "factory"
         "boot" "display" "lock" "power" "ota" "settings" "time" "diagnostics"
     EMBED_FILES
         "${builtin_image_dir}/lock_4bpp.kbz"
         "assets/avatar_4bpp.bin"
-        "assets/nav_themes.bin"
         "${builtin_font_pack}"
         "${builtin_image_dir}/weather_backgrounds.wbr"
         "assets/ui-hanzi.bin"
         "assets/display-test.png"
 )
 
-if(MOGO_TTS)
-    # 保留双相重采样的速度优化。/ Optimize the two-phase resampler for speed.
-    set_property(SOURCE "services/tts/tts_audio.c" APPEND PROPERTY COMPILE_OPTIONS "-O3")
-    if(NOT CONFIG_MBEDTLS_CERTIFICATE_BUNDLE OR NOT CONFIG_MBEDTLS_HAVE_TIME_DATE)
-        message(FATAL_ERROR "Use a separate TTS sdkconfig with CA bundle and certificate expiry checks enabled")
-    endif()
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_TTS=1)
+# 固件统一包含听书，宿主夹具仍可独立测试无音频路径。
+# Always ship read-aloud. Host fixtures may still isolate non-audio paths.
+if(NOT CONFIG_MOGO_TTS OR NOT CONFIG_MBEDTLS_CERTIFICATE_BUNDLE OR NOT CONFIG_MBEDTLS_HAVE_TIME_DATE)
+    message(FATAL_ERROR "mogo requires the CA bundle and certificate validity checks for read-aloud")
 endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_TTS=1)
+# 保留双相重采样的速度优化。/ Optimize the two-phase resampler for speed.
+set_property(SOURCE "services/tts/tts_audio.c" APPEND PROPERTY COMPILE_OPTIONS "-O3")
 include("${CMAKE_CURRENT_LIST_DIR}/services/cloudzao_build_config.cmake")
 mogo_cloudzao_integration_id(cloudzao_integration_id)
 if(CONFIG_MOGO_CLOUDZAO_TRANSFER)
@@ -460,16 +476,100 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
 
-# 书源冷读和进度存储共享 RISC-V 寄存器保存/恢复序言，保留固件空间；不改全局优化或绘制热路径。
-# Share RISC-V register save/restore prologues in cold book adapters and checkpoint storage; leave global optimization and render hot paths unchanged.
-set_source_files_properties(
+# 页面配置、离线检索与服务共享寄存器保存和恢复代码。绘制、排版、驱动与音频仍保留原优化等级。
+# Share register save/restore code in selected pages, book adapters and services.
+# Retain the rendering, layout, driver and audio optimization levels.
+set_property(SOURCE
     "book/book_epub.c"
     "book/book_mobi.c"
     "book/book_kf8.c"
     "book/book_progress.c"
     "book/book_progress_store.c"
     "book/reader_progress_queue.c"
-    PROPERTIES COMPILE_OPTIONS "-msave-restore"
+    "apps/app_components.c"
+    "apps/app_device_settings.c"
+    "apps/app_files.c"
+    "apps/app_image.c"
+    "apps/app_reading_journal.c"
+    "apps/app_setup.c"
+    "apps/app_transfer.c"
+    "apps/book_category_ui.c"
+    "apps/file_tree.c"
+    "apps/reader_controls_settings.c"
+    "apps/reader_font_picker.c"
+    "apps/reader_presets_panel.c"
+    "apps/reader_style_settings.c"
+    "apps/reader_typography_ui.c"
+    "apps/reading_sync_ui.c"
+    "apps/settings_bluetooth.c"
+    "book/book_category_ops.c"
+    "book/book_dictionary.c"
+    "book/book_history_backup.c"
+    "book/book_shelf_cache.c"
+    "book/book_shelf_category_state.c"
+    "book/book_shelf_covers.c"
+    "book/book_shelf_manage.c"
+    "book/book_shelf_model.c"
+    "book/book_shelf_scan.c"
+    "book/book_ticket.c"
+    "book/book_ticket_styles.c"
+    "ota/ota_auto.c"
+    "ota/ota_history.c"
+    "ota/ota_online.c"
+    "ota/ota_receipt.c"
+    "ota/ota_release.c"
+    "ota/ota_signed.c"
+    "ota/ota_update.c"
+    "services/cloudzao_history.c"
+    "services/cloudzao_partner.c"
+    "services/cloudzao_receive.c"
+    "services/cloudzao_service.c"
+    "services/cloudzao_wire.c"
+    "services/lock_style_images.c"
+    "services/log_upload.c"
+    "services/network_http.c"
+    "services/network_policy.c"
+    "services/network_service.c"
+    "services/read_sync.c"
+    "services/read_sync_exchange.c"
+    "services/read_sync_secure.c"
+    "services/reading_journal.c"
+    "services/reading_journal_model.c"
+    "services/shutdown_wallpaper.c"
+    "services/theme_bg_model.c"
+    "services/theme_bg_release.c"
+    "services/theme_bg_service.c"
+    "services/wallpaper_order.c"
+    "services/weather_bg_model.c"
+    "services/weather_bg_service.c"
+    "services/weather_model.c"
+    "services/weather_service.c"
+    "settings/home_components.c"
+    "settings/reader_presets.c"
+    "settings/settings.c"
+    "time/calendar.c"
+    "time/device_zone.c"
+    "time/time_service.c"
+    "ui/ui_backup_confirm.c"
+    "ui/ui_calendar.c"
+    "ui/ui_ime.c"
+    "ui/ui_keyboard.c"
+    "ui/ui_lock_style.c"
+    "ui/ui_nav_bg.c"
+    "ui/ui_pinpad.c"
+    "ui/ui_power_dialog.c"
+    "ui/ui_power_usage.c"
+    "ui/ui_reader_bg_settings.c"
+    "ui/ui_reader_presets.c"
+    "ui/ui_reader_settings.c"
+    "ui/ui_reader_tap_grid.c"
+    "ui/ui_reading_journal.c"
+    "ui/ui_text_edit.c"
+    "ui/ui_text_input.c"
+    "ui/ui_upgrade_view.c"
+    "ui/ui_weather.c"
+    "ui/ui_wifi_qr.c"
+    APPEND PROPERTY COMPILE_OPTIONS "-msave-restore"
 )
 
 # 所有固件均编入夜间模式；仅宿主夹具可省略此宏来对照日间路径。

@@ -6,6 +6,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from ui_art_test_support import art_flags
 
 from PIL import Image
 import reader_title_style_preview as host
@@ -1259,7 +1260,7 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
         units += [ROOT / name for name in ("main/ui/ui_text_edit.c", "main/ui/ui_text_input.c", "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "main/ui/ui_gesture.c", "main/ui/ui_image_dither.c", "main/ui/ui_shelf_initials.c", "components/book_search/book_search.c", "main/book/book_shelf_category_state.c", "main/book/book_shelf_model.c", "main/book/book_collection.c", "main/book/book_category_ops.c", "main/book/book_folder_plan.c", "main/book/book_shelf_covers.c", "main/book/book_cover_auto.c")]
         flags += ["-ffunction-sections", "-fdata-sections"]
         linker = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
-        subprocess.run(flags + list(map(str, units)) + [linker, "-lm", "-lz", "-o", str(work / "test")], env=env, check=True)
+        subprocess.run(flags + list(map(str, units)) + art_flags(work) + [linker, "-lm", "-o", str(work / "test")], env=env, check=True)
         subprocess.run([str(work / "test"), str(output), str(work)], env=env, check=True)
     for raw in output.glob("*.raw"):
         Image.frombytes("L", (684, 1216), raw.read_bytes()).point(lambda v: v * 17 // 16).save(raw.with_suffix(".png"))

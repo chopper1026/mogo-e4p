@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # 中文：验证实际汉字补充解码、字形覆盖与栈界限。/ English: Test actual Han supplement decoding, coverage and bounded stack use.
-import os,re,struct,subprocess,tempfile,zlib
+import hashlib,os,re,struct,subprocess,tempfile,zlib
 from pathlib import Path
 from builtin_font_host_test import HOST_MINIZ, asset as make_asset
 from pack_builtin_font import pack
+from gen_ui_hanzi import read_pack
 ROOT=Path(__file__).resolve().parents[1]
 asset=(ROOT/'main/assets/ui-hanzi.bin').read_bytes()
 magic,count,px,block=struct.unpack_from('<4sIII',asset)
-assert (magic,px,block)==(b'PIF1',24,32)
+assert (magic,px,block)==(b'PIF2',24,32)
 chars=struct.unpack_from('<'+'H'*count,asset,16);assert list(chars)==sorted(set(chars))
 start=16+count*2;offsets=struct.unpack_from('<'+'I'*((count+31)//32+1),asset,start);data=start+len(offsets)*4
 assert offsets[0]==0 and data+offsets[-1]==len(asset)
 for i in range(len(offsets)-1):
  decoded=zlib.decompress(asset[data+offsets[i]:data+offsets[i+1]])
  assert len(decoded)==min(32,count-i*32)*77
- for at in range(0,len(decoded),77):
-  record=decoded[at:at+77];assert 0<record[2]<=24 and 0<record[3]<=24 and 0<record[4]<=24 and any(record[5:])
+records=read_pack(ROOT/'main/assets/ui-hanzi.bin')
+for record in records.values():
+ assert 0<record[2]<=24 and 0<record[3]<=24 and 0<record[4]<=24 and any(record[5:])
+# PIF1 交付的全部码点、度量和点阵摘要。/ Pin the codepoints, metrics and pixels shipped in PIF1.
+reference=b''.join(records[c] for c in chars)
+legacy=[cp for cp in chars if cp!=ord('穩')]
+header=struct.pack(f'<III{len(legacy)}H',len(legacy),px,block,*legacy)
+assert hashlib.sha256(header+b''.join(records[c] for c in legacy)).hexdigest()=='66e5562d91ab7098c071cc58ef04179474b15ad75cad20d61aea8352b359bc0d'
+assert hashlib.sha256(records[ord('穩')]).hexdigest()=='d8470568046382fa0ae8865e8ee4d0b82d085dfd1bc54ae397c626ef4d28641e'
 with tempfile.TemporaryDirectory() as temp:
  work=Path(temp)
+ (work/'records.bin').write_bytes(reference)
  (work/'esp_heap_caps.h').write_text('''#pragma once
 #include <stdlib.h>
 #define MALLOC_CAP_SPIRAM 1
@@ -50,7 +59,9 @@ static uint8_t actual[192*192];
 static bool preview;
 static uint8_t raster[684*384];
 void epd_draw_pixel(int x,int y,uint8_t color,uint8_t *fb){(void)fb;painted++;if(preview){assert(x>=0&&x<684&&y>=0&&y<384);raster[y*684+x]=(color>>4)*17;}if(capture){assert(x>=0&&x<192&&y>=0&&y<192);assert(color==0);actual[y*192+x]=1;}}
-int main(void){
+int main(int argc,char **argv){
+ assert(argc==2);
+ FILE *reference=fopen(argv[1],"rb");assert(reference);
  uint8_t record[77],fb=0;
  static const uint16_t cps[]={CPS};
  fail=1;assert(!ui_hanzi_get(TEST_CP,record));fail=0;
@@ -71,6 +82,9 @@ int main(void){
  unsigned supplement_seen=0;
  for(unsigned i=0;i<sizeof(cps)/sizeof(cps[0]);i++){
   assert(ui_hanzi_has(cps[i])&&ui_hanzi_get(cps[i],record));
+  uint8_t expected_record[77];
+  assert(fread(expected_record,1,sizeof(record),reference)==sizeof(record));
+  assert(!memcmp(record,expected_record,sizeof(record)));
   char utf[4]={0xe0|(cps[i]>>12),0x80|((cps[i]>>6)&63),0x80|(cps[i]&63),0};assert(ui_font_has_text(utf));
   // 上游 rc96 的内建字库新增了部分汉字；这些字走原生字形，不再走 24px 补充点阵。
   // Upstream rc96's builtin face now covers some Han glyphs natively instead of the 24 px supplement.
@@ -84,6 +98,7 @@ int main(void){
     unsigned expected=0;if(xx>=0&&yy>=0&&xx<record[2]&&yy<record[3]){unsigned bit=yy*24+xx;expected=(record[5+bit/8]>>(bit&7))&1u;}
     assert(actual[y*192+x]==expected);}}
  }
+ assert(fgetc(reference)==EOF&&fclose(reference)==0);
  assert(supplement_seen>0);
  assert(ui_font_title_px(48,"ABC")==48);
  assert(!ui_font_title_uses_supplement("ABC")&&!ui_font_title_uses_supplement(NULL));
@@ -107,5 +122,5 @@ int main(void){
  (work/'test.c').write_text(unit)
  packed=[] if raw_font else ['-DMOGO_PACKED_BUILTIN_TTF=1',str(ROOT/'main/font/builtin_font_pack.c')]
  subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(work),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'tools/ui_gesture_stubs'),str(work/'test.c'),str(work/'assets.c'),str(ROOT/'main/font/ui_font.c'),str(ROOT/'main/font/ui_hanzi.c'),*packed,'-lz','-o',str(work/'test')],check=True)
- subprocess.run([str(work/'test')],check=True)
+ subprocess.run([str(work/'test'),str(work/'records.bin')],check=True)
 print(f'Compressed blocks: PASS ({count} glyphs, {len(asset)} bytes; bounded decoding)')

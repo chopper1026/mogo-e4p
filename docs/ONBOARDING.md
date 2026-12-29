@@ -26,6 +26,9 @@ idf.py --preview build
 
 - sdkconfig.defaults 是产品配置：flash 80 MHz、Octal PSRAM 200 MHz。sdkconfig.ci 仅叠加编译警告，不能单独使用。
   sdkconfig.defaults defines the product: 80 MHz flash and 200 MHz octal PSRAM. sdkconfig.ci only adds compiler warnings and must not be used alone.
+- 普通版和发布构建均包含[小米听书](../tools/tts/README.md)，无需额外构建参数。产品配置启用完整 CA 包和 `CONFIG_MBEDTLS_HAVE_TIME_DATE`，证书日期校验对所有 mbedTLS HTTPS 请求生效。首次引导下载字体时若时钟无效且启用了自动对时，先借用已连接的 Wi-Fi 校时。卡上已有有效字体时仍可离线使用。
+  Standard and public builds include read-aloud with the full CA bundle and mbedTLS certificate date checks for all HTTPS clients. With an unset clock and auto-sync enabled, setup uses the existing Wi-Fi connection to sync before downloading the font. A valid font on the card still works offline.
+
 - sdkconfig 与 build 被忽略；本地配置会保留旧值，修改 defaults 后需要核对实际生成配置。
   sdkconfig and build are ignored. Existing local values persist, so verify generated configuration after changing defaults.
 - 需要在本地开发固件中使用 CloudZao 时，按[本机开发包配置](development/guides/CLOUDZAO_TRANSFER.md#本机开发包--local-development-builds)设置一次本机接入 ID；它与正式发布独立。

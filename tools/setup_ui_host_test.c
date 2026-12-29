@@ -2,6 +2,7 @@
 #include <assert.h>
 #include "../main/assets/setup_font_samples.h"
 #include "app_setup.h"
+#include "ui_packed_art.h"
 #include "font_download.h"
 #include "home_components.h"
 #include "transfer_ui_test_env.h"
@@ -144,14 +145,26 @@ static void boot(app_ctx_t* c) {
     app_setup.on_enter(c);
 }
 uintptr_t _rodata_start = UINTPTR_MAX, _rodata_end;
+static const struct {const char *key, *tw, *en;} reference_catalog[] = {
+#include "locale_catalog.inc"
+};
 int main(void) {
+    assert(sizeof(catalog) / sizeof(*catalog) == sizeof(reference_catalog) / sizeof(*reference_catalog));
     for (size_t i = 0; i < sizeof(catalog) / sizeof(catalog[0]); ++i) {
-        const char* items[] = { catalog[i].key, catalog[i].tw, catalog[i].en };
+        const char* items[] = { catalog[i].key, catalog_text(i, UI_LANG_TW), catalog_text(i, UI_LANG_EN) };
         for (unsigned j = 0; j < 3; ++j) {
             uintptr_t a = (uintptr_t)items[j], b = a + strlen(items[j]) + 1;
             if (a < _rodata_start) _rodata_start = a;
             if (b > _rodata_end) _rodata_end = b;
         }
+    }
+    for (size_t i = 0; i < sizeof(catalog) / sizeof(catalog[0]); ++i) {
+        const char *key = catalog[i].key;
+        assert(!strcmp(key, reference_catalog[i].key));
+        assert(ui_tr_for(UI_LANG_CN, key) == key);
+        const char *tw = ui_tr_for(UI_LANG_TW, key);
+        assert(!strcmp(ui_tr_for(UI_LANG_EN, key), reference_catalog[i].en));
+        assert(!strcmp(tw, reference_catalog[i].tw));
     }
     char signature[] = "系统语言";
     assert(ui_tr_for(UI_LANG_EN, signature) == signature);

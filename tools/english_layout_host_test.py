@@ -1,6 +1,7 @@
 """英文控件用产品词典和原生字形回归，可导出预览。/ Regress English controls with the shipped catalog and glyphs, with optional previews."""
 import argparse
 from pathlib import Path
+from locale_test_support import locale_source
 import tempfile
 
 import file_ui_host_test as native
@@ -14,7 +15,7 @@ SETTINGS = ROOT / 'main/apps/app_device_settings.c'
 def with_english(code):
     # 宿主没有 S31 链接符号，以词典只读区代替；保留生产二分查找和 RAM 保护。
     # Bound the host literals in place of S31 linker symbols; keep actual lookup and the RAM guard.
-    locale = (ROOT / 'main/ui/ui_locale.c').read_text().replace('#include "ui_locale.h"', '''
+    locale = locale_source().replace('#include "ui_locale.h"', '''
 #include "ui_language.h"
 #undef ui_tr
 const char *ui_tr(const char *) __attribute__((format_arg(1)));
@@ -25,7 +26,7 @@ ui_language_t ui_language(void){return UI_LANG_EN;}
 uintptr_t _rodata_start=UINTPTR_MAX,_rodata_end;
 static void bound_catalog(void){
     for(unsigned i=0;i<sizeof(catalog)/sizeof(*catalog);++i){
-        const char *items[]={catalog[i].key,catalog[i].tw,catalog[i].en};
+        const char *items[]={catalog[i].key,catalog_text(i,UI_LANG_TW),catalog_text(i,UI_LANG_EN)};
         for(unsigned j=0;j<3;++j){uintptr_t a=(uintptr_t)items[j],b=a+strlen(items[j])+1;
             if(a<_rodata_start)_rodata_start=a;if(b>_rodata_end)_rodata_end=b;}
     }

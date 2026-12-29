@@ -15,10 +15,10 @@ sleep = ROOT / 'main/power/sleep.c'
 text = board.read_text()
 defines = '\n'.join(line for line in text.replace('\\\n', '').splitlines()
                     if not line.startswith("#define P0_AUDIO_MASK ") and re.match(r'#define (?:IOE_|IO_|P0_|P1_|BOARD_RAIL_SETTLE_MS\b)', line))
-# 保留音频分支的条件，避免把两种固件的端口掩码同时编入宿主。/ Keep the audio conditional so only one port mask is defined.
+# 按标准固件启用音频引脚。/ Enable the audio pin as in the standard firmware.
 audio = re.search(r"^#ifdef MOGO_TTS\n[^#]*#define P0_AUDIO_MASK .*?^#endif", text, re.M | re.S)
 assert audio
-defines += "\n" + audio.group()
+defines += "\n#define MOGO_TTS 1\n" + audio.group()
 unit = r'''
 static int board_i2c_lock(int timeout) {(void)timeout; return 0;}
 static void board_i2c_unlock(void) {}
@@ -180,12 +180,15 @@ int main(void) {
     // Both light sleep and power-off cut P14, motor and power pulse while keeping touch reset P12 high.
     for (int off = 0; off < 2; ++off) {
         reset(); periph_suspend(off);
+        assert(P0_AUDIO_MASK == IOE_BIT(6) && !((config[0] | output[0]) & P0_AUDIO_MASK));
+        assert(!(output[0] & IOE_BIT(IO_PA_EN)));
         assert(!buzzer && !acc_on && tp_mode == CST836U_MODE_DEEPSLEEP);
         assert(config[1] == P1_INPUT_MASK && (output[1] & IOE_BIT(IO_TP_RST)));
         assert(!(output[1] & (IOE_BIT(IO_BT_PA_PWR) | IOE_BIT(IO_PWR_PULSE))));
         assert(!(output[0] & (P0_TPS_MASK | IOE_BIT(IO_MOTOR))));
         assert((output[0] & (IOE_BIT(IO_CAM_SCR) | IOE_BIT(IO_PA_EN))) != 0);
         periph_resume();
+        assert(!((config[0] | output[0]) & P0_AUDIO_MASK));
         assert(config[0] == P0_INPUT_MASK && config[1] == P1_INPUT_MASK);
         assert(acc_on && acc_ups == 1 && touch_wakes == 1 && tp_mode == CST836U_MODE_NORMAL);
         assert(fl_pauses == 1 && fl_resumes == 1);
