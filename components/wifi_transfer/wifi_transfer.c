@@ -6,6 +6,8 @@
  * AP/STA networking, HTTP reception and file commit; page injects capacity policy.
  * 冻结：分类上传限制书籍/图片/字体格式；目录中的「添加文件」接受任意格式，保留 UTF-8 名字并先验容量。
  * Frozen: Typed uploads limit book/image/font formats; Add File accepts any format within the TF root, preserving UTF-8 names and checking capacity first.
+ * 冻结修订（2026-12-29）：为防止普通文件管理读写听书凭据，保留 TF 根目录的密钥、暂存文件及其短名。
+ * Frozen revision (2026-12-29): reserve the root key, staging file and short names to keep credentials out of general file management.
  * 书籍专用入口与 TF 的 books/ 路径预算对齐；图片、字体和内置存储保留原文件名上限。
  * Typed TF book uploads share the books/ path budget; images, fonts and internal storage keep their previous filename limit.
  * 冻结：热点网页或停服设备触屏可配置网络，不自动切模式；凭据只存单个NVS blob，状态不含密码。
@@ -190,6 +192,20 @@ static int resolve_mutation_path(const char *root, const char *name,
     return 0;
 }
 
+// 根目录凭据只有专用配置接口可操作。FatFs 短名后缀由波浪号和 1 至 4 个十六进制数字组成。
+// Reserve root credentials for the setup API. FatFs short names use a tilde and one to four hex digits.
+static bool sd_credential_name(const char *name, size_t n) {
+    if ((n == 8 && !strncasecmp(name, "mimo.key", n)) ||
+        (n == 12 && !strncasecmp(name, "mimo.key.tmp", n))) return true;
+    if (n != 12 || strncasecmp(name + 8, ".tmp", 4)) return false;
+    const char *suffix = memchr(name, '~', 8);
+    if (!suffix || suffix < name + 3 || suffix > name + 6 ||
+        strncasecmp(name, "mimoke", (size_t)(suffix - name))) return false;
+    for (const char *p = suffix + 1; p < name + 8; ++p)
+        if (hex_value((unsigned char)*p) < 0) return false;
+    return true;
+}
+
 // 网页只接受 TF 卡内相对路径；每段单独检查，不能通过编码后的斜杠绕出根目录。
 // Accept only TF-relative paths; validate every segment after URL decoding.
 static bool sd_relative_valid(const char *relative, bool allow_root) {
@@ -206,7 +222,7 @@ static bool sd_relative_valid(const char *relative, bool allow_root) {
         size_t n = (size_t)(p - segment);
         if (!n || n > 240 || (n == 1 && segment[0] == '.') ||
             (n == 2 && segment[0] == '.' && segment[1] == '.') ||
-            book_staging_name(segment, n) ||
+            (segment == relative && sd_credential_name(segment, n)) || book_staging_name(segment, n) ||
             segment[0] == ' ' || segment[n - 1] == ' ' || segment[n - 1] == '.') return false;
         if (!ch) return true;
         segment = p + 1;
@@ -706,6 +722,10 @@ static void time_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *
 static transfer_connection_t s_connection;
 extern const char upload_start[] asm("_binary_upload_html_gz_start");
 extern const char upload_end[] asm("_binary_upload_html_gz_end");
+#ifdef MOGO_TTS
+extern const char tts_setup_start[] asm("_binary_tts_setup_html_gz_start");
+extern const char tts_setup_end[] asm("_binary_tts_setup_html_gz_end");
+#endif
 
 void wifi_transfer_get_status(wifi_transfer_status_t *out) {
     if (!out) return;
@@ -1629,6 +1649,16 @@ static esp_err_t index_handler(httpd_req_t *req) {
     return httpd_resp_send(req, upload_start, upload_end - upload_start);
 }
 
+#ifdef MOGO_TTS
+static esp_err_t tts_setup_page_handler(httpd_req_t *req) {
+    esp_err_t err = httpd_resp_set_type(req, "text/html; charset=utf-8");
+    if (err != ESP_OK) return err;
+    err = httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    if (err != ESP_OK) return err;
+    return httpd_resp_send(req, tts_setup_start, tts_setup_end - tts_setup_start);
+}
+#endif
+
 static esp_err_t info_handler(httpd_req_t *req) {
     wifi_transfer_status_t status;
     wifi_transfer_get_status(&status);
@@ -1937,6 +1967,93 @@ static esp_err_t signature_handler(httpd_req_t *req) {
     }
     return send_json(req, json);
 }
+
+#ifdef MOGO_TTS
+// 听书密钥配置接口：只返回脱敏状态，请求完成后立即擦除临时明文缓冲。
+// TTS key API: returns masked status only and wipes plaintext buffers before returning.
+static esp_err_t tts_key_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    if (req->method == HTTP_GET) {
+        if (!s_cfg.tts_key_status_cb) return respond_error(req, 503);
+        bool sd_ready = false, configured = false;
+        char masked[32] = {0};
+        if (!s_cfg.tts_key_status_cb(&sd_ready, &configured, masked))
+            return wifi_response(req, "500 Internal Server Error", "{\"error\":\"读取听书密钥状态失败\"}");
+        cJSON *json = cJSON_CreateObject();
+        if (!json) return ESP_ERR_NO_MEM;
+        if (!cJSON_AddBoolToObject(json, "sd_ready", sd_ready) ||
+            !cJSON_AddBoolToObject(json, "configured", configured) ||
+            !cJSON_AddStringToObject(json, "masked", masked)) {
+            cJSON_Delete(json);
+            return ESP_ERR_NO_MEM;
+        }
+        return send_json(req, json);
+    }
+    if (req->method == HTTP_DELETE) {
+        if (!s_cfg.tts_key_delete_cb) return respond_error(req, 503);
+        portENTER_CRITICAL(&s_lock);
+        bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+        portEXIT_CRITICAL(&s_lock);
+        if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后重试\"}");
+        bool ok = s_cfg.tts_key_delete_cb();
+        portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+        if (!ok) return wifi_response(req, "500 Internal Server Error", "{\"error\":\"删除密钥失败\"}");
+        return wifi_response(req, "200 OK", "{\"ok\":true}");
+    }
+    if (!s_cfg.tts_key_save_cb) return respond_error(req, 503);
+    char body[512] = {0};
+    if (!req->content_len || req->content_len >= sizeof(body) || !recv_small_body(req, body, sizeof(body))) {
+        clear_secret(body, sizeof(body));
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"请求内容无效或过长\"}");
+    }
+    cJSON *root = cJSON_Parse(body);
+    clear_secret(body, sizeof(body));
+    if (!root) return wifi_response(req, "400 Bad Request", "{\"error\":\"JSON 格式无效\"}");
+    const cJSON *key_item = cJSON_GetObjectItemCaseSensitive(root, "key");
+    const cJSON *verify_item = cJSON_GetObjectItemCaseSensitive(root, "verify");
+    if (!cJSON_IsString(key_item) || !key_item->valuestring) {
+        cJSON_Delete(root);
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"缺少密钥内容\"}");
+    }
+    const bool verify = cJSON_IsTrue(verify_item);
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) {
+        clear_secret(key_item->valuestring, strlen(key_item->valuestring));
+        cJSON_Delete(root);
+        return wifi_response(req, "409 Conflict", "{\"error\":\"正在传输，请完成后再保存密钥\"}");
+    }
+    char masked[32] = {0};
+    int rc = s_cfg.tts_key_save_cb(key_item->valuestring, strlen(key_item->valuestring), verify, masked);
+    portENTER_CRITICAL(&s_lock); s_upload_active = false; portEXIT_CRITICAL(&s_lock);
+    clear_secret(key_item->valuestring, strlen(key_item->valuestring));
+    cJSON_Delete(root);
+    if (rc == 1) return wifi_response(req, "400 Bad Request", "{\"error\":\"密钥格式无效，需以 sk- 开头且长度不少于 11 位\"}");
+    if (rc != 0) return wifi_response(req, "500 Internal Server Error", "{\"error\":\"保存失败，请确认 TF 卡已插入且可写\"}");
+    cJSON *resp = cJSON_CreateObject();
+    if (!resp) return ESP_ERR_NO_MEM;
+    if (!cJSON_AddBoolToObject(resp, "ok", true) ||
+        !cJSON_AddStringToObject(resp, "masked", masked) ||
+        !cJSON_AddBoolToObject(resp, "verifying", verify)) {
+        cJSON_Delete(resp);
+        return ESP_ERR_NO_MEM;
+    }
+    return send_json(req, resp);
+}
+
+static esp_err_t tts_verify_handler(httpd_req_t *req) {
+    if (!management_request(req)) return respond_error(req, 403);
+    const char *st = s_cfg.tts_verify_status_cb ? s_cfg.tts_verify_status_cb() : "idle";
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return ESP_ERR_NO_MEM;
+    if (!cJSON_AddStringToObject(json, "status", st ? st : "idle")) {
+        cJSON_Delete(json);
+        return ESP_ERR_NO_MEM;
+    }
+    return send_json(req, json);
+}
+#endif
 
 static esp_err_t logs_status_handler(httpd_req_t *req) {
     if (!management_request(req)) return respond_error(req, 403);
@@ -2514,7 +2631,8 @@ static esp_err_t files_list_handler(httpd_req_t *req) {
         while ((entry = readdir(dir))) {
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
             size_t len = strlen(entry->d_name);
-            if (!len || len >= sizeof(items[0].name) || book_staging_name(entry->d_name, len)) continue;
+            if (!len || len >= sizeof(items[0].name) || book_staging_name(entry->d_name, len) ||
+                (!relative[0] && sd_credential_name(entry->d_name, len))) continue;
             char child[512];
             if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child)) continue;
             struct stat st;
@@ -3176,7 +3294,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 28; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 32; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -3218,8 +3336,15 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/titles", .method = HTTP_POST, .handler = titles_handler },
         { .uri = "/wifi", .method = HTTP_POST, .handler = wifi_handler },
         { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
+#ifdef MOGO_TTS
+        { .uri = "/tts", .method = HTTP_GET, .handler = tts_setup_page_handler },
+        { .uri = "/api/tts-key", .method = HTTP_GET, .handler = tts_key_handler },
+        { .uri = "/api/tts-key", .method = HTTP_POST, .handler = tts_key_handler },
+        { .uri = "/api/tts-key", .method = HTTP_DELETE, .handler = tts_key_handler },
+        { .uri = "/api/tts-verify", .method = HTTP_GET, .handler = tts_verify_handler },
+#endif
     };
-    _Static_assert(sizeof(routes) / sizeof(*routes) <= 28, "increase http.max_uri_handlers");
+    _Static_assert(sizeof(routes) / sizeof(*routes) <= 32, "increase http.max_uri_handlers");
     for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }

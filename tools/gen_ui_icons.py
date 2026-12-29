@@ -114,6 +114,16 @@ ICONS = (
     "lock-keyhole",      # 设置·电源键双击锁屏／唤醒 / settings, double-click to lock/wake
     "signpost",          # 设置·开机引导 / settings, startup guide
     "mogo-trash",        # 书架管理·删除文件 / shelf manage, delete files
+    "mogo-play",         # 听书·播放 / TTS play
+    "mogo-pause",        # 听书·暂停 / TTS pause
+    "mogo-skip-back",    # 听书·上一页 / TTS previous page
+    "mogo-skip-forward", # 听书·下一页 / TTS next page
+    "mogo-volume-low",   # 听书·低音量 / TTS low volume
+    "mogo-volume-high",  # 听书·高音量 / TTS high volume
+    "mogo-mic",          # 听书·音色 / TTS voice
+    "mogo-key",          # 听书·密钥 / TTS API key
+    "mogo-close",        # 听书弹层·关闭 / TTS sheet close
+    "mogo-headphones",   # 听书悬浮球·播放器 / TTS floating player
 )
 
 _NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
@@ -505,22 +515,32 @@ def parse_svg(text: str) -> tuple[float, list[tuple[str, dict[str, str]]]]:
 # ---------------------------------------------------------------- 光栅化 / Rasterizing
 
 def render_icon(name: str) -> Image.Image:
-    """把 SVG 图标描边光栅化成 MASK_SIZE 见方的 8 位 alpha 图。"""
+    """把 SVG 图标描边或填充光栅化成 MASK_SIZE 见方的 8 位 alpha 图。"""
     text = icon_source(name).read_text(encoding="utf-8")
+    root = _attributes(text[:text.index(">") + 1])
+    root_fill = root.get("fill", "none")
+    root_stroke = root.get("stroke", "currentColor")
     stroke_width, elements = parse_svg(text)
 
     side = MASK_SIZE * SUPERSAMPLE
     scale = side / VIEWBOX
-    width = max(1, int(round(stroke_width * scale)))
     canvas = Image.new("L", (side, side), 0)
     draw = ImageDraw.Draw(canvas)
-    radius = width / 2.0
 
     for tag, attrs in elements:
+        el_fill = attrs.get("fill", root_fill)
+        el_stroke = attrs.get("stroke", root_stroke)
+        el_sw = float(attrs.get("stroke-width", str(stroke_width)))
+        width = max(1, int(round(el_sw * scale)))
+        radius = width / 2.0
         for points, closed in element_subpaths(tag, attrs):
             if not points:
                 continue
             device = [(px * scale, py * scale) for px, py in points]
+            if el_fill not in ("none", "") and closed and len(device) >= 3:
+                draw.polygon(device, fill=255)
+            if el_stroke in ("none", ""):
+                continue
             if len(device) == 1 or (
                 len(device) == 2
                 and math.dist(device[0], device[1]) < radius

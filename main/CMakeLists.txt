@@ -5,7 +5,7 @@ if(NOT IDF_TARGET STREQUAL "esp32s31")
 endif()
 
 if(MOGO_TTS)
-    set(tts_sources "services/tts/tts.c" "services/tts/tts_audio.c" "services/tts/tts_provider.c")
+    set(tts_sources "services/tts/tts.c" "services/tts/tts_audio.c" "services/tts/tts_provider.c" "apps/reader_tts_ui.c")
 endif()
 
 set(main_requires

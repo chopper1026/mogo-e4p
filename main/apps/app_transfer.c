@@ -69,6 +69,10 @@
 #include "cloudzao_service.h"
 #include "system_log.h"
 #include "app_transfer_mode.h"
+#ifdef MOGO_TTS
+#include "services/tts/tts.h"
+#include "services/tts/tts_provider.h"
+#endif
 #ifdef CONFIG_MOGO_READING_SYNC
 #include "reading_sync_ui.h"
 #endif
@@ -102,11 +106,18 @@ typedef enum {
     TRANSFER_ENTRY_HOTSPOT,
     TRANSFER_ENTRY_USB,
     TRANSFER_ENTRY_SYNC,
+#ifdef MOGO_TTS
+    TRANSFER_ENTRY_TTS_SETUP,
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     TRANSFER_ENTRY_CLOUDZAO,
 #endif
 } transfer_entry_t;
 static bool s_setup_wifi, s_requested_setup_wifi, s_setup_wifi_success;
+static bool s_tts_setup_saved;
+#ifdef MOGO_TTS
+static bool s_tts_auto_return, s_requested_tts_auto_return, s_tts_wifi_return;
+#endif
 static transfer_entry_t s_entry_requested, s_entry = TRANSFER_ENTRY_WIFI_SETUP;
 static bool s_wifi_settings_only, s_usb_entry;
 static bool s_usb_start_pending;
@@ -215,6 +226,91 @@ static bool transfer_syslog_flush(uint32_t timeout_ms) {
     return system_log_flush(timeout_ms);
 }
 
+#ifdef MOGO_TTS
+static _Atomic uint32_t s_tts_web_event_rev;
+static uint32_t s_tts_web_event_seen;
+static _Atomic bool s_tts_verify_pending;
+static _Atomic bool s_tts_save_pending_return;
+static _Atomic int s_tts_verify_code; // 0 idle, 1 pending, 2 running, 3 ok, 4 key_error, 5 limit, 6 timeout, 7 audio_error, 8 failed
+static bool s_tts_key_ready;
+static char s_tts_key_masked[TTS_KEY_MASK_BYTES];
+static char s_tts_status_line[96];
+static bool s_tts_verify_active;
+static bool s_tts_verify_from_web;
+static int64_t s_tts_auto_return_at;
+
+static const char *tts_verify_code_label(int code) {
+    switch (code) {
+        case 1: return "pending";
+        case 2: return "running";
+        case 3: return "ok";
+        case 4: return "key_error";
+        case 5: return "limit";
+        case 6: return "timeout";
+        case 7: return "audio_error";
+        case 8: return "failed";
+        default: return "idle";
+    }
+}
+
+static bool transfer_tts_key_status(bool *sd_ready, bool *configured, char masked[32]) {
+    const bool mounted = board_sd_is_mounted();
+    if (sd_ready) *sd_ready = mounted;
+    if (masked) masked[0] = 0;
+    const bool ok = mounted && tts_key_configured(masked);
+    if (configured) *configured = ok;
+    return true;
+}
+
+static int transfer_tts_key_save(const char *raw, size_t len, bool verify, char masked[32]) {
+    if (!board_sd_is_mounted()) return 2;
+    char cleaned[TTS_KEY_BYTES];
+    if (!tts_key_sanitize(raw, len, cleaned)) return 1;
+    tts_clear_key(cleaned);
+    if (!tts_key_save(raw, len, masked)) return 2;
+    __atomic_store_n(&s_tts_verify_code, verify ? 1 : 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_tts_verify_pending, verify, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_tts_save_pending_return, !verify, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s_tts_web_event_rev, 1, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static bool transfer_tts_key_delete(void) {
+    if (!board_sd_is_mounted()) return false;
+    const bool ok = tts_key_delete();
+    if (ok) {
+        __atomic_store_n(&s_tts_verify_code, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_tts_verify_pending, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_tts_save_pending_return, false, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&s_tts_web_event_rev, 1, __ATOMIC_RELEASE);
+    }
+    return ok;
+}
+
+static const char *transfer_tts_verify_status(void) {
+    return tts_verify_code_label(__atomic_load_n(&s_tts_verify_code, __ATOMIC_ACQUIRE));
+}
+#endif
+
+void app_transfer_open_tts_setup(app_ctx_t *ctx, bool auto_return_on_save) {
+#ifdef MOGO_TTS
+    extern const app_desc_t app_transfer;
+    s_entry_requested = TRANSFER_ENTRY_TTS_SETUP;
+    s_requested_tts_auto_return = auto_return_on_save;
+    s_tts_setup_saved = false;
+    ctx->request_app = &app_transfer;
+#else
+    (void)ctx;
+    (void)auto_return_on_save;
+#endif
+}
+
+bool app_transfer_take_tts_setup_saved(void) {
+    const bool saved = s_tts_setup_saved;
+    s_tts_setup_saved = false;
+    return saved;
+}
+
 void app_transfer_request_usb_start(void) {
     s_entry_requested = TRANSFER_ENTRY_USB;
 }
@@ -249,24 +345,18 @@ static void clear_qr(void) {
     s_qr_ready = false;
 }
 
-// 仅在网络快照变化或用户切换时编码，render与上传进度不触发编码。
-// Encode only on network snapshot changes or user switching, never from render or upload progress.
-static void prepare_qr(void) {
-    clear_qr();
-    if (!s_status.network_ready) return;
-    s_qr_ready = s_qr_url || s_mode == WIFI_TRANSFER_MODE_STA
-        ? ui_wifi_qr_prepare_url(s_status.url)
-        : ui_wifi_qr_prepare(s_status.ssid, WIFI_TRANSFER_PASSWORD);
-}
-
 typedef enum { TRANSFER_HOME, TRANSFER_NETWORKS, TRANSFER_PASSWORD, TRANSFER_SYNC,
+#ifdef MOGO_TTS
+    TRANSFER_TTS_SETUP,
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     TRANSFER_CLOUDZAO,
 #endif
 } transfer_view_t;
+static transfer_view_t s_view;
+
 #define NETWORK_ROWS 6
 #define PASSWORD_MAX 64
-static transfer_view_t s_view;
 static wifi_transfer_network_t s_networks[WIFI_TRANSFER_SCAN_MAX], s_selected;
 static size_t s_network_count, s_network_page;
 static wifi_transfer_saved_network_t s_saved_networks[WIFI_TRANSFER_SAVED_MAX];
@@ -284,6 +374,26 @@ static void render(app_ctx_t* ctx, uint8_t* fb);
 static void stop_session(void);
 static bool stop_upload_if_idle(void);
 static bool stop_wifi_for_provisioning(void);
+
+// 仅在网络快照变化或用户切换时编码，render与上传进度不触发编码。
+// Encode only on network snapshot changes or user switching, never from render or upload progress.
+static void prepare_qr(void) {
+    clear_qr();
+    if (!s_status.network_ready) return;
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) {
+        char tts_url[80];
+        const size_t n = strlen(s_status.url);
+        const char *slash = (n > 0 && s_status.url[n - 1] == '/') ? "" : "/";
+        snprintf(tts_url, sizeof(tts_url), "%s%stts", s_status.url, slash);
+        s_qr_ready = ui_wifi_qr_prepare_url(tts_url);
+        return;
+    }
+#endif
+    s_qr_ready = s_qr_url || s_mode == WIFI_TRANSFER_MODE_STA
+        ? ui_wifi_qr_prepare_url(s_status.url)
+        : ui_wifi_qr_prepare(s_status.ssid, WIFI_TRANSFER_PASSWORD);
+}
 
 static void transfer_header(uint8_t *fb, const char *title, const char *subtitle) {
     ui_nav_status(fb);
@@ -1538,6 +1648,17 @@ static app_redraw_t network_ui_tick(app_ctx_t* ctx) {
             ctx->request_return = true;
             return APP_REDRAW_NONE;
         }
+#ifdef MOGO_TTS
+        if (s_tts_wifi_return && next.mode == WIFI_TRANSFER_MODE_STA && next.network_ready) {
+            s_tts_wifi_return = false;
+            s_view = TRANSFER_TTS_SETUP;
+            s_mode = WIFI_TRANSFER_MODE_STA;
+            s_qr_url = true;
+            s_start_pending = true;
+            snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("Wi-Fi 已连接，正在开启配置网页…"));
+            return APP_REDRAW_PAGE;
+        }
+#endif
         if (s_status.network_ready) snprintf(s_network_message, sizeof(s_network_message), ui_tr("连接成功"));
         else if (s_status.state == WIFI_TRANSFER_ERROR) snprintf(s_network_message, sizeof(s_network_message), ui_tr("连接失败，请检查密码或信号"));
         return changed ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
@@ -1872,6 +1993,133 @@ static EpdRect control_rect(int id) {
     return (EpdRect){0};
 }
 
+#ifdef MOGO_TTS
+static EpdRect tts_setup_btn(int id) {
+    // 0: 底部纯黑圆角主按钮；1: 下方左文字链（切换 Wi-Fi）；2: 下方右文字链（清除密钥，仅已配置时有效）。
+    // 0: primary black rounded CTA; 1: left text link (switch Wi-Fi); 2: right text link (clear key).
+    if (id == 0) return (EpdRect){56, 984, 572, 82};
+    if (id == 1) return (EpdRect){96, 1084, 240, 68};
+    if (id == 2) return (EpdRect){348, 1084, 240, 68};
+    return (EpdRect){0};
+}
+
+static void tts_setup_refresh_key(void) {
+    s_tts_key_masked[0] = 0;
+    s_tts_key_ready = board_sd_is_mounted() && tts_key_configured(s_tts_key_masked);
+}
+
+static int tts_state_to_verify_code(tts_state_t st) {
+    if (st == TTS_DONE) return 3;
+    if (st == TTS_KEY_ERROR) return 4;
+    if (st == TTS_LIMIT_ERROR) return 5;
+    if (st == TTS_TIMEOUT) return 6;
+    if (st == TTS_AUDIO_ERROR || st >= TTS_AMP_ERROR) return 7;
+    return 8;
+}
+
+static const char *tts_verify_result_text(int code) {
+    switch (code) {
+        case 1:
+        case 2: return "正在连接小米并试播验证…";
+        case 3: return "验证通过！密钥已保存，可以开始听书";
+        case 4: return "密钥认证失败（401/403），请核对后重填";
+        case 5: return "小米返回限流或余额不足（402/429）";
+        case 6: return "连接小米超时，请检查外网与系统时间";
+        case 7: return "外放试播失败，但密钥已保存到 TF 卡";
+        case 8: return "验证未通过，请检查网络后重试";
+        default: return "";
+    }
+}
+
+static void draw_tts_step_badge(uint8_t *fb, int x, int y, const char *num, const char *text) {
+    epd_fill_circle(x + 15, y + 18, 15, UI_GRAY_BLACK, fb);
+    ui_text_box(fb, (EpdRect){x, y + 3, 30, 30}, 18, num, EPD_DRAW_ALIGN_CENTER, true);
+    ui_text_box(fb, (EpdRect){x + 44, y, 528, 38}, 21, text, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static void draw_tts_setup(uint8_t *fb) {
+    ui_clear_page(fb);
+    transfer_header(fb, "小米听书密钥", NULL);
+    const bool sd_ok = board_sd_is_mounted();
+    const bool wifi_saved = s_status.wifi_configured;
+
+    // 免费安心浅灰药丸。/ Soft gray free-tier assurance pill.
+    EpdRect badge = {92, 166, 500, 48};
+    ui_fill_round_rect(fb, badge, 24, 0xec);
+    ui_text_box(fb, badge, 19, "小米 MiMo 语音限时免费 · 无需充值与实名", EPD_DRAW_ALIGN_CENTER, false);
+
+    // 居中白底轻阴影二维码区。/ Centered white QR card with soft shadow.
+    EpdRect qr_card = {192, 244, 300, 300};
+    ui_fill_round_rect(fb, (EpdRect){qr_card.x + 6, qr_card.y + 8, qr_card.width, qr_card.height}, 28, 0xdc);
+    ui_fill_round_rect(fb, qr_card, 28, UI_GRAY_WHITE);
+    ui_draw_round_rect(fb, qr_card, 28, 0xb0);
+    if (sd_ok && s_status.network_ready && s_qr_ready) {
+        ui_wifi_qr_draw(fb, (EpdRect){qr_card.x + 26, qr_card.y + 26, 248, 248});
+    } else {
+        if (!wifi_saved && sd_ok) ui_nav_wifi_icon(fb, qr_card.x + qr_card.width / 2, qr_card.y + 116, 46, 0x40);
+        const char *qmsg = !sd_ok ? "请先插入 TF 卡" : !wifi_saved ? "尚未连接 Wi-Fi" :
+                           s_status.state == WIFI_TRANSFER_ERROR ? "Wi-Fi 连接失败" : "正在生成二维码…";
+        ui_text_box(fb, (EpdRect){qr_card.x + 24, qr_card.y + 152, qr_card.width - 48, 76}, 23, qmsg, EPD_DRAW_ALIGN_CENTER, false);
+    }
+
+    // 网址与 Wi-Fi 名称。/ URL and Wi-Fi SSID subtitle.
+    char url_line[96], net_line[72];
+    if (sd_ok && s_status.network_ready && s_status.url[0]) {
+        snprintf(url_line, sizeof(url_line), "%s/tts", s_status.url);
+        snprintf(net_line, sizeof(net_line), ui_tr("已连 Wi-Fi：%s"), s_status.wifi_ssid[0] ? s_status.wifi_ssid : "Wi-Fi");
+    } else if (!sd_ok) {
+        snprintf(url_line, sizeof(url_line), "%s", ui_tr("未检测到 TF 卡"));
+        snprintf(net_line, sizeof(net_line), "%s", ui_tr("插入 TF 卡后点击下方「重试检测」"));
+    } else if (!wifi_saved) {
+        snprintf(url_line, sizeof(url_line), "%s", ui_tr("请先连接 Wi-Fi"));
+        snprintf(net_line, sizeof(net_line), "%s", ui_tr("连网后自动生成手机扫码配置页"));
+    } else {
+        snprintf(url_line, sizeof(url_line), "%s", ui_tr("正在开启扫码配置网页…"));
+        snprintf(net_line, sizeof(net_line), "%s", s_status.wifi_ssid[0] ? s_status.wifi_ssid : ui_tr("正在连接已保存网络"));
+    }
+    ui_text_box(fb, (EpdRect){48, 566, 588, 42}, 25, url_line, EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){48, 610, 588, 34}, 20, net_line, EPD_DRAW_ALIGN_CENTER, false);
+
+    // 极简三步编号引导（无外框）。/ Borderless numbered 3-step guide.
+    draw_tts_step_badge(fb, 56, 672, "1", "手机与墨水屏连同一 Wi-Fi 并扫码打开");
+    draw_tts_step_badge(fb, 56, 722, "2", "按网页三步指引新建小米 API Key");
+    draw_tts_step_badge(fb, 56, 772, "3", "粘贴提交，密钥自动存入 TF 卡");
+
+    // 异步状态提示条（仅在有状态反馈时展示）。/ Inline notice pill when active.
+    if (s_tts_status_line[0]) {
+        EpdRect notice = {56, 830, 572, 54};
+        ui_fill_round_rect(fb, notice, 18, 0xee);
+        ui_text_box(fb, (EpdRect){notice.x + 16, notice.y + 8, notice.width - 32, 38},
+                    20, s_tts_status_line, EPD_DRAW_ALIGN_CENTER, false);
+    }
+
+    // 底部极简控制区：分割线 + 状态行 + 单枚纯黑主按钮 + 纯文字辅助操作链。
+    ui_hairline(fb, 906, 56, 572, 0xd0);
+    ui_text_box(fb, (EpdRect){56, 922, 180, 40}, 21, "当前状态", EPD_DRAW_ALIGN_LEFT, false);
+    char state_val[72];
+    if (!sd_ok) snprintf(state_val, sizeof(state_val), "%s", ui_tr("TF 卡未挂载"));
+    else if (s_tts_key_ready) snprintf(state_val, sizeof(state_val), ui_tr("已配置 · %s"), s_tts_key_masked);
+    else if (!wifi_saved) snprintf(state_val, sizeof(state_val), "%s", ui_tr("等待连接 Wi-Fi"));
+    else snprintf(state_val, sizeof(state_val), "%s", ui_tr("未配置 · 等待提交"));
+    ui_text_box(fb, (EpdRect){240, 922, 388, 40}, 21, state_val, EPD_DRAW_ALIGN_RIGHT, false);
+
+    const char *primary = !sd_ok ? "重试检测" : !wifi_saved ? "去连接 Wi-Fi" :
+                          s_tts_key_ready ? "试播验证密钥" : "重新连接 Wi-Fi";
+    EpdRect r0 = tts_setup_btn(0);
+    ui_fill_round_rect(fb, r0, 20, s_pressed == 0 ? 0x50 : UI_GRAY_BLACK);
+    ui_text_box(fb, r0, 26, primary, EPD_DRAW_ALIGN_CENTER, true);
+
+    // 底部纯文字双链。/ Minimal bottom text links.
+    if (s_tts_key_ready) {
+        ui_text_box(fb, tts_setup_btn(1), 21, "切换 Wi-Fi", EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_box(fb, (EpdRect){332, 1084, 20, 68}, 21, "·", EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_box(fb, tts_setup_btn(2), 21, "清除密钥", EPD_DRAW_ALIGN_CENTER, false);
+    } else {
+        ui_text_box(fb, (EpdRect){180, 1084, 324, 68}, 21, "切换 Wi-Fi", EPD_DRAW_ALIGN_CENTER, false);
+    }
+}
+#endif
+
 static void render(app_ctx_t* ctx, uint8_t* fb) {
 #ifdef CONFIG_MOGO_READING_SYNC
     if (s_view==TRANSFER_SYNC){reading_sync_ui_draw(fb);return;}
@@ -1915,6 +2163,9 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     }
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) { draw_cloud(fb); return; }
+#endif
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) { draw_tts_setup(fb); return; }
 #endif
     if (s_view == TRANSFER_NETWORKS) { draw_networks(fb); return; }
     if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
@@ -2023,6 +2274,30 @@ static void on_enter(app_ctx_t* ctx) {
         return;
     }
 #endif
+#ifdef MOGO_TTS
+    if (s_entry == TRANSFER_ENTRY_TTS_SETUP) {
+        s_view = TRANSFER_TTS_SETUP;
+        s_tts_auto_return = s_requested_tts_auto_return;
+        s_requested_tts_auto_return = false;
+        s_tts_wifi_return = false;
+        s_tts_verify_active = false;
+        s_tts_verify_from_web = false;
+        s_tts_auto_return_at = 0;
+        s_tts_status_line[0] = 0;
+        __atomic_store_n(&s_tts_verify_code, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_tts_verify_pending, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_tts_save_pending_return, false, __ATOMIC_RELEASE);
+        s_tts_web_event_seen = __atomic_load_n(&s_tts_web_event_rev, __ATOMIC_ACQUIRE);
+        tts_setup_refresh_key();
+        wifi_transfer_get_saved_wifi(s_status.wifi_ssid, &s_status.wifi_configured);
+        s_mode = WIFI_TRANSFER_MODE_STA;
+        s_qr_url = true;
+        if (board_sd_is_mounted() && s_status.wifi_configured) {
+            s_start_pending = true;
+        }
+        return;
+    }
+#endif
     if (s_usb_entry) {
         if (requested) {
             board_sd_info_t usb_sd = {0};
@@ -2106,6 +2381,17 @@ static void transfer_on_media_lost(app_ctx_t* ctx) {
 #endif
     // 配网不依赖 TF 卡，也不能因拔卡取消输入或网络连接。
     // Provisioning does not depend on the TF card; media loss must not cancel input or networking.
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) {
+        tts_stop();
+        s_tts_verify_active = false;
+        s_tts_key_ready = false;
+        s_tts_key_masked[0] = 0;
+        s_tts_auto_return_at = 0;
+        snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("TF 卡已拔出，无法保存密钥"));
+        return;
+    }
+#endif
     if (s_view != TRANSFER_HOME || s_usb_entry) return;
     if (s_owned_session ? !s_owned_session_uses_sd : !s_start_pending || s_root.is_flash) return;
     const bool stopped = network_service_stop_owned_wifi(s_owned_session, true);
@@ -2122,6 +2408,14 @@ static void transfer_on_media_lost(app_ctx_t* ctx) {
 }
 
 static void transfer_on_exit(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    if (s_tts_verify_active) {
+        tts_stop();
+        s_tts_verify_active = false;
+    }
+    s_tts_wifi_return = false;
+    s_tts_auto_return_at = 0;
+#endif
 #ifdef CONFIG_MOGO_READING_SYNC
     if (s_view==TRANSFER_SYNC)reading_sync_ui_stop();
 #endif
@@ -2141,6 +2435,14 @@ static void transfer_on_exit(app_ctx_t* ctx) {
     wifi_transfer_get_status(&latest);
     bool keep_sta = s_wifi_settings_only && latest.network_ready && latest.network_only &&
                     latest.mode == WIFI_TRANSFER_MODE_STA;
+#ifdef MOGO_TTS
+    if (s_entry == TRANSFER_ENTRY_TTS_SETUP && s_tts_setup_saved && latest.network_ready &&
+        latest.mode == WIFI_TRANSFER_MODE_STA && wifi_transfer_detach_http(false)) {
+        // 密钥配置成功后仅卸载 HTTP 保留已连好的 STA，听书进播放器秒播。
+        // After TTS key setup succeeds, detach HTTP while keeping STA online for instant playback.
+        keep_sta = true;
+    }
+#endif
     if (!keep_sta && !network_service_stop_owned_wifi(s_owned_session, false))
         network_service_drop_owned_wifi(s_owned_session, false);
     stop_session();
@@ -2305,6 +2607,111 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         return APP_REDRAW_PAGE;
     }
     if (usb_storage_active()) return APP_REDRAW_NONE;
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) {
+        bool need_redraw = false;
+        uint32_t rev = __atomic_load_n(&s_tts_web_event_rev, __ATOMIC_ACQUIRE);
+        if (rev != s_tts_web_event_seen) {
+            s_tts_web_event_seen = rev;
+            tts_setup_refresh_key();
+            if (__atomic_exchange_n(&s_tts_save_pending_return, false, __ATOMIC_ACQ_REL)) {
+                snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("密钥已保存到 TF 卡"));
+                if (s_tts_auto_return && s_tts_key_ready) {
+                    s_tts_setup_saved = true;
+                    s_tts_auto_return_at = ctx->now_ms + 1400;
+                }
+            } else if (!s_tts_key_ready) {
+                snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("已删除 TF 卡中的小米密钥"));
+            }
+            need_redraw = true;
+        }
+        if (__atomic_exchange_n(&s_tts_verify_pending, false, __ATOMIC_ACQ_REL)) {
+            tts_setup_refresh_key();
+            if (s_tts_key_ready && !tts_busy()) {
+                __atomic_store_n(&s_tts_verify_code, 2, __ATOMIC_RELEASE);
+                tts_start_verify();
+                s_tts_verify_active = tts_busy();
+                s_tts_verify_from_web = s_tts_verify_active;
+                if (!s_tts_verify_active) {
+                    int code = tts_state_to_verify_code(tts_state());
+                    __atomic_store_n(&s_tts_verify_code, code, __ATOMIC_RELEASE);
+                    snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr(tts_verify_result_text(code)));
+                } else {
+                    snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("正在连接小米并试播验证…"));
+                }
+                need_redraw = true;
+            }
+        }
+        if (s_tts_verify_active) {
+            ctx->user_activity = true;
+            if (!tts_busy()) {
+                s_tts_verify_active = false;
+                const bool from_web = s_tts_verify_from_web;
+                s_tts_verify_from_web = false;
+                int code = tts_state_to_verify_code(tts_state());
+                __atomic_store_n(&s_tts_verify_code, code, __ATOMIC_RELEASE);
+                snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr(tts_verify_result_text(code)));
+                if (code == 3 && from_web && s_tts_auto_return) {
+                    s_tts_setup_saved = true;
+                    s_tts_auto_return_at = ctx->now_ms + 1600;
+                }
+                need_redraw = true;
+            }
+        }
+        if (s_tts_auto_return_at && ctx->now_ms >= s_tts_auto_return_at) {
+            s_tts_auto_return_at = 0;
+            ctx->request_return = true;
+            return APP_REDRAW_NONE;
+        }
+        if (s_start_pending) {
+            if (tts_busy()) return need_redraw ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            s_start_pending = false;
+            ttf_font_cache_clear();
+            esp_err_t err = book_store_upload_root(&s_root);
+            if (err == ESP_OK) {
+                s_media_lost = false;
+                s_free = book_store_free_bytes(&s_root);
+                wifi_transfer_cfg_t cfg = {.mode = WIFI_TRANSFER_MODE_STA, .use_selected_wifi = s_use_selected_wifi,
+                    .root_dir = s_root.path, .is_flash = s_root.is_flash,
+                    .locale = ui_locale_tag(), .file_limit = book_store_file_limit(&s_root),
+                    .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_capacity_roots[s_root.is_flash],
+                    .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
+                    .file_moved_cb = transfer_file_moved, .path_moved_cb = transfer_path_moved,
+                    .wallpaper_set_cb = transfer_set_wallpaper,
+                    .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
+                    .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,
+                    .tts_key_status_cb = transfer_tts_key_status, .tts_key_save_cb = transfer_tts_key_save,
+                    .tts_key_delete_cb = transfer_tts_key_delete, .tts_verify_status_cb = transfer_tts_verify_status};
+                err = start_owned_session(&cfg);
+            }
+            s_status.mode = WIFI_TRANSFER_MODE_STA;
+            if (err != ESP_OK) {
+                s_status.state = WIFI_TRANSFER_ERROR;
+                s_status.last_error = err;
+                clear_qr();
+                snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("启动 Wi-Fi 服务失败，可切换或重连"));
+            } else {
+                prepare_qr();
+            }
+            return APP_REDRAW_PAGE;
+        }
+        if (s_owned_session && !ctx->consumed && ctx->now_ms - s_poll_ms >= 1200) {
+            s_poll_ms = ctx->now_ms;
+            wifi_transfer_service_poll();
+            wifi_transfer_status_t next = {0};
+            wifi_transfer_get_status(&next);
+            bool net_changed = next.network_ready != s_status.network_ready ||
+                strcmp(next.url, s_status.url) != 0 || strcmp(next.wifi_ssid, s_status.wifi_ssid) != 0 ||
+                next.state != s_status.state || (next.network_ready && !s_qr_ready);
+            if (net_changed) {
+                s_status = next;
+                prepare_qr();
+                need_redraw = true;
+            }
+        }
+        return need_redraw ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    }
+#endif
     if (s_view != TRANSFER_HOME) return network_ui_tick(ctx);
     if (s_start_pending) {
         s_start_pending = false;
@@ -2323,6 +2730,10 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                 .wallpaper_set_cb = transfer_set_wallpaper,
                 .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                 .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,
+#ifdef MOGO_TTS
+                .tts_key_status_cb = transfer_tts_key_status, .tts_key_save_cb = transfer_tts_key_save,
+                .tts_key_delete_cb = transfer_tts_key_delete, .tts_verify_status_cb = transfer_tts_verify_status,
+#endif
                 .title_get_cb = NULL, .title_set_cb = NULL};
             err = start_owned_session(&cfg);
             if (err == ESP_OK) s_free = book_store_free_bytes(&s_root);
@@ -2403,7 +2814,11 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     if (s_view == TRANSFER_CLOUDZAO) return cloud_gesture(ctx, ev);
 #endif
     if (s_status.state == WIFI_TRANSFER_UPLOADING) return APP_REDRAW_NONE;
-    if (ev->type == UI_GESTURE_TAP && s_view != TRANSFER_PASSWORD && !usb_storage_active()) {
+    if (ev->type == UI_GESTURE_TAP && s_view != TRANSFER_PASSWORD && !usb_storage_active()
+#ifdef MOGO_TTS
+        && s_view != TRANSFER_TTS_SETUP
+#endif
+    ) {
         int tab = ui_nav_hit(ev->x0, ev->y0);
         if (tab >= 0 && tab == ui_nav_hit(ev->x, ev->y)) {
             if (s_view == TRANSFER_HOME && !stop_upload_if_idle()) return APP_REDRAW_NONE;
@@ -2418,11 +2833,88 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
         if (s_view == TRANSFER_NETWORKS) {
             if (s_forget_confirm) { s_forget_confirm = false; s_network_message[0] = 0; return APP_REDRAW_PAGE; }
             if (s_saved_detail) { s_saved_detail = false; s_network_message[0] = 0; return APP_REDRAW_PAGE; }
+#ifdef MOGO_TTS
+            if (s_tts_wifi_return) {
+                s_tts_wifi_return = false;
+                s_view = TRANSFER_TTS_SETUP;
+                wifi_transfer_get_saved_wifi(s_status.wifi_ssid, &s_status.wifi_configured);
+                if (board_sd_is_mounted() && s_status.wifi_configured) s_start_pending = true;
+                return APP_REDRAW_PAGE;
+            }
+#endif
         }
+#ifdef MOGO_TTS
+        if (s_view == TRANSFER_TTS_SETUP) {
+            if (s_tts_key_ready && s_tts_auto_return) s_tts_setup_saved = true;
+            ctx->request_return = true;
+            return APP_REDRAW_NONE;
+        }
+#endif
         if (s_view == TRANSFER_HOME && !stop_upload_if_idle()) return APP_REDRAW_NONE;
         ctx->request_return = true;
         return APP_REDRAW_NONE;
     }
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) {
+        // 不在 UI_GESTURE_PRESS 时触发整屏重绘（会阻塞主循环导致抬手变成 HOLD 而吞掉 TAP），仅直接响应 TAP。
+        // Never block on UI_GESTURE_PRESS with a full redraw (which turns taps into holds); handle TAP directly.
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        const EpdRect r_wifi = s_tts_key_ready ? tts_setup_btn(1) : (EpdRect){180, 1084, 324, 68};
+        int origin = -1;
+        if (ui_rect_hit(tts_setup_btn(0), ev->x0, ev->y0) && ui_rect_hit(tts_setup_btn(0), ev->x, ev->y)) origin = 0;
+        else if (ui_rect_hit(r_wifi, ev->x0, ev->y0) && ui_rect_hit(r_wifi, ev->x, ev->y)) origin = 1;
+        else if (s_tts_key_ready && ui_rect_hit(tts_setup_btn(2), ev->x0, ev->y0) &&
+                 ui_rect_hit(tts_setup_btn(2), ev->x, ev->y)) origin = 2;
+        if (origin < 0) return APP_REDRAW_NONE;
+
+        const bool sd_ok = board_sd_is_mounted();
+        const bool wifi_saved = s_status.wifi_configured;
+        if (origin == 0) {
+            if (!sd_ok) {
+                tts_setup_refresh_key();
+                wifi_transfer_get_saved_wifi(s_status.wifi_ssid, &s_status.wifi_configured);
+                if (board_sd_is_mounted() && s_status.wifi_configured) s_start_pending = true;
+                return APP_REDRAW_PAGE;
+            }
+            if (!wifi_saved) {
+                s_tts_wifi_return = true;
+                enter_networks();
+                return APP_REDRAW_PAGE;
+            }
+            if (s_tts_key_ready) {
+                if (!tts_busy()) {
+                    __atomic_store_n(&s_tts_verify_code, 2, __ATOMIC_RELEASE);
+                    tts_start_verify();
+                    s_tts_verify_active = tts_busy();
+                    s_tts_verify_from_web = false;
+                    snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s",
+                             ui_tr(s_tts_verify_active ? "正在连接小米并试播验证…" : tts_verify_result_text(tts_state_to_verify_code(tts_state()))));
+                }
+                return APP_REDRAW_PAGE;
+            }
+            if (stop_upload_if_idle()) {
+                s_start_pending = true;
+                snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("正在重新连接 Wi-Fi…"));
+            }
+            return APP_REDRAW_PAGE;
+        }
+        if (origin == 1) {
+            s_tts_wifi_return = true;
+            enter_networks();
+            return APP_REDRAW_PAGE;
+        }
+        if (origin == 2 && s_tts_key_ready) {
+            if (tts_busy()) tts_stop();
+            s_tts_verify_active = false;
+            s_tts_verify_from_web = false;
+            (void)tts_key_delete();
+            tts_setup_refresh_key();
+            snprintf(s_tts_status_line, sizeof(s_tts_status_line), "%s", ui_tr("已清除 TF 卡中的小米密钥"));
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+#endif
     if (s_view != TRANSFER_HOME) return provisioning_gesture(ctx, ev);
     int old = s_pressed;
     int origin = hit_control(ev->x0, ev->y0);
@@ -2481,7 +2973,21 @@ static app_back_result_t transfer_navigate(app_ctx_t *ctx, bool home) {
     if (s_view == TRANSFER_NETWORKS) {
         if (s_forget_confirm) { s_forget_confirm = false; s_network_message[0] = 0; return (app_back_result_t){APP_REDRAW_PAGE, true}; }
         if (s_saved_detail) { s_saved_detail = false; s_network_message[0] = 0; return (app_back_result_t){APP_REDRAW_PAGE, true}; }
+#ifdef MOGO_TTS
+        if (s_tts_wifi_return && !home) {
+            s_tts_wifi_return = false;
+            s_view = TRANSFER_TTS_SETUP;
+            wifi_transfer_get_saved_wifi(s_status.wifi_ssid, &s_status.wifi_configured);
+            if (board_sd_is_mounted() && s_status.wifi_configured) s_start_pending = true;
+            return (app_back_result_t){APP_REDRAW_PAGE, true};
+        }
+#endif
     }
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP && s_tts_key_ready && s_tts_auto_return && !home) {
+        s_tts_setup_saved = true;
+    }
+#endif
     ctx->request_return = true;
     return (app_back_result_t){APP_REDRAW_NONE, true};
 }
@@ -2534,6 +3040,9 @@ static app_horizontal_zone_t transfer_zone(app_ctx_t *ctx, int x, int y) {
 #endif
     (void)x;
     if (s_usb_entry || y >= UI_NAV_TOP) return APP_HORIZONTAL_BLOCK;
+#ifdef MOGO_TTS
+    if (s_view == TRANSFER_TTS_SETUP) return APP_HORIZONTAL_BLOCK;
+#endif
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (s_view == TRANSFER_CLOUDZAO) return !s_cloud_history_confirm ?
         APP_HORIZONTAL_TABS : APP_HORIZONTAL_BLOCK;
@@ -2571,6 +3080,12 @@ static bool transfer_modal(app_ctx_t *ctx) {
 }
 static void transfer_before_lock(app_ctx_t *ctx) {
     (void)ctx;
+#ifdef MOGO_TTS
+    if (s_tts_verify_active) {
+        tts_stop();
+        s_tts_verify_active = false;
+    }
+#endif
 #ifdef CONFIG_MOGO_READING_SYNC
     if(s_view==TRANSFER_SYNC)reading_sync_ui_stop();
 #endif

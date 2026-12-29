@@ -5,12 +5,14 @@ import subprocess
 import tempfile
 
 from run_reader_baseline import toolchain
+from home_cover_cache_host_test import function
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    production = (ROOT / "components/wifi_transfer/wifi_transfer.c").read_text()
+    receiver = ROOT / "components/wifi_transfer/wifi_transfer.c"
+    production = receiver.read_text()
     stage_prefix = production[production.index("#define TRANSFER_MEDIA_NAME_MAX "):
                               production.index("static size_t book_upload_name_limit(")]
     stage_check = production[production.index("static bool book_staging_name("):
@@ -87,10 +89,13 @@ static esp_err_t httpd_resp_sendstr(httpd_req_t *req, const char *body) {
     (void)req;
     assert(strstr(body, "\"total\":2") && strstr(body, "\"pages\":1"));
     assert(strstr(body, "\"name\":\"book.txt\"") && strstr(body, "\"name\":\"folder\""));
+    assert(!strstr(body, "mimo") && !strstr(body, "MIMO"));
     ++responses; return ESP_OK;
 }
 '''
-    harness += stage_prefix + "\n" + stage_check + send_json + listing
+    harness += stage_prefix + "\n" + stage_check
+    harness += function("hex_value", receiver) + "\n" + function("sd_credential_name", receiver) + "\n"
+    harness += send_json + listing
     harness += r'''
 int main(int argc, char **argv) {
     char path[512];
@@ -99,6 +104,11 @@ int main(int argc, char **argv) {
     snprintf(path, sizeof(path), "%s/folder", root); assert(!mkdir(path, 0700));
     snprintf(path, sizeof(path), "%s/book.txt", root);
     FILE *book = fopen(path, "wb"); assert(book); assert(!fclose(book));
+    char key[512], staging[512];
+    snprintf(key, sizeof(key), "%s/MIMO.KEY", root);
+    snprintf(staging, sizeof(staging), "%s/mimo.key.tmp", root);
+    FILE *file = fopen(key, "wb"); assert(file && !fclose(file));
+    file = fopen(staging, "wb"); assert(file && !fclose(file));
     cJSON_Hooks hooks = { .malloc_fn = allocate, .free_fn = deallocate };
     cJSON_InitHooks(&hooks);
     httpd_req_t req = {0};
@@ -117,6 +127,7 @@ int main(int argc, char **argv) {
     snprintf(books, sizeof(books), "%s/books", root);
     assert(stat(books, &st) != 0);
     cJSON_InitHooks(NULL);
+    assert(!unlink(key) && !unlink(staging));
     assert(!unlink(path));
     snprintf(path, sizeof(path), "%s/folder", root); assert(!rmdir(path));
     assert(!rmdir(root));

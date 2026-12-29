@@ -426,6 +426,7 @@ typedef enum {
     APP_READER_KEY_SCREENSHOT, ///< 截屏（编号 15，按键控制与九宫格共用）。/ Screenshot (ID 15, shared by keys and tap grid).
     APP_READER_KEY_LOCK, ///< 仅实体上键（编号 16）：锁屏及待机唤醒。/ Physical Up only (ID 16): lock and wake from standby.
     APP_READER_KEY_NIGHT, ///< 夜间模式开关（编号 17，仅按键）。/ Night mode toggle (ID 17, keys only).
+    APP_READER_KEY_TTS, ///< 听书播放/暂停或打开播放器（编号 18，仅按键）。/ Read-aloud play/pause or open player (ID 18, keys only).
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 
@@ -664,6 +665,13 @@ bool app_settings_set_theme_bg_item(const char *item_key);
 /// 同页选择保存成功后才发布；书籍封面的 option 为 0 完整显示、1 裁剪填满；时钟为 0 竖屏、1 横屏。
 /// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop; Clock uses 0 for portrait or 1 for landscape.
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option);
+
+/// 听书默认音色编号（0..8，默认 0 茉莉）与外放音量（0..100，按 10 步进，默认 40）。
+/// Persisted TTS voice index (0..8, default 0) and speaker volume (0..100 in 10-point steps, default 40).
+uint8_t app_settings_tts_voice(void);
+void app_settings_set_tts_voice(uint8_t voice);
+uint8_t app_settings_tts_volume(void);
+void app_settings_set_tts_volume(uint8_t volume);
 
 #ifdef __cplusplus
 }

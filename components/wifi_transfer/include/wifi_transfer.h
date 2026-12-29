@@ -74,6 +74,10 @@ typedef struct {
     bool (*wallpaper_set_cb)(const char *path); ///< 图片上传完成后设为锁屏壁纸 / Select an uploaded image as lock wallpaper
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *out); ///< 查询系统日志状态与文件大小 / Query system-log status and file sizes
     bool (*syslog_flush_cb)(uint32_t timeout_ms); ///< 下载前排空系统日志内存缓冲 / Flush in-memory system-log buffers before download
+    bool (*tts_key_status_cb)(bool *sd_ready, bool *configured, char masked[32]); ///< 查询听书密钥脱敏状态 / Query masked TTS key status
+    int (*tts_key_save_cb)(const char *raw, size_t len, bool verify, char masked[32]); ///< 校验并保存听书密钥（0成功 1格式错 2写卡失败） / Save TTS key (0 ok, 1 invalid, 2 IO error)
+    bool (*tts_key_delete_cb)(void); ///< 删除听书密钥 / Delete stored TTS key
+    const char *(*tts_verify_status_cb)(void); ///< 查询异步试播验证状态标签 / Query asynchronous TTS verify status label
 } wifi_transfer_cfg_t;
 
 typedef struct {

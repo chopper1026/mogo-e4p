@@ -77,6 +77,9 @@
 #include "app_components_mode.h"
 #include "app_registry.h"
 #include "app_transfer_mode.h"
+#ifdef MOGO_TTS
+#include "services/tts/tts_provider.h"
+#endif
 #include "settings.h"
 #include "../time/device_zone.h"
 #include "nvs.h"
@@ -554,7 +557,11 @@ static bool settings_stacked(void) { return app_settings_system_font_size() >= 1
 static int settings_wireless_rows(void) {
     network_status_t network = {0};
     network_service_get_status(&network);
-    return network.cellular_capable ? 4 : 3;
+    int rows = network.cellular_capable ? 4 : 3;
+#ifdef MOGO_TTS
+    ++rows;
+#endif
+    return rows;
 }
 #define SETTINGS_DISP_GROUP1_ROWS 4
 #define SETTINGS_DISP_GROUP2_ROWS 3
@@ -1338,6 +1345,9 @@ static char s_avatar_path[288];
 static bool s_avatar_ready, s_avatar_pending;
 static char s_main_wifi[33];
 static bool s_main_wifi_saved;
+#ifdef MOGO_TTS
+static bool s_main_tts_configured;
+#endif
 // 版本行取应用描述里的版本号与 UTC 构建日期，把 __DATE__ 的 "Oct 26 2026" 排成 2026-10-26。
 // The footer takes the app description's version and UTC build date, rendering __DATE__'s
 // "Oct 26 2026" as 2026-10-26.
@@ -2657,9 +2667,9 @@ static void paint_main_tab(uint8_t *fb) {
         network_service_get_status(&network);
         char wifi[56];
         snprintf(wifi, sizeof(wifi), "%s", s_main_wifi_saved ? s_main_wifi : ui_tr("未配置"));
-        const char *labels[4];
-        const char *values[4];
-        int icons[4];
+        const char *labels[5];
+        const char *values[5];
+        int icons[5];
         int rows = 0;
         labels[rows] = "WiFi"; values[rows] = wifi; icons[rows++] = 0;
         if (network.cellular_capable) {
@@ -2674,6 +2684,11 @@ static void paint_main_tab(uint8_t *fb) {
         labels[rows] = "日期与时间";
         values[rows] = "设置";
         icons[rows++] = 6;
+#ifdef MOGO_TTS
+        labels[rows] = "小米听书密钥";
+        values[rows] = s_main_tts_configured ? "已配置" : "未配置";
+        icons[rows++] = 19;
+#endif
         settings_ios_group(fb, 414, "连接与时间", SETTINGS_CONN_CARD_Y, SETTINGS_CONN_ROW_H,
                            icons, labels, values, NULL, rows);
     } else if (s_main_tab == SETTINGS_TAB_DISPLAY) {
@@ -2825,6 +2840,9 @@ static void on_enter(app_ctx_t *ctx) {
     s_upgrade_offer_pending = s_upgrade_confirm = false;
     s_upgrade_shortcut_back = false;
     (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved);
+#ifdef MOGO_TTS
+    s_main_tts_configured = tts_key_configured(NULL);
+#endif
     settings_prepare_profile();
     // 每次进页先清掉上一次直达的返回目标，避免离开时未经过主列表而留下旧值。
     // Clear the previous direct-visit back target on every entry so a visit that
@@ -3707,9 +3725,19 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 s_page = SETTINGS_BLUETOOTH; settings_bluetooth_open();
                 return APP_REDRAW_PAGE;
             }
-            s_time_minute = settings_now() / 60;
-            s_page = SETTINGS_TIME;
-            return APP_REDRAW_PAGE;
+            const int time_row = bluetooth_row + 1;
+            if (row == time_row) {
+                s_time_minute = settings_now() / 60;
+                s_page = SETTINGS_TIME;
+                return APP_REDRAW_PAGE;
+            }
+#ifdef MOGO_TTS
+            if (row == time_row + 1) {
+                app_transfer_open_tts_setup(ctx, false);
+                return APP_REDRAW_NONE;
+            }
+#endif
+            return APP_REDRAW_NONE;
         }
         return APP_REDRAW_NONE;
     }

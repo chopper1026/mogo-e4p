@@ -22,3 +22,10 @@ bool app_transfer_take_setup_wifi_success(void);
 
 /// 打开本地双机同步。/ Open local reader-to-reader sync.
 void app_transfer_request_reading_sync(void);
+
+/// 打开小米听书 API Key 扫码配置引导页；auto_return 为真时保存/验证成功后自动返回。
+/// Open the MiMo TTS API key QR setup guide; auto_return returns once saved/verified.
+void app_transfer_open_tts_setup(app_ctx_t *ctx, bool auto_return_on_save);
+/// 消费一次听书密钥配置完成事件（供阅读器自动切入播放器）。
+/// Consume one completed TTS key setup event so the reader can open the player automatically.
+bool app_transfer_take_tts_setup_saved(void);

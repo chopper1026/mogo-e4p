@@ -5,7 +5,9 @@
 #include "network_service.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_timer.h"
 #include <stdatomic.h>
 #include <limits.h>
 #ifdef ESP_PLATFORM
@@ -19,26 +21,49 @@
 
 // 只在主任务改动排版。双槽的当前页在扬声器消费页尾前不会被重写。
 // Layout stays on the UI task. A text slot is reusable only after the speaker reaches the page boundary.
-enum { PAGE_LIMIT=16384, BLOCKS=2048, START_BLOCKS=500, RESUME_BLOCKS=333, TURN_LEAD=18,
-       LANES=2, MAX_SAMPLES=64*16000 };
+// 每块 24 ms。首播 6 秒、断流后约 8 秒。单路与双路补充阈值独立于队列容量。
+// Each block spans 24 ms. Start at 6 s, recover at ~8 s, and bound lookahead independently of capacity.
+enum { PAGE_LIMIT=16384, BLOCKS=2048, VERIFY_BLOCKS=512, START_BLOCKS=250, RESUME_BLOCKS=333,
+       REFILL_BLOCKS=750, PARALLEL_BLOCKS=375, VERIFY_START_BLOCKS=32, TURN_LEAD=18, AHEAD_TURN_LEAD=34,
+       SLOW_START_BLOCKS=500, SLOW_REFILL_BLOCKS=1000, SLOW_PARALLEL_BLOCKS=750,
+       LANES=2, MAX_SAMPLES=64*16000, VERIFY_MAX_SAMPLES=12*16000,
+       CHUNK_BLOCKS=25, CHUNK_SAMPLES=CHUNK_BLOCKS*TTS_OUTPUT,
+       MAX_CHUNKS=(MAX_SAMPLES+CHUNK_SAMPLES-1)/CHUNK_SAMPLES };
+_Static_assert(RESUME_BLOCKS < PARALLEL_BLOCKS && PARALLEL_BLOCKS < REFILL_BLOCKS &&
+               REFILL_BLOCKS < BLOCKS, "invalid playback watermarks");
 typedef struct { size_t length; char bytes[PAGE_LIMIT]; } page_t;
 static EXT_RAM_BSS_ATTR page_t pages[2];
 static atomic_uint supplied, offered;
 static atomic_bool turn_due, book_end;
 static unsigned visible;
+static atomic_uint played_page, played_offset;
 
 typedef struct {
-    unsigned count; // 零表示页尾。/ Zero marks a page boundary.
-    int16_t samples[TTS_OUTPUT];
+    const int16_t *samples;
+    int16_t *release; // 每块缓冲的最后一个队列项交还所有权。/ Only the last entry owns the allocation.
+    uint16_t count; // 零表示页尾。/ Zero marks a page boundary.
+    uint16_t page;  // 来源页序号，用于句级断点。/ Source page sequence for phrase resume.
+    uint16_t offset;// 来源句在页内字节偏移。/ Source phrase byte offset within the page.
 } pcm_block_t;
+
+// 主任务只在首次启动时初始化。信号跨会话有效，停止与退出并发时不访问已释放的任务或堆。
+// Initialize once on the UI task. Signals outlive sessions so stop never targets a freed task or job.
+enum { SOURCE, PLAYER, WORKER, SIGNAL_COUNT=WORKER+LANES };
+static StaticSemaphore_t signals[SIGNAL_COUNT];
+static SemaphoreHandle_t events[SIGNAL_COUNT];
+static void wake(unsigned id) { (void)xSemaphoreGive(events[id]); }
+static void wait_for_event(unsigned id) { (void)xSemaphoreTake(events[id],portMAX_DELAY); }
 
 typedef struct session session_t;
 typedef struct {
     session_t *owner;
     tts_clip_t input;
-    int16_t *pcm;
+    int16_t *chunks[MAX_CHUNKS];
+    unsigned event;
+    size_t pcm_cap;
     char text[TTS_PHRASE_BYTES];
-    size_t length, split, copied;
+    size_t length, split, copied, start_offset;
+    unsigned source_page;
     bool boundary;
     atomic_uint samples;
     atomic_bool run, quit, exited;
@@ -48,10 +73,18 @@ typedef struct {
 struct session {
     char key[TTS_KEY_BYTES];
     unsigned voice;
+    unsigned lanes;
+    unsigned queue_blocks;
+    unsigned start_blocks;
+    unsigned resume_blocks;
+    int64_t fetch_begin;
+    atomic_bool slow;
+    size_t start_offset;
+    bool verify_only;
     lane_t lane[LANES];
-    atomic_bool waiting_page;
     pcm_block_t *queue;
-    atomic_uint produced, consumed;
+    atomic_uint produced, consumed, markers;
+    unsigned reclaimed;
     atomic_bool prepared, finished, returned;
     atomic_int error;
 };
@@ -60,8 +93,17 @@ static void *audio_alloc(size_t bytes) {
     return heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
 }
 
+static int16_t *new_chunk(void) {
+    return audio_alloc(CHUNK_SAMPLES*sizeof(int16_t));
+}
+
+static void release_chunk(int16_t *p) {
+    if (p) heap_caps_free(p);
+}
+
 static atomic_bool busy;
 static atomic_bool cancel;
+static atomic_bool pause_req;
 static atomic_bool abort_fetch;
 static atomic_int state;
 static unsigned voice;
@@ -70,6 +112,10 @@ static atomic_uint volume = 40;
 bool tts_busy(void) { return atomic_load(&busy); }
 tts_state_t tts_state(void) { return tts_busy() && atomic_load(&cancel) ? TTS_STOPPING : atomic_load(&state); }
 unsigned tts_voice(void) { return voice; }
+void tts_set_defaults(unsigned voice_index, unsigned volume_pct) {
+    if (!tts_busy() && voice_index < tts_voice_count()) voice = voice_index;
+    tts_set_volume(volume_pct);
+}
 void tts_select_voice(unsigned index) {
     if (!tts_busy() && index<tts_voice_count()) {
         voice=index;
@@ -77,12 +123,32 @@ void tts_select_voice(unsigned index) {
     }
 }
 unsigned tts_volume(void) { return atomic_load(&volume); }
+void tts_set_volume(unsigned volume_pct) {
+    if (volume_pct > 100) volume_pct = 100;
+    volume_pct = ((volume_pct + 5u) / 10u) * 10u;
+    if (volume_pct > 100) volume_pct = 100;
+    atomic_store(&volume, volume_pct);
+}
 void tts_adjust_volume(bool increase) {
     unsigned v=tts_volume();
     if (increase && v<100) atomic_store(&volume,v+10);
     if (!increase && v>0) atomic_store(&volume,v-10);
 }
-void tts_stop(void) { if (tts_busy()) atomic_store(&cancel,true); }
+static void request_stop(bool pause) {
+    if (!tts_busy()) return;
+    atomic_store(&pause_req,pause);
+    atomic_store(&cancel,true);
+    wake(PLAYER);
+    wake(SOURCE);
+}
+void tts_pause(void) { request_stop(true); }
+void tts_stop(void) { request_stop(false); }
+void tts_clear_state(void) {
+    if (!tts_busy()) atomic_store(&state, TTS_IDLE);
+}
+size_t tts_resume_offset(void) {
+    return atomic_load(&played_page) == visible ? atomic_load(&played_offset) : 0;
+}
 static bool cancelled(void) { return atomic_load(&cancel); }
 
 static bool fetch_cancelled(void) { return cancelled() || atomic_load(&abort_fetch); }
@@ -104,11 +170,24 @@ void tts_prefetch_page(const char *text,size_t length) {
         supply(visible+1,text,length);
     // 主任务已决定本页是否有相邻页，避免短页在预读前抢跑。
     // Publish the offer even if the layout has no eligible adjacent page.
-    if (tts_busy()) atomic_store(&offered,visible+1);
+    if (tts_busy()) {
+        atomic_store(&offered,visible+1);
+        wake(SOURCE);
+    }
 }
 
 bool tts_turn_due(void) {
     return tts_busy() && !cancelled() && atomic_load(&turn_due);
+}
+
+static bool page_matches(unsigned index,const char *text,size_t length) {
+    const page_t *page=&pages[index%2];
+    return page->length==length && (!length || (text && !memcmp(page->bytes,text,length)));
+}
+
+bool tts_pages_match(const char *text,size_t length,const char *next,size_t next_length) {
+    return tts_busy() && !cancelled() && page_matches(visible,text,length) &&
+           (atomic_load(&supplied)==visible+1 || page_matches(visible+1,next,next_length));
 }
 
 void tts_finish_book(void) {
@@ -116,6 +195,8 @@ void tts_finish_book(void) {
     if (atomic_load(&supplied)>visible+1) { tts_stop(); return; }
     atomic_store(&book_end,true);
     atomic_store(&turn_due,false);
+    wake(PLAYER);
+    wake(SOURCE);
 }
 
 void tts_page_advanced(const char *text,size_t length) {
@@ -126,30 +207,44 @@ void tts_page_advanced(const char *text,size_t length) {
         return;
     }
     if (atomic_load(&supplied)==visible) supply(visible,text,length);
-    else {
+    else if (!page_matches(visible,text,length)) {
         // 换章或排版变更时绝不能播放不匹配的预读页。/ Never play stale text after a layout change.
-        page_t *p=&pages[visible%2];
-        if (p->length!=length || (length && memcmp(p->bytes,text,length))) {
-            tts_stop();
-            return;
-        }
+        tts_stop();
+        return;
     }
     atomic_store(&turn_due,false);
+    wake(PLAYER);
+    wake(SOURCE);
 }
 
-static bool append_pcm(const int16_t *pcm,size_t count,void *ctx) {
-    session_t *job=ctx;
+// 仅协调任务释放已播缓冲，实时播放任务不分配也不释放。/ Reclaim outside the real-time player.
+static void reclaim(session_t *job,unsigned end) {
+    while (job->reclaimed!=end) {
+        pcm_block_t *block=&job->queue[job->reclaimed++%job->queue_blocks];
+        release_chunk(block->release);
+    }
+}
+
+static bool append_pcm(session_t *job,lane_t *lane,const int16_t *pcm,size_t count,int16_t *release) {
     if (count>TTS_OUTPUT) return false;
     unsigned n=atomic_load(&job->produced);
-    while (n-atomic_load(&job->consumed)>=BLOCKS) {
-        if (cancelled() || atomic_load(&job->error)) return false;
-        vTaskDelay(pdMS_TO_TICKS(20));
+    while (n-atomic_load(&job->consumed)>=job->queue_blocks) {
+        if (fetch_cancelled()) return false;
+        wait_for_event(SOURCE);
     }
-    if (cancelled() || atomic_load(&job->error)) return false;
-    pcm_block_t *block=&job->queue[n%BLOCKS];
+    if (fetch_cancelled()) return false;
+    unsigned consumed=atomic_load(&job->consumed);
+    reclaim(job,consumed);
+    pcm_block_t *block=&job->queue[n%job->queue_blocks];
+    block->samples=pcm;
+    block->release=release;
     block->count=count;
-    if (count) memcpy(block->samples,pcm,count*sizeof(*pcm));
+    block->page=(uint16_t)lane->source_page;
+    block->offset=(uint16_t)lane->start_offset;
+    if (!count) atomic_fetch_add(&job->markers,1);
     atomic_store(&job->produced,n+1);
+    unsigned depth=n+1-consumed;
+    if (!count || release || depth==1 || depth==job->start_blocks || depth==job->resume_blocks) wake(PLAYER);
     return true;
 }
 
@@ -169,48 +264,71 @@ static tts_state_t audio_error(esp_err_t err) {
 // Feed full 15 ms DMA blocks without padding or cycling the amplifier at sentence boundaries.
 static void player(void *arg) {
     session_t *job=arg;
-    unsigned n=0,threshold=START_BLOCKS,signalled=UINT_MAX;
+    unsigned n=0,threshold=job->start_blocks,signalled=UINT_MAX;
+    unsigned boundaries=0,page_start=0;
     int16_t tail[BOARD_SPEAKER_BLOCK];
     size_t used=0;
     bool opened=false;
     esp_err_t err=ESP_OK;
     // 发送付费请求前落实 DMA 分配。首次写入才开启功放。
     // Reserve the DMA channel before any billable POST. The amplifier stays muted until the first write.
-    if (cancelled()) goto close;
+    if (cancelled() || atomic_load(&job->finished)) goto close;
     err=board_speaker_open();
     if (err!=ESP_OK) goto failed;
     opened=true;
     atomic_store(&job->prepared,true);
-    while (!cancelled()) {
+    wake(SOURCE);
+    while (!cancelled() && !atomic_load(&job->error)) {
         bool finished=atomic_load(&job->finished);
         unsigned available=atomic_load(&job->produced)-n;
         if (!available && finished) break;
         if (!available && !threshold) {
-            threshold=RESUME_BLOCKS;
+            threshold=job->resume_blocks;
+            if (!atomic_load(&book_end)) atomic_store(&state,TTS_LOADING);
         }
-        if (!finished && available<threshold && !atomic_load(&job->waiting_page)) {
-            atomic_store(&state,TTS_LOADING);
-            vTaskDelay(pdMS_TO_TICKS(20));
+        // 前 6 秒音频若耗时已达 9 秒，保留 12 秒起播余量并提前安排后续请求。
+        // If the first 6 s took at least 9 s to arrive, wait for 12 s and refill earlier.
+        if (threshold==START_BLOCKS && available>=threshold && !finished && !atomic_load(&job->markers) &&
+            esp_timer_get_time()-job->fetch_begin>=9000000) {
+            threshold=SLOW_START_BLOCKS;
+            atomic_store(&job->slow,true);
+            wake(SOURCE);
+        }
+        // 短页已有页尾时无需等待下一页合成完毕。/ A complete short page can play on its own.
+        if (!available || (!finished && available<threshold && !atomic_load(&job->markers))) {
+            wait_for_event(PLAYER);
             continue;
         }
-        if (!available) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
         threshold=0;
-        // 提前约 0.4 秒通知界面。已确认的翻页标记不排空 DMA，也不插入静音。
-        // Give the UI a short lead. An acknowledged boundary does not drain or pad the DMA stream.
-        if (signalled==UINT_MAX && (n || !job->queue[n%BLOCKS].count)) {
-            for (unsigned i=0;i<available && i<=TURN_LEAD;++i) {
-                if (job->queue[(n+i)%BLOCKS].count) continue;
+        // 已预读相邻正文且本页已播放足够长时，为主任务预留约 0.8 秒。短页和跨章保留原提前量。
+        // Give a prefetched turn ~0.8 s after sufficient playback. Keep the usual lead for short pages and chapters.
+        if (!job->verify_only && signalled==UINT_MAX && atomic_load(&job->markers) &&
+            (n || !job->queue[n%job->queue_blocks].count)) {
+            unsigned lead=n-page_start>=AHEAD_TURN_LEAD && atomic_load(&supplied)>boundaries+1
+                          ? AHEAD_TURN_LEAD : TURN_LEAD;
+            for (unsigned i=0;i<available && i<=lead;++i) {
+                if (job->queue[(n+i)%job->queue_blocks].count) continue;
                 signalled=n+i;
                 atomic_store(&turn_due,true);
                 break;
             }
         }
-        pcm_block_t *block=&job->queue[n%BLOCKS];
+        pcm_block_t *block=&job->queue[n%job->queue_blocks];
         if (!block->count) {
-            while (atomic_load(&turn_due) && !cancelled()) vTaskDelay(pdMS_TO_TICKS(10));
+            if (!job->verify_only) {
+                while (atomic_load(&turn_due) && !cancelled() && !atomic_load(&job->error))
+                    wait_for_event(PLAYER);
+            }
+            ++boundaries;
+            page_start=n+1;
+            atomic_fetch_sub(&job->markers,1);
             signalled=UINT_MAX;
         } else {
             atomic_store(&state,TTS_PLAYING);
+            if (!job->verify_only) {
+                atomic_store(&played_page, block->page);
+                atomic_store(&played_offset, block->offset);
+            }
             const int16_t *p=block->samples;
             size_t left=block->count;
             while (left) {
@@ -228,9 +346,16 @@ static void player(void *arg) {
                 }
             }
         }
+        bool release=block->release!=NULL;
         atomic_store(&job->consumed,++n);
+        // 每交还一片或越过水位才唤醒协调任务。/ Wake on slab returns and refill thresholds.
+        unsigned left=atomic_load(&job->produced)-n;
+        if (left+1==job->queue_blocks || left+1==REFILL_BLOCKS || left+1==PARALLEL_BLOCKS ||
+            left+1==SLOW_REFILL_BLOCKS || left+1==SLOW_PARALLEL_BLOCKS ||
+            !left || release) wake(SOURCE);
     }
-    if (used && !cancelled() && (err=board_speaker_write(tail,used,tts_volume()))!=ESP_OK) goto failed;
+    if (used && !cancelled() && !atomic_load(&job->error) &&
+        (err=board_speaker_write(tail,used,tts_volume()))!=ESP_OK) goto failed;
     goto close;
 failed:
     atomic_store(&job->error,audio_error(err));
@@ -238,6 +363,7 @@ failed:
 close:
     if (opened) board_speaker_close(!cancelled() && !atomic_load(&job->error));
     atomic_store(&job->returned,true);
+    wake(SOURCE);
     vTaskDeleteWithCaps(NULL);
 }
 
@@ -246,21 +372,47 @@ close:
 static bool stage_pcm(const int16_t *pcm,size_t count,void *ctx) {
     lane_t *lane=ctx;
     unsigned n=atomic_load(&lane->samples);
-    if (fetch_cancelled() || count>MAX_SAMPLES-n) return false;
-    memcpy(lane->pcm+n,pcm,count*sizeof(*pcm));
-    atomic_store(&lane->samples,n+count);
+    if (fetch_cancelled() || count>lane->pcm_cap-n) return false;
+    while (count) {
+        unsigned index=n/CHUNK_SAMPLES,offset=n%CHUNK_SAMPLES;
+        if (!lane->chunks[index]) {
+            lane->chunks[index]=new_chunk();
+            if (!lane->chunks[index]) {
+                atomic_store(&lane->owner->error,TTS_NO_MEMORY);
+                atomic_store(&abort_fetch,true);
+                wake(PLAYER);
+                wake(SOURCE);
+                return false;
+            }
+        }
+        size_t take=CHUNK_SAMPLES-offset;
+        if (take>count) take=count;
+        memcpy(lane->chunks[index]+offset,pcm,take*sizeof(*pcm));
+        n+=take;
+        pcm+=take;
+        count-=take;
+        if (n%CHUNK_SAMPLES==0) {
+            atomic_store(&lane->samples,n);
+            wake(SOURCE);
+        }
+    }
+    atomic_store(&lane->samples,n);
     return true;
 }
 
 static void synth(void *arg) {
     lane_t *lane=arg;
     session_t *job=lane->owner;
-    while (!atomic_load(&lane->quit)) {
-        if (!atomic_load(&lane->run)) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+    for (;;) {
+        wait_for_event(lane->event);
+        if (atomic_load(&lane->quit)) break;
+        if (!atomic_load(&lane->run)) continue;
         lane->result=tts_fetch(job->key,job->voice,lane->text,lane->length,&lane->input,fetch_cancelled);
         atomic_store(&lane->run,false);
+        wake(SOURCE);
     }
     atomic_store(&lane->exited,true);
+    wake(SOURCE);
     vTaskDeleteWithCaps(NULL);
 }
 
@@ -291,6 +443,8 @@ static plan_t plan_phrase(lane_t *lane,cursor_t *cursor) {
     memcpy(lane->text,p->bytes+pos,len);
     lane->length=len+extra;
     lane->split=extra ? len : 0;
+    lane->source_page=page;
+    lane->start_offset=pos;
     lane->boundary=end;
     lane->copied=0;
     lane->result=TTS_FETCH_OK;
@@ -313,28 +467,43 @@ static size_t turn_sample(const lane_t *lane,size_t samples) {
 }
 
 static tts_state_t fetch_pages(session_t *job) {
-    cursor_t cursor={0};
+    cursor_t cursor={.page=0,.pos=job->start_offset};
     unsigned head=0,tail=0;
     while (!fetch_cancelled()) {
-        while (tail-head<LANES && !fetch_cancelled() &&
-               atomic_load(&job->produced)-atomic_load(&job->consumed)<BLOCKS-START_BLOCKS) {
-            lane_t *lane=&job->lane[tail%LANES];
+        reclaim(job,atomic_load(&job->consumed));
+        while (tail-head<job->lanes && !fetch_cancelled()) {
+            unsigned queued=atomic_load(&job->produced)-atomic_load(&job->consumed);
+            bool slow=atomic_load(&job->slow);
+            unsigned limit=head==tail ? (slow ? SLOW_REFILL_BLOCKS : REFILL_BLOCKS) :
+                                        (slow ? SLOW_PARALLEL_BLOCKS : PARALLEL_BLOCKS);
+            if (queued>=limit) break;
+            // 下一路已经出错时，不再为后文发起付费请求。/ Stop speculative work after a known error.
+            lane_t *prior=&job->lane[head%job->lanes];
+            if (head!=tail) {
+                if (!atomic_load(&prior->run) && prior->result!=TTS_FETCH_OK) break;
+                // 跨页句必须全部到达才能确定页界。把暂存的音频算入预读，避免两段长句一起合成。
+                // A split phrase waits for its full duration. Count its staged audio before requesting more.
+                if (prior->split && !slow) {
+                    unsigned pending=atomic_load(&prior->samples)/TTS_OUTPUT;
+                    if (queued>=START_BLOCKS || queued+pending>=PARALLEL_BLOCKS) break;
+                }
+            }
+            lane_t *lane=&job->lane[tail%job->lanes];
             plan_t plan=plan_phrase(lane,&cursor);
             if (plan==PLAN_INVALID) return TTS_BAD_TEXT;
             if (plan==PLAN_WAIT) break;
-            atomic_store(&job->waiting_page,false);
             ++tail;
             if (lane->length) {
                 atomic_store(&lane->run,true);
+                wake(lane->event);
             }
         }
         if (head==tail) {
             if (atomic_load(&book_end)) return TTS_DONE;
-            atomic_store(&job->waiting_page,true);
-            vTaskDelay(pdMS_TO_TICKS(10));
+            if (!fetch_cancelled()) wait_for_event(SOURCE);
             continue;
         }
-        lane_t *lane=&job->lane[head%LANES];
+        lane_t *lane=&job->lane[head%job->lanes];
         bool done=!atomic_load(&lane->run);
         size_t end=atomic_load(&lane->samples);
         if (done && lane->result!=TTS_FETCH_OK) {
@@ -343,26 +512,31 @@ static tts_state_t fetch_pages(session_t *job) {
             if (lane->result==TTS_FETCH_LIMIT) return TTS_LIMIT_ERROR;
             return TTS_SOURCE_ERROR;
         }
-        // 普通片段边收边送。跨页片段拿到时长后再放入显示标记。
-        // Stream ordinary phrases. Cross-page speech needs a duration to place the display marker.
+        // 只将写满或已经收尾的片交给播放器。跨页句按完整时长放入标记。
+        // Publish full or final slabs only. A cross-page phrase needs its duration to place the marker.
+        if (!done) end-=end%CHUNK_SAMPLES;
         if (!done && (lane->split || end==lane->copied)) {
-            vTaskDelay(pdMS_TO_TICKS(10));
+            if (!fetch_cancelled()) wait_for_event(SOURCE);
             continue;
         }
         size_t mark=lane->split ? turn_sample(lane,end) : end;
         while (lane->copied<end) {
             if (lane->split && lane->copied>=mark) {
-                if (!append_pcm(NULL,0,job)) return TTS_DONE;
+                if (!append_pcm(job,lane,NULL,0,NULL)) return TTS_DONE;
                 lane->boundary=false;
                 lane->split=0;
             }
             size_t n=end-lane->copied;
             if (n>TTS_OUTPUT) n=TTS_OUTPUT;
-            if (!append_pcm(lane->pcm+lane->copied,n,job)) return TTS_DONE;
+            size_t index=lane->copied/CHUNK_SAMPLES,offset=lane->copied%CHUNK_SAMPLES;
+            int16_t *chunk=lane->chunks[index];
+            bool last=offset+n==CHUNK_SAMPLES || lane->copied+n==end;
+            if (!append_pcm(job,lane,chunk+offset,n,last ? chunk : NULL)) return TTS_DONE;
+            if (last) lane->chunks[index]=NULL;
             lane->copied+=n;
         }
         if (done) {
-            if (lane->boundary && !append_pcm(NULL,0,job)) return TTS_DONE;
+            if (lane->boundary && !job->verify_only && !append_pcm(job,lane,NULL,0,NULL)) return TTS_DONE;
             ++head;
         }
     }
@@ -373,72 +547,104 @@ static void run_session(void *arg) {
     session_t *job=arg;
     network_lease_t lease={0};
     wifi_ps_type_t previous_ps=WIFI_PS_MIN_MODEM;
-    bool restore_ps=false;
+    bool restore_ps=false,player_started=false;
     unsigned workers=0;
     tts_state_t result=TTS_NO_MEMORY;
     if (!tts_load_key(job->key)) { result=TTS_KEY_ERROR; goto cleanup; }
-    job->queue=audio_alloc(BLOCKS*sizeof(*job->queue));
+    job->queue=audio_alloc(job->queue_blocks*sizeof(*job->queue));
     if (!job->queue) goto cleanup;
-    for (unsigned i=0;i<LANES;++i) {
+    const size_t pcm_cap = job->verify_only ? VERIFY_MAX_SAMPLES : MAX_SAMPLES;
+    for (unsigned i=0;i<job->lanes;++i) {
         lane_t *lane=&job->lane[i];
         lane->owner=job;
-        lane->input.capacity=sizeof(lane->input.stream->line);
-        lane->input.data=audio_alloc(lane->input.capacity);
+        lane->event=WORKER+i;
+        lane->pcm_cap=pcm_cap;
         lane->input.stream=audio_alloc(sizeof(*lane->input.stream));
-        lane->pcm=audio_alloc(sizeof(*lane->pcm)*MAX_SAMPLES);
-        if (!lane->input.data || !lane->input.stream || !lane->pcm) goto cleanup;
+        lane->chunks[0]=new_chunk();
+        if (!lane->input.stream || !lane->chunks[0]) goto cleanup;
+        lane->input.data=lane->input.stream->workspace;
+        lane->input.capacity=sizeof(lane->input.stream->workspace);
         lane->input.sink=stage_pcm;
         lane->input.context=lane;
     }
     result=TTS_WIFI_ERROR;
-    if (cancelled() || network_service_acquire(NETWORK_USE_TTS_WIFI,&lease)!=ESP_OK ||
-        !network_service_wait_ready_cancelable(&lease,16000,cancelled)) goto cleanup;
+    if (cancelled() || network_service_acquire(NETWORK_USE_TTS_WIFI,&lease)!=ESP_OK) goto cleanup;
+    // 让静音外放初始化与入网重叠。两者均成功后才能请求合成。
+    // Prepare muted audio while Wi-Fi connects. Gate synthesis on both preconditions.
+    result=TTS_NO_MEMORY;
+    if (cancelled() || xTaskCreatePinnedToCoreWithCaps(player,"tts_audio",12288,job,9,NULL,1,MALLOC_CAP_SPIRAM)!=pdPASS)
+        goto cleanup;
+    player_started=true;
+    result=TTS_WIFI_ERROR;
+    if (!network_service_wait_ready_cancelable(&lease,16000,fetch_cancelled)) goto cleanup;
+    if (fetch_cancelled()) goto cleanup;
     // 只在听书期间关闭无线省电，减少接收间歇。/ Restore radio power saving on all exits.
     restore_ps=esp_wifi_get_ps(&previous_ps)==ESP_OK && esp_wifi_set_ps(WIFI_PS_NONE)==ESP_OK;
     result=TTS_NO_MEMORY;
-    if (cancelled()) goto cleanup;
-    for (;workers<LANES;++workers) {
+    for (;workers<job->lanes;++workers) {
         if (xTaskCreateWithCaps(synth,"tts_fetch",20480,&job->lane[workers],4,NULL,MALLOC_CAP_SPIRAM)!=pdPASS) goto cleanup;
     }
-    if (xTaskCreatePinnedToCoreWithCaps(player,"tts_audio",12288,job,9,NULL,1,MALLOC_CAP_SPIRAM)!=pdPASS) goto cleanup;
-    while (!atomic_load(&job->prepared) && !atomic_load(&job->returned) && !cancelled())
-        vTaskDelay(pdMS_TO_TICKS(10));
-    result=atomic_load(&job->prepared) ? fetch_pages(job) : TTS_DONE;
-    atomic_store(&job->finished,true);
-    atomic_store(&abort_fetch,true);
-    while (!atomic_load(&job->returned)) vTaskDelay(pdMS_TO_TICKS(20));
-    if (atomic_load(&job->error)) result=atomic_load(&job->error);
+    while (!atomic_load(&job->prepared) && !atomic_load(&job->returned) && !fetch_cancelled())
+        wait_for_event(SOURCE);
+    if (!fetch_cancelled() && atomic_load(&job->prepared)) {
+        atomic_store(&state,TTS_LOADING);
+        job->fetch_begin=esp_timer_get_time();
+        result=fetch_pages(job);
+    }
 cleanup:
     atomic_store(&abort_fetch,true);
-    for (unsigned i=0;i<workers;++i) atomic_store(&job->lane[i].quit,true);
+    atomic_store(&job->finished,true);
+    wake(PLAYER);
+    for (unsigned i=0;i<workers;++i) {
+        atomic_store(&job->lane[i].quit,true);
+        wake(job->lane[i].event);
+    }
+    while (player_started && !atomic_load(&job->returned)) wait_for_event(SOURCE);
     for (unsigned i=0;i<workers;++i)
-        while (!atomic_load(&job->lane[i].exited)) vTaskDelay(pdMS_TO_TICKS(10));
+        while (!atomic_load(&job->lane[i].exited)) wait_for_event(SOURCE);
+    if (atomic_load(&job->error)) result=atomic_load(&job->error);
     if (restore_ps) (void)esp_wifi_set_ps(previous_ps);
     if (lease.active) network_service_release(&lease);
-    free(job->queue);
+    reclaim(job,atomic_load(&job->produced));
+    heap_caps_free(job->queue);
     tts_clear_key(job->key);
-    for (unsigned i=0;i<LANES;++i) {
-        free(job->lane[i].pcm);
-        free(job->lane[i].input.stream);
-        free(job->lane[i].input.data);
+    for (unsigned i=0;i<job->lanes;++i) {
+        for (unsigned j=0;j<MAX_CHUNKS;++j) release_chunk(job->lane[i].chunks[j]);
+        heap_caps_free(job->lane[i].input.stream);
     }
+    const tts_state_t final_state = cancelled() ? (atomic_load(&pause_req) ? TTS_PAUSED : TTS_IDLE) : result;
     free(job);
-    atomic_store(&state,cancelled()?TTS_IDLE:result);
+    atomic_store(&state, final_state);
     atomic_store(&busy,false);
     vTaskDelete(NULL);
 }
 
-void tts_start(const char *text,size_t length) {
+static void start_internal(const char *text, size_t length, size_t offset, bool verify_only) {
     if (tts_busy()) return;
     if (!readable(text,length)) { atomic_store(&state,TTS_BAD_TEXT); return; }
+    size_t start_pos = offset < length ? offset : 0;
+    while (start_pos < length && (unsigned char)text[start_pos] <= 32) ++start_pos;
+    if (start_pos >= length) start_pos = 0;
     session_t *job=calloc(1,sizeof(*job));
     if (!job) { atomic_store(&state,TTS_NO_MEMORY); return; }
+    if (!events[0]) {
+        for (unsigned i=0;i<SIGNAL_COUNT;++i) events[i]=xSemaphoreCreateBinaryStatic(&signals[i]);
+    }
     atomic_store(&abort_fetch,false);
+    atomic_store(&pause_req,false);
     job->voice=voice;
+    job->lanes=verify_only ? 1u : LANES;
+    job->queue_blocks=verify_only ? VERIFY_BLOCKS : BLOCKS;
+    job->start_blocks=verify_only ? VERIFY_START_BLOCKS : START_BLOCKS;
+    job->resume_blocks=verify_only ? VERIFY_START_BLOCKS : RESUME_BLOCKS;
+    job->start_offset=start_pos;
+    job->verify_only=verify_only;
     visible=0;
-    atomic_store(&offered,0);
+    atomic_store(&played_page, 0);
+    atomic_store(&played_offset, (unsigned)start_pos);
+    atomic_store(&offered, verify_only ? 1u : 0u);
     atomic_store(&turn_due,false);
-    atomic_store(&book_end,false);
+    atomic_store(&book_end, verify_only);
     supply(0,text,length);
     atomic_store(&cancel,false);
     atomic_store(&state,TTS_WAIT_WIFI);
@@ -448,4 +654,17 @@ void tts_start(const char *text,size_t length) {
         atomic_store(&state,TTS_NO_MEMORY);
         atomic_store(&busy,false);
     }
+}
+
+void tts_start(const char *text,size_t length) {
+    start_internal(text, length, 0, false);
+}
+
+void tts_start_at(const char *text,size_t length,size_t offset) {
+    start_internal(text, length, offset, false);
+}
+
+void tts_start_verify(void) {
+    static const char sample[] = "配置成功，可以开始听书了。";
+    start_internal(sample, sizeof(sample) - 1, 0, true);
 }

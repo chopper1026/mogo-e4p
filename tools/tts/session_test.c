@@ -13,12 +13,20 @@
 // 用独立线程模拟合成与播放，检查释放、预读和听到的页序。
 // Run synthesis and playback independently to verify cleanup, lookahead and audible page order.
 static int mode,ps=1,fail_alloc,fail_task;
-static unsigned allocations,creates;
+static atomic_uint allocations;
+static unsigned creates;
+static atomic_size_t live_bytes,peak_bytes;
+static size_t reserved;
+static atomic_bool wifi_ready,release_audio;
+static atomic_uint responses;
+static atomic_uint first_notice;
 static board_speaker_step_t step;
 static int speaker_err;
 board_speaker_step_t board_speaker_failed_step(void){return step;}
 static _Atomic unsigned writes,fetches,opens;
 static unsigned counts[4];
+static atomic_int_fast64_t time_us;
+int64_t esp_timer_get_time(void){return atomic_load(&time_us);}
 static atomic_bool second_ready;
 static const char first[]="他终于明白，";
 static const char second[]="明天会更好。然后他笑了。";
@@ -46,13 +54,47 @@ int create_task(void (*fn)(void*),void *arg) {
 size_t tts_voice_count(void){return 9;}
 bool tts_load_key(char *key){key[0]=0;return mode!=1;}
 void tts_clear_key(char *key){memset(key,0,TTS_KEY_BYTES);}
-void *heap_caps_malloc(size_t n,int caps){assert(caps);if(fail_alloc && ++allocations==(unsigned)fail_alloc)return NULL;return malloc(n);}
-int network_service_acquire(int use,network_lease_t *l){assert(use==NETWORK_USE_TTS_WIFI);l->active=true;leases++;return 0;}
-bool network_service_wait_ready_cancelable(network_lease_t *l,unsigned n,bool (*cb)(void)){assert(l->active && n && cb);return mode!=2;}
+void *heap_caps_malloc(size_t n,int caps) {
+    assert(caps);
+    if (++allocations==(unsigned)fail_alloc) return NULL;
+    size_t *mem=malloc(sizeof(*mem)+n);
+    assert(mem);
+    *mem=n;
+    size_t live=atomic_fetch_add(&live_bytes,n)+n;
+    size_t peak=atomic_load(&peak_bytes);
+    while (live>peak && !atomic_compare_exchange_weak(&peak_bytes,&peak,live)) {}
+    return mem+1;
+}
+void heap_caps_free(void *p) {
+    if (!p) return;
+    size_t *mem=(size_t *)p-1;
+    assert(atomic_fetch_sub(&live_bytes,*mem)>=*mem);
+    free(mem);
+}
+int network_service_acquire(int use,network_lease_t *l){
+    assert(use==NETWORK_USE_TTS_WIFI);
+    reserved=live_bytes;
+    wifi_ready=false;
+    l->active=true;leases++;return 0;
+}
+bool network_service_wait_ready_cancelable(network_lease_t *l,unsigned n,bool (*cb)(void)){
+    assert(l->active && n && cb);
+    if(mode==11) {
+        for(int i=0;i<10000 && !opens;++i) usleep(50);
+        assert(opens && !fetches);
+    }
+    wifi_ready=mode!=2;
+    return wifi_ready;
+}
 void network_service_release(network_lease_t *l){assert(l->active);l->active=false;leases--;}
 int board_speaker_open(void){opens++;return mode==5?speaker_err:0;}
 int board_speaker_write(const int16_t *pcm,size_t count,unsigned volume){assert(count<=240 && volume<=100);
     ++writes;
+    if (mode>=18 && mode<=20 && !first_notice && tts_turn_due()) first_notice=writes;
+    if (mode==13 || mode==16) {
+        for(int i=0;i<10000 && !release_audio;++i) usleep(50);
+        assert(release_audio);
+    }
     if (mode==8 || mode==9 || mode==10) {
         for(size_t i=0;i<count;i++) {
             int k=pcm[i]-'A';
@@ -66,6 +108,7 @@ int board_speaker_write(const int16_t *pcm,size_t count,unsigned volume){assert(
 void board_speaker_close(bool drain){(void)drain;}
 tts_fetch_result_t tts_fetch(const char *key,unsigned voice,const char *text,size_t length,tts_clip_t *out,bool (*cancelled)(void)){
   assert(key && voice<9 && text && length && cancelled && out->stream && out->data);
+  assert(wifi_ready && opens && out->data==out->stream->workspace);
   if(mode==3)return TTS_FETCH_FAILED;
   if(mode==4)return TTS_FETCH_TIMEOUT;
   if(mode==7)usleep(400);
@@ -85,8 +128,45 @@ tts_fetch_result_t tts_fetch(const char *key,unsigned voice,const char *text,siz
       }
   }
   for (int i=0;i<TTS_OUTPUT;++i)data[i]=sample;
-  for(int i=0;i<(mode==9?2300:mode==10?100:10);++i)
+  if(mode==14 && sample=='B'){
+      for(int i=0;i<10000 && !writes;++i)usleep(50);
+      assert(writes);
+  }
+  if (mode==21 || mode==22) {
+      if (sample=='A') {
+          for (int i=0;i<10000 && !second_ready;++i) usleep(50);
+          assert(second_ready);
+      } else if (sample=='B') {
+          assert(length==3 && !memcmp(text,"BC.",3));
+      } else {
+          assert(sample=='D' && (mode==22 || release_audio));
+      }
+  }
+  int blocks=mode==9 || mode==16 ? 2300 : mode==10 ? 100 : mode==11 ? 250 : mode==17 ? 500 :
+             mode==12 ? 26 : mode==13 ? 400 : mode==15 ? 2666 : 10;
+  if (mode==18 || mode==19) blocks=100;
+  if (mode==20) blocks=50;
+  if (mode==21 || mode==22) blocks=sample=='B' ? 900 : mode==22 ? 300 : 125;
+  for(int i=0;i<blocks;++i) {
+    if(mode==11 && i==249){usleep(2500);assert(!writes);}
+    if((mode==17 || (mode==22 && sample=='A')) && i==249) time_us=9000000;
+    if(mode==17 && i==499){usleep(2500);assert(!writes);}
     if(!out->sink(data,TTS_OUTPUT,out->context))return TTS_FETCH_FAILED;
+  }
+  if ((mode==21 || mode==22) && sample=='B') {
+      second_ready=true;
+      for (int i=0;i<10000 && !release_audio;++i) usleep(50);
+      assert(release_audio);
+  }
+  if(mode==11 || mode==17) {
+      for(int i=0;i<10000 && !writes;++i)usleep(50);
+      assert(writes);
+  }
+  if(mode==15) {
+      assert(out->sink(data,256,out->context));
+      assert(!out->sink(data,1,out->context));
+  }
+  ++responses;
   return TTS_FETCH_OK;
 }
 int main(void){
@@ -99,7 +179,7 @@ int main(void){
         tts_prefetch_page(NULL,0);
         if(mode==7)tts_stop();
         while(tasks){if(tts_turn_due())tts_finish_book();usleep(40);}
-        assert(!leases && !tts_busy() && tts_state()==want[mode]);
+        assert(!leases && !tts_busy() && tts_state()==want[mode] && !live_bytes);
     }
     puts("PASS 400 session lifecycles");
     const struct {board_speaker_step_t step; int err; tts_state_t expected;} errors[]={
@@ -121,10 +201,10 @@ int main(void){
         assert(fetches==(mode==5 ? 0u : 1u));
     }
     mode=0;
-    for(int i=1;i<=11;i++){
+    for(int i=1;i<=9;i++){
         allocations=creates=0;
-        fail_alloc=i<=7 ? i : 0;
-        fail_task=i>7 ? i-7 : 0;
+        fail_alloc=i<=5 ? i : 0;
+        fail_task=i>5 ? i-5 : 0;
         tts_start("A",1);
         tts_prefetch_page(NULL,0);
         while(tasks)usleep(40);
@@ -178,4 +258,137 @@ int main(void){
         assert(!leases && !tts_busy() && tts_state()==TTS_IDLE && ps==1);
     }
     puts("PASS 4 pages, 1 ahead, streaming, ring wrap, chapter wait, mismatched page, cancel, Wi-Fi restore");
+
+    // 句级暂停/断点续播与单路验证测试。/ Phrase-level pause/resume and single-lane verify tests.
+    mode=0;
+    fetches=0;
+    opens=0;
+    static const char multi[]="First sentence here with enough words to fill one batch easily and cleanly. "
+                              "Second sentence starts right here and should be resumed cleanly. "
+                              "Third sentence finishes the page.";
+    tts_set_defaults(2, 60);
+    assert(tts_voice()==2 && tts_volume()==60);
+    tts_start_at(multi, strlen(multi), 76);
+    tts_prefetch_page(NULL, 0);
+    while(tasks && tts_state()!=TTS_PLAYING) usleep(40);
+    assert(tts_resume_offset()==76);
+    tts_pause();
+    while(tasks) usleep(40);
+    assert(!leases && !tts_busy() && tts_state()==TTS_PAUSED && tts_resume_offset()==76 && ps==1);
+    tts_clear_state();
+    assert(tts_state()==TTS_IDLE);
+
+    // 单路试播验证：无需预读或翻页回调，自动播完即 TTS_DONE。
+    // Single-lane verify clip: completes to TTS_DONE without prefetch or turn callbacks.
+    fetches=0;
+    opens=0;
+    tts_start_verify();
+    while(tasks) usleep(40);
+    assert(!leases && !tts_busy() && fetches==1 && opens==1 && tts_state()==TTS_DONE && ps==1);
+    puts("PASS phrase pause/resume offset and single-lane verify");
+
+    // 首次收到翻页请求时记录 15 ms 写入序号，再由主线程确认。
+    // Observe the first pending turn in 15 ms writes before the UI thread acknowledges it.
+    for (mode=18;mode<=20;++mode) {
+        first_notice=writes=fetches=0;
+        tts_start("A.",2);
+        if (mode==19) tts_prefetch_page(NULL,0);
+        else tts_prefetch_page("B.",2);
+        unsigned turns=0;
+        while (tasks) {
+            if (first_notice && tts_turn_due()) {
+                if (!turns && mode!=19) {
+                    tts_page_advanced("B.",2);
+                    tts_prefetch_page(NULL,0);
+                } else tts_finish_book();
+                ++turns;
+            }
+            usleep(40);
+        }
+        assert(first_notice==(mode==18 ? 106u : mode==19 ? 132u : 52u));
+        assert(turns==(mode==19 ? 1u : 2u) && writes==(mode==18 ? 320u : 160u));
+        assert(!leases && !live_bytes && tts_state()==TTS_DONE);
+    }
+    puts("PASS prefetched turn lead, unchanged chapter and short-page lead");
+
+    // 跨页句暂存了 21.6 秒音频。在正常网络延后第三次请求，在慢网保留并发。
+    // Stage 21.6 seconds in a split phrase. Defer request three on a normal link and overlap it on a slow one.
+    for (mode=21;mode<=22;++mode) {
+        char text[81];
+        memset(text,'A',79);
+        text[79]='.';
+        text[80]='B';
+        time_us=0;
+        second_ready=release_audio=false;
+        writes=fetches=responses=0;
+        tts_start(text,sizeof(text));
+        tts_prefetch_page("C.D.",4);
+        for (int i=0;i<10000 && responses<(mode==21 ? 1u : 2u);++i) usleep(50);
+        assert(second_ready && responses==(mode==21 ? 1u : 2u));
+        if (mode==21) usleep(5000);
+        assert(!writes && fetches==(mode==21 ? 2u : 3u));
+        release_audio=true;
+        unsigned turns=0;
+        while (tasks) {
+            if (tts_turn_due()) {
+                if (!turns) {
+                    tts_page_advanced("C.D.",4);
+                    tts_prefetch_page(NULL,0);
+                } else tts_finish_book();
+                ++turns;
+            }
+            usleep(40);
+        }
+        assert(turns==2 && fetches==3 && writes==(mode==21 ? 1840u : 2400u));
+        assert(!leases && !live_bytes && tts_state()==TTS_DONE);
+    }
+    time_us=0;
+    puts("PASS staged cross-page samples, normal and slow-link refill");
+
+    for (mode=11;mode<=17;++mode) {
+        assert(!live_bytes);
+        allocations=peak_bytes=0;
+        writes=opens=fetches=responses=0;
+        release_audio=false;
+        fail_alloc=mode==12 ? 6 : 0;
+        char long_page[8*TTS_PHRASE_CHARS];
+        memset(long_page,'A',sizeof(long_page));
+        if(mode==13)tts_start(long_page,sizeof(long_page));
+        else tts_start("A.",2);
+        if(mode==14)tts_prefetch_page("B.",2);
+        else tts_prefetch_page(NULL,0);
+        if(mode==13 || mode==16) {
+            for(int i=0;i<10000 && (responses<(mode==13?2u:1u) || !writes);++i)usleep(50);
+            assert(responses==(mode==13?2u:1u) && writes);
+            usleep(5000);
+            assert(fetches==responses);
+            if (mode==16) tts_stop();
+            release_audio=true;
+        }
+        unsigned boundaries=0;
+        while(tasks) {
+            if(tts_turn_due()) {
+                if (mode==14 && !boundaries) {
+                    assert(tts_pages_match("A.",2,"B.",2));
+                    assert(!tts_pages_match("A.",2,"C.",2));
+                    assert(!tts_pages_match("X.",2,"B.",2));
+                    tts_page_advanced("B.",2);
+                    tts_prefetch_page(NULL,0);
+                } else tts_finish_book();
+                ++boundaries;
+            }
+            usleep(40);
+        }
+        assert(!leases && !tts_busy() && !live_bytes && ps==1);
+        assert(tts_state()==(mode==12?TTS_NO_MEMORY:mode==16?TTS_IDLE:TTS_DONE));
+        assert(reserved<400000);
+        // 六秒短句的分片随用随分配，连同两个流工作区和队列控制在 600 KB 内。
+        // A six-second clip including both stream workspaces and the queue must fit in 600 KB.
+        if(mode==11) assert(writes==400 && peak_bytes<600000);
+        if(mode==17) assert(writes==800);
+        if(mode==13) assert(fetches==8 && writes==5120);
+        if(mode==14) assert(boundaries==2);
+        if(mode==15) assert(writes==(64*16000+239)/240);
+    }
+    puts("PASS bounded audio memory, prefetch, cancellation and chunk cleanup");
 }

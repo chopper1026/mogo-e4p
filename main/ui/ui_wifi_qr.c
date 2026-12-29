@@ -73,8 +73,8 @@ bool ui_wifi_qr_prepare_url(const char* url) {
     for (size_t i = 0; i < length; ++i)
         if ((unsigned char)url[i] < 0x21 || (unsigned char)url[i] > 0x7e) return false;
 
-    // 传书二维码只接受本机 IPv4 地址，拒绝外部站点。
-    // Transfer QR codes accept only local IPv4 hosts, never external sites.
+    // 传书与听书配网二维码只接受本机 IPv4 地址及可选安全路径，拒绝外部站点与特殊字符。
+    // Local QR codes accept only local IPv4 hosts plus optional safe path segments, never external sites.
     if (strncmp(url, "http://", 7)) return false;
     const char* p = url + 7;
     for (int i = 0; i < 4; ++i) {
@@ -86,8 +86,16 @@ bool ui_wifi_qr_prepare_url(const char* url) {
         if (!digits || value > 255) return false;
         if (i < 3 && *p++ != '.') return false;
     }
-    if (*p == '/') ++p;
-    if (*p) return false;
+    if (*p) {
+        if (*p != '/') return false;
+        for (const char* s = p + 1; *s; ++s) {
+            const char c = *s;
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_';
+            if (!ok) return false;
+            if (c == '/' && s[-1] == '/') return false;
+        }
+    }
     return prepare_payload(url);
 }
 

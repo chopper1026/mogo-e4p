@@ -26,6 +26,14 @@ with tempfile.TemporaryDirectory(prefix="transfer-assets-") as directory:
     stamp = packed.stat().st_mtime_ns
     subprocess.run(command, check=True)
     assert packed.stat().st_mtime_ns == stamp
+    # 标准版不提供听书密钥入口，其他导航和传书脚本保持一致。
+    # The standard build omits only the read-aloud setup link.
+    standard = work / "standard.html.gz"
+    subprocess.run([*command[:-1], str(standard), "--without-tts"], check=True)
+    before, link = raw.split(b"<!-- MOGO_TTS -->")
+    link, after = link.split(b"<!-- /MOGO_TTS -->")
+    assert b'href="/tts"' in link and b'href="/tts"' not in before + after
+    assert gzip.decompress(standard.read_bytes()) == before + after
     source = (ROOT / "components/wifi_transfer/wifi_transfer.c").read_text()
     declarations = "\n".join(line for line in source.splitlines()
                              if line.startswith("extern const char upload_"))

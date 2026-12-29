@@ -124,10 +124,11 @@ static int64_t s_chapter_scrubber_next_preview_ms;
 #define APP_READER_CHROME_HEIGHT_STEP 8
 #define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
-enum {READING,SHELF,TOC,OPENING};
-enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS};
+enum {READING,SHELF,TOC,OPENING,TTS_PLAYER,TTS_STANDBY};
+typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_MORE} reader_panel_t;
 typedef struct {int unused;} book_shake_gate_t;
-typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity;} app_ctx_t;
+typedef struct {bool touched;} test_touch_t;
+typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity,consumed;test_touch_t *touch;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE} app_redraw_t;
 typedef enum {UI_GESTURE_TAP, UI_GESTURE_SWIPE_L} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type; uint16_t x0, y0, x, y;} ui_gesture_event_t;
@@ -269,6 +270,75 @@ for name in ("reader_night_active", "reader_night_portrait", "reader_night_switc
              "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled",
              "on_rotation_toggle", "on_system_overlay_opts", "on_system_overlay"):
     layout += function(name, BOOK) + "\n"
+
+# 保留真实排版与听书主任务，用确定的替身控制翻页结果及播放进度。
+# Run the real layout and UI tick with deterministic turn results and speaker progress.
+book_source = BOOK.read_text()
+layout += '#include "apps/reader_tts_ui.h"\n'
+layout += book_source[book_source.index("static tts_state_t s_tts_last;"):
+                      book_source.index("static book_view_t s_tts_standby_return")]
+layout += r'''
+static reader_controller_t s_reader_controller;
+static struct {bool active;} s_dictionary_selection;
+static struct {bool open;} s_dictionary_view;
+static int s_reader_slider=-1;
+static bool s_tts_open_player_after_load, due, match;
+static char s_tts_reopen_path[2];
+static unsigned pauses,finishes,checks;
+static reader_step_result_t turn_result;
+#define s_text_len s_reader_session.content.len
+bool tts_busy(void){return true;}
+tts_state_t tts_state(void){return TTS_PLAYING;}
+bool tts_turn_due(void){return due;}
+size_t tts_resume_offset(void){return 11;}
+void tts_pause(void){++pauses;}
+void tts_finish_book(void){++finishes;}
+void tts_select_voice(unsigned voice){(void)voice;}
+bool tts_pages_match(const char *p,size_t n,const char *q,size_t m){
+    assert(p && n && q && m && q==p+n);++checks;return match;
+}
+static app_redraw_t tts_enter_player(app_ctx_t *ctx,bool start){(void)ctx;(void)start;abort();}
+static void tts_close_session(bool restore){(void)restore;abort();}
+static void audio_start_current(app_ctx_t *ctx,size_t offset){(void)ctx;(void)offset;abort();}
+static app_redraw_t tts_player_partial_sync(app_ctx_t *ctx){(void)ctx;abort();}
+const char *reader_tts_status_text(tts_state_t st,bool paused){(void)st;(void)paused;abort();}
+static app_redraw_t tts_exit_standby(void){abort();}
+static void audio_follow_page_at(bool start,size_t offset){(void)start;(void)offset;abort();}
+static app_redraw_t turn_page(app_ctx_t *ctx,int dir);
+'''
+for name in ("audio_note_turn_result", "audio_page_text", "audio_next_text", "audio_layout_matches",
+             "tts_skip_blank_pages", "audio_pause_blocked", "audio_turn_blocked", "audio_tick"):
+    layout += function(name, BOOK) + "\n"
+layout += r'''
+static app_redraw_t turn_page(app_ctx_t *ctx,int dir){
+    (void)ctx;assert(dir==1);audio_note_turn_result(turn_result);return APP_REDRAW_NONE;
+}
+static void test_audio_ui(app_ctx_t *ctx) {
+    s_reader_panel=READER_PANEL_NONE;
+    s_tts_active=true;s_tts_last=TTS_PLAYING;
+    s_audio_chapter=s_reader_session.position.chapter;
+    s_audio_page=s_reader_session.position.page;
+    s_audio_layout=book_layout_generation()-1;match=true;
+    assert(audio_tick(ctx)==APP_REDRAW_NONE && checks==1 && !pauses);
+    assert(audio_tick(ctx)==APP_REDRAW_NONE && checks==1 && !pauses);
+    s_audio_layout--;match=false;audio_tick(ctx);
+    assert(pauses==1 && s_tts_reposition_due_ms==ctx->now_ms+400);
+    s_tts_reposition_due_ms=0;match=true;due=true;
+    s_reader_panel=READER_PANEL_SETTINGS;
+    for(int i=0;i<600;i++) {
+        ctx->user_activity=false;
+        assert(audio_tick(ctx)==APP_REDRAW_NONE && !ctx->user_activity && pauses==1);
+        ctx->now_ms+=50;
+    }
+    assert(audio_tick(ctx)==APP_REDRAW_PAGE && pauses==2 && s_tts_paused && !finishes);
+    s_reader_panel=READER_PANEL_NONE;s_tts_paused=false;turn_result=READER_STEP_REFUSED;
+    assert(audio_tick(ctx)==APP_REDRAW_PAGE && pauses==3 && !finishes);
+    s_tts_paused=false;turn_result=READER_STEP_STAY;s_reader_controller.hidden.direction=1;
+    audio_tick(ctx);assert(!finishes && pauses==3);
+    s_reader_controller.hidden.direction=0;audio_tick(ctx);assert(finishes==1 && pauses==3);
+    puts("PASS: TTS reflow validation, blocked-turn idle, refused turn, hidden continuation and real EOF");
+}
+'''
 layout += r'''
 static char text[24001];
 static void open_book_path(const char *path){
@@ -405,6 +475,7 @@ int main(void){
   assert(reader_orientation_sync()==(next!=DISPLAY_ORIENTATION_PORTRAIT));
   assert(direction==next&&!rotation_enabled(&ctx)&&!s_landscape_notice_open);
  }
+ test_audio_ui(&ctx);
  free_book();
  assert(invalidates>10&&releases>10&&prepared>10&&saves>10);
  puts("PASS: real reader/session/native paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, Night rotation and portrait sheet round trip, interactive landscape notice/mute, rollback, double failure and close cleanup");

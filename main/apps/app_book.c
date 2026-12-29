@@ -245,6 +245,9 @@
  */
 #ifdef MOGO_TTS
 #include "tts/tts.h"
+#include "tts/tts_provider.h"
+#include "reader_tts_ui.h"
+#include "../app/app_transfer_mode.h"
 #endif
 #include "../ui/ui_locale.h"
 #include "../app/app_screenshot.h"
@@ -400,7 +403,11 @@
 // 四向边距的顺序：状态、滑杆索引和持久化都按这个次序。/ Four margins share one order for state, rails and persistence.
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 
-typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
+typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING
+#ifdef MOGO_TTS
+    , TTS_PLAYER, TTS_STANDBY
+#endif
+} book_view_t;
 typedef enum {
     READER_PANEL_NONE,
     READER_PANEL_TOOLS,
@@ -422,9 +429,6 @@ typedef enum {
     READER_PANEL_CHROME_SETTINGS,
     READER_PANEL_TITLE_STYLE,
     READER_PANEL_NOTE,
-#ifdef MOGO_TTS
-    READER_PANEL_TTS,
-#endif
     READER_PANEL_MORE,
     READER_PANEL_BACKGROUND,
 } reader_panel_t;
@@ -2432,7 +2436,9 @@ static void set_reader_view(book_view_t view) {
     reader_indent_hold_cancel();
     if (view != READING) {
 #ifdef MOGO_TTS
-        tts_stop();
+        if (view != TTS_PLAYER && view != TTS_STANDBY) {
+            tts_stop();
+        }
 #endif
         const bool had_text = s_text != NULL;
         (void)reader_orientation_portrait();
@@ -2645,126 +2651,497 @@ static void draw_reader_more(uint8_t *fb) {
         draw_font_pair(fb, reader_more_rect(2), "夜间模式", night_locked ? "开启" : "关闭", UI_ICON_CHEVRON_RIGHT);
 #endif
 #ifdef MOGO_TTS
-    draw_font_pair(fb, reader_more_rect(reader_more_rows()-1), "听书", tts_busy()?"正在朗读":"小米 MiMo", UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, reader_more_rect(reader_more_rows()-1), "听书",
+                   tts_busy() ? "正在朗读" : "小米 MiMo", UI_ICON_CHEVRON_RIGHT);
 #endif
 }
 
 #ifdef MOGO_TTS
-enum { TTS_TOP=496 };
 static tts_state_t s_tts_last;
-static size_t s_audio_chapter,s_audio_page;
+static size_t s_audio_chapter, s_audio_page;
 static uint32_t s_audio_layout;
 // 只在主任务同步翻页期间有效。/ Scoped to a synchronous UI turn.
-static enum { AUDIO_MANUAL, AUDIO_ADVANCING, AUDIO_MOVED } s_audio_step;
+typedef enum { AUDIO_MANUAL, AUDIO_ADVANCING, AUDIO_MOVED, AUDIO_EDGE, AUDIO_REFUSED } audio_step_t;
+static audio_step_t s_audio_step;
+static int64_t s_tts_turn_deadline_ms;
+static bool s_tts_active;
+static bool s_tts_paused;
+static bool s_tts_float_expanded;
+static reader_tts_sheet_t s_tts_subsheet;
+static size_t s_tts_resume_offset;
+static int64_t s_tts_reposition_due_ms;
+static bool s_tts_pending_restart;
+static int s_tts_pending_voice = -1;
+static reader_tts_timer_t s_tts_timer_mode;
+static int64_t s_tts_timer_end_ms;
+static size_t s_tts_timer_chapter;
+static int s_tts_timer_last_min;
+static book_view_t s_tts_standby_return = TTS_PLAYER;
+static bool s_tts_frontlight_suspended;
+static bool s_tts_key_configured;
+static char s_tts_key_masked[TTS_KEY_MASK_BYTES];
+static uint8_t *s_tts_cover;
+static char s_tts_cover_path[BOOK_STORE_PATH_MAX];
+static char s_tts_reopen_path[BOOK_STORE_PATH_MAX];
+static bool s_tts_open_player_after_load;
+static EpdRect s_tts_partial_rects[2];
+static uint8_t s_tts_partial_count;
+static const char *s_tts_shown_status;
+static bool s_tts_shown_playing;
 
-static size_t audio_page_text(size_t page,const char **text) {
-    *text=NULL;
-    if (!s_text || page>=book_layout_page_count()) return 0;
-    size_t start=book_layout_page_start_offset(page);
-    size_t end=book_layout_page_start_offset(page+1);
-    if (start>=end || end>s_text_len) return 0;
-    *text=s_text+start;
-    return end-start;
+static app_redraw_t turn_page(app_ctx_t *ctx, int dir);
+
+static void audio_note_turn_result(reader_step_result_t step) {
+    if (s_audio_step != AUDIO_ADVANCING) return;
+    if (step == READER_STEP_MOVED) s_audio_step = AUDIO_MOVED;
+    else if (step == READER_STEP_REFUSED) s_audio_step = AUDIO_REFUSED;
+    else if (step == READER_STEP_STAY && !s_reader_controller.hidden.direction) s_audio_step = AUDIO_EDGE;
 }
 
-static void audio_follow_page(bool start) {
-    s_audio_chapter=s_reader_session.position.chapter;
-    s_audio_page=s_reader_session.position.page;
-    s_audio_layout=book_layout_generation();
-    const char *text;
-    size_t length=audio_page_text(s_audio_page,&text);
-    if (start) tts_start(text,length);
-    else tts_page_advanced(text,length);
-    // 仅复制当前布局中紧邻的可见页。跨章和切片由正式翻页事务载入。
-    // Only borrow offsets for an adjacent visible page. The reader owns chapter and slice transitions.
-    size_t next=s_audio_page+1;
-    if (tts_busy() && next<book_layout_page_count() && !book_layout_page_is_hidden_image(next)) {
-        length=audio_page_text(next,&text);
-        if (length) { tts_prefetch_page(text,length); return; }
+static size_t audio_page_text(size_t page, const char **text) {
+    *text = NULL;
+    if (!s_text || page >= book_layout_page_count()) return 0;
+    size_t start = book_layout_page_start_offset(page);
+    size_t end = book_layout_page_start_offset(page + 1);
+    if (start >= end || end > s_text_len) return 0;
+    *text = s_text + start;
+    return end - start;
+}
+
+static void tts_release_cover(void) {
+    free(s_tts_cover);
+    s_tts_cover = NULL;
+    s_tts_cover_path[0] = 0;
+}
+
+static void tts_prepare_cover(void) {
+    const char *path = s_reader_session.book.path;
+    if (!path || !path[0]) { tts_release_cover(); return; }
+    if (s_tts_cover && !strcmp(s_tts_cover_path, path)) return;
+    tts_release_cover();
+    bool pending = false;
+    s_tts_cover = load_cover_gray(path, s_reader_session.book.title, "", true, &pending);
+    if (s_tts_cover) copy_text(s_tts_cover_path, sizeof(s_tts_cover_path), path);
+}
+
+static void tts_restore_frontlight(void) {
+    if (!s_tts_frontlight_suspended) return;
+    s_tts_frontlight_suspended = false;
+    if (frontlight_ready()) frontlight_resume();
+}
+
+static void tts_close_session(bool restore_light) {
+    tts_stop();
+    s_tts_turn_deadline_ms = 0;
+    tts_release_cover();
+    s_tts_active = false;
+    s_tts_paused = false;
+    s_tts_float_expanded = false;
+    s_tts_subsheet = READER_TTS_SHEET_NONE;
+    s_tts_resume_offset = 0;
+    s_tts_reposition_due_ms = 0;
+    s_tts_pending_restart = false;
+    s_tts_pending_voice = -1;
+    s_tts_timer_mode = READER_TTS_TIMER_OFF;
+    s_tts_timer_end_ms = 0;
+    s_tts_timer_last_min = 0;
+    s_tts_partial_count = 0;
+    s_tts_shown_status = NULL;
+    s_tts_shown_playing = false;
+    if (restore_light) tts_restore_frontlight();
+    s_tts_last = tts_state();
+}
+
+static void tts_build_view(reader_tts_view_t *v, int64_t now_ms) {
+    memset(v, 0, sizeof(*v));
+    v->book_title = s_reader_session.book.title;
+    v->chapter_title = s_reader_session.book.chapter_title;
+    v->cover_gray = s_tts_cover;
+    v->cover_w = s_tts_cover ? BOOK_COVER_W : 0;
+    v->cover_h = s_tts_cover ? BOOK_COVER_H : 0;
+    v->contrast = app_settings_system_contrast();
+    v->page_num = (unsigned)s_reader_session.position.page + 1u;
+    v->page_count = (unsigned)book_layout_page_count();
+    v->progress_pct = s_text ? (unsigned)percent(s_reader_session.position.page) : 0u;
+    v->state = tts_state();
+    v->busy = tts_busy();
+    v->paused = s_tts_paused;
+    v->voice_index = tts_voice();
+    v->volume_pct = tts_volume();
+    v->voice_label = tts_voice_label(v->voice_index);
+    v->timer_mode = s_tts_timer_mode;
+    if (s_tts_timer_mode >= READER_TTS_TIMER_15M && s_tts_timer_mode <= READER_TTS_TIMER_60M && s_tts_timer_end_ms > now_ms) {
+        int64_t rem_ms = s_tts_timer_end_ms - now_ms;
+        v->timer_remaining_min = (int)((rem_ms + 59999) / 60000);
     }
-    if (tts_busy()) tts_prefetch_page(NULL,0);
+    v->subsheet = s_tts_subsheet;
+    v->key_configured = s_tts_key_configured;
+    v->key_masked = s_tts_key_masked;
 }
 
-static EpdRect audio_voice_rect(unsigned i) {
-    if (i==8) return (EpdRect){504,598,144,62};
-    return (EpdRect){36+(int)(i%4)*156,676+(int)(i/4)*88,144,74};
+static void tts_record_player_shown(int64_t now_ms) {
+    reader_tts_view_t v;
+    tts_build_view(&v, now_ms);
+    s_tts_shown_status = reader_tts_status_text(v.state, v.paused);
+    s_tts_shown_playing = !v.paused && v.busy && v.state != TTS_STOPPING;
 }
-static EpdRect audio_level_rect(bool up) { return (EpdRect){up?544:294,872,104,78}; }
-static EpdRect audio_action_rect(void) { return (EpdRect){36,1080,612,92}; }
 
-static void draw_audio_level(uint8_t *fb) {
-    ui_text_fixed_vc(fb,36,911,27,"外放音量",EPD_DRAW_ALIGN_LEFT,false);
-    char value[12];
-    snprintf(value,sizeof(value),"%u%%",tts_volume());
-    ui_text_box(fb,(EpdRect){398,872,146,78},30,value,EPD_DRAW_ALIGN_CENTER,false);
-    for (int up=0;up<2;++up) {
-        EpdRect box=audio_level_rect(up);
-        uint8_t color=tts_volume()==(up?100u:0u) ? UI_GRAY_LIGHT : UI_GRAY_BLACK;
-        ui_draw_control_frame(fb,box,16,color);
-        ui_fill_rect_fast((EpdRect){box.x+38,box.y+37,28,4},color,fb);
-        if (up) ui_fill_rect_fast((EpdRect){box.x+50,box.y+25,4,28},color,fb);
+static bool tts_partial_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const uint8_t count = s_tts_partial_count;
+    s_tts_partial_count = 0;
+    if (!count || redraw != APP_REDRAW_AREA) return false;
+    for (uint8_t i = 0; i < count; ++i) {
+        guard_draw_result(ctx->hl, display_refresh_area(
+            ctx->hl, DISPLAY_REFRESH_DETAIL, s_tts_partial_rects[i], DISPLAY_REFRESH_DEFAULT));
     }
-}
-
-static const char *audio_status(tts_state_t current) {
-    static const char *const status[] = {
-        "从当前页开始，自动翻页", "正在连接 Wi-Fi", "正在准备音频", "正在朗读", "正在停止",
-        "已读到书末", "本页没有可朗读的文字", "请检查 Wi-Fi 和系统时间",
-        "小米语音暂不可用", "音频播放失败", "可用内存不足",
-        "请检查 TF 卡根目录的 mimo.key", "请检查小米余额或稍后再试", "小米响应超时，请稍后再试",
-        "功放控制失败", "外放串口异常", "外放芯片响应超时", "音频通道初始化失败",
-        "音频写入超时", "音频写入失败", "外放驱动内存不足",
-    };
-    return status[current];
-}
-
-static void draw_audio_sheet(uint8_t *fb) {
-    draw_sheet(fb,TTS_TOP,"小米 MiMo 听书");
-    draw_sheet_back(fb,TTS_TOP);
-    const bool busy=tts_busy();
-    const tts_state_t current=tts_state();
-    ui_text_fixed_vc(fb,36,629,27,busy?"音色（停止后可切换）":"音色",EPD_DRAW_ALIGN_LEFT,false);
-    for (unsigned i=0; i<tts_voice_count(); ++i) {
-        EpdRect box=audio_voice_rect(i);
-        bool selected=tts_voice()==i;
-        if (selected) ui_fill_round_rect(fb,box,16,UI_GRAY_BLACK);
-        else ui_draw_control_frame(fb,box,16,UI_GRAY_LIGHT);
-        ui_text_box(fb,box,26,tts_voice_label(i),EPD_DRAW_ALIGN_CENTER,selected);
-    }
-    draw_audio_level(fb);
-    const char *line=busy && current!=TTS_STOPPING ? "连续朗读中，收起面板后继续" : audio_status(current);
-    ui_text_box(fb,(EpdRect){24,964,636,50},25,line,EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_box(fb,(EpdRect){18,1016,648,46},22,"正文将分段发给小米，最多预读下一页",
-                EPD_DRAW_ALIGN_CENTER,false);
-    EpdRect action=audio_action_rect();
-    ui_fill_round_rect(fb,action,18,UI_GRAY_BLACK);
-    ui_text_box(fb,action,32,busy?"停止朗读":"开始朗读",EPD_DRAW_ALIGN_CENTER,true);
-}
-
-static bool audio_tap(int x,int y) {
-    if (y<TTS_TOP || ui_rect_hit(reader_sheet_back_rect(TTS_TOP),x,y)) {
-        s_reader_panel=tts_busy() || y<TTS_TOP ? READER_PANEL_NONE : READER_PANEL_MORE;
-    } else if (ui_rect_hit(audio_level_rect(false),x,y) || ui_rect_hit(audio_level_rect(true),x,y)) {
-        unsigned before=tts_volume();
-        tts_adjust_volume(ui_rect_hit(audio_level_rect(true),x,y));
-        return before!=tts_volume();
-    } else if (ui_rect_hit(audio_action_rect(),x,y)) {
-        // 完成后按钮可能还没刷新，不能把停止当作新请求。/ A stale Stop tap must never restart playback.
-        if (tts_busy() || (s_tts_last>=TTS_WAIT_WIFI && s_tts_last<=TTS_STOPPING)) tts_stop();
-        else {
-            audio_follow_page(true);
-            // 开始后直接回正文，重新打开面板仍可调音或停止。/ Start returns to the text. Reopen for volume or Stop.
-            if (tts_busy()) s_reader_panel=READER_PANEL_NONE;
-        }
-    } else {
-        if (tts_busy()) return false;
-        unsigned i=0;
-        while (i<tts_voice_count() && !ui_rect_hit(audio_voice_rect(i),x,y)) ++i;
-        if (i>=tts_voice_count() || i==tts_voice()) return false;
-        tts_select_voice(i);
-    }
-    s_tts_last=tts_state();
     return true;
+}
+
+static app_redraw_t tts_player_partial_sync(app_ctx_t *ctx) {
+    if (s_view != TTS_PLAYER || s_tts_subsheet != READER_TTS_SHEET_NONE) return APP_REDRAW_PAGE;
+    reader_tts_view_t v;
+    tts_build_view(&v, ctx->now_ms);
+    const char *st = reader_tts_status_text(v.state, v.paused);
+    const bool playing_visual = !v.paused && v.busy && v.state != TTS_STOPPING;
+    const bool status_changed = !s_tts_shown_status || strcmp(s_tts_shown_status, st) != 0;
+    const bool play_changed = playing_visual != s_tts_shown_playing;
+    if (!status_changed && !play_changed) return APP_REDRAW_NONE;
+    s_tts_partial_count = 0;
+    lock_draw();
+    const app_panel_font_t font = app_font_begin_reader_panel();
+    if (status_changed) {
+        reader_tts_draw_player_status(ctx->fb, &v);
+        s_tts_partial_rects[s_tts_partial_count++] = reader_tts_player_status_rect();
+    }
+    if (play_changed) {
+        reader_tts_draw_player_play_btn(ctx->fb, playing_visual);
+        s_tts_partial_rects[s_tts_partial_count++] = reader_tts_player_play_rect();
+    }
+    app_font_end_reader_panel(font);
+    unlock_draw();
+    s_tts_shown_status = st;
+    s_tts_shown_playing = playing_visual;
+    s_area = s_tts_partial_rects[0];
+    return APP_REDRAW_AREA;
+}
+
+static audio_step_t tts_skip_blank_pages(app_ctx_t *ctx) {
+    // 遇到纯插图页或无文字页时自动向后最多跳过 10 页寻找下一文字页。
+    // Skip up to 10 image-only or empty pages to find the next readable text page.
+    for (int tries = 0; tries < 10 && s_text; ++tries) {
+        const char *text = NULL;
+        size_t page = s_reader_session.position.page;
+        if (!book_layout_page_is_hidden_image(page) && audio_page_text(page, &text) > 0) return AUDIO_MOVED;
+        s_audio_step = AUDIO_ADVANCING;
+        (void)turn_page(ctx, 1);
+        const audio_step_t step = s_audio_step;
+        s_audio_step = AUDIO_MANUAL;
+        if (step != AUDIO_MOVED) return step;
+    }
+    const char *text = NULL;
+    return s_text && !book_layout_page_is_hidden_image(s_reader_session.position.page) &&
+           audio_page_text(s_reader_session.position.page, &text) > 0 ? AUDIO_MOVED : AUDIO_REFUSED;
+}
+
+static size_t audio_next_text(const char **text) {
+    size_t next = s_audio_page + 1;
+    *text = NULL;
+    return next < book_layout_page_count() && !book_layout_page_is_hidden_image(next)
+        ? audio_page_text(next, text) : 0;
+}
+
+static bool audio_layout_matches(void) {
+    if (s_reader_session.position.chapter != s_audio_chapter ||
+        s_reader_session.position.page != s_audio_page) return false;
+    const uint32_t layout = book_layout_generation();
+    if (layout == s_audio_layout) return true;
+    // 系统竖屏往返可能只改变代次。正文和预读页都相同时保留已合成的音频。
+    // Portrait overlays can change only the generation. Keep audio if both supplied pages still match.
+    const char *text, *next;
+    size_t length = audio_page_text(s_audio_page, &text);
+    size_t next_length = audio_next_text(&next);
+    if (!tts_pages_match(text, length, next, next_length)) return false;
+    s_audio_layout = layout;
+    return true;
+}
+
+static void audio_follow_page_at(bool start, size_t offset) {
+    s_audio_chapter = s_reader_session.position.chapter;
+    s_audio_page = s_reader_session.position.page;
+    s_audio_layout = book_layout_generation();
+    const char *text = NULL;
+    size_t length = audio_page_text(s_audio_page, &text);
+    if (start) tts_start_at(text, length, offset);
+    else tts_page_advanced(text, length);
+    if (tts_busy()) {
+        size_t next_length = audio_next_text(&text);
+        tts_prefetch_page(text, next_length);
+    }
+    s_tts_last = tts_state();
+}
+
+static void audio_start_current(app_ctx_t *ctx, size_t offset) {
+    if (!s_text || tts_busy()) return;
+    s_tts_turn_deadline_ms = 0;
+    if (tts_skip_blank_pages(ctx) != AUDIO_MOVED) {
+        s_tts_paused = true;
+        s_tts_last = tts_state();
+        return;
+    }
+    s_tts_paused = false;
+    s_tts_reposition_due_ms = 0;
+    s_tts_pending_restart = false;
+    if (s_tts_timer_mode == READER_TTS_TIMER_CHAPTER)
+        s_tts_timer_chapter = s_reader_session.position.chapter;
+    audio_follow_page_at(true, offset);
+}
+
+static void tts_open_key_setup(app_ctx_t *ctx) {
+    if (s_reader_session.book.path[0]) {
+        copy_text(s_tts_reopen_path, sizeof(s_tts_reopen_path), s_reader_session.book.path);
+    }
+    tts_close_session(true);
+    app_transfer_open_tts_setup(ctx, true);
+}
+
+static app_redraw_t tts_enter_player(app_ctx_t *ctx, bool auto_start) {
+    if (!s_text) return APP_REDRAW_NONE;
+    s_tts_key_masked[0] = 0;
+    s_tts_key_configured = tts_key_configured(s_tts_key_masked);
+    if (!s_tts_key_configured) {
+        tts_open_key_setup(ctx);
+        return APP_REDRAW_NONE;
+    }
+    reader_auto_turn_stop();
+    s_tts_active = true;
+    s_tts_float_expanded = false;
+    s_tts_subsheet = READER_TTS_SHEET_NONE;
+    s_reader_panel = READER_PANEL_NONE;
+    const size_t prior_ch = s_audio_chapter, prior_pg = s_audio_page;
+    const uint32_t prior_layout = s_audio_layout;
+    const bool was_busy = tts_busy();
+    set_reader_view(TTS_PLAYER);
+    tts_prepare_cover();
+    if (was_busy) return APP_REDRAW_PAGE;
+    if (auto_start) {
+        const bool same_spot = s_tts_paused && prior_ch == s_reader_session.position.chapter &&
+                               prior_pg == s_reader_session.position.page &&
+                               prior_layout == book_layout_generation();
+        audio_start_current(ctx, same_spot ? s_tts_resume_offset : 0);
+    } else {
+        // 打开听书页默认停在暂停态，不自动起播，等用户主动点击播放。
+        // Enter the TTS player in paused state by default; wait for user to tap Play.
+        s_tts_paused = true;
+    }
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_return_to_body(app_ctx_t *ctx) {
+    (void)ctx;
+    s_tts_subsheet = READER_TTS_SHEET_NONE;
+    s_tts_float_expanded = false;
+    s_reader_panel = READER_PANEL_NONE;
+    set_reader_view(READING);
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_enter_standby(void) {
+    if (!s_tts_active || !tts_busy()) return APP_REDRAW_NONE;
+    s_tts_standby_return = (s_view == TTS_PLAYER) ? TTS_PLAYER : READING;
+    s_tts_subsheet = READER_TTS_SHEET_NONE;
+    s_tts_float_expanded = false;
+    s_reader_panel = READER_PANEL_NONE;
+    if (frontlight_ready() && !s_tts_frontlight_suspended) {
+        frontlight_suspend();
+        s_tts_frontlight_suspended = true;
+    }
+    tts_prepare_cover();
+    set_reader_view(TTS_STANDBY);
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_exit_standby(void) {
+    if (s_view != TTS_STANDBY) return APP_REDRAW_NONE;
+    tts_restore_frontlight();
+    book_view_t target = s_text ? s_tts_standby_return : SHELF;
+    if (target != TTS_PLAYER && target != READING) target = s_text ? TTS_PLAYER : SHELF;
+    set_reader_view(target);
+    if (s_view == TTS_PLAYER) tts_prepare_cover();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_toggle_play_pause(app_ctx_t *ctx) {
+    if (!s_text) return APP_REDRAW_NONE;
+    if (tts_busy() || s_tts_pending_restart || s_tts_reposition_due_ms) {
+        if (tts_busy() && s_audio_chapter == s_reader_session.position.chapter &&
+            s_audio_page == s_reader_session.position.page &&
+            s_audio_layout == book_layout_generation()) {
+            s_tts_resume_offset = tts_resume_offset();
+        }
+        s_tts_paused = true;
+        s_tts_reposition_due_ms = 0;
+        s_tts_pending_restart = false;
+        tts_pause();
+        s_tts_last = tts_state();
+        if (s_view == TTS_STANDBY) return APP_REDRAW_NONE;
+        if (s_view == TTS_PLAYER && s_tts_subsheet == READER_TTS_SHEET_NONE)
+            return tts_player_partial_sync(ctx);
+        return APP_REDRAW_PAGE;
+    }
+    s_tts_key_masked[0] = 0;
+    s_tts_key_configured = tts_key_configured(s_tts_key_masked);
+    if (!s_tts_key_configured) {
+        tts_open_key_setup(ctx);
+        return APP_REDRAW_NONE;
+    }
+    const size_t before_ch = s_reader_session.position.chapter;
+    const size_t before_pg = s_reader_session.position.page;
+    const bool same_spot = s_audio_chapter == before_ch &&
+                           s_audio_page == before_pg &&
+                           s_audio_layout == book_layout_generation();
+    audio_start_current(ctx, same_spot ? s_tts_resume_offset : 0);
+    if (s_view == TTS_STANDBY) return APP_REDRAW_NONE;
+    if (s_view == TTS_PLAYER && s_tts_subsheet == READER_TTS_SHEET_NONE &&
+        before_ch == s_reader_session.position.chapter && before_pg == s_reader_session.position.page)
+        return tts_player_partial_sync(ctx);
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_set_volume_action(app_ctx_t *ctx, unsigned pct) {
+    const unsigned before = tts_volume();
+    tts_set_volume(pct);
+    const unsigned after = tts_volume();
+    if (before == after) return APP_REDRAW_NONE;
+    app_settings_set_tts_volume((uint8_t)after);
+    if (s_view == TTS_STANDBY || s_view == READING) return APP_REDRAW_NONE;
+    if (s_view == TTS_PLAYER && s_tts_subsheet == READER_TTS_SHEET_NONE) {
+        s_area = reader_tts_player_volume_rect();
+        lock_draw();
+        const app_panel_font_t font = app_font_begin_reader_panel();
+        reader_tts_draw_player_volume(ctx->fb, after);
+        app_font_end_reader_panel(font);
+        unlock_draw();
+        // 音量条含灰阶轨道与抗锯齿扬声器图标，必须走 GL16 局刷（不可走 DU，否则下调音量时灰轨变白）。
+        // Volume bar uses gray track + antialiased speaker icons; use GL16 partial refresh instead of DU.
+        s_tts_partial_rects[0] = s_area;
+        s_tts_partial_count = 1;
+        return APP_REDRAW_AREA;
+    }
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_adjust_volume_action(app_ctx_t *ctx, bool increase) {
+    unsigned cur = tts_volume();
+    unsigned target = increase ? (cur < 100 ? cur + 10 : 100) : (cur >= 10 ? cur - 10 : 0);
+    return tts_set_volume_action(ctx, target);
+}
+
+static void tts_apply_timer(reader_tts_timer_t mode, int64_t now_ms) {
+    s_tts_timer_mode = mode;
+    s_tts_timer_last_min = 0;
+    s_tts_timer_end_ms = 0;
+    if (mode == READER_TTS_TIMER_15M) s_tts_timer_end_ms = now_ms + 15ll * 60000ll;
+    else if (mode == READER_TTS_TIMER_30M) s_tts_timer_end_ms = now_ms + 30ll * 60000ll;
+    else if (mode == READER_TTS_TIMER_60M) s_tts_timer_end_ms = now_ms + 60ll * 60000ll;
+    else if (mode == READER_TTS_TIMER_CHAPTER) s_tts_timer_chapter = s_reader_session.position.chapter;
+}
+
+static app_redraw_t tts_step_page_action(app_ctx_t *ctx, int dir) {
+    if (!s_text) return APP_REDRAW_NONE;
+    const bool was_playing = (tts_busy() || s_tts_reposition_due_ms || s_tts_pending_restart) && !s_tts_paused;
+    s_tts_resume_offset = 0;
+    if (was_playing) {
+        tts_pause();
+        s_tts_reposition_due_ms = ctx->now_ms + 900;
+        s_tts_pending_restart = false;
+    }
+    s_audio_step = AUDIO_ADVANCING;
+    (void)turn_page(ctx, dir);
+    s_audio_step = AUDIO_MANUAL;
+    return s_view == TTS_STANDBY ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+}
+
+static app_redraw_t tts_player_tap(app_ctx_t *ctx, int x, int y) {
+    reader_tts_view_t v;
+    tts_build_view(&v, ctx->now_ms);
+    int arg = 0;
+    reader_tts_hit_t hit = reader_tts_player_hit(&v, x, y, &arg);
+    switch (hit) {
+        case READER_TTS_HIT_CLOSE_SHEET:
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_BACK:
+            return tts_return_to_body(ctx);
+        case READER_TTS_HIT_PREV_PAGE:
+            return tts_step_page_action(ctx, -1);
+        case READER_TTS_HIT_NEXT_PAGE:
+            return tts_step_page_action(ctx, 1);
+        case READER_TTS_HIT_PLAY_PAUSE:
+            return tts_toggle_play_pause(ctx);
+        case READER_TTS_HIT_VOL_DOWN:
+            return tts_adjust_volume_action(ctx, false);
+        case READER_TTS_HIT_VOL_UP:
+            return tts_adjust_volume_action(ctx, true);
+        case READER_TTS_HIT_VOL_SET:
+            return tts_set_volume_action(ctx, (unsigned)arg);
+        case READER_TTS_HIT_OPEN_VOICE:
+            s_tts_subsheet = READER_TTS_SHEET_VOICE;
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_OPEN_TIMER:
+            s_tts_subsheet = READER_TTS_SHEET_TIMER;
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_OPEN_KEY:
+            tts_open_key_setup(ctx);
+            return APP_REDRAW_NONE;
+        case READER_TTS_HIT_CLOSE_TTS:
+            tts_close_session(true);
+            set_reader_view(s_text ? READING : SHELF);
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_SELECT_VOICE:
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            if ((unsigned)arg < tts_voice_count() && (unsigned)arg != tts_voice()) {
+                app_settings_set_tts_voice((uint8_t)arg);
+                if (tts_busy()) {
+                    s_tts_resume_offset = tts_resume_offset();
+                    s_tts_pending_voice = arg;
+                    s_tts_pending_restart = true;
+                    s_tts_paused = false;
+                    tts_pause();
+                } else {
+                    tts_select_voice((unsigned)arg);
+                }
+            }
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_SELECT_TIMER:
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            tts_apply_timer((reader_tts_timer_t)arg, ctx->now_ms);
+            return APP_REDRAW_PAGE;
+        default:
+            return APP_REDRAW_NONE;
+    }
+}
+
+static app_redraw_t tts_handle_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
+    // 播放器与防误触待机按键映射：音量由侧边上下音量实体键调节；
+    // 底部左/右键短按翻上一页/下一页，中键短按播放/暂停，播放器上键切回正文。
+    if (s_view == TTS_PLAYER && s_tts_subsheet != READER_TTS_SHEET_NONE) {
+        if (gesture == APP_KEY_SINGLE) {
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+    if (key == UI_KEY_1) {
+        if (gesture == APP_KEY_SINGLE) return tts_step_page_action(ctx, -1);
+    } else if (key == UI_KEY_3) {
+        if (gesture == APP_KEY_SINGLE) return tts_step_page_action(ctx, 1);
+    } else if (key == UI_KEY_2) {
+        if (gesture == APP_KEY_SINGLE) return tts_toggle_play_pause(ctx);
+        if (gesture == APP_KEY_HOLD && s_view == TTS_PLAYER) return APP_REDRAW_FULL;
+    } else if (key == APP_KEY_UP && s_view == TTS_PLAYER && gesture == APP_KEY_SINGLE) {
+        return tts_return_to_body(ctx);
+    }
+    return APP_REDRAW_NONE;
 }
 #endif
 
@@ -3200,9 +3577,6 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) draw_layout_settings(fb);
     else if (s_reader_panel == READER_PANEL_RULE_SETTINGS) draw_rule_settings(fb);
     else if (s_reader_panel == READER_PANEL_FONT_PICKER) draw_font_picker(fb);
-#ifdef MOGO_TTS
-    else if (s_reader_panel == READER_PANEL_TTS) draw_audio_sheet(fb);
-#endif
     else if (s_reader_panel == READER_PANEL_STATS) draw_reader_stats(fb);
     else if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) draw_reader_presets_sheet(fb);
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
@@ -3297,6 +3671,20 @@ static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared) {
         .return_link=draw_reader_return_link,.project_highlight=highlight_active_bytes,
 #endif
     },s_px,prepared,prepared?fb_bytes():0);
+#ifdef MOGO_TTS
+    if (s_view == READING && s_tts_active && s_reader_panel == READER_PANEL_NONE &&
+        !s_dictionary_view.open && !s_dictionary_selection.active && !s_landscape_notice_open) {
+        const app_panel_font_t saved_font = app_font_begin_reader_panel();
+        reader_tts_draw_float(fb, READER_WIDTH, READER_HEIGHT, s_tts_float_expanded,
+#if MOGO_READER_NIGHT_27
+                              reader_night_active(),
+#else
+                              false,
+#endif
+                              tts_state(), tts_busy(), s_tts_paused);
+        app_font_end_reader_panel(saved_font);
+    }
+#endif
 }
 #ifdef ESP_PLATFORM
 // 翻页标志在推屏后清零；仅保留本帧的反向章界选择供空闲回调使用。
@@ -3307,7 +3695,11 @@ static bool s_prefetch_reverse_edge;
 // The page authorizes prefetch; the worker borrows stable geometry and layout for this presentation.
 static bool reader_prefetch_target(size_t *target) {
     if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
-        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active) return false;
+        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active
+#ifdef MOGO_TTS
+        || s_tts_active
+#endif
+    ) return false;
     const size_t page = s_reader_session.position.page, pages = book_layout_page_count();
     if (page >= pages) return false;
 #ifdef ESP_PLATFORM
@@ -3584,6 +3976,16 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         unlock_draw();
         return;
     }
+#ifdef MOGO_TTS
+    if ((s_view == TTS_PLAYER || s_view == TTS_STANDBY) && s_text) {
+        reader_tts_view_t tv;
+        tts_build_view(&tv, ctx ? ctx->now_ms : 0);
+        if (s_view == TTS_PLAYER) reader_tts_draw_player(fb, &tv);
+        else reader_tts_draw_standby(fb, &tv);
+        unlock_draw();
+        return;
+    }
+#endif
     ui_clear_page(fb);
     // 留白保持纯白，灰阶只由封面和书架材质生成，避免整块背景被当成灰色驱动。
     // Keep whitespace white; only covers and shelf materials create grays, avoiding gray drive over the whole background.
@@ -3864,6 +4266,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_turn_cached = -1;
     s_reader_tools_toggle = false;
     if (reader_slider_present(ctx, redraw)) return true;
+#ifdef MOGO_TTS
+    if (tts_partial_present(ctx, redraw)) return true;
+#endif
     if (reader_chapter_scrubber_present(ctx, redraw)) return true;
     if (toc_jump_present(ctx, redraw)) return true;
     if (shelf_author_present(ctx, redraw)) return true;
@@ -4118,6 +4523,10 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_reader_image_refresh_pending = false;
     s_presented_view = (int)s_view;
     s_presented_panel = (int)s_reader_panel;
+#ifdef MOGO_TTS
+    if (s_view == TTS_PLAYER && (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL))
+        tts_record_player_shown(ctx ? ctx->now_ms : 0);
+#endif
 #ifdef ESP_PLATFORM
     reader_prefetch_tools_presented(err == EPD_DRAW_SUCCESS);
 #endif
@@ -4245,7 +4654,7 @@ static void reader_bind_chapter(void) {
 }
 static void free_book(void) {
 #ifdef MOGO_TTS
-    tts_stop();
+    tts_close_session(true);
 #endif
 #ifdef ESP_PLATFORM
     reader_close_rich_note();
@@ -5057,6 +5466,15 @@ static void reader_open_commit(app_ctx_t *ctx, bool return_home) {
     s_clear_confirm = s_batch_confirm = false;
     s_session_read_ms = s_session_turns = 0;
     s_reader_notice[0] = 0;
+#ifdef MOGO_TTS
+    // 从密钥配置页返回时在提交开书后直接落到听书播放器页（暂停态），避免先画正文再跳转绕一圈。
+    // Land directly on the paused TTS player when returning from key setup, skipping any intermediate body frame.
+    if (s_tts_open_player_after_load && s_text) {
+        s_tts_open_player_after_load = false;
+        s_tts_reopen_path[0] = 0;
+        (void)tts_enter_player(ctx, false);
+    }
+#endif
     s_turns = 0;
     s_checkpoint.unsaved = 0;
     reader_progress_mark_latest(s_reader_session.book.path);
@@ -5940,7 +6358,15 @@ static esp_err_t reader_turn_slice(void *context,size_t chapter,uint32_t range,b
 static EXT_RAM_BSS_ATTR reader_jump_origin_t s_turn_origin;
 static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 #ifdef MOGO_TTS
-    if (s_audio_step==AUDIO_MANUAL) tts_stop();
+    if (s_audio_step == AUDIO_MANUAL && s_tts_active) {
+        s_tts_float_expanded = false;
+        s_tts_resume_offset = 0;
+        if (!s_tts_paused && (tts_busy() || s_tts_reposition_due_ms || s_tts_pending_restart)) {
+            tts_pause();
+            s_tts_reposition_due_ms = ctx->now_ms + 900;
+            s_tts_pending_restart = false;
+        }
+    }
 #endif
     s_excerpt_forward = false;
     reader_auto_turn_reset();
@@ -5974,6 +6400,9 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 #endif
     };
     const reader_step_result_t step=reader_controller_turn(&s_reader_controller,&s_reader_session.position,dir,&turn_ops);
+#ifdef MOGO_TTS
+    audio_note_turn_result(step);
+#endif
     if (step==READER_STEP_REFUSED) return APP_REDRAW_NONE;
     if (step==READER_STEP_STAY) return reader_turn_chrome(ctx)?APP_REDRAW_PAGE:APP_REDRAW_NONE;
     if (step==READER_STEP_NO_BODY) { s_view=SHELF; return APP_REDRAW_PAGE; }
@@ -5984,9 +6413,6 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         ctx->leaf=s_text?chapter/BOOK_TOC_ROWS:0;
         return APP_REDRAW_PAGE;
     }
-#ifdef MOGO_TTS
-    if (s_audio_step==AUDIO_ADVANCING) s_audio_step=AUDIO_MOVED;
-#endif
     // 跨午夜以翻页前的章节和进度结算旧日时长。
     // Settle a midnight turn using the old day’s chapter and progress.
     track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct);
@@ -6012,6 +6438,11 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     reader_perf_commit(chapter_changed ? "chapter_turn" : "turn");
 #endif
     reader_progress_note_turn(chapter_changed);
+#ifdef MOGO_TTS
+    if (s_view == TTS_PLAYER || s_view == TTS_STANDBY) {
+        return s_view == TTS_PLAYER ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+    }
+#endif
     // 预渲染未命中时也使用 GL16；到达设定页数后在本次翻页整屏全刷。
     // A cache miss still uses GL16; the selected turn count triggers a full-screen refresh on this turn.
     app_redraw_t redraw = paint_reading(ctx, MODE_GL16);
@@ -6053,51 +6484,189 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     return chrome_changed ? APP_REDRAW_PAGE : redraw;
 }
 #ifdef MOGO_TTS
+static app_redraw_t audio_pause_blocked(void) {
+    s_tts_turn_deadline_ms = 0;
+    s_tts_paused = true;
+    s_tts_resume_offset = tts_resume_offset();
+    s_tts_pending_restart = false;
+    s_tts_reposition_due_ms = 0;
+    tts_pause();
+    if (s_view == TTS_STANDBY) return tts_exit_standby();
+    return APP_REDRAW_PAGE;
+}
+
+static bool audio_turn_blocked(const app_ctx_t *ctx) {
+    return ctx->consumed || (ctx->touch && ctx->touch->touched) ||
+           s_dictionary_selection.active || s_dictionary_view.open || s_clear_confirm ||
+           s_landscape_notice_open || s_reader_slider >= 0 || s_chapter_scrubber_dragging ||
+           (s_view == READING && s_reader_panel != READER_PANEL_NONE &&
+            s_reader_panel != READER_PANEL_MORE && s_reader_panel != READER_PANEL_TOOLS);
+}
+
 static app_redraw_t audio_tick(app_ctx_t *ctx) {
-    bool active=tts_busy();
-    if (s_view!=READING || !s_text) {
-        if (active) tts_stop();
+    if (s_tts_open_player_after_load && s_view == READING && s_text) {
+        s_tts_open_player_after_load = false;
+        s_tts_reopen_path[0] = 0;
+        return tts_enter_player(ctx, false);
+    }
+    bool active = tts_busy();
+    const bool in_tts_view = s_view == TTS_PLAYER || s_view == TTS_STANDBY;
+    if ((s_view != READING && !in_tts_view) || !s_text) {
+        if (active || s_tts_active) tts_close_session(true);
         return APP_REDRAW_NONE;
     }
+
+    // 定时关闭倒计时检查。/ Check sleep-timer expiration and minute label updates.
+    if (s_tts_active && s_tts_timer_mode >= READER_TTS_TIMER_15M && s_tts_timer_mode <= READER_TTS_TIMER_60M && s_tts_timer_end_ms) {
+        if (ctx->now_ms >= s_tts_timer_end_ms) {
+            s_tts_timer_mode = READER_TTS_TIMER_OFF;
+            s_tts_timer_end_ms = 0;
+            s_tts_timer_last_min = 0;
+            if (active) s_tts_resume_offset = tts_resume_offset();
+            s_tts_paused = true;
+            s_tts_reposition_due_ms = 0;
+            s_tts_pending_restart = false;
+            tts_pause();
+            if (s_view == TTS_STANDBY) {
+                // 定时结束自动退出待机，解除保活让系统自然进入浅睡。
+                // Sleep timer expired: exit standby and stop keeping the system awake.
+                return tts_exit_standby();
+            }
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "定时关闭已到，已暂停听书");
+            s_reader_notice_until = ctx->now_ms + 2500;
+            return APP_REDRAW_PAGE;
+        }
+        if (s_view == TTS_PLAYER) {
+            int rem_min = (int)((s_tts_timer_end_ms - ctx->now_ms + 59999) / 60000);
+            if (rem_min != s_tts_timer_last_min) {
+                s_tts_timer_last_min = rem_min;
+                return APP_REDRAW_PAGE;
+            }
+        }
+    }
+
+    // 等待旧会话完全退出后执行音色切换续播或手翻防抖续播。
+    // Wait until the prior worker exits before resuming a voice change or debounced turn.
+    if (!active && s_tts_pending_restart) {
+        s_tts_pending_restart = false;
+        if (s_tts_pending_voice >= 0) {
+            tts_select_voice((unsigned)s_tts_pending_voice);
+            s_tts_pending_voice = -1;
+        }
+        if (s_tts_active && !s_tts_paused) {
+            audio_start_current(ctx, s_tts_resume_offset);
+            return s_view == TTS_STANDBY ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+        }
+    }
+    if (!active && s_tts_reposition_due_ms && ctx->now_ms >= s_tts_reposition_due_ms &&
+        !audio_turn_blocked(ctx)) {
+        s_tts_reposition_due_ms = 0;
+        if (s_tts_active && !s_tts_paused) {
+            audio_start_current(ctx, 0);
+            return s_view == TTS_STANDBY ? APP_REDRAW_NONE : APP_REDRAW_PAGE;
+        }
+    }
+
     if (!active) {
-        tts_state_t current=tts_state();
-        if (current==s_tts_last) return APP_REDRAW_NONE;
-        s_tts_last=current;
-        if (s_reader_panel==READER_PANEL_TTS) return APP_REDRAW_PAGE;
-        if (current>=TTS_BAD_TEXT) {
-            copy_text(s_reader_notice,sizeof(s_reader_notice),audio_status(current));
-            s_reader_notice_until=ctx->now_ms+3000;
+        tts_state_t current = tts_state();
+        if (current == s_tts_last) return APP_REDRAW_NONE;
+        s_tts_last = current;
+        if (s_view == TTS_STANDBY && (current == TTS_DONE || current >= TTS_BAD_TEXT)) {
+            return tts_exit_standby();
+        }
+        if (s_view == TTS_PLAYER) {
+            if (s_tts_subsheet == READER_TTS_SHEET_NONE &&
+                current != TTS_KEY_ERROR && current != TTS_LIMIT_ERROR)
+                return tts_player_partial_sync(ctx);
+            return APP_REDRAW_PAGE;
+        }
+        if (current >= TTS_BAD_TEXT) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), reader_tts_status_text(current, false));
+            s_reader_notice_until = ctx->now_ms + 3000;
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        }
+        if (s_tts_active) {
             invalidate_prep();
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
-    if (s_reader_session.position.chapter!=s_audio_chapter ||
-        s_reader_session.position.page!=s_audio_page || book_layout_generation()!=s_audio_layout) {
-        tts_stop();
+
+    // 播放期间刷新悬浮球/播放器状态（例如 WAIT_WIFI -> LOADING -> PLAYING）。
+    tts_state_t live_st = tts_state();
+    bool state_changed = live_st != s_tts_last;
+    if (state_changed) s_tts_last = live_st;
+
+    if (live_st == TTS_STOPPING) return APP_REDRAW_NONE;
+    if (!audio_layout_matches()) {
+        // 排版或章节变化时从稳定后的新页续播。/ Resume after a new chapter or changed layout settles.
+        s_tts_resume_offset = 0;
+        tts_pause();
+        s_tts_reposition_due_ms = ctx->now_ms + 400;
         return APP_REDRAW_NONE;
     }
-    if (tts_state()==TTS_STOPPING) return APP_REDRAW_NONE;
-    ctx->user_activity=true;
+    const bool due = tts_turn_due();
+    if (due && audio_turn_blocked(ctx)) {
+        // 长时间无法确认页界时允许系统空闲，禁用自动锁屏时也释放外放和网络。
+        // A blocked turn must not renew idle time. Release audio and Wi-Fi even with auto-lock disabled.
+        if (!s_tts_turn_deadline_ms) s_tts_turn_deadline_ms = ctx->now_ms + 30000;
+        if (ctx->now_ms >= s_tts_turn_deadline_ms) return audio_pause_blocked();
+        return APP_REDRAW_NONE;
+    }
+    s_tts_turn_deadline_ms = 0;
+    ctx->user_activity = true;
     reader_auto_turn_stop();
-    if (!tts_turn_due() || ctx->consumed || (ctx->touch && ctx->touch->touched) ||
-        s_dictionary_selection.active || s_dictionary_view.open || s_clear_confirm ||
-        s_landscape_notice_open || s_reader_slider>=0 || s_chapter_scrubber_dragging) return APP_REDRAW_NONE;
-    reader_panel_t panel=s_reader_panel;
-    if (panel!=READER_PANEL_NONE && panel!=READER_PANEL_TTS &&
-        panel!=READER_PANEL_MORE && panel!=READER_PANEL_TOOLS) return APP_REDRAW_NONE;
-    // 只有播到页尾才走正常翻页与进度保存；不能由下载完成驱动。
-    // Only a played boundary commits a turn and progress, never completion of a download.
-    s_audio_step=AUDIO_ADVANCING;
-    app_redraw_t redraw=turn_page(ctx,1);
-    const bool moved=s_audio_step==AUDIO_MOVED;
-    s_audio_step=AUDIO_MANUAL;
-    if (s_view!=READING || !s_text) { tts_stop(); return redraw; }
-    if (moved) audio_follow_page(false);
-    else if (s_reader_controller.hidden.direction) s_audio_layout=book_layout_generation();
-    else tts_finish_book();
-    if (panel!=READER_PANEL_NONE) {
-        s_reader_panel=panel;
+    if (state_changed && s_view != TTS_STANDBY && !due) {
+        if (s_view == TTS_PLAYER) {
+            return s_tts_subsheet == READER_TTS_SHEET_NONE ? tts_player_partial_sync(ctx) : APP_REDRAW_PAGE;
+        }
+        if (s_view == READING && s_tts_active && s_reader_panel == READER_PANEL_NONE) {
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        }
+    }
+    if (!due) return APP_REDRAW_NONE;
+    reader_panel_t panel = s_reader_panel;
+
+    // 播到页尾触发翻页；若遇到纯插图页则向后自动跳过，若设为「读完本章」且跨章则停播。
+    // Commit turn at page boundary; skip image-only pages and honor end-of-chapter timer.
+    const size_t before_chapter = s_reader_session.position.chapter;
+    s_tts_float_expanded = false;
+    s_audio_step = AUDIO_ADVANCING;
+    app_redraw_t redraw = turn_page(ctx, 1);
+    audio_step_t step = s_audio_step;
+    s_audio_step = AUDIO_MANUAL;
+    if ((s_view != READING && s_view != TTS_PLAYER && s_view != TTS_STANDBY) || !s_text) {
+        tts_close_session(true);
+        return redraw;
+    }
+    if (step == AUDIO_MOVED && s_tts_timer_mode == READER_TTS_TIMER_CHAPTER &&
+        s_reader_session.position.chapter != before_chapter) {
+        s_tts_timer_mode = READER_TTS_TIMER_OFF;
+        s_tts_paused = true;
+        s_tts_resume_offset = 0;
+        tts_pause();
+        if (s_view == TTS_STANDBY) return tts_exit_standby();
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "本章朗读完毕，已定时停止");
+        s_reader_notice_until = ctx->now_ms + 2500;
+        return APP_REDRAW_PAGE;
+    }
+    if (step == AUDIO_MOVED) step = tts_skip_blank_pages(ctx);
+    if (step == AUDIO_MOVED) {
+        audio_follow_page_at(false, 0);
+    } else if (step == AUDIO_ADVANCING && s_reader_controller.hidden.direction) {
+        s_audio_layout = book_layout_generation();
+    } else if (step == AUDIO_EDGE) {
+        tts_finish_book();
+    } else {
+        // 切片或候选页准备失败时保留断点，不宣告书末。/ Pause on a refused turn without reporting EOF.
+        return audio_pause_blocked();
+    }
+    if (s_view == TTS_STANDBY) return APP_REDRAW_NONE;
+    if (s_view == TTS_PLAYER) return APP_REDRAW_PAGE;
+    if (panel != READER_PANEL_NONE) {
+        s_reader_panel = panel;
         invalidate_prep();
         return APP_REDRAW_PAGE;
     }
@@ -7448,27 +8017,6 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         invalidate_prep();
         return APP_REDRAW_PAGE;
     }
-#ifdef MOGO_TTS
-    if (s_reader_panel == READER_PANEL_TTS) {
-        unsigned old_volume=tts_volume();
-        if (!audio_tap(x,y)) return APP_REDRAW_NONE;
-        // 调音只重画该行，避免外放期间触发整页刷新。/ Keep volume changes local during playback.
-        if (old_volume!=tts_volume() && !s_reader_notice[0] &&
-            display_orientation_get()==DISPLAY_ORIENTATION_PORTRAIT) {
-            s_area=(EpdRect){24,862,636,96};
-            lock_draw();
-            const app_panel_font_t font=app_font_begin_reader_panel();
-            ui_fill_rect_fast(s_area,UI_GRAY_WHITE,ctx->fb);
-            draw_audio_level(ctx->fb);
-            app_font_end_reader_panel(font);
-            unlock_draw();
-            s_reader_slider_feedback_pending=true;
-            return APP_REDRAW_AREA;
-        }
-        invalidate_prep();
-        return APP_REDRAW_PAGE;
-    }
-#endif
     if (s_reader_panel == READER_PANEL_MORE) {
         if (y < reader_more_top()) s_reader_panel = READER_PANEL_NONE;
         else if (ui_rect_hit(reader_sheet_back_rect(reader_more_top()), x, y)) s_reader_panel = READER_PANEL_TOOLS;
@@ -7482,10 +8030,8 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         else if (reader_night_switch_visible() && ui_rect_hit(reader_more_rect(2), x, y)) return reader_night_toggle(ctx);
 #endif
 #ifdef MOGO_TTS
-        else if (ui_rect_hit(reader_more_rect(reader_more_rows()-1),x,y)) {
-            reader_auto_turn_stop();
-            s_reader_panel=READER_PANEL_TTS;
-            s_tts_last=tts_state();
+        else if (ui_rect_hit(reader_more_rect(reader_more_rows()-1), x, y)) {
+            return tts_enter_player(ctx, false);
         }
 #endif
         else return APP_REDRAW_NONE;
@@ -8662,6 +9208,14 @@ static void on_enter(app_ctx_t* ctx) {
                  s_cache_shelf_style == app_settings_shelf_style() &&
                  s_store_revision == book_store_revision() && s_collection_backup_revision==book_collection_backup_revision();
     s_scan_pending = !reuse;
+#ifdef MOGO_TTS
+    if (app_transfer_take_tts_setup_saved() && s_tts_reopen_path[0]) {
+        app_book_request_open(s_tts_reopen_path);
+        s_tts_open_player_after_load = true;
+    } else {
+        s_tts_open_player_after_load = false;
+    }
+#endif
     if (reuse) {
         refresh_cached_progress(ctx);
         refresh_search_matches();
@@ -8673,7 +9227,11 @@ static void on_enter(app_ctx_t* ctx) {
         // 已指定文件可直接打开；书架目录留到真正进入书架时再扫描。
         // Open a requested file directly; scan the shelf only when it is actually shown.
         if (open_requested_book(ctx)) {
-            if (s_view == READING) s_scan_pending = false;
+            if (s_view == READING
+#ifdef MOGO_TTS
+                || s_view == TTS_PLAYER
+#endif
+            ) s_scan_pending = false;
             else if (media_err == ESP_ERR_NOT_FINISHED) board_sd_start_probe();
             return;
         }
@@ -8690,7 +9248,7 @@ static void on_enter(app_ctx_t* ctx) {
 }
 static void book_on_exit(app_ctx_t* ctx) {
 #ifdef MOGO_TTS
-    tts_stop();
+    tts_close_session(true);
 #endif
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
     if (s_text && (s_view == READING || s_view == TOC)) reader_perf_request("close_exit");
@@ -8741,7 +9299,8 @@ static void book_on_exit(app_ctx_t* ctx) {
 // Stop old-card handles and font preparation before the loop switches to the builtin font.
 static void book_on_media_lost(app_ctx_t* ctx) {
 #ifdef MOGO_TTS
-    tts_stop();
+    tts_close_session(true);
+    if (s_view == TTS_PLAYER || s_view == TTS_STANDBY) s_view = SHELF;
 #endif
     reader_open_finish_pending(ctx, false);
     book_ticket_set_live(NULL);
@@ -9240,6 +9799,60 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
         return ev->type == UI_GESTURE_TAP && ui_rect_hit(open_error_button(), ev->x0, ev->y0)
             ? reader_open_cancel(ctx) : APP_REDRAW_NONE;
     }
+#ifdef MOGO_TTS
+    if (s_view == TTS_STANDBY) return APP_REDRAW_NONE;
+    if (s_view == TTS_PLAYER) {
+        if (ev->type == UI_GESTURE_TAP) return tts_player_tap(ctx, ev->x0, ev->y0);
+        return APP_REDRAW_NONE;
+    }
+    if (s_view == READING && s_tts_active && s_reader_panel == READER_PANEL_NONE &&
+        !s_dictionary_view.open && !s_dictionary_selection.active && !s_landscape_notice_open) {
+        reader_tts_float_hit_t fh = reader_tts_float_hit(READER_WIDTH, READER_HEIGHT, s_tts_float_expanded, ev->x0, ev->y0);
+        if (fh != READER_TTS_FLOAT_MISS) {
+            if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+            if (fh == READER_TTS_FLOAT_TOGGLE || fh == READER_TTS_FLOAT_OUTSIDE ||
+                fh == READER_TTS_FLOAT_PLAY_PAUSE || fh == READER_TTS_FLOAT_CLOSE) {
+                // 展开/收起/操作时先重绘底层正文帧再对「半圆 ∪ 胶囊」区域做 GL16 局刷，彻底消除半圆与胶囊重叠残影且不闪全屏。
+                // Repaint underlying body frame before GL16 partial refresh of (tab U capsule) to prevent overlap with zero flash.
+                const size_t before_ch = s_reader_session.position.chapter;
+                const size_t before_pg = s_reader_session.position.page;
+                if (fh == READER_TTS_FLOAT_TOGGLE) {
+                    s_tts_float_expanded = true;
+                } else if (fh == READER_TTS_FLOAT_OUTSIDE) {
+                    s_tts_float_expanded = false;
+                } else if (fh == READER_TTS_FLOAT_PLAY_PAUSE) {
+                    s_tts_float_expanded = false;
+                    (void)tts_toggle_play_pause(ctx);
+                    if (ctx->request_app) return APP_REDRAW_NONE;
+                    invalidate_prep();
+                    if (before_ch != s_reader_session.position.chapter ||
+                        before_pg != s_reader_session.position.page)
+                        return APP_REDRAW_PAGE;
+                } else {
+                    tts_close_session(true);
+                    invalidate_prep();
+                }
+                EpdRect dirty = ui_rect_union(
+                    reader_tts_float_tab_rect(READER_WIDTH, READER_HEIGHT),
+                    reader_tts_float_capsule_rect(READER_WIDTH, READER_HEIGHT));
+                if (dirty.x > 2) { dirty.x -= 2; dirty.width += 2; }
+                if (dirty.y > 2) { dirty.y -= 2; dirty.height += 4; }
+                if (dirty.x + dirty.width > READER_WIDTH) dirty.width = READER_WIDTH - dirty.x;
+                if (dirty.y + dirty.height > READER_HEIGHT) dirty.height = READER_HEIGHT - dirty.y;
+                lock_draw();
+                draw_reader_frame(ctx->fb, s_reader_session.position.page, NULL);
+                unlock_draw();
+                s_area = dirty;
+                s_tts_partial_rects[0] = dirty;
+                s_tts_partial_count = 1;
+                return APP_REDRAW_AREA;
+            }
+            if (fh == READER_TTS_FLOAT_PLAYER) {
+                return tts_enter_player(ctx, false);
+            }
+        }
+    }
+#endif
     if (s_reader_slider >= 0 || ev->type == UI_GESTURE_PRESS) {
         bool handled;
         const app_redraw_t redraw = reader_slider_gesture(ctx, ev, &handled);
@@ -9540,6 +10153,12 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
             if (!app_book_reader_body_visible() || !reader_night_switch_visible()) return APP_REDRAW_NONE;
             return reader_night_toggle(ctx);
 #endif
+#ifdef MOGO_TTS
+        case APP_READER_KEY_TTS:
+            if (!s_text) return APP_REDRAW_NONE;
+            if (!s_tts_active) return tts_enter_player(ctx, false);
+            return tts_toggle_play_pause(ctx);
+#endif
         case APP_READER_KEY_FRONTLIGHT: {
             // 前光开关只驱动灯，不重画正文；无前光的板保持不操作。
             // The frontlight toggle only drives the light without repainting the body; boards
@@ -9670,6 +10289,12 @@ bool app_book_power_short_turns_page(void) {
 }
 
 static app_redraw_t on_power_short(app_ctx_t* ctx) {
+#ifdef MOGO_TTS
+    if (s_view == TTS_STANDBY) return tts_exit_standby();
+    if (s_view == TTS_PLAYER && tts_busy()) return tts_enter_standby();
+    if (s_view == READING && s_tts_active && tts_busy() && !app_book_power_short_turns_page())
+        return tts_enter_standby();
+#endif
     if (s_dictionary_selection.active) { dictionary_cancel(); return APP_REDRAW_NONE; }
     if (!app_book_power_short_turns_page()) return APP_REDRAW_NONE;
     s_stats_activity_ms = ctx->now_ms;
@@ -9721,6 +10346,9 @@ static bool share_top_edge_tap(const app_ctx_t *ctx) {
 }
 static bool screen_touch_disabled(app_ctx_t *ctx) {
     (void)ctx;
+#ifdef MOGO_TTS
+    if (s_view == TTS_STANDBY) return true;
+#endif
     return s_view == READING && app_settings_reader_touch_disabled();
 }
 // 仅在阅读插图页保留非黑等灰保护；阅读背景正文（内置方格/点阵与自定义图片）关闭面板或
@@ -9776,6 +10404,16 @@ app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t acti
         reader_key_action(ctx, action) : APP_REDRAW_NONE;
 }
 static app_redraw_t reader_volume_tick(app_ctx_t *ctx) {
+#ifdef MOGO_TTS
+    // 听书期间（独立播放器、防误触待机及正文跟读）默认启用侧边上下音量实体键调节外放音量。
+    // During active TTS (player, standby or body follow), side volume keys adjust speaker volume by default.
+    if (s_view == TTS_PLAYER || s_view == TTS_STANDBY || (s_view == READING && s_tts_active)) {
+        int dir = reader_volume_poll(ctx->now_ms, true, false);
+        if (!dir) return APP_REDRAW_NONE;
+        ctx->user_activity = true;
+        return tts_adjust_volume_action(ctx, dir < 0);
+    }
+#endif
     bool locked_reader = s_view == READING && app_settings_reader_touch_disabled() && !s_landscape_notice_open;
     const bool enabled=app_settings_reader_volume_turn() &&
         (locked_reader || app_book_reader_body_visible() || s_dictionary_selection.active);
@@ -9784,10 +10422,22 @@ static app_redraw_t reader_volume_tick(app_ctx_t *ctx) {
     s_stats_activity_ms=ctx->now_ms;
     return turn_page(ctx,dir);
 }
-bool app_book_reader_keys_active(void) { return s_view == READING; }
+bool app_book_reader_keys_active(void) {
+    return s_view == READING
+#ifdef MOGO_TTS
+        || s_view == TTS_PLAYER || s_view == TTS_STANDBY
+#endif
+    ;
+}
 
 app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
     if (!app_book_reader_keys_active() || s_open_error[0]) return APP_REDRAW_NONE;
+#ifdef MOGO_TTS
+    if (s_view == TTS_PLAYER || s_view == TTS_STANDBY) {
+        ctx->user_activity = true;
+        return tts_handle_key_gesture(ctx, key, gesture);
+    }
+#endif
     const app_reader_key_action_t action = app_settings_key_binding(key, gesture);
     ctx->user_activity = true;
     s_stats_activity_ms = ctx->now_ms;
@@ -10068,7 +10718,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
 }
 static void before_lock(app_ctx_t* ctx) {
 #ifdef MOGO_TTS
-    tts_stop();
+    tts_close_session(true);
+    if (s_view == TTS_PLAYER || s_view == TTS_STANDBY) set_reader_view(s_text ? READING : SHELF);
 #endif
     reader_auto_turn_stop();
     if (s_view == OPENING) return;
@@ -10146,6 +10797,11 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
         ((s_view == SHELF || s_view == BULK) && s_initials_open && y >= UI_SHELF_INITIALS_TOP) ||
         (s_view == TOC && toc_tabs_locked()) ||
         (s_view == READING && s_landscape_notice_open) ||
+#ifdef MOGO_TTS
+        s_view == TTS_PLAYER || s_view == TTS_STANDBY ||
+        (s_view == READING && s_tts_active && s_reader_panel == READER_PANEL_NONE &&
+         reader_tts_float_hit(READER_WIDTH, READER_HEIGHT, s_tts_float_expanded, x, y) != READER_TTS_FLOAT_MISS) ||
+#endif
         (s_view == READING && s_reader_panel == READER_PANEL_TOOLS && ui_rect_hit(reader_chapter_float_rect(), x, y)) ||
         (s_view == SHELF && book_shelf_categories_menu_is_open(&s_shelf_categories))) return APP_HORIZONTAL_BLOCK;
     if (s_view == TOC) return APP_HORIZONTAL_TABS;
@@ -10194,6 +10850,16 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
         s_reader_panel = s_text ? READER_PANEL_TOOLS : READER_PANEL_NONE;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
+#ifdef MOGO_TTS
+    if (s_view == TTS_STANDBY) return (app_back_result_t){APP_REDRAW_NONE, false};
+    if (s_view == TTS_PLAYER) {
+        if (s_tts_subsheet != READER_TTS_SHEET_NONE) {
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            return (app_back_result_t){APP_REDRAW_PAGE, true};
+        }
+        return (app_back_result_t){tts_return_to_body(ctx), true};
+    }
+#endif
     if (s_view == CATEGORIES && s_category_ui.command != CATEGORY_IDLE) return (app_back_result_t){APP_REDRAW_NONE, false};
     if (s_view != READING) return (app_back_result_t){shelf_back_level(ctx), true};
     s_reader_slider = -1;
@@ -10224,9 +10890,6 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             if (!reader_presets_back()) s_reader_panel = READER_PANEL_FONT_SETTINGS;
             break;
         case READER_PANEL_STATS_RECENT: s_reader_panel = READER_PANEL_STATS; break;
-#ifdef MOGO_TTS
-        case READER_PANEL_TTS: s_reader_panel = tts_busy() ? READER_PANEL_NONE : READER_PANEL_MORE; break;
-#endif
         case READER_PANEL_STATS: s_reader_panel = READER_PANEL_MORE; break;
         case READER_PANEL_BACKGROUND:
             ui_reader_bg_sheet_close();
@@ -10244,6 +10907,11 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
 static int buffered_turn_direction(const ui_gesture_event_t *ev) {
     if (!app_book_reader_body_visible() || s_dictionary_view.open || s_scan_pending ||
         app_settings_reader_touch_disabled()) return 0;
+#ifdef MOGO_TTS
+    if (s_tts_active && (s_tts_float_expanded ||
+        reader_tts_float_hit(READER_WIDTH, READER_HEIGHT, false, ev->x0, ev->y0) != READER_TTS_FLOAT_MISS))
+        return 0;
+#endif
     const app_reader_tap_mode_t mode = app_settings_reader_tap_mode();
     EpdRect area = body_rect();
     const bool tap = ev->type == UI_GESTURE_TAP;
@@ -10271,11 +10939,15 @@ static int buffered_turn_direction(const ui_gesture_event_t *ev) {
 }
 
 static uint32_t touch_scope(void) {
-    return (uint32_t)s_view | ((uint32_t)s_reader_panel << 8) |
+    uint32_t scope = (uint32_t)s_view | ((uint32_t)s_reader_panel << 8) |
            (s_clear_confirm << 16) | (s_batch_confirm << 17) | (s_delete_confirm << 18) |
            (s_landscape_notice_open << 19) | (s_dictionary_view.open << 20) |
            (s_initials_open << 21) | (s_shelf_selecting << 22) | ((s_open_error[0] != 0) << 23) |
            ((uint32_t)s_category_ui.screen << 24);
+#ifdef MOGO_TTS
+    scope ^= ((uint32_t)s_tts_subsheet << 27) | ((uint32_t)s_tts_float_expanded << 29);
+#endif
+    return scope;
 }
 
 static int keyboard_top(void) {

@@ -77,6 +77,14 @@ static void test_directory_upload(void) {
     for (const char **p = (const char *[]){"%2E%2E/x", "books/../x", "%2Fetc/x", "books/%00x", "x%5Cy", "x/", "books//x", "x%3Ay", NULL}; *p; ++p)
         assert(!sd_decode_relative(*p, relative, false));
     assert(sd_decode_relative("", relative, true) && !sd_decode_relative("", relative, false));
+    for (const char **p = (const char *[]){"mimo.key","MIMO.KEY","mi%6Do%2ekey","mimo.key.tmp",
+                                           "MIMOKE~1.TMP","MiM~abcd.tmp","mimo.key/inside",NULL}; *p; ++p)
+        assert(!sd_decode_relative(*p, relative, false));
+    assert(sd_relative_valid("books/mimo.key", false));
+    assert(sd_relative_valid("mimo.key.txt", false));
+    assert(sd_relative_valid("ordinary.tmp", false));
+    assert(upload_directory_file(root, "Mimo.Key", 4, 4, true, buf, sizeof(buf), receive,
+                                 NULL, NULL, change_callback).status == 400);
     char long_path[240];
     memcpy(long_path, "books/", 6);
     memset(long_path + 6, 'a', 233);

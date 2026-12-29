@@ -20,10 +20,17 @@ with tempfile.TemporaryDirectory(prefix="mogo-tts-") as tmp:
     obj = work / "cjson.o"
     subprocess.run(flags[:-1] + ["-Wno-deprecated-declarations", "-c", json_dir + "/cJSON.c", "-o", obj],
                    cwd=ROOT, env=env, check=True, timeout=25)
+    key_file = str(work / "mimo.key")
+    key_tmp = str(work / "mimo.key.tmp")
     for name, extra in (
         ("audio", []),
         ("session", ["-Icomponents/board_support/include", "-pthread", "main/services/tts/tts.c"]),
-        ("provider", ["-DCONFIG_MBEDTLS_DYNAMIC_BUFFER=1", "-I" + json_dir, str(obj), "main/services/tts/tts_provider.c"]),
+        ("provider", [
+            "-DCONFIG_MBEDTLS_DYNAMIC_BUFFER=1",
+            f'-DTTS_KEY_FILE_PATH="{key_file}"',
+            f'-DTTS_KEY_TMP_PATH="{key_tmp}"',
+            "-I" + json_dir, str(obj), "main/services/tts/tts_provider.c",
+        ]),
     ):
         exe = work / name
         includes = ["-Itools/tts/stubs"] if name == "session" else []

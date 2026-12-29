@@ -697,6 +697,7 @@ const char *reader_controls_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_SCREENSHOT] = "截屏",
         [APP_READER_KEY_LOCK] = "锁屏",
         [APP_READER_KEY_NIGHT] = "夜间模式",
+        [APP_READER_KEY_TTS] = "听书",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -766,6 +767,9 @@ static const app_reader_key_action_t s_reader_key_order[] = {
 #if MOGO_READER_NIGHT_27
     APP_READER_KEY_NIGHT,
 #endif
+#ifdef MOGO_TTS
+    APP_READER_KEY_TTS,
+#endif
     APP_READER_KEY_NONE, APP_READER_KEY_LOCK,
 };
 #define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
@@ -775,7 +779,8 @@ static int reader_key_action_count(unsigned tab) {
 }
 int reader_controls_key_picker_top(unsigned tab) {
     if (tab>=READER_KEY_TABS) return UI_LOCK_HEIGHT/2;
-    return UI_LOCK_HEIGHT / 2 - (reader_key_action_count(tab) > 12 ? 56 : 0);
+    const int count = reader_key_action_count(tab);
+    return UI_LOCK_HEIGHT / 2 - (count > 14 ? 128 : count > 12 ? 56 : 0);
 }
 // 同一矩形用于绘制与点击；分组留白和列间距不接受点击。
 // Share paint and hit bounds; gutters and group spacing are not tap targets.

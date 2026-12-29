@@ -51,6 +51,9 @@
 #include "time_service.h"
 #include "haptics.h"
 #include "settings.h"
+#ifdef MOGO_TTS
+#include "services/tts/tts.h"
+#endif
 #include "sleep.h"
 #include "ttf_font.h"
 #include "usb_storage.h"
@@ -142,6 +145,9 @@ void app_main(void) {
 #endif
     ESP_LOGI(TAG, "startup reset=%d stack=%u", (int)reset, (unsigned)uxTaskGetStackHighWaterMark(NULL));
     app_settings_init();
+#ifdef MOGO_TTS
+    tts_set_defaults(app_settings_tts_voice(), app_settings_tts_volume());
+#endif
     mm_init();
     mm_set_clean_callback(app_lifecycle_memory_clean);
     // 在大缓冲和字体之前读取小型锁屏设置；读取失败不阻塞，之后的检查仍可重试。

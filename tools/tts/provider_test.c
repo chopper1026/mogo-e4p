@@ -11,7 +11,7 @@
 
 static struct FakeHttp {
     esp_http_client_config_t cfg;
-    int status, opens, closes, step, stalls, posts;
+    int status, opens, closes, step, stalls, posts, read_ms;
     size_t used;
     bool stop, cancel_on_read, slow, auth;
     const char *mime,*wire,*voice;
@@ -72,12 +72,16 @@ int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c) {
     return 0;
 }
 int esp_http_client_get_status_code(esp_http_client_handle_t c) { return c->status; }
-int esp_http_client_set_timeout_ms(esp_http_client_handle_t c,int n) { assert(c && n>0);return ESP_OK; }
+int esp_http_client_set_timeout_ms(esp_http_client_handle_t c,int n) {
+    assert(c && n>0 && n<=500);
+    c->read_ms=n;
+    return ESP_OK;
+}
 int esp_http_client_read(esp_http_client_handle_t c,char *buf,int n) {
     assert(n>0 && n<=4096);
     if (c->used && c->stalls>0) {
         --c->stalls;
-        c->now+=2500000;
+        c->now+=c->read_ms*1000;
         return -ESP_ERR_HTTP_EAGAIN;
     }
     if (n>c->step) n=c->step;
@@ -122,8 +126,8 @@ int main(void) {
     reset(GOOD); http.stop=true;check(0,TTS_FETCH_FAILED);assert(!http.opens);
     reset(GOOD); http.cancel_on_read=true;check(0,TTS_FETCH_FAILED);
     reset(GOOD); http.slow=true;check(0,TTS_FETCH_TIMEOUT);
-    reset(GOOD); http.stalls=2;check(0,TTS_FETCH_OK);assert(http.posts==1);
-    reset(GOOD); http.stalls=5;check(0,TTS_FETCH_TIMEOUT);assert(http.posts==1);
+    reset(GOOD); http.stalls=24;check(0,TTS_FETCH_OK);assert(http.posts==1);
+    reset(GOOD); http.stalls=25;check(0,TTS_FETCH_TIMEOUT);assert(http.posts==1);
     reset(GOOD); clip.stream=NULL;check(0,TTS_FETCH_FAILED);assert(!http.opens);
     reset(GOOD); http.status=504;check(0,TTS_FETCH_TIMEOUT);
     for (int i=0;i<100;i++) {
@@ -161,6 +165,44 @@ int main(void) {
     clip.context=&http;
     check(0,TTS_FETCH_OK);
     assert(!clip.size && samples==tts_sample_count(3074) && early>0);
+    // 真机会复用行缓存，验证奇数字节尾部跨长行后仍完整。/ Exercise the shared device buffer across an odd tail.
+    strcpy(longline,START "AQ==" END START);
+    size_t prefix=strlen(longline);
+    memset(longline+prefix,'A',130000);
+    strcpy(longline+prefix+130000,END START "Ag==" END STOP DONE);
+    reset(longline);
+    http.step=4096;
+    clip.data=workspace.workspace;
+    clip.capacity=sizeof(workspace.workspace);
+    clip.sink=streaming_pcm;
+    clip.context=&http;
+    samples=early=0;
+    check(0,TTS_FETCH_OK);
+    assert(!clip.size && samples==tts_sample_count(97502));
     free(longline);
-    puts("MiMo nine voices and SSE tests PASS");
+
+    // 密钥清洗、脱敏、原子保存与删除测试。/ Key sanitize, mask, atomic save and delete tests.
+    char cleaned[TTS_KEY_BYTES];
+    char masked[TTS_KEY_MASK_BYTES];
+    assert(tts_key_sanitize("  Bearer sk-abc123456789xyz \r\n", 30, cleaned));
+    assert(!strcmp(cleaned, "sk-abc123456789xyz"));
+    assert(tts_key_mask(cleaned, masked) && !strcmp(masked, "sk-****9xyz"));
+    assert(!tts_key_sanitize("bad-key-12345678", 16, cleaned));
+    assert(!tts_key_sanitize("sk-short", 8, cleaned));
+    assert(!tts_key_sanitize("sk-invalid key!", 15, cleaned));
+    assert(!tts_key_configured(masked) && !masked[0]);
+    assert(tts_key_save("  bearer sk-firstKey987654  \n", 29, masked));
+    assert(!strcmp(masked, "sk-****7654"));
+    assert(tts_key_configured(masked) && !strcmp(masked, "sk-****7654"));
+    assert(tts_load_key(cleaned) && !strcmp(cleaned, "sk-firstKey987654"));
+    // 覆盖已有文件。/ Overwrite an existing key file cleanly.
+    assert(tts_key_save("sk-secondKey1234", 16, masked));
+    assert(!strcmp(masked, "sk-****1234"));
+    assert(tts_load_key(cleaned) && !strcmp(cleaned, "sk-secondKey1234"));
+    tts_clear_key(cleaned);
+    assert(tts_key_delete());
+    assert(!tts_key_configured(masked));
+    assert(tts_key_delete());
+
+    puts("MiMo nine voices, SSE and key store tests PASS");
 }

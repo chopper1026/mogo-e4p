@@ -9,8 +9,18 @@
 #include <stdlib.h>
 #include <strings.h>
 #include <string.h>
+#include <errno.h>
+#include <unistd.h>
 
-enum { MAX_TEXT = TTS_PHRASE_BYTES, CONNECT_MS = 10000, READ_MS = 2500, MAX_IDLE_US = 10000000 };
+#ifndef TTS_KEY_FILE_PATH
+#define TTS_KEY_FILE_PATH "/sdcard/mimo.key"
+#endif
+#ifndef TTS_KEY_TMP_PATH
+#define TTS_KEY_TMP_PATH "/sdcard/mimo.key.tmp"
+#endif
+
+// 缩短流读取的取消检查间隔，保留整体空闲预算。/ Check cancellation sooner without shortening the idle budget.
+enum { MAX_TEXT = TTS_PHRASE_BYTES, CONNECT_MS = 10000, READ_MS = 400, MAX_IDLE_US = 10000000 };
 static const char *const names[] = {"茉莉","冰糖","苏打","白桦","Chloe","Mia","Milo","Dean","默认"};
 size_t tts_voice_count(void) { return sizeof(names)/sizeof(*names); }
 const char *tts_voice_label(size_t index) {
@@ -22,19 +32,98 @@ void tts_clear_key(char key[TTS_KEY_BYTES]) {
     for (size_t i=0; i<TTS_KEY_BYTES; ++i) p[i]=0;
 }
 
+static bool key_chars_valid(const char *key, size_t n) {
+    return n >= 11 && n < TTS_KEY_BYTES && !memcmp(key, "sk-", 3) &&
+           strspn(key, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") == n;
+}
+
+bool tts_key_sanitize(const char *raw, size_t raw_len, char out[TTS_KEY_BYTES]) {
+    if (!out) return false;
+    tts_clear_key(out);
+    if (!raw || !raw_len) return false;
+    size_t start = 0, end = raw_len;
+    while (start < end && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n'))
+        ++start;
+    while (end > start && (raw[end - 1] == ' ' || raw[end - 1] == '\t' || raw[end - 1] == '\r' || raw[end - 1] == '\n'))
+        --end;
+    // 兼容用户误复制 "Bearer sk-..." 的情况。/ Strip an accidental "Bearer " prefix.
+    if (end - start >= 7 && !strncasecmp(raw + start, "bearer", 6) &&
+        (raw[start + 6] == ' ' || raw[start + 6] == '\t')) {
+        start += 7;
+        while (start < end && (raw[start] == ' ' || raw[start] == '\t')) ++start;
+    }
+    size_t n = end - start;
+    if (n < 11 || n >= TTS_KEY_BYTES) return false;
+    memcpy(out, raw + start, n);
+    out[n] = 0;
+    if (key_chars_valid(out, n)) return true;
+    tts_clear_key(out);
+    return false;
+}
+
+bool tts_key_mask(const char *key, char out[TTS_KEY_MASK_BYTES]) {
+    if (!out) return false;
+    out[0] = 0;
+    if (!key) return false;
+    size_t n = strlen(key);
+    if (!key_chars_valid(key, n)) return false;
+    snprintf(out, TTS_KEY_MASK_BYTES, "sk-****%s", key + (n - 4));
+    return true;
+}
+
 bool tts_load_key(char key[TTS_KEY_BYTES]) {
     tts_clear_key(key);
-    FILE *f = fopen("/sdcard/mimo.key","rb");
+    FILE *f = fopen(TTS_KEY_FILE_PATH, "rb");
     if (!f) return false;
-    size_t n = fread(key,1,TTS_KEY_BYTES,f);
+    size_t n = fread(key, 1, TTS_KEY_BYTES, f);
     bool ok = !ferror(f) && n < TTS_KEY_BYTES;
     fclose(f);
-    while (n && (key[n-1]=='\r' || key[n-1]=='\n')) key[--n]=0;
-    if (ok && n>=11 && !memcmp(key,"sk-",3) &&
-        strspn(key,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")==n)
-        return true;
+    while (n && (key[n - 1] == '\r' || key[n - 1] == '\n')) key[--n] = 0;
+    if (ok && key_chars_valid(key, n)) return true;
     tts_clear_key(key);
     return false;
+}
+
+bool tts_key_configured(char masked_out[TTS_KEY_MASK_BYTES]) {
+    if (masked_out) masked_out[0] = 0;
+    char key[TTS_KEY_BYTES];
+    bool ok = tts_load_key(key);
+    if (ok && masked_out) ok = tts_key_mask(key, masked_out);
+    tts_clear_key(key);
+    return ok;
+}
+
+bool tts_key_save(const char *raw, size_t raw_len, char masked_out[TTS_KEY_MASK_BYTES]) {
+    if (masked_out) masked_out[0] = 0;
+    char key[TTS_KEY_BYTES];
+    if (!tts_key_sanitize(raw, raw_len, key)) return false;
+    size_t n = strlen(key);
+    bool saved = false;
+    FILE *f = fopen(TTS_KEY_TMP_PATH, "wb");
+    if (f) {
+        bool wrote = fwrite(key, 1, n, f) == n && fputc('\n', f) == '\n' && fflush(f) == 0;
+        int fd = fileno(f);
+        if (wrote && fd >= 0) wrote = fsync(fd) == 0;
+        if (fclose(f) != 0) wrote = false;
+        if (wrote) {
+            if (rename(TTS_KEY_TMP_PATH, TTS_KEY_FILE_PATH) == 0) {
+                saved = true;
+            } else {
+                // FatFs 目标文件已存在时 rename 会失败，先删旧文件再改名。
+                // FatFs rejects rename over an existing destination; unlink before retrying.
+                (void)unlink(TTS_KEY_FILE_PATH);
+                saved = rename(TTS_KEY_TMP_PATH, TTS_KEY_FILE_PATH) == 0;
+            }
+        }
+        if (!saved) (void)unlink(TTS_KEY_TMP_PATH);
+    }
+    if (saved && masked_out) (void)tts_key_mask(key, masked_out);
+    tts_clear_key(key);
+    return saved;
+}
+
+bool tts_key_delete(void) {
+    return unlink(TTS_KEY_FILE_PATH) == 0 || errno == ENOENT;
 }
 
 typedef struct {
@@ -127,8 +216,8 @@ static bool consume_line(stream_t *s) {
 static tts_fetch_result_t read_stream(esp_http_client_handle_t c,stream_t *s,int64_t deadline,
                                       bool (*cancelled)(void)) {
     tts_stream_buffer_t *buf=s->out->stream;
-    s->line=buf->line;
-    size_t budget=(s->out->sink ? 64u*48000u : s->out->capacity)*2+sizeof(buf->line);
+    s->line=(char *)buf->workspace+TTS_CARRY_BYTES;
+    size_t budget=(s->out->sink ? 64u*48000u : s->out->capacity)*2+TTS_LINE_BYTES;
     int64_t idle=esp_timer_get_time()+MAX_IDLE_US;
     while (!cancelled() && !s->done) {
         int64_t now=esp_timer_get_time();
@@ -146,8 +235,8 @@ static tts_fetch_result_t read_stream(esp_http_client_handle_t c,stream_t *s,int
             if (buf->rx[i]=='\n') {
                 if (!consume_line(s)) return TTS_FETCH_FAILED;
             } else {
-                if (!buf->rx[i] || s->used>=sizeof(buf->line)-1) return TTS_FETCH_FAILED;
-                buf->line[s->used++]=buf->rx[i];
+                if (!buf->rx[i] || s->used>=TTS_LINE_BYTES-1) return TTS_FETCH_FAILED;
+                s->line[s->used++]=buf->rx[i];
             }
         }
     }
@@ -161,6 +250,8 @@ tts_fetch_result_t tts_fetch(const char *key,unsigned voice,const char *text,siz
     out->size=0;
     if (!out->stream || !out->data || !out->capacity || !key || !*key || !text || !length || length>MAX_TEXT ||
         memchr(text,0,length) || voice>=tts_voice_count() || cancelled()) return TTS_FETCH_FAILED;
+    if (out->data==out->stream->workspace && (!out->sink || out->capacity>sizeof(out->stream->workspace)))
+        return TTS_FETCH_FAILED;
     char phrase[MAX_TEXT+1];
     memcpy(phrase,text,length);
     phrase[length]=0;

@@ -200,6 +200,8 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_TOUCH_HAPTIC "touch_haptic"
 #define NVS_KEY_BATT_LOG "batt_log"
 #define NVS_KEY_SYS_LOG "sys_log"
+#define NVS_KEY_TTS_VOICE "tts_voice"
+#define NVS_KEY_TTS_VOLUME "tts_vol"
 #define NVS_KEY_HAPTIC_LEVEL "haptic_lvl"
 #define NVS_KEY_FONT "font"
 #define NVS_KEY_SYS_FONT "sys_font"
@@ -366,6 +368,8 @@ static bool s_batt_log;
 // 系统日志同样默认关闭、设备本地保存；开启后经 PSRAM 缓冲异步落盘到 TF 卡。
 // System diagnostic log also defaults off and stays device-local; when on, it flushes asynchronously to TF.
 static bool s_sys_log;
+static uint8_t s_tts_voice = 0;
+static uint8_t s_tts_volume = 40;
 static char s_font[FONT_PATH_MAX];
 static char s_system_font[FONT_PATH_MAX];
 static uint8_t s_system_size = 120;
@@ -452,7 +456,8 @@ static uint8_t reader_action_migrate(uint8_t action) {
 }
 static bool reader_key_stored_valid(uint8_t action) {
     return action < APP_READER_KEY_BINDING_COUNT ||
-           action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT;
+           action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT ||
+           action == APP_READER_KEY_TTS;
 }
 static bool up_key_stored_valid(uint8_t action) {
     return reader_key_stored_valid(action) || action == APP_READER_KEY_LOCK;
@@ -830,6 +835,10 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BATT_LOG, &raw) == ESP_OK) s_batt_log = raw != 0;
     raw = 0;
     if (nvs_get_u8(h, NVS_KEY_SYS_LOG, &raw) == ESP_OK) s_sys_log = raw != 0;
+    raw = 0;
+    if (nvs_get_u8(h, NVS_KEY_TTS_VOICE, &raw) == ESP_OK && raw < 9) s_tts_voice = raw;
+    raw = 40;
+    if (nvs_get_u8(h, NVS_KEY_TTS_VOLUME, &raw) == ESP_OK && raw <= 100) s_tts_volume = (uint8_t)(((raw + 5u) / 10u) * 10u);
     size_t font_len = sizeof(s_font);
     if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
         s_font[0] = '\0';
@@ -1455,6 +1464,24 @@ void app_settings_set_sys_log(bool on) {
     s_sys_log = on;
     nvs_put_u8(NVS_KEY_SYS_LOG, on ? 1 : 0);
     system_log_set_enabled(on);
+}
+
+uint8_t app_settings_tts_voice(void) { return s_tts_voice; }
+void app_settings_set_tts_voice(uint8_t voice) {
+    if (voice >= 9) voice = 0;
+    if (voice == s_tts_voice) return;
+    s_tts_voice = voice;
+    nvs_put_u8(NVS_KEY_TTS_VOICE, voice);
+}
+
+uint8_t app_settings_tts_volume(void) { return s_tts_volume; }
+void app_settings_set_tts_volume(uint8_t volume) {
+    if (volume > 100) volume = 100;
+    volume = (uint8_t)(((volume + 5u) / 10u) * 10u);
+    if (volume > 100) volume = 100;
+    if (volume == s_tts_volume) return;
+    s_tts_volume = volume;
+    nvs_put_u8(NVS_KEY_TTS_VOLUME, volume);
 }
 
 uint8_t app_settings_haptic_intensity(void) { return s_haptic_intensity; }
