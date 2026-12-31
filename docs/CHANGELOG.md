@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.4.1 · 2026-12-31
 
 - 改进翻页时的屏幕刷新，降低偶发闪烁和下一页残留上页文字的风险。/ Improved page refresh to reduce occasional flicker and lingering text from the previous page.
 
