@@ -11,8 +11,8 @@ Chinese sheets, and English headwords, glosses, readings and examples, use the c
 
 ## 英文查词 / English Lookups
 
-长按英文单词中的字母时，从本页字格扩选整词；词内撇号和连字符不拆词。拖动可选短语，长按手柄可缩小或重新调整。英文卡片默认「英汉」，可随时切换「英英」或切回，两种结果分别查询；新一次选词默认英汉。切换不改变选区，不会用另一种结果顶替缺库、损坏或未收录。英汉释义保留词源简繁字形；阅读字体缺少所需汉字时提示更换字体。
-Hold an English letter to select its whole visible word, including internal apostrophes or hyphens. Drag to select a phrase or use the handles to refine it. The card starts in EN-ZH; EN-EN is available without changing the selection or substituting its results on error. EN-ZH keeps the source scripts and warns when the reading face lacks required Han glyphs.
+长按英文单词中的字母时，从本页字格扩选整词；词内撇号和连字符不拆词。横排同页跨行可选整词，行末自动补出的连字符不计入选区，书内软连字符保留原文字节位置，查词时忽略。拖动可选短语，长按手柄可缩小或重新调整。英文卡片默认「英汉」，可随时切换「英英」或切回，两种结果分别查询；新一次选词默认英汉。切换不改变选区，不会用另一种结果顶替缺库、损坏或未收录。英汉释义保留词源简繁字形；阅读字体缺少所需汉字时提示更换字体。
+Hold an English letter to select its whole visible word, including internal apostrophes or hyphens. Horizontal selection follows a word across lines on the same page. Generated dashes stay outside the selection. Authored soft hyphens keep their source positions and are ignored in lookup keys. Drag to select a phrase or use the handles to refine it. The card starts in EN-ZH; EN-EN is available without changing the selection or substituting its results on error. EN-ZH keeps the source scripts and warns when the reading face lacks required Han glyphs.
 
 查词键使用 ASCII / Latin-1 大小写归一、直弯撇号和常见连字符归一、外缘标点去除和空白折叠；标题保留原文。整词或短语优先，词源明确且只有一个有效原形时记录交叉引用，不猜词根。混合中英文的选区沿用中文查询。
 Index keys fold ASCII/Latin-1 case, apostrophes, common hyphens and whitespace and trim edge punctuation. Titles keep the original text. Direct entries win; supported explicit inflections resolve to one unambiguous attested lemma, without stemming. Mixed Chinese/English selections keep the Chinese lookup path.

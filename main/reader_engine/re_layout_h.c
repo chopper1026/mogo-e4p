@@ -11,6 +11,8 @@
 
 #define LINE_LIMIT 640u
 #define CLOSER_LIMIT 8u
+#define SPACE_SHRINK_PERCENT 15
+#define HYPHEN_LINE_LIMIT 2u
 #define PAGE_BUDGET (768u * 1024u)
 #define MAX_GAP 768
 #define BOX_FRAME_LIMIT RE_DOM_MAX_DEPTH
@@ -26,7 +28,7 @@ typedef struct {
     int16_t rise;
     // 只存四字节 UTF-8 长度与封闭枚举，避免行缓冲跨过 20 KiB。/ Pack scalar lengths and bounded enums to stay below 20 KiB.
     unsigned char bytes:3, kind:3;
-    unsigned char flags:2, edge:2;
+    unsigned char flags:2, edge:2, break_after:1, word_checked:1;
 } inline_t;
 _Static_assert(sizeof(inline_t)==28 && I_PAD<8 && RE_LINE_CLOSE<4 && I_UNBREAK<4,"packed line item limits");
 typedef struct {
@@ -60,6 +62,7 @@ typedef struct {
     re_page_t *page;
     uint32_t pages;
     unsigned count, rubies, depth;
+    unsigned word_wait, hyphen_lines;
     int y, visual, float_x, float_bottom;
     uint16_t fragment;
     bool space_pending, measure_only, table_row, plain_cr, plain_in_line;
@@ -214,6 +217,10 @@ static bool word_gap(const inline_t *a,const inline_t *b) {
     return (a->flags&I_SPACE) ||
         (a->kind==I_TEXT && a->cp==' ' && b->cp!=' ' && can_break(a,b));
 }
+// 不换行空格保留原文位置和黏连性，绘制时只占宽度。/ Keep NBSP offsets and glue but never rasterize a missing space glyph.
+static bool blank_cell(const inline_t *t) {
+    return (t->flags&I_SPACE) || t->cp==0xa0;
+}
 static bool cjk_gap(const inline_t *a,const inline_t *b) {
     return cjk(a->cp) && can_break(a,b);
 }
@@ -273,17 +280,23 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
     const re_css_prefs_t *pref=re_css_prefs(l->styles);
     bool prose=b->prose && n && !l->table_row && !l->measure_only && !l->view;
     bool has_inline_bg=false;
-    int up=0,down=0,used=(int)width(l,n),gaps=0;
+    int up=0,down=0,used=(int)width(l,n),gaps=0,space_width=0;
+    bool latin=false,ideographs=false;
     for(unsigned i=0;i<n;++i){up=max(up,ascent(&l->line[i]));down=max(down,descent(&l->line[i]));
         if(!has_inline_bg && inline_owner(l,l->line[i].node,false))has_inline_bg=true;
         if((l->line[i].kind!=I_TEXT && l->line[i].kind!=I_PAD) || l->line[i].rise || (prose && l->line[i].kind==I_TEXT &&
            (font(style(l,l->line[i].node))!=pref->font_px || val(style(l,l->line[i].node),RE_CSS_TEXT_DECORATION))))prose=false;
-        if(i+1<n && word_gap(&l->line[i],&l->line[i+1]))++gaps;}
+        latin|=re_line_ascii_letter(l->line[i].cp);
+        ideographs|=cjk(l->line[i].cp);
+        if(i+1<n && word_gap(&l->line[i],&l->line[i+1])){
+            ++gaps;space_width+=l->line[i].width;
+        }
+    }
     int hyw=hyphen&&n?measure(l,style(l,l->line[n-1].node),'-').advance:0;
     used+=hyw;
     // 同一字身给出稳定基线，实际墨迹过高时才扩行；页尾只可省掉墨迹以下的余白。
     // Anchor to the em, growing for tall ink. Only blank space below the last ink may fall off the page.
-    prose=prose && up+down>0 && !hyphen;
+    prose=prose && up+down>0;
     int h=max(normal_line(bs),up+down+(prose?2:0));
     int baseline=(h-up-down)/2+up;
     if(prose)baseline=clamp((h-pref->body_em)/2+pref->body_ascent,up+1,h-down-1);
@@ -301,7 +314,10 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
         int cjk_gaps=0;
         for(unsigned i=0;i+1<n;++i)if(cjk_gap(&l->line[i],&l->line[i+1]))++cjk_gaps;
         int em_ref=pref->body_em?pref->body_em:font(bs);
-        if(!gaps && cjk_gaps){
+        if(gaps && latin && !ideographs && prose && l->g->english_hyphen){
+            // 窄空格字体按字身给出下限，避免少数词撑满整行。/ Allow for narrow space glyphs without stretching a few words across the line.
+            spare=min(spare,max(space_width/2,gaps*em_ref*2/5-space_width));
+        }else if(!gaps && cjk_gaps){
             justify_mode=JUSTIFY_CJK; gaps=cjk_gaps;
             // 禁则回退造成的大空白不能全部摊到少量汉字之间。/ Never stretch a handful of ideographs across a large kinsoku retreat.
             if(pref->body_em)spare=min(spare,cjk_gaps*max(1,pref->body_em/8));
@@ -386,14 +402,14 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
         int w=it->width;unsigned span=1;
         if(it->kind==I_TEXT){
             uint32_t len=it->bytes;
-            while(i+span<n && !it->note && !(it->flags&I_SPACE) && it->cp!='\t'){
+            while(i+span<n && !it->note && !blank_cell(it) && it->cp!='\t'){
                 const inline_t *j=&l->line[i+span];
                 if(justify && justify_gap(j-1,j,justify_mode))break;
-                if(j->kind!=I_TEXT || j->note || (j->flags&I_SPACE) || j->cp=='\t' || j->node!=it->node || j->offset!=it->offset+len || j->rise!=it->rise ||
+                if(j->kind!=I_TEXT || j->note || blank_cell(j) || j->cp=='\t' || j->node!=it->node || j->offset!=it->offset+len || j->rise!=it->rise ||
                    j->ascent!=it->ascent || j->descent!=it->descent)break;
                 w+=j->width;len+=j->bytes;++span;
             }
-            unsigned flags=(it->flags&I_SPACE)?RE_PAINT_COLLAPSED_SPACE:(it->cp=='\t'||it->cp=='\r'||it->cp=='\n')?RE_PAINT_TAB:0;
+            unsigned flags=blank_cell(it)?RE_PAINT_COLLAPSED_SPACE:(it->cp=='\t'||it->cp=='\r'||it->cp=='\n')?RE_PAINT_TAB:0;
             glyph_run(l,it,len,x,base,w,s,RE_PAINT_TEXT_RUN,flags,cell_above);
         } else if(it->kind==I_RUBY) ruby_draw(l,it,x,base);
         else if(it->kind==I_IMG){
@@ -417,6 +433,7 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
         inline_t i=l->line[n-1];i.offset+=i.bytes;
         glyph_run(l,&i,0,x,base,hyw,style(l,i.node),RE_PAINT_TEXT_RUN,RE_PAINT_GENERATED_HYPHEN,0);
     }
+    l->hyphen_lines=hyphen?l->hyphen_lines+1:0;
     b->first_line=false;++l->visual;
     l->y=l->measure_only ? l->y+h : min(bottom(l),l->y+h);
     memmove(l->line,l->line+take,(l->count-take)*sizeof(l->line[0])); l->count-=take;
@@ -430,19 +447,118 @@ static int64_t native_hyphen_width(void *ctx,size_t boundary) {
     layout_t *l=s->layout;
     unsigned end=s->word+(unsigned)boundary;
     while(s->at<end)s->advance+=l->line[s->at++].width;
-    return s->advance+measure(l,style(l,l->line[end-1].node),'-').advance;
+    int dash=measure(l,style(l,l->line[end-1].node),'-').advance;
+    return dash>0?(int64_t)s->advance+dash:-1;
 }
 
-static unsigned hyphen_at(layout_t *l,unsigned fit) {
-    if(!l->g->english_hyphen||!l->m||!l->m->hyphen||!fit||fit>=l->count||!re_line_ascii_letter(l->line[fit].cp))return 0;
-    unsigned a=fit,b=fit;
-    while(a&&l->line[a-1].kind==I_TEXT&&re_line_ascii_letter(l->line[a-1].cp))--a;
-    while(b<l->count&&l->line[b].kind==I_TEXT&&re_line_ascii_letter(l->line[b].cp))++b;
-    if(b==l->count || b-a>RE_LINE_ENGLISH_LIMIT || b-a<5)return 0;
-    char word[RE_LINE_ENGLISH_LIMIT];for(unsigned i=a;i<b;++i)word[i-a]=(char)l->line[i].cp;
+static bool english_letter(const inline_t *i) {
+    return i->kind==I_TEXT && !(i->flags&I_UNBREAK) && re_line_ascii_letter(i->cp);
+}
+static bool english_tail(const inline_t *i) {
+    return i->kind==I_TEXT && (i->edge==RE_LINE_CLOSE || i->cp=='"' || i->cp=='\'');
+}
+
+// 仅收紧正文的普通词间空格，试算和落位使用同一预算。/ Budget and apply identical adjustments to ordinary prose spaces.
+static bool adjustable_space(const layout_t *l,const inline_t *t) {
+    return t->width>=4 && ((t->flags&I_SPACE) || (t->cp==' ' && re_css_prefs(l->styles)->plain_text));
+}
+static int prose_spaces(layout_t *l,unsigned end) {
+    if(!box(l)->prose || l->table_row || l->view)return 0;
+    int total=0;
+    for(unsigned i=0;i<end;++i){
+        const inline_t *t=&l->line[i];
+        if(cjk(t->cp) || t->kind!=I_TEXT || (t->flags&I_UNBREAK))return 0;
+        if(adjustable_space(l,t))total+=t->width;
+    }
+    return total;
+}
+static void tighten_spaces(layout_t *l,unsigned end,int total,int need) {
+    int seen=0,removed=0;
+    for(unsigned i=0;i<end && removed<need;++i){
+        inline_t *t=&l->line[i];
+        if(!adjustable_space(l,t))continue;
+        seen+=t->width;
+        int cut=(int)(((int64_t)seen*need+total/2)/total)-removed;
+        if(cut){
+            t->width-=cut;
+            if(!(t->flags&I_SPACE))t->note=1;
+            removed+=cut;
+        }
+    }
+}
+
+// 跨行片段保留整词断点，书内软连字符优先。/ Keep the original mask on continuations, preferring authored soft hyphens.
+static uint64_t english_breaks(layout_t *l,unsigned a,unsigned b) {
+    char word[RE_LINE_ENGLISH_LIMIT];
+    uint64_t mask=0;
+    for(unsigned k=a;k<b;++k){
+        word[k-a]=(char)l->line[k].cp;
+        if(l->line[k].break_after)mask|=UINT64_C(1)<<(k-a+1);
+    }
+    if(!mask && !l->line[a].word_checked && b-a>=5 && l->m && l->m->hyphen)
+        mask=l->m->hyphen(word,b-a);
+    for(unsigned k=a;k<b;++k){
+        l->line[k].word_checked=true;
+        l->line[k].break_after=(mask>>(k-a+1))&1;
+    }
+    return mask;
+}
+
+// 只接受有明确边界的英文词，跳过网址、数字、撇号词和连写标识符。
+// Require clear word boundaries to avoid URLs, numbers, contractions and identifiers.
+static bool english_boundary(const inline_t *i) {
+    return (i->flags&I_SPACE) || ascii_space(i->cp) || cjk(i->cp) || i->cp==0x2014 || i->cp==0x2013;
+}
+
+static bool fit_english(layout_t *l,unsigned fit,unsigned split,bool finish) {
+    if(!l->g->english_hyphen)return false;
+    unsigned a=fit;
+    while(a && english_tail(&l->line[a]))--a;
+    if(!english_letter(&l->line[a]))return false;
+    unsigned b=a+1;
+    while(a && english_letter(&l->line[a-1]))--a;
+    while(b<l->count && english_letter(&l->line[b]))++b;
+    if(b-a>RE_LINE_ENGLISH_LIMIT || a<split)return false;
+    if(a && !english_boundary(&l->line[a-1]) && l->line[a-1].edge!=RE_LINE_OPEN &&
+       l->line[a-1].cp!='"' && l->line[a-1].cp!='\'')return false;
+    unsigned end=b;
+    while(end<l->count && english_tail(&l->line[end]))++end;
+    if(end==l->count && !finish){
+        if(l->count<LINE_LIMIT && end-a<=RE_LINE_ENGLISH_LIMIT)l->word_wait=a+RE_LINE_ENGLISH_LIMIT;
+        return false;
+    }
+    if(end<l->count && !english_boundary(&l->line[end]))return false;
+
+    int cap=room(l),spaces=prose_spaces(l,a),budget=(spaces*SPACE_SHRINK_PERCENT+50)/100;
+    // 少量压缩若能容纳整词及标点，优先保留整词。/ Keep the entire word and punctuation when modest compression suffices.
+    if(budget){
+        int extra=(int)width(l,end)-cap;
+        if(extra>0 && extra<=budget){
+            tighten_spaces(l,a,spaces,extra);
+            bool wrapped=end<l->count;
+            if(wrapped && l->line[end].cp==' ' && re_css_prefs(l->styles)->plain_text){
+                l->line[end].flags|=I_SPACE;
+                ++end;
+            }
+            emit_line(l,end,wrapped,false,false);
+            return true;
+        }
+    }
+    if(split && l->hyphen_lines>=HYPHEN_LINE_LIMIT)return false;
+    // 已可用正常词距排满时保留整词，尤其避免连续短断词。/ Prefer whole words when normal spacing already fills the line.
+    if(split && spaces && (l->line[split-1].flags&I_SPACE)){
+        int slack=cap-(int)width(l,split-1);
+        int natural=spaces-l->line[split-1].width;
+        if(slack<=natural/2 || (l->hyphen_lines && slack<=natural))return false;
+    }
+    uint64_t mask=english_breaks(l,a,b);
     native_hyphen_t state={.layout=l,.word=a};
-    size_t best=re_line_hyphen_fit(l->m->hyphen(word,b-a),1,fit-a,room(l),native_hyphen_width,&state,NULL);
-    return best?a+(unsigned)best:0;
+    int used=0;
+    size_t best=re_line_hyphen_fit(mask,2,b-a-1,cap+budget,native_hyphen_width,&state,&used);
+    if(!best || a+best<=split)return false;
+    if(used>cap)tighten_spaces(l,a,spaces,used-cap);
+    emit_line(l,a+(unsigned)best,true,true,false);
+    return true;
 }
 // 不按 Unicode 宽度一刀切：西文、破折号和省略号保留原步进。
 // Use an explicit set so Western marks, dashes and ellipses retain their advances.
@@ -590,6 +706,10 @@ static bool defer_or_fit_divider(layout_t *l,bool finish){
     return true;
 }
 static void wrap(layout_t *l,bool finish) {
+    // 只向前读取当前词，避免每加入一个字母就重算整行。/ Look ahead through this word without rescanning the line per letter.
+    if(l->word_wait && !finish && l->count && l->count<LINE_LIMIT && l->count<=l->word_wait &&
+       (english_letter(&l->line[l->count-1]) || english_tail(&l->line[l->count-1])))return;
+    l->word_wait=0;
     while(l->err==ESP_OK&&l->count){
         unsigned cap=(unsigned)room(l),fit=l->count,sum=0;
         for(unsigned i=0;i<l->count;++i){sum+=l->line[i].width;if(sum>cap){fit=i;break;}}
@@ -599,6 +719,13 @@ static void wrap(layout_t *l,bool finish) {
             break;
         }
         if(!fit){emit_line(l,1,true,false,false);continue;}
+        if(fit+1==l->count && l->line[fit].cp==0xa0 && !finish && l->count<LINE_LIMIT)break;
+        // 溢出的是分隔空格时，前一个词已完整放下。/ A separator alone overflowing leaves the preceding word intact.
+        if(l->line[fit].cp==' ' && re_css_prefs(l->styles)->plain_text && english_letter(&l->line[fit-1]))
+            l->line[fit].flags|=I_SPACE;
+        if(l->line[fit].flags&I_SPACE){
+            emit_line(l,fit+1,true,false,false);continue;
+        }
         if(l->line[fit].kind==I_TEXT && l->line[fit].edge==RE_LINE_CLOSE){
             unsigned first=fit,end=fit+1;
             while(first && l->line[first-1].edge==RE_LINE_CLOSE)--first;
@@ -610,12 +737,14 @@ static void wrap(layout_t *l,bool finish) {
         }
         unsigned split=0;
         for(unsigned k=fit;k;--k) if(can_break(&l->line[k-1],&l->line[k])){split=k;break;}
-        // 延迟纯拉丁词，直到有词尾可供语言层断词，或达到缓冲上限。
-        // Hold a Latin word until a delimiter makes hyphenation possible, or the buffer cap is reached.
-        if(!split && !finish && l->count<LINE_LIMIT && re_line_ascii_letter(l->line[l->count-1].cp) && l->count-fit <= RE_LINE_ENGLISH_LIMIT)break;
-        unsigned hyp=hyphen_at(l,fit);
-        if(hyp>split){emit_line(l,hyp,true,true,false);continue;}
-        if(!split){split=fit;while(split>1 && l->line[split-1].edge==RE_LINE_OPEN)--split;}
+        if(fit_english(l,fit,split,finish))continue;
+        if(l->word_wait)break;
+        if(!split){
+            split=fit;
+            while(split>1 && l->line[split-1].edge==RE_LINE_OPEN)--split;
+            // 强制折行不能把超长词的后半段重新识别为新词。/ Never rematch a forced suffix as a new word.
+            if(english_letter(&l->line[split]))l->line[split].word_checked=true;
+        }
         emit_line(l,split,true,false,false);
     }
 }
@@ -633,8 +762,13 @@ static void inline_item(layout_t *l,inline_t item) {
 }
 static void flush(layout_t *l,bool blank){
     bool had=l->count!=0;
+    // 段尾无后词需要黏连，不让空白单独挤走末词。/ A trailing NBSP has no following word to bind.
+    if(l->count>1 && l->line[l->count-1].cp==0xa0 && box(l)->prose &&
+       val(style(l,l->line[l->count-1].node),RE_CSS_WHITE_SPACE)==RE_CSS_WS_NORMAL)
+        --l->count;
     l->space_pending=false;wrap(l,true);
     if(blank&&!had)emit_line(l,0,false,false,true);
+    l->hyphen_lines=0;
 }
 static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
     const re_node_t *n=node(l,id);const re_style_t *s=style(l,id);
@@ -655,6 +789,12 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
         }
         uint32_t cp;unsigned step=re_utf8_read_nonzero(p+off,n->text_len-off,&cp);
         if(!step){failure(l,ESP_ERR_INVALID_RESPONSE);return;}
+        if(cp==0xad){
+            // 软连字符只标记前一个字母，不占宽度或改写原文。/ Mark the preceding letter without advancing or rewriting source bytes.
+            if(l->count && !l->space_pending && english_letter(&l->line[l->count-1]))
+                l->line[l->count-1].break_after=true;
+            off+=step;continue;
+        }
         if(uniform && re_plain_skip(cp,&l->plain_in_line)){off+=step;continue;}
         if(off>=warmed && cp>0x7f){
             size_t bytes=l->m->warm_bounds(l->m->ctx,s,p+off,n->text_len-off);
@@ -679,7 +819,7 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
             }
             off+=step;continue;
         }
-        bool space=ascii_space(cp);re_glyph_metrics_t g=measure(l,s,space?' ':cp);
+        bool space=ascii_space(cp);re_glyph_metrics_t g=measure(l,s,space||cp==0xa0?' ':cp);
         if(pre&&cp=='\t')g.advance=(uint16_t)min(4096,g.advance*4);
         inline_t i={.node=id,.offset=off,.cp=cp,.link=link,.bytes=(uint8_t)step,.width=g.advance,.ascent=g.ascent,
                    .descent=g.descent,.rise=(int16_t)rise,.edge=re_line_edge(cp,false),
@@ -689,7 +829,7 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
             i.flags|=I_SPACE;
             if(l->count&&!l->space_pending){
                 l->space=i;l->space_pending=true;
-                if(l->count<LINE_LIMIT && re_line_ascii_letter(l->line[l->count-1].cp) && (int)width(l,l->count)>room(l)){
+                if(l->count<LINE_LIMIT && l->word_wait){
                     l->line[l->count++]=i;l->space_pending=false;wrap(l,false);
                 }
             }

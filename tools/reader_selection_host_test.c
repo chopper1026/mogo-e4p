@@ -67,5 +67,13 @@ int main(void) {
     assert(!reader_selection_english_key("take…off",one));
     assert(!reader_selection_english_key("中hello",one));
     assert(!reader_selection_english_key("123",one));
+    // 跨行查词忽略软连字符，选区仍覆盖原始字节。/ Ignore a soft hyphen in a wrapped lookup but include it in the source selection.
+    const char *wrapped="inter\xc2\xadnational";
+    for(unsigned i=0;i<13;++i)latin[i]=(book_layout_glyph_t){i+(i>=5?2:0),1,(i<5?i:i-5)*10,i<5?0:12,10,10};
+    for(int y=1;y<=13;y+=12){
+        assert(reader_selection_begin(&s,wrapped,strlen(wrapped),latin,13,0,1,2,y));
+        assert(reader_selection_range(&s,latin,13,&r0,&r1) && r0==0 && r1==strlen(wrapped));
+        assert(reader_selection_english_key(s.query,one) && !strcmp(one,"international"));
+    }
     puts("PASS: actual UTF-8 selection, exact/reverse/cross-line ranges, extension codepoint, variation cluster and bounded rejection");
 }

@@ -25,6 +25,7 @@
 #include "re_woff1.h"
 #include <zlib.h>
 #include "../main/services/memory_manager.h"
+#include "../main/book/book_hyphen_en.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3181,7 +3182,65 @@ static re_glyph_metrics_t test_break_glyph(void *ctx,const re_style_t *style,uin
     return (re_glyph_metrics_t){.advance=cp=='-'?2:5,.ascent=8,.descent=2};
 }
 
+// 使用固件断词表，固定普通字宽 5、连字符宽 2，跟踪每行的原文字节和实际行尾。
+// Use the firmware patterns, 5-unit letters and 2-unit dashes to check source offsets and painted edges.
+static void english_lines(const char *html,int width,int first_end,int first_dash,int dash_count) {
+    re_arena_t arena,rules,computed;init(&arena);init(&rules);init(&computed);
+    re_dom_t *dom;
+    assert(parse(&arena,html,strlen(html),RE_FRAGMENT_HTML_UTF8,3,&dom)==ESP_OK);
+    re_css_t *css=re_css_create(&rules);
+    re_css_styles_t *styles=NULL;
+    re_css_prefs_t prefs={.book_style=true,.font_px=10,.body_em=10,.body_ascent=8};
+    assert(css && re_css_compute(&computed,css,dom,&prefs,&styles)==ESP_OK);
+    re_layout_geometry_t g={.width=width,.height=180,.english_hyphen=true};
+    re_layout_metrics_t m={.hyphen=book_hyphen_en_breaks,.glyph=test_break_glyph};
+    geometry_test_t *v=calloc(1,sizeof(*v));assert(v);
+    assert(re_layout_h(dom,styles,0,NULL,&g,&m,page_capture,v)==ESP_OK);
+    int dashes=0,first=-1,right=0,streak=0,prior=-1;
+    bool dashed=false;
+    for(unsigned i=0;i<v->used;++i){
+        const re_paint_cmd_t *c=&v->cmd[i];
+        if(c->kind!=RE_PAINT_TEXT_RUN)continue;
+        if(first<0)first=c->baseline;
+        if(prior!=c->baseline){
+            if(!dashed)streak=0;
+            prior=c->baseline;dashed=false;
+        }
+        assert(!dashed && c->box.x+c->box.w<=width);
+        if(first==c->baseline)right=c->box.x+c->box.w;
+        if(c->flags&RE_PAINT_GENERATED_HYPHEN){
+            if(!dashes)assert((int)c->offset==first_dash);
+            assert(!c->length && c->box.w==2 && ++streak<=2);
+            dashed=true;++dashes;
+        }else{
+            const char *src=re_dom_text(dom,c->node)+c->offset;
+            assert(!memchr(src,0xad,c->length));
+            if(memchr(src,0xa0,c->length))assert(c->flags&RE_PAINT_COLLAPSED_SPACE);
+        }
+    }
+    assert(right==first_end && dashes==dash_count);
+    free(v);reset(&computed);reset(&rules);reset(&arena);assert(!blocks);
+}
+
 static void native_line_breaks(void) {
+    english_lines("<p>We need international help.</p>",70,67,13,1);
+    english_lines("<p>We need international help.</p>",64,52,10,1);
+    english_lines("<p>We need international</p>",70,67,13,1);
+    english_lines("<p>We need inter<i>national</i> help.</p>",70,67,13,1);
+    english_lines("<p>We need international help.</p>",105,105,0,0);
+    english_lines("<p>We need international help.</p>",104,104,0,0);
+    english_lines("<p>We need international international international</p>",82,77,15,2);
+    english_lines("<p>We need in&shy;ternational</p>",70,52,10,1);
+    english_lines("<p>We need in&shy;ternational</p>",110,105,0,0);
+    english_lines("<p>We need INTERNATIONAL</p>",70,35,0,0);
+    english_lines("<p style='text-align:justify'>We need INTERNATIONAL</p>",70,37,0,0);
+    english_lines("<p>We need international's</p>",80,35,0,0);
+    english_lines("<p>We need international42</p>",75,35,0,0);
+    english_lines("<p>We need international.com</p>",90,35,0,0);
+    english_lines("<p>We need international@abc</p>",90,35,0,0);
+    english_lines("<p>We need this&nbsp;day&nbsp;</p>",80,80,0,0);
+    english_lines("<p>international</p>",32,27,5,2);
+    english_lines("<p>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaainternational</p>",35,35,0,0);
     static const char html[]="<p id=w>abcdefghij!</p>";
     re_arena_t arena,rules,computed;init(&arena);init(&rules);init(&computed);
     re_dom_t *dom;

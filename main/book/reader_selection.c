@@ -82,6 +82,7 @@ bool reader_selection_english_key(const char *text, char output[READER_SELECTION
     for (size_t at = start; at < end;) {
         uint32_t cp; size_t n = scalar(text + at, end - at, &cp);
         at += n;
+        if (cp == 0xad) continue;
         if (whitespace(cp)) {
             separated = true; previous_word = false;
         } else if (english_alnum(cp)) {
@@ -157,8 +158,13 @@ static uint32_t glyph_scalar(const char *text, size_t length, const book_layout_
     uint32_t cp;
     return g->start < length && scalar(text + g->start, length - g->start, &cp) ? cp : 0;
 }
-static bool adjoining(const book_layout_glyph_t *left, const book_layout_glyph_t *right) {
-    return (size_t)left->start + left->length == right->start;
+static bool adjoining(const char *text, size_t length, const book_layout_glyph_t *left, const book_layout_glyph_t *right) {
+    size_t end = (size_t)left->start + left->length;
+    // 仅跨过未绘制的软连字符，划线范围仍用原始字节。/ Bridge only invisible soft hyphens and retain source ranges for highlights.
+    if (right->start > length) return false;
+    while (end < right->start && right->start - end >= 2 && text[end] == (char)0xc2 && text[end+1] == (char)0xad)
+        end += 2;
+    return end == right->start;
 }
 bool reader_selection_begin(reader_selection_t *s, const char *text, size_t length,
     const book_layout_glyph_t *g, size_t count, size_t page, uint32_t generation, int x, int y) {
@@ -171,17 +177,17 @@ bool reader_selection_begin(reader_selection_t *s, const char *text, size_t leng
         .generation = generation, .page = page};
     if (english_letter(cp)) {
         size_t lo = i, hi = i;
-        while (lo && adjoining(&g[lo - 1], &g[lo])) {
+        while (lo && adjoining(text, length, &g[lo - 1], &g[lo])) {
             uint32_t prev = glyph_scalar(text, length, &g[lo - 1]);
             if (english_alnum(prev)) --lo;
-            else if (lo > 1 && english_joiner(prev) && adjoining(&g[lo - 2], &g[lo - 1]) &&
+            else if (lo > 1 && english_joiner(prev) && adjoining(text, length, &g[lo - 2], &g[lo - 1]) &&
                      english_alnum(glyph_scalar(text, length, &g[lo - 2]))) lo -= 2;
             else break;
         }
-        while (hi + 1 < count && adjoining(&g[hi], &g[hi + 1])) {
+        while (hi + 1 < count && adjoining(text, length, &g[hi], &g[hi + 1])) {
             uint32_t next = glyph_scalar(text, length, &g[hi + 1]);
             if (english_alnum(next)) ++hi;
-            else if (hi + 2 < count && english_joiner(next) && adjoining(&g[hi + 1], &g[hi + 2]) &&
+            else if (hi + 2 < count && english_joiner(next) && adjoining(text, length, &g[hi + 1], &g[hi + 2]) &&
                      english_alnum(glyph_scalar(text, length, &g[hi + 2]))) hi += 2;
             else break;
         }

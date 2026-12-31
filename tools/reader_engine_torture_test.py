@@ -20,7 +20,8 @@ def main():
         sources = [f"main/reader_engine/re_{s}.c" for s in ("arena", "chapter", "css", "css_lex", "css_match", "css_selector", "css_values", "doc", "dom", "footnote", "html", "html_entity", "img_cache", "layout_h", "layout_v", "legacy_text", "line_edge", "nav_stack", "paint", "position_map", "utf8_scalar", "woff1", "xpointer", "xpointer_wire", "zip")]
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-D_DEFAULT_SOURCE",
                         "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-Itools/book_epub_stubs",
-                        "-Itools/zip_host_stubs", "-Imain/reader_engine", *sources, "tools/reader_engine_host_test.c",
+                        "-Itools/zip_host_stubs", "-Imain/reader_engine", *sources, "main/book/book_hyphen_en.c",
+                        "tools/reader_engine_host_test.c",
                         "-lz", "-o", str(exe)], cwd=ROOT, check=True)
         subprocess.run([str(exe), str(names)], cwd=ROOT, check=True)
 

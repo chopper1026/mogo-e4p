@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 优化横排英文正文换行，按整词选择断点并适度调整词间距，减少行末留白和过宽空格。修复部分书籍段尾空格显示为方框的问题。/ Horizontal English prose now uses whole-word hyphenation and bounded spacing to reduce ragged lines and wide gaps. Nonbreaking spaces at paragraph ends no longer appear as missing glyphs.
+
 - 长按正文插图查看高清整图，大图可再长按查看原始像素，滑动移图，轻点返回原页。/ Hold an illustration for a high-quality view. Hold again on large images for native pixels, swipe to pan and tap to return.
 - 传书网页支持裁剪、上传和删除自定义主题背景与菜单栏背景。两个「我的上传」相册各容纳 32 张，顶部支持每日轮换。/ Crop, upload and delete personal header and navigation backgrounds from the transfer page. Each album holds 32 images. Headers support daily rotation.
 
