@@ -128,6 +128,9 @@ On ordinary full-page EPUB comic turns, the current body receives full GC16 and 
 日间正文翻页与跳章时，单张已解码插图在全宽正文带内的可见矩形达到该带面积 15% 即纳入保护。以实际绘制位置为准，包括书内样式、通栏、页首上移及回退缩放。每页最多六框；新页和上一次成功呈现的同方向旧页取矩形并集，不填满框间空隙。`update_display_reader_art()` 复用 `reader-comic` 的 48 相 GC16 编码：并集内包含同灰像素，区外只驱动变化像素，栏位同帧提交，不额外清白。表不可用时沿用漫画的原表整屏回退。输出失败丢弃区域历史并请求完整恢复。手动全刷、开书与周期清理优先；小图单独翻页、漫画、隐藏插图及夜间保持原路径。实屏墨色、残影与耗时须另验。
 On daytime prose turns and chapter jumps, each decoded picture qualifies when its visible rectangle covers at least 15% of the full-width reading band. Use painted bounds including authored placement, bleed, leading offsets and fallback scaling. Combine up to six boxes per page from the target and last successful frame in the same orientation, excluding gaps. `update_display_reader_art()` reuses the 48-phase `reader-comic` GC16 encoding: drive all pixels in the union, including equal grays, and only changed pixels elsewhere, with chrome in one scan and no extra clear. If the derived table is unavailable, use the comic path’s full-screen vendor fallback. Failure drops region history and requests full recovery. Manual, opening and periodic refreshes take precedence. Small-art-only turns, comics, hidden artwork and night reading retain their paths. Verify ink density, ghosting and timing on hardware.
 
+长按查看原图时，打开、切换等比整图和原始像素、滑动松手移图和返回原页，各走一次整屏 GC16 定稿。窗口不动时不请求刷新。沿用现有完整灰阶表，普通正文翻页和手动全刷不变。
+Entering the viewer, toggling fit and native scale, completing a pan and returning to the page each use one full-screen GC16 pass. An unchanged viewport requests no refresh. Ordinary page turns and manual refresh keep their existing routes.
+
 ## 界面三色 / UI palette
 
 界面底色和控件目标统一为白、黑及固定灰（`UI_GRAY_LIGHT=0x90`，4 位灰阶第 9 档），不随系统对比度漂移。卡片和导航以白底为主，文字使用黑色或明确的反白；固定灰用于进度底槽、未启用控件及活动状态。经典底栏使用 2 像素灰分隔线和 5 行选中横条。索引页签、墨色圆章和四款可选背景保留图案的 16 级灰阶。三种主题共用同一套背景，切页时背景不动。

@@ -52,12 +52,14 @@ esp_err_t book_open(const char *path){(void)path;return ESP_OK;}
 void book_close(void){}
 static void reader_bind_chapter(void);
 typedef struct {int leaf;int64_t now_ms;} app_ctx_t;
-typedef enum {APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
+typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
+enum {UI_GESTURE_TAP,UI_GESTURE_LONG_PRESS,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D};
+typedef struct {int type,x0,y0,x,y;} ui_gesture_event_t;
 #include "display_orientation.h"
 static struct {display_orientation_t locked;} s_orientation;
 static char s_reader_notice[96];
 static int64_t s_reader_notice_until;
-enum {READER_PANEL_NONE, READER_PANEL_MORE};
+enum {READER_PANEL_NONE, READER_PANEL_MORE, READER_PANEL_ORIGINAL};
 static int s_reader_panel,s_turns,full_requests;
 static bool display_refresh_night_text_available(void){return true;}
 static void display_request_full_refresh(void){++full_requests;}
@@ -171,6 +173,13 @@ static bool book_image_grayscale(const uint8_t *data,size_t len,bool png,unsigne
  if(reading_image==decode_failure)return false;
  memset(gray,128,(size_t)w*h);return true;
 }
+typedef struct {uint8_t *pixels;unsigned width,height;} image_gray_output_t;
+static unsigned hd_calls;
+static bool image_detail_grayscale(const uint8_t *data,size_t len,bool png,unsigned w,unsigned h,image_gray_output_t fit,uint8_t **native){
+ assert(w==60&&h==20&&!*native);++hd_calls;
+ return book_image_grayscale(data,len,png,fit.width,fit.height,fit.pixels);
+}
+static void ui_image_dither_detail(uint8_t *gray,unsigned w,unsigned h){assert(gray&&w&&h);}
 static unsigned comic_decodes,header_reads;
 static bool image_comic_grayscale(const uint8_t *data,size_t len,bool png,unsigned w,unsigned h,uint8_t *gray){
  ++comic_decodes;return book_image_grayscale(data,len,png,w,h,gray);
@@ -179,8 +188,12 @@ esp_err_t book_chapter_image_dimensions(size_t chapter,const char *src,unsigned 
  assert(src);++header_reads;measured_chapter=chapter;*w=60;*h=20;return ESP_OK;
 }
 static int gray_probe=-1;
-static uint8_t ui_image_dither_gray(uint8_t g,int x,int y){(void)x;(void)y;assert(g==(gray_probe<0?128:gray_probe++));return 128;}
+static bool test_detail_draw;
+static unsigned drawn_detail;
+
+static uint8_t ui_image_dither_gray(uint8_t g,int x,int y){if(test_detail_draw){assert(x>=1116&&x<1800&&y>=0&&y<600&&g==(uint8_t)(x+y));return g;}(void)x;(void)y;assert(g==(gray_probe<0?128:gray_probe++));return 128;}
 static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){
+ if(test_detail_draw){assert(x>=0&&x<684&&y>=308&&y<908&&gray==(uint8_t)(x+1116+y-308));++drawn_detail;return;}
  (void)fb;
  assert(x>=image_band.x&&x<image_band.x+image_band.width&&gray==128);++pixels;
  assert(y>=reader_area_rect.y&&y<reader_area_rect.y+reader_area_rect.height);
@@ -269,9 +282,10 @@ unit += '#include "reader_controller.h"\n'
 unit = unit.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration())
 unit += "\n" + function("reader_font_layout_capture", FONT_REFLOW.read_text())
 unit += '\n' + function('illustration_bounds', (root / 'main/apps/reader_view.c').read_text())
+unit += '\n' + function('reader_view_original', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_view_illustration', (root / 'main/apps/reader_view.c').read_text())
 for name in ('reader_image_slots', 'reader_art_slot', 'reader_art_matches', 'reader_art_bitmap',
-             'alloc_page_bitmap', 'reader_art_release', 'reader_art_prepare'):
+             'alloc_page_bitmap', 'reader_art_original', 'reader_art_release', 'reader_art_prepare'):
     unit += '\n' + function(name, art_source)
 for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'reader_image_dims', 'release_page_images', 'prepare_inline_image', 'reader_bind_chapter', 'chapter_begin_layout', 'chapter_restore_images', 'chapter_begin_flat', 'chapter_end_flat', 'reader_load_chapter', 'load_chapter_at_impl', 'load_chapter_at', 'reader_night_set', 'reader_night_toggle'):
     body = function(name)
@@ -286,18 +300,40 @@ static unsigned native_cache_reads;
 #include "reader_engine/re_img_cache.h"
 static bool book_layout_native_images(size_t page){assert(page==s_page||page==s_page+1);return native_paint;}
 static bool reader_art_cached(size_t chapter,size_t page,unsigned slot,re_img_view_t *out){
- (void)out;assert(chapter==s_chapter&&page==s_page&&slot<(unsigned)slot_count);
- ++native_cache_reads;return cached_slot&&slot==0;
+ assert(chapter==s_chapter&&page==s_page&&slot<(unsigned)slot_count);
+ ++native_cache_reads;
+ if(!cached_slot||slot)return false;
+ static const uint8_t pixel=0xff;
+ *out=(re_img_view_t){&pixel,1,1,1};return true;
 }
 static EpdRect native_box;
+static int book_layout_native_image_hit(size_t page,int x,int y){
+ assert(page==s_page);
+ return x==native_box.x&&y==native_box.y?0:-1;
+}
 static bool book_layout_native_image_bounds(size_t page,unsigned slot,EpdRect *r){
  assert(page==s_page&&!slot);*r=native_box;return true;
 }
 #define ESP_PLATFORM 1
 '''
+unit += '\n' + function('ui_rect_hit', (root / 'main/ui/ui_kit.c').read_text())
+unit += '\n' + function('page_art_bounds', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_view_art_regions', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_art_native_pixels', art_source)
+unit += '\n' + function('reader_view_art_hit', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_view_images', (root / 'main/apps/reader_view.c').read_text()) + '\n#undef ESP_PLATFORM\n'
+unit += r'''
+static reader_original_t s_original;
+static struct {bool open;} s_dictionary_view;
+static bool s_scan_pending,s_clear_confirm,s_landscape_notice_open;
+static struct {bool active;} s_dictionary_selection;
+static int64_t s_dictionary_notice_until;
+static int screen_w=684,screen_h=1216;
+#define READER_WIDTH screen_w
+#define READER_HEIGHT screen_h
+'''
+for name in ('app_book_reader_body_visible','reader_open_original','reader_close_original','original_offset','reader_original_gesture'):
+    unit += '\n' + function(name) + '\n'
 unit += r'''
 static void draw_reader_images(uint8_t *fb,size_t page,EpdRect body){
     reader_view_images(fb,page,body,s_page,s_chapter,reader_area().y+s_margin[MARGIN_TOP],
@@ -309,8 +345,60 @@ static void setup_images(int count){
  for(int i=0;i<count;++i){char path[16];snprintf(path,sizeof(path),"%d",i);s_images[i]=strdup(path);slots[i].image=i;slots[i].y=i*12;slots[i].width=20;slots[i].height=10;}
  ++generation;alloc_fail_after=-1;hidden=false;read_failure=decode_failure=-1;reads=decodes=pixels=notices=0;whole_image=-1;
 }
+static void test_original(void){
+ app_ctx_t ctx={.now_ms=75};
+ s_text="body";
+ setup_images(2);prepare_inline_image();
+ const size_t page=s_page;const uint32_t layout=generation;
+ const uint8_t *thumb=s_page_images[1].gray;
+ // 第二张图片真实范围 [80,100) × [34,40)，不含槽内留白。/ The second bitmap excludes slot padding.
+ assert(!reader_open_original(&ctx,79,34)&&!reader_open_original(&ctx,80,33));
+ assert(!reader_open_original(&ctx,100,34)&&!reader_open_original(&ctx,99,40)&&reads==2);
+ assert(reader_open_original(&ctx,99,39)&&s_reader_panel==READER_PANEL_ORIGINAL);
+ assert(reads==3&&reading_image==1&&s_original.fit.gray&&s_original.fit.gray!=thumb);
+ assert(s_original.fit.width==684&&s_original.fit.height==228&&!locked);
+ assert(!reader_open_original(&ctx,80,34)&&reads==3&&hd_calls==1);
+ ui_gesture_event_t hold={.type=UI_GESTURE_LONG_PRESS,.x0=342,.y0=608};
+ assert(reader_original_gesture(&hold)==APP_REDRAW_NONE);
+ uint8_t *native=malloc(1800*600);assert(native);
+ for(int y=0;y<600;++y)for(int x=0;x<1800;++x)native[y*1800+x]=(uint8_t)(x+y);
+ s_original.native=(reader_art_bitmap_t){native,1800,600,false};
+ assert(reader_original_gesture(&(ui_gesture_event_t){.type=UI_GESTURE_LONG_PRESS,.x0=342,.y0=12})==APP_REDRAW_NONE);
+ assert(reader_original_gesture(&hold)==APP_REDRAW_PAGE&&s_original.zoomed&&s_original.x==559&&s_original.y==0);
+ ui_gesture_event_t pan={.type=UI_GESTURE_SWIPE_L,.x0=680,.y0=710,.x=10,.y=680};
+ assert(reader_original_gesture(&pan)==APP_REDRAW_PAGE&&s_original.x==1116&&s_original.y==0);
+ assert(reader_original_gesture(&pan)==APP_REDRAW_NONE);
+ test_detail_draw=true;reader_view_original(NULL,&s_original,684,1216);test_detail_draw=false;
+ assert(drawn_detail==684*600&&reads==3);
+ assert(reader_original_gesture(&hold)==APP_REDRAW_PAGE&&!s_original.zoomed);
+ assert(reader_original_gesture(&(ui_gesture_event_t){.type=UI_GESTURE_TAP})==APP_REDRAW_PAGE&&!s_original.native.gray);
+ assert(!s_original.fit.gray&&s_reader_panel==READER_PANEL_NONE&&page==s_page&&layout==generation);
+ assert(reader_art_bitmap(page,1)->gray==thumb&&reads==3);
+ s_dictionary_selection.active=true;assert(!reader_open_original(&ctx,80,34));s_dictionary_selection.active=false;
+ night=true;assert(!reader_open_original(&ctx,80,34));night=false;
+ hidden=true;assert(!reader_open_original(&ctx,80,34));hidden=false;
+ ++generation;assert(!reader_open_original(&ctx,80,34)&&reads==3);--generation;
+ // 读图、解码和分配失败保留页面并消费本次长按。/ Read, decode and allocation failures consume the hold but preserve the page.
+ for(int i=0;i<3;++i){
+  read_failure=i==0?1:-1;decode_failure=i==1?1:-1;alloc_fail_after=i==2?0:-1;
+  assert(reader_open_original(&ctx,80,34)&&!s_original.fit.gray&&s_reader_panel==READER_PANEL_NONE);
+  assert(reader_art_bitmap(page,1)->gray==thumb&&s_reader_notice[0]&&s_reader_notice_until==2075);
+  s_reader_notice[0]=0;s_reader_notice_until=0;
+ }
+ setup_images(1);native_art_path="7.png";native_paint=true;native_box=(EpdRect){41,45,20,10};
+ prepare_inline_image();screen_w=1216;screen_h=684;
+ assert(reader_open_original(&ctx,41,45)&&reading_image==7&&reads==2&&s_original.fit.gray);
+ assert(s_original.fit.width==1216&&s_original.fit.height==405);
+ reader_close_original();reader_close_original();
+ native_paint=false;native_art_path=NULL;screen_w=684;screen_h=1216;
+ setup_images(1);read_failure=0;prepare_inline_image();
+ assert(!reader_open_original(&ctx,80,20)&&reads==1);
+ s_text=NULL;
+ puts("PASS: original art uses the hit source and screen aspect, preserves page pixels and handles failed reads");
+}
 int main(void){
  assert(reader_session_open(&s_reader_session,"image.epub")==ESP_OK);
+ test_original();
  uint8_t fb=0;
  uint8_t levels[256];for(size_t i=0;i<sizeof(levels);++i)levels[i]=(uint8_t)i;
  const EpdRect old_band=image_band;image_band.width=256;gray_probe=0;
@@ -357,6 +445,7 @@ int main(void){
  uint16_t native_w=0,native_h=0;
  assert(!reader_art_native_pixels(s_chapter,s_page,0,&native_w,&native_h)&&!native_cache_reads);
  draw_reader_images(&fb,s_page,body);assert(packed_blits==2&&!native_cache_reads);
+ assert(reader_view_art_hit(s_chapter,s_page,body,20,false,80,20)==0);
  native_art_path=NULL;marked_comic=false;
  setup_images(12);prepare_inline_image();assert(reads==12&&decodes==12&&s_page_image_count==12);
  draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&!notices);
@@ -380,6 +469,8 @@ int main(void){
  // PR9 整页回退没有混排记录，调用侧仍须显示图片。/ PR9's full-page fallback has no inline record but must still draw.
  setup_images(1);slot_count=0;whole_image=0;prepare_inline_image();
  assert(s_page_image_count==1&&s_page_images[0].gray&&reads==1);
+ assert(reader_view_art_hit(s_chapter,s_page,body,20,false,60,20)==0);
+ assert(reader_view_art_hit(s_chapter,s_page,body,20,false,60,40)==-1);
  draw_reader_images(&fb,s_page,body);assert(pixels==1200);
  setup_images(3);for(int i=0;i<3;++i){slots[i].width=100;slots[i].height=40;slots[i].y=i*50;}
  read_failure=0;decode_failure=1;prepare_inline_image();draw_reader_images(&fb,s_page,body);
@@ -391,7 +482,11 @@ int main(void){
  assert(reads==3&&decodes==2&&!pixels&&notices==1&&native_cache_reads==2);
  draw_reader_images(&fb,s_page+1,body);
  assert(native_cache_reads==2);
- native_paint=cached_slot=false;
+ native_box=(EpdRect){45,51,20,10};
+ assert(reader_view_art_hit(s_chapter,s_page,body,20,false,45,51)==0);
+ cached_slot=false;
+ assert(reader_view_art_hit(s_chapter,s_page,body,20,false,45,51)==-1);
+ native_paint=false;
  // 数组及位图分配失败都安全释放，下一次布局代次可恢复。
  // Array and bitmap allocation failures release safely and recover on a new layout generation.
  setup_images(1);slots[0].width=100;slots[0].height=200;

@@ -373,7 +373,7 @@ static app_redraw_t toc_jump_feedback(app_ctx_t *ctx,uint8_t mode){
 }
 static void reader_chapter_scrubber_reset(void){}
 static void toc_jump_update_preview(void){}
-typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS} reader_panel_t;
+typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_ORIGINAL,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS} reader_panel_t;
 static void ui_reader_bg_sheet_close(void){}
 static void reader_presets_reset_state(bool clear_cache){(void)clear_cache;}
 static reader_panel_t s_reader_panel;
@@ -718,7 +718,7 @@ for name in ("book_on_exit", "lock_persist", "book_on_media_lost"):
 assert "save_progress();" not in function("before_lock")
 assert ".on_lock_persist = lock_persist" in source.read_text()
 unit += function("reader_controller_remote_allowed", source.with_name('reader_controller.c')) + "\n"
-for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_turn_for_dir"):
+for name in ("shelf_turn_page", "reader_original_key", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_turn_for_dir"):
     unit += function(name) + "\n"
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
@@ -1661,6 +1661,10 @@ int main(void) {
     // 蓝牙翻页、词典优先级及横屏提示拦截通过真实页面入口验证。
     // Exercise turns, selection precedence and landscape gating through the actual BLE page entry.
     test_turn_direction=0;
+    s_reader_panel=READER_PANEL_ORIGINAL;
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_REFRESH)==APP_REDRAW_FULL&&s_reader_panel==READER_PANEL_ORIGINAL);
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_NEXT)==APP_REDRAW_PAGE&&!test_turn_direction);
+    s_reader_panel=READER_PANEL_NONE;
     assert(app_book_remote_action(&ctx,APP_READER_KEY_PREV)==APP_REDRAW_NONE&&test_turn_direction==-1);
     s_dictionary_selection.active=true;test_turn_direction=0;
     assert(app_book_remote_action(&ctx,APP_READER_KEY_NEXT)==APP_REDRAW_PAGE&&!test_turn_direction&&!s_dictionary_selection.active);

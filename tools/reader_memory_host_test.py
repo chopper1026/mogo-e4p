@@ -53,6 +53,7 @@ static void *s_prep_task;
 static struct {html_text_t content;} s_reader_session;
 static const html_text_t *reader_session_content(const void *session){assert(session==&s_reader_session);return &s_reader_session.content;}
 static struct {uint8_t *gray;} *s_page_images;
+static struct {struct {uint8_t *gray;} fit,native;} s_original;
 static int s_page_image_count;
 static void *s_shelf,*s_guard_cache,*s_editor_cover;
 SHELF_CONTEXT_DECLARATIONS
@@ -161,7 +162,7 @@ int main(void){
  ch->utf8=own(120);ch->slice_blocks=own(121);ch->changes=own(134);ch->runs=own(122);ch->links=own(123);
  ch->anchors=own(124);ch->strings=own(125);ch->images=own(2*sizeof(char*));ch->image_count=2;
  ch->images[0]=own(126);ch->images[1]=own(127);
- s_page_images=own(2*sizeof(*s_page_images));s_page_image_count=2;s_page_images[0].gray=own(128);
+ s_page_images=own(2*sizeof(*s_page_images));s_page_image_count=2;s_page_images[0].gray=own(128);s_original.fit.gray=own(135);s_original.native.gray=own(136);
  s_shelf=own(129);s_guard_cache=own(130);s_editor_cover=own(131);s_covers[0].gray=own(132);s_covers[1].fast_bits=own(133);
  ready=false;unsigned before_queries=queries;reader_memory_snapshot("test");assert(queries==before_queries&&logs==1&&source_snapshots==1&&source_logs==1);ready=true;
  reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==628+99);
@@ -203,7 +204,7 @@ int main(void){
  memset(s_slots,0,sizeof(s_slots));memset(&s_stashed_slot,0,sizeof(s_stashed_slot));s_stashed_valid=false;memset(&s_reader_session,0,sizeof(s_reader_session));memset(s_covers,0,sizeof(s_covers));
  work=s_catalog=s_images=s_shelf=s_guard_cache=s_editor_cover=NULL;
  s_glyph_maps[0].glyphs=s_glyph_maps[1].glyphs=NULL;
- s_page_images=NULL;s_page_image_count=0;
+ s_page_images=NULL;s_page_image_count=0;s_original.fit.gray=s_original.native.gray=NULL;
  reader_memory_snapshot("test");reader_memory_snapshot("test");assert(!listed()&&logs==7&&source_snapshots==7&&source_logs==7);
  check_inventory();
  puts("PASS: actual owner snapshots, borrowed/static exclusion, native arena capacity and eviction, CFF alias, glyph lists, partial allocation, retained workspaces and repeated exit");

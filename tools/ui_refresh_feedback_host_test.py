@@ -32,7 +32,7 @@ static bool reader_orientation_sync(void){return false;}
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;int turn_direction;int64_t turn_started_ms;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,BULK,UI_HL_MENU_NONE=0};
+enum {SHELF,MANAGE,READING,READER_PANEL_NONE,READER_PANEL_ORIGINAL,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,BULK,UI_HL_MENU_NONE=0};
 #define BOOK_BULK_ROWS 7
 static void ui_reader_bg_sheet_close(void){}
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
@@ -673,6 +673,13 @@ int main(void){
  s_dictionary_view.open=s_dictionary_selection.active=true;present(&ctx,APP_REDRAW_PAGE);
  s_dictionary_view.open=s_dictionary_selection.active=false;test_types[0][0]=1;
  trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(!s_dictionary_presented&&trace_route[0]!=LOCAL_FULL);
+ // 原图打开、移动和关闭都只定稿一次。/ One complete gray pass on entry, pan and exit.
+ for(int step=0;step<3;++step){
+   s_reader_panel=step<2?READER_PANEL_ORIGINAL:READER_PANEL_NONE;
+   trace_count=0;present(&ctx,APP_REDRAW_PAGE);
+   assert(trace_count==1&&route==LOCAL_FULL&&pushed_mode==MODE_GC16&&trace_wave[0]==E0470_FULL_WAVEFORM);
+   assert(pushed_area.width==684&&pushed_area.height==1216);
+ }
  // 提示到期后只归一一次，失败保留重试标记；后续普通绘制不再归一。
  // A dismissed notice normalizes once, retaining retries after errors and leaving later paints ordinary.
  test_types[0][0]=0;s_reader_panel=s_presented_panel=READER_PANEL_NONE;

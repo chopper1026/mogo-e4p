@@ -6,6 +6,7 @@
  */
 #pragma once
 #include "book/reader_chrome.h"
+#include "book/reader_art.h"
 #include "epdiy.h"
 #include "ui/ui_reader_dictionary.h"
 #include "ui/ui_reader_highlight.h"
@@ -37,9 +38,13 @@ void reader_view_bookmark(uint8_t *fb,EpdRect body,int top,int screen_width);
 void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int height,bool statusbar);
 /// 仅补画页脚；数据为 NULL 时隐藏文字槽，保留可选进度线。/ Paint only the footer. NULL hides text slots and keeps the optional progress line.
 void reader_view_footer(uint8_t *fb,EpdRect track,bool bar,unsigned progress,const reader_chrome_data_t *data);
+/// 按实际绘制范围命中已解码插图，未命中返回 -1。/ Hit a decoded illustration by painted bounds, or return -1.
+int reader_view_art_hit(size_t chapter,size_t page,EpdRect body,int leading_top,bool background,int x,int y);
 /// 收集达到指定可见面积的已解码插图边界。/ Collect decoded art meeting the requested visible pixel area.
 unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool background,
                                  int min_pixels,EpdRect *out,unsigned capacity);
+/// 居中绘制高清整图或一比一窗口。/ Center the fitted image or its native-resolution window.
+void reader_view_original(uint8_t *fb,const reader_original_t *image,int width,int height);
 /// 绘制已准备的插图；缺图时 notice.x/y 是提示中心，width/height 为可用空间。
 /// Paint prepared art; for missing art, notice.x/y are the label center and width/height its available space.
 void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leading_top,bool leading,

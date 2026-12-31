@@ -5,6 +5,7 @@
  */
 #include "book_epub.h"
 #include "image_decode.h"
+#include "ui_image_dither.h"
 #include "../main/reader_engine/re_zip_archive.h"
 #include "esp_heap_caps.h"
 #include "jpeg_decoder.h"
@@ -206,9 +207,58 @@ static void *concurrent_decode(void *context) {
     return NULL;
 }
 
+static void write_pixels(const char *path, const char *suffix, const uint8_t *gray, size_t count) {
+    char name[1024];
+    assert(snprintf(name,sizeof(name),"%s.%s",path,suffix)<(int)sizeof(name));
+    FILE *file = fopen(name,"wb");
+    assert(file && fwrite(gray,1,count,file)==count && !fclose(file));
+}
+
+static void check_detail(const char *path) {
+    const bool png = strstr(path, ".png") != NULL;
+    size_t size;
+    unsigned w, h;
+    uint8_t *data = read_file(path,&size), *native = NULL;
+    assert(book_image_dimensions(data,size,png,&w,&h));
+    image_gray_output_t dst = {malloc(684*456),684,456};
+    assert(dst.pixels && image_detail_grayscale(data,size,png,w,h,dst,&native) && native);
+    write_pixels(path,"native",native,(size_t)w*h);
+    test_heap_free(native);
+    ui_image_dither_detail(dst.pixels,684,456);
+    for (unsigned i=0; i<684*456; ++i) assert(dst.pixels[i]%17==0);
+    write_pixels(path,"fit",dst.pixels,684*456);
+    assert(!live);
+    // 单行和单列检查交替扫描边界，灰阶端点保持不变。/ Check narrow row edges and exact black and white.
+    uint8_t ends[3]={0,255,0};
+    ui_image_dither_detail(ends,1,3);
+    ui_image_dither_detail(ends,3,1);
+    assert(!ends[0] && ends[1]==255 && !ends[2]);
+    if (strstr(path,"progressive.jpg")) {
+        assert(book_image_grayscale(data,size,false,684,456,dst.pixels));
+        for (int y=0;y<456;++y) for (int x=0;x<684;++x)
+            dst.pixels[y*684+x]=ui_image_dither_gray(dst.pixels[y*684+x],x,y);
+        write_pixels(path,"prior",dst.pixels,684*456);
+        // 逐一拒绝各个解码平面的分配，验证部分解码也会清理。/ Reject allocations in sequence and verify cleanup after partial decodes.
+        for (int i=0; i<16; ++i) {
+            fail_after=i;
+            native=image_jpeg_native(data,size,w,h);
+            test_heap_free(native);
+            assert(!live);
+        }
+        fail_after=-1;
+        assert(!image_jpeg_native(data,size/2,w,h) && !live);
+        assert(!image_jpeg_native(data,size,w+1,h) && !live);
+    }
+    assert(!live);
+    free(data);
+    free(dst.pixels);
+}
+
 int main(int argc, char **argv) {
     assert(argc >= 3);
-    if (!strcmp(argv[1], "concurrent")) {
+    if (!strcmp(argv[1], "detail")) {
+        check_detail(argv[2]);
+    } else if (!strcmp(argv[1], "concurrent")) {
         pthread_t threads[4];
         assert(argc == 6);
         for (unsigned i = 0; i < 4; ++i)

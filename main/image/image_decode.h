@@ -58,6 +58,15 @@ typedef struct {
     unsigned width, height; ///< 输出尺寸 / Output dimensions
 } image_gray_output_t;
 
+/// 高清临时源平面上限，长边最多 8192。/ Native detail plane limit, with each edge capped at 8192.
+#define IMAGE_DETAIL_PIXELS (4u * 1024u * 1024u)
+/// 按指定源尺寸完整解码 JPEG，调用者释放。/ Decode a full JPEG of the given dimensions. Caller frees the result.
+uint8_t *image_jpeg_native(const uint8_t *data, size_t size, unsigned w, unsigned h);
+/// 按整图等比目标生成灰阶，缩小时可返回独立原始灰阶供逐点查看。调用者释放 *native。
+/// Render an aspect-fitted image and optionally retain independent source pixels for inspection. Caller frees *native.
+bool image_detail_grayscale(const uint8_t *data, size_t size, bool png, unsigned w, unsigned h,
+                            image_gray_output_t fit, uint8_t **native);
+
 /// 尝试从同一解码平面独立生成两个不同尺寸的输出。失败时丢弃两份结果，按原路径分别解码。
 /// Try two independent crops of a single decoded plane. On failure discard both outputs and decode separately.
 bool image_try_grayscale_pair(const uint8_t *data, size_t size, bool png,

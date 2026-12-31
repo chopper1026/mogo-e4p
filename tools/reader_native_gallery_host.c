@@ -2306,6 +2306,9 @@ static void product_images(const char *dir) {
     for (unsigned i=0;i<3;++i) {
         int w=0,h=0;
         assert(book_layout_page_image_at(0,(int)i,NULL,NULL,&w,&h));
+        EpdRect ink;
+        assert(book_layout_native_image_bounds(0,i,&ink));
+        assert(book_layout_native_image_hit(0,ink.x+w/2,ink.y+h/2)==(int)i);
         assert(!strcmp(book_layout_native_image_path(0,i),i<2?"note.png":"inset.png"));
         assert(w==(i<2?19:96) && h==(i<2?20:31));
         image_sizes[i][0]=(uint16_t)w; image_sizes[i][1]=(uint16_t)h;
@@ -2370,6 +2373,10 @@ static void product_bleed(void) {
         EpdRect bounds;
         assert(book_layout_native_image_bounds(0,0,&bounds) && !bounds.x && bounds.y==asymmetric.y+y && bounds.width==W && bounds.height==h);
         assert(!book_layout_native_image_bounds(0,1,&bounds));
+        assert(book_layout_native_image_hit(0,0,bounds.y)==0);
+        assert(book_layout_native_image_hit(0,W-1,bounds.y+h-1)==0);
+        assert(book_layout_native_image_hit(0,W,bounds.y)==-1);
+        assert(book_layout_native_image_hit(0,0,bounds.y+h)==-1);
         image_sizes[0][0]=6;image_sizes[0][1]=6;
         memset(prepared[0],0x66,sizeof(prepared[0]));
         memset(frames[0],0xff,FRAME);

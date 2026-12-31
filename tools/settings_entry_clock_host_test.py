@@ -72,7 +72,7 @@ static pmu_snapshot_t power={.percent=-1};
 static const pmu_snapshot_t *device_power_get(void){return &power;}
 static int pmu_battery_percent(const pmu_snapshot_t *p){return p->percent;}
 static bool pmu_battery_charging(const pmu_snapshot_t *p){return p->charging;}
-enum {READER_PANEL_NONE,READER_PANEL_BACKGROUND_PREVIEW};
+enum {READER_PANEL_NONE,READER_PANEL_ORIGINAL,READER_PANEL_BACKGROUND_PREVIEW};
 static int s_reader_panel;
 static uint8_t fb[684*1216],next_fb[684*1216];
 static bool locked;
@@ -192,6 +192,7 @@ int main(void){
   frame_ack(OK,APP_REDRAW_AREA,false,true,minute,reader_status_power());
   assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));
  }
+ s_reader_panel=READER_PANEL_ORIGINAL;assert(!reader_status_visible());
  ++minute;s_reader_panel=READER_PANEL_BACKGROUND_PREVIEW;
  assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));s_reader_panel=READER_PANEL_NONE;
  s_toolbar=true;assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));s_toolbar=false;

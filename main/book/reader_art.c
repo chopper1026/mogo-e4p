@@ -14,8 +14,8 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#ifdef ESP_PLATFORM
 #include "ui_image_dither.h"
+#ifdef ESP_PLATFORM
 #include "reader_art_trial.h"
 #endif
 #include <stdlib.h>
@@ -112,6 +112,52 @@ static uint8_t *alloc_page_bitmap(int *width, int *height, size_t *pixels) {
                  *width, *height, (unsigned)(room / 1024));
     return gray;
 }
+reader_original_t reader_art_original(size_t chapter,size_t page,int slot,char *const *paths,size_t count,
+                                        int screen_w,int screen_h) {
+    reader_original_t result={0};
+    if (!reader_art_matches(page) || slot<0 || slot>=reader_image_slots(page) || screen_w<=0 || screen_h<=0)
+        return result;
+    const char *path=book_layout_native_image_path(page,(unsigned)slot);
+    if (!path) {
+        int index=-1;
+        if (!paths || !reader_art_slot(page,slot,&index,NULL,NULL,NULL) || index<0 || (size_t)index>=count)
+            return result;
+        path=paths[index];
+    }
+    if (!path || !*path) return result;
+
+    // 从原始尺寸计算，忽略书中指定的显示比例。/ Fit the source dimensions independently of the authored display box.
+    uint8_t *encoded=NULL;
+    size_t size=0;
+    bool png=false;
+    unsigned w=0,h=0;
+    if (book_chapter_image(chapter,path,&encoded,&size,&png)==ESP_OK &&
+        book_image_dimensions(encoded,size,png,&w,&h) && w && h) {
+        int width=screen_w,height=screen_h;
+        if ((uint64_t)w*screen_h>(uint64_t)h*screen_w)
+            height=(int)(((uint64_t)h*screen_w+w/2)/w);
+        else
+            width=(int)(((uint64_t)w*screen_h+h/2)/h);
+        if (!width) width=1;
+        if (!height) height=1;
+        size_t pixels=(size_t)width*height;
+        uint8_t *gray=alloc_page_bitmap(&width,&height,&pixels);
+        uint8_t *native=NULL;
+        if (gray && image_detail_grayscale(encoded,size,png,w,h,(image_gray_output_t){gray,width,height},&native)) {
+            free(encoded);
+            encoded=NULL;
+            ui_image_dither_detail(gray,width,height);
+            result.fit=(reader_art_bitmap_t){gray,width,height,false};
+            if (native && (w>(unsigned)screen_w || h>(unsigned)screen_h)) {
+                ui_image_dither_detail(native,w,h);
+                result.native=(reader_art_bitmap_t){native,(int)w,(int)h,false};
+            } else free(native);
+        } else free(gray);
+    }
+    free(encoded);
+    return result;
+}
+
 void reader_art_release(void) {
     for (int i = 0; i < s_page_image_count; ++i) free((void *)s_page_images[i].gray);
     free(s_page_images); s_page_images = NULL; s_page_image_count = 0;

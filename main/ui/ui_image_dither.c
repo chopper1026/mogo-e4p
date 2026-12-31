@@ -4,6 +4,7 @@
  * Ordered image dithering to gray or BW; fast covers no longer lift black with white dots.
  */
 #include "ui_image_dither.h"
+#include <stdlib.h>
 
 uint8_t ui_image_dither_gray(uint8_t gray, int x, int y) {
     static const uint8_t bayer4[4][4] = {
@@ -47,4 +48,32 @@ uint8_t ui_image_dither_acrylic_bw(uint8_t gray, int x, int y) {
     if (gray == 0 || gray == 255) return gray;
     const unsigned threshold = thresholds[(unsigned)y & 7u][(unsigned)x & 7u];
     return gray * 128u > (threshold * 2u + 1u) * 255u ? 255 : 0;
+}
+
+void ui_image_dither_detail(uint8_t *gray, unsigned width, unsigned height) {
+    if (!gray || !width || !height || width > 8192 || height > 8192) return;
+    const unsigned stride = width + 2;
+    int16_t *rows = calloc(2 * stride, sizeof(*rows));
+    if (!rows) return;
+    // 每行交替方向，减少规则网点。整张源图只处理一次，移窗时纹理跟随原像素。
+    // Alternate direction to avoid a repeating screen. Process once so texture follows the source when panning.
+    for (unsigned y = 0; y < height; ++y) {
+        int16_t *cur = rows + (y & 1u) * stride + 1;
+        int16_t *next = rows + ((y+1) & 1u) * stride + 1;
+        cur[-1] = cur[width] = next[-1] = next[width] = 0;
+        int step = (y & 1u) ? -1 : 1;
+        uint8_t *row = gray + (size_t)y * width;
+        for (int x = step > 0 ? 0 : (int)width-1; x >= 0 && x < (int)width; x += step) {
+            const int v = row[x]*16 + cur[x];
+            cur[x] = 0;
+            const int level = v < 0 ? 0 : v > 4080 ? 255 : ((v+136)/272)*17;
+            const int error = v - level*16;
+            row[x] = (uint8_t)level;
+            cur[x+step] += (int16_t)(error*7/16);
+            next[x-step] += (int16_t)(error*3/16);
+            next[x] += (int16_t)(error*5/16);
+            next[x+step] += (int16_t)(error/16);
+        }
+    }
+    free(rows);
 }

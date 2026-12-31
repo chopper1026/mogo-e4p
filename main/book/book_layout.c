@@ -3428,20 +3428,25 @@ discard:
 }
 
 typedef struct { size_t index; const re_page_t *page; const re_position_map_t *map; } native_draw_context_t;
+static int native_image_slot(size_t page,uint32_t node) {
+    const size_t first=page_image_begin(page);
+    const uint32_t key=((uint32_t)page<<IMAGE_PAGE_SHIFT)|node;
+    for (size_t at=first;at<s_image_count && (s_images[at].page_and_node>>IMAGE_PAGE_SHIFT)==page;++at)
+        if (s_images[at].page_and_node==key) return (int)(at-first);
+    return -1;
+}
+
 static bool lookup_native_image(void *ctx,const re_page_t *p,const re_paint_cmd_t *c,re_img_view_t *view) {
     (void)p;
     const native_draw_context_t *draw=ctx;
     if (!s_native_pixels) return false;
-    const size_t a=page_image_begin(draw->index);
-    const uint32_t key=((uint32_t)draw->index<<IMAGE_PAGE_SHIFT)|c->node;
-    for (size_t at=a;at<s_image_count && (s_images[at].page_and_node>>IMAGE_PAGE_SHIFT)==draw->index;++at) if (s_images[at].page_and_node==key) {
-        uint16_t width=0,height=0;
-        const uint8_t *pixels=s_native_pixels(draw->index,(unsigned)(at-a),&width,&height);
-        if (!pixels || !width || !height) return false;
-        *view=(re_img_view_t){pixels,width,height,(uint16_t)((width+1u)/2u)};
-        return true;
-    }
-    return false;
+    const int slot=native_image_slot(draw->index,c->node);
+    if (slot<0) return false;
+    uint16_t width=0,height=0;
+    const uint8_t *pixels=s_native_pixels(draw->index,(unsigned)slot,&width,&height);
+    if (!pixels || !width || !height) return false;
+    *view=(re_img_view_t){pixels,width,height,(uint16_t)((width+1u)/2u)};
+    return true;
 }
 
 static void record_native_glyph(void *ctx,uint32_t node,const ttf_glyph_position_t *p) {
@@ -3467,29 +3472,42 @@ static bool native_leading_art(const re_paint_cmd_t *c) {
     return s_native_flow_text && c->kind==RE_PAINT_BLOCK_IMG && !c->box.y && s_image_bleed_width && s_legacy_art_top_gap;
 }
 
-// 仅大图查询回放指令，不给每个稀疏图槽常驻新增横坐标。/ Replay only for large art rather than enlarging every sparse slot for x.
-typedef struct { uint32_t node; EpdRect bounds; } native_art_query_t;
+// 大图刷新与长按共用实际绘制位置，按点查询只回放一次。/ Refresh and hold queries share painted bounds, replaying once per hit test.
+typedef struct { uint32_t node; EpdRect bounds; bool by_point; int x,y; } native_art_query_t;
 static esp_err_t native_art_bounds(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
     (void)page;
     native_art_query_t *q=ctx;
-    if (c->node==q->node && (c->kind==RE_PAINT_BLOCK_IMG || c->kind==RE_PAINT_INLINE_IMG)) {
-        q->bounds=(EpdRect){s_rect.x+c->box.x, s_rect.y+(native_leading_art(c)?-s_legacy_art_top_gap:c->box.y),
-                            c->box.w,c->box.h};
-    }
+    if (c->kind!=RE_PAINT_BLOCK_IMG && c->kind!=RE_PAINT_INLINE_IMG) return ESP_OK;
+    if (!q->by_point && c->node!=q->node) return ESP_OK;
+    const EpdRect r={s_rect.x+c->box.x,s_rect.y+(native_leading_art(c)?-s_legacy_art_top_gap:c->box.y),
+                     c->box.w,c->box.h};
+    if (q->by_point && (q->x<r.x || q->x>=r.x+r.width || q->y<r.y || q->y>=r.y+r.height)) return ESP_OK;
+    q->bounds=r;
+    q->node=c->node;
     return ESP_OK;
+}
+
+static bool native_art_query(size_t page,native_art_query_t *query) {
+    if (!book_layout_native_images(page)) return false;
+    re_paint_cursor_t cursor;
+    re_paint_begin(native_page(page),&cursor);
+    bool done=false;
+    return re_paint_replay(&cursor,UINT32_MAX,native_art_bounds,query,&done)==ESP_OK && done &&
+        query->bounds.width>0 && query->bounds.height>0;
 }
 
 bool book_layout_native_image_bounds(size_t page,unsigned slot,EpdRect *bounds) {
     const layout_image_t *rec=page_image_at(page,slot);
-    if (!rec || !bounds || !book_layout_native_images(page)) return false;
+    if (!rec || !bounds) return false;
     native_art_query_t query={.node=rec->page_and_node & IMAGE_NODE_MASK};
-    re_paint_cursor_t cursor;
-    re_paint_begin(native_page(page),&cursor);
-    bool done=false;
-    if (re_paint_replay(&cursor,UINT32_MAX,native_art_bounds,&query,&done)!=ESP_OK || !done ||
-        query.bounds.width<=0 || query.bounds.height<=0) return false;
+    if (!native_art_query(page,&query)) return false;
     *bounds=query.bounds;
     return true;
+}
+
+int book_layout_native_image_hit(size_t page,int x,int y) {
+    native_art_query_t query={.by_point=true,.x=x,.y=y};
+    return native_art_query(page,&query)?native_image_slot(page,query.node):-1;
 }
 
 static esp_err_t draw_native_instruction(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {

@@ -40,3 +40,5 @@ static inline uint8_t ui_image_wallpaper_tone(uint8_t gray) {
 }
 /// 亚克力用一像素规则棋盘格点阵，固定坐标且保持黑白端点，无额外内存。/ One-pixel regular checkerboard dots for acrylic, coordinate-stable and endpoint-preserving, with no extra memory.
 uint8_t ui_image_dither_acrylic_bw(uint8_t gray, int x, int y);
+/// 原图按整幅做 16 级蛇形误差扩散，分配失败保留原灰阶。/ Diffuse to 16 levels in serpentine order. Leave grays untouched on allocation failure.
+void ui_image_dither_detail(uint8_t *gray, unsigned width, unsigned height);

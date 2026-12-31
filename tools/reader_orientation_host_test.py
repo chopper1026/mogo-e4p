@@ -125,7 +125,7 @@ static int64_t s_chapter_scrubber_next_preview_ms;
 #define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 enum {READING,SHELF,TOC,OPENING,TTS_PLAYER,TTS_STANDBY};
-typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_MORE} reader_panel_t;
+typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_MORE,READER_PANEL_ORIGINAL} reader_panel_t;
 typedef struct {int unused;} book_shake_gate_t;
 typedef struct {bool touched;} test_touch_t;
 typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity,consumed;test_touch_t *touch;} app_ctx_t;
@@ -181,6 +181,8 @@ static bool s_reader_text_frame,s_reader_stable_frame,s_excerpt_forward;
 static int s_chrome_height[2]={80,57},s_margin[4]={36,36,0,0},s_px=36;
 static bool s_chrome_visible[2]={true,true};
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
+#include "reader_art.h"
+static reader_original_t s_original;
 static char s_chapter_heading_title[128],s_chapter_heading_label[32];
 static bool statusbar=true,background;
 static int locks,invalidates,saves,releases,prepared,rendered,build_attempt,fail_mask;
@@ -264,7 +266,7 @@ layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BO
 for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
              "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_chapter_scrubber_reset", "reader_page_offset",
-             "free_book", "reader_open_replace", "reader_reflow_build", "reader_set_orientation_locked", "reader_orientation_apply_opts", "reader_orientation_apply",
+             "reader_close_original", "free_book", "reader_open_replace", "reader_reflow_build", "reader_set_orientation_locked", "reader_orientation_apply_opts", "reader_orientation_apply",
              "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
              "reader_orientation_portrait_opts", "reader_orientation_portrait",
              "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled",
@@ -417,6 +419,9 @@ int main(void){
  assert(!s_landscape_notice_open&&!s_reader_notice[0]);
  landscape_notice_muted=false;
  on_rotation_toggle(&ctx);assert(!s_orientation.automatic&&s_orientation.locked==DISPLAY_ORIENTATION_RIGHT);
+ s_reader_panel=READER_PANEL_ORIGINAL;
+ assert(!rotation_available(&ctx)&&!reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_RIGHT);
+ assert(reader_page_offset(s_reader_session.position.page)==anchor);
  s_reader_panel=READER_PANEL_SETTINGS;assert(!rotation_available(&ctx)&&reader_orientation_sync()&&direction==0);
  assert(!reader_night_switch_visible());
  s_reader_panel=READER_PANEL_NONE;assert(reader_orientation_sync()&&direction==1);

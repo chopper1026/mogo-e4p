@@ -337,6 +337,7 @@ idf_component_register(
         "book/book_metadata.c"
         "book/book_cover.c"
         "image/image_decode.c"
+        "image/image_jpeg_native.c"
         "image/image_png_encode.c"
         "image/image_webp.c"
         "image/book_jpeg_hw.c"

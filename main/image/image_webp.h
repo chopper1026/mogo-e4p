@@ -12,3 +12,5 @@
 /// Center-crop, scale and composite to white-backed grayscale with bounded source/output pixels.
 bool book_webp_grayscale(const uint8_t *data, size_t size, unsigned width,
                          unsigned height, uint8_t *out);
+/// 核对原始尺寸后输出高清灰阶。/ Verify native dimensions before decoding the detail plane.
+bool image_webp_native(const uint8_t *data, size_t size, unsigned width, unsigned height, uint8_t *out);

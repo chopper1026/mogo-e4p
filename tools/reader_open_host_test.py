@@ -244,6 +244,7 @@ static bool auto_turn_active;
 static void reader_auto_turn_stop(void){auto_turn_active=false;}
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
 static void release_page_images(void){s_page_images=NULL;if(trace_close)event('A');}
+static void reader_close_original(void){}
 #define reader_art_clear() release_page_images()
 #define reader_art_has_buffers() (s_page_images != NULL)
 bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;++persist_calls;event('P');if(!has_persisted||persisted.file_size!=size)return false;*out=persisted;return true;}

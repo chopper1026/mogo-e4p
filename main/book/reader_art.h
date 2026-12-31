@@ -26,6 +26,16 @@ bool reader_art_slot(size_t page,int slot,int *index,int *y,int *width,int *heig
 bool reader_art_matches(size_t page);
 /// 获取当前页槽的只读位图。 / Borrow a read-only active-page bitmap.
 const reader_art_bitmap_t *reader_art_bitmap(size_t page,int slot);
+typedef struct {
+    reader_art_bitmap_t fit; ///< 全屏等比图 / Aspect-fitted full image
+    reader_art_bitmap_t native; ///< 可选的原始像素 / Optional source-resolution pixels
+    int x, y; ///< 原始像素窗口左上角 / Native crop origin
+    bool zoomed; ///< 正在逐点查看 / Viewing at 1:1
+} reader_original_t;
+
+/// 从当前页槽的书内源图等比解码，调用者释放两幅位图。/ Fit the source to the screen. Caller frees both bitmaps.
+reader_original_t reader_art_original(size_t chapter,size_t page,int slot,char *const *paths,size_t count,
+                                        int screen_w,int screen_h);
 /// 查询是否已分配页位图表（不要求有解码成功的槽）。 / Check allocation of the page table, not successful decoding.
 bool reader_art_has_buffers(void);
 /// 查询首槽是否绘有全页漫画。 / Check whether the first slot holds a full-page comic.

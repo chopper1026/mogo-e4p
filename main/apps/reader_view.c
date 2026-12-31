@@ -26,6 +26,36 @@ static EpdRect illustration_bounds(EpdRect slot,int leading_top,bool leading,int
     return (EpdRect){slot.x+(slot.width-width)/2,leading?leading_top:slot.y+(slot.height-height)/2,width,height};
 }
 
+static bool page_art_bounds(size_t page,int slot,const reader_art_bitmap_t *image,EpdRect band,
+                            int leading_top,bool background,EpdRect *out) {
+    int y,height;
+    if (!reader_art_slot(page,slot,NULL,&y,NULL,&height)) return false;
+    *out=illustration_bounds((EpdRect){band.x,band.y+y,band.width,height},leading_top,
+                             y==0 && !background,image->width,image->height);
+    return true;
+}
+
+int reader_view_art_hit(size_t chapter,size_t page,EpdRect body,int leading_top,bool background,int x,int y) {
+    if (!ui_rect_hit(body,x,y) || !reader_art_matches(page)) return -1;
+#ifdef ESP_PLATFORM
+    if (book_layout_native_images(page)) {
+        const int slot=book_layout_native_image_hit(page,x,y);
+        uint16_t w,h;
+        return slot>=0 && reader_art_native_pixels(chapter,page,(unsigned)slot,&w,&h)?slot:-1;
+    }
+#else
+    (void)chapter;
+#endif
+    const EpdRect band=book_layout_image_rect();
+    for (int i=reader_image_slots(page)-1;i>=0;--i) {
+        const reader_art_bitmap_t *image=reader_art_bitmap(page,i);
+        EpdRect r;
+        if (image && image->gray && page_art_bounds(page,i,image,band,leading_top,background,&r) &&
+            ui_rect_hit(r,x,y)) return i;
+    }
+    return -1;
+}
+
 unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool background,
                                  int min_pixels,EpdRect *out,unsigned capacity) {
     if (!out || !capacity || body.width<=0 || body.height<=0 || !reader_art_matches(page)) return 0;
@@ -41,12 +71,7 @@ unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool b
             if (!book_layout_native_image_bounds(page,(unsigned)i,&r)) continue;
         } else
 #endif
-        {
-            int y,height;
-            if (!reader_art_slot(page,i,NULL,&y,NULL,&height)) continue;
-            r=illustration_bounds((EpdRect){band.x,band.y+y,band.width,height},leading_top,
-                                  y==0 && !background,image->width,image->height);
-        }
+        if (!page_art_bounds(page,i,image,band,leading_top,background,&r)) continue;
         // 通栏允许越过文字边距，但不能碰到栏位。/ Bleed can cross text margins, never reader chrome.
         if (r.x<body.x) { r.width-=body.x-r.x; r.x=body.x; }
         if (r.y<body.y) { r.height-=body.y-r.y; r.y=body.y; }
@@ -55,6 +80,20 @@ unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool b
         if (r.width>0 && r.height>0 && (int64_t)r.width*r.height>=min_pixels) out[used++]=r;
     }
     return used;
+}
+
+void reader_view_original(uint8_t *fb,const reader_original_t *image,int width,int height) {
+    const reader_art_bitmap_t *bitmap=image->zoomed ? &image->native : &image->fit;
+    const int x0=image->zoomed ? image->x : 0, y0=image->zoomed ? image->y : 0;
+    const int w=bitmap->width<width ? bitmap->width : width;
+    const int h=bitmap->height<height ? bitmap->height : height;
+    const int left=(width-w)/2,top=(height-h)/2;
+    if (!bitmap->gray || x0<0 || y0<0 || x0+w>bitmap->width || y0+h>bitmap->height) return;
+    for (int y=0;y<h;++y) {
+        const uint8_t *row=bitmap->gray+(size_t)(y+y0)*bitmap->width+x0;
+        for (int x=0;x<w;++x)
+            epd_draw_pixel(left+x,top+y,ui_image_dither_gray(row[x],x+x0,y+y0),fb);
+    }
 }
 
 void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leading_top,bool leading,

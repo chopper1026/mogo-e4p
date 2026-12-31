@@ -21,8 +21,8 @@
  * User revision 2026-12-12: keep Book formatting only under Typography to avoid duplicate entries; touch lock stays under Input.
  * 用户同日修订：提示改用白底黑框大字卡片，分行说明恢复方法；触摸提示显示2秒，收起时整屏归一一次，解决停留过长与墨色不匀。
  * Same-day user revision: use a large white/black card with separate recovery instructions; show touch feedback for two seconds and normalize once on dismissal to fix long waits and uneven ink.
- * 用户 2026-11-06 修订：正文长按仅用于临时选字查词，留白不再打开目录，避免同一手势冲突；目录保留工具栏入口。
- * User revision 2026-11-06: body holds select dictionary text; blank holds no longer open the TOC, avoiding a gesture conflict; the toolbar retains the TOC.
+ * 冻结修订（2026-12-31）：为看清原始细节，长按插图优先高清整图，再长按查看原始像素；文字仍选字查词或划线，留白不打开目录。
+ * Frozen revision (2026-12-31): hold art to see the whole image, then hold again for native pixels. Text holds still select for lookup or highlighting and blank holds never open the TOC.
  * 冻结修订：排版滑杆起手优先于侧滑返回，避免边缘重叠处无法拖动；其他侧边内滑仍退一层，纯正文保存后回首页。同一退层动作可绑按键，不改默认映射。
  * Frozen revision: typography rails capture starts before edge Back so their overlapping ends stay draggable. Other edge swipes still unwind one layer; bare text exits to Home. Back bindings and defaults are unchanged.
  * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具栏开关只对底部工具与悬浮章节带做 GL16 差分。屏幕翻页在抬起提交，不画按下态。
@@ -436,6 +436,7 @@ typedef enum {
     READER_PANEL_NOTE,
     READER_PANEL_MORE,
     READER_PANEL_BACKGROUND,
+    READER_PANEL_ORIGINAL,
 } reader_panel_t;
 typedef book_shelf_entry_t shelf_entry_t;
 
@@ -569,6 +570,7 @@ static char s_bookmark_migrated_card[48];
 static uint8_t s_cache_shelf_style;
 static bool s_scan_pending, s_clear_confirm;
 static reader_panel_t s_reader_panel;
+static reader_original_t s_original;
 // 微调长按只更新预览，松手后统一重排和保存；离开控件即取消。
 // Held indent adjustments update the preview only; release reflows/saves once and leaving the control cancels.
 static struct {
@@ -3589,6 +3591,45 @@ static void draw_note_sheet(uint8_t *fb) {
 #endif
 }
 
+/* ---- 正文原图 / Full-screen illustrations ---- */
+
+static void reader_close_original(void) {
+    free((void *)s_original.fit.gray);
+    free((void *)s_original.native.gray);
+    s_original=(reader_original_t){0};
+    if (s_reader_panel==READER_PANEL_ORIGINAL) s_reader_panel=READER_PANEL_NONE;
+}
+
+static bool reader_open_original(app_ctx_t *ctx,int x,int y) {
+    if (!app_book_reader_body_visible() || reader_images_hidden() || s_dictionary_view.open ||
+        s_reader_notice[0] || s_dictionary_notice_until || s_scan_pending) return false;
+    const size_t page=s_reader_session.position.page,chapter=s_reader_session.position.chapter;
+    if (!reader_art_matches(page) || !reader_image_slots(page)) return false;
+#ifdef ESP_PLATFORM
+    if (s_reader_controller.links.count && ui_rect_hit(reader_return_link_rect(),x,y)) return false;
+#endif
+    const EpdRect body=reader_area();
+    lock_draw();
+    const int slot=reader_view_art_hit(chapter,page,body,body.y+s_margin[MARGIN_TOP],
+                                       app_settings_book_background_path()[0]!=0,x,y);
+    if (slot<0) {
+        unlock_draw();
+        return false;
+    }
+    invalidate_prep();
+    s_original=reader_art_original(chapter,page,slot,s_images,s_image_count,READER_WIDTH,READER_HEIGHT);
+    unlock_draw();
+    // 命中后即使读图失败也不向邻字发起查词。/ A failed read still consumes the hold, avoiding a lookup on nearby text.
+    if (s_original.fit.gray) s_reader_panel=READER_PANEL_ORIGINAL;
+    else {
+        copy_text(s_reader_notice,sizeof(s_reader_notice),"此插图暂无法显示");
+        s_reader_notice_until=ctx->now_ms+2000;
+    }
+    return true;
+}
+
+/* ---- 阅读工具栏 / Reader toolbar ---- */
+
 static bool reader_chapter_jump_available(int index);
 static void reader_chapter_bar_title(char *dst, size_t cap);
 static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t *out);
@@ -4067,6 +4108,12 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         return;
     }
     if (s_view == READING && s_text) {
+        if (s_reader_panel==READER_PANEL_ORIGINAL) {
+            ui_clear_page(fb);
+            reader_view_original(fb,&s_original,READER_WIDTH,READER_HEIGHT);
+            unlock_draw();
+            return;
+        }
         // 全屏编辑不重画被遮住的正文；有提示时仍走原合成顺序。
         // Skip the covered body in the full-screen editor; keep regular compositing for notices.
         if (s_reader_panel==READER_PANEL_CHROME_SETTINGS && !s_reader_notice[0] && !s_landscape_notice_open)
@@ -4212,7 +4259,7 @@ static EpdRect reader_status_area(void) {
 static bool reader_status_visible(void) {
     // 只更新当前可见的状态栏或页眉。
     // Update only a visible status bar or header.
-    return s_view==READING && s_text &&
+    return s_view==READING && s_text && s_reader_panel!=READER_PANEL_ORIGINAL &&
         (app_settings_reader_statusbar() || s_chrome_visible[0]);
 }
 static void reader_status_paint(uint8_t *fb) {
@@ -4273,7 +4320,8 @@ static void reader_memory_snapshot(const char *event) {
         reader_memory_owned(chapter->strings);
     for (size_t i = 0; i < chapter->image_count; ++i)
         stats.chapter += reader_memory_owned(chapter->images[i]);
-    stats.page_images = reader_art_memory_bytes(reader_memory_owned);
+    stats.page_images = reader_art_memory_bytes(reader_memory_owned) +
+        reader_memory_owned(s_original.fit.gray) + reader_memory_owned(s_original.native.gray);
 #ifdef ESP_PLATFORM
     stats.page_images += s_rich_note.images.committed;
     stats.layout += s_rich_note.layout.committed+s_rich_note.target.committed;
@@ -4436,7 +4484,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     if (ctx->request_app) return true;
     const bool any_notice = s_reader_notice[0] != 0 || s_landscape_notice_open;
-    if (s_view == READING && s_text) {
+    if (s_view == READING && s_text && s_reader_panel != READER_PANEL_ORIGINAL) {
         (void)ui_reader_background_prepare(reader_background_path());
         prepare_inline_image();
         const bool panel_text = s_reader_panel != READER_PANEL_NONE || any_notice;
@@ -4473,7 +4521,8 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     } previous_art;
     EpdRect regions[2*ART_LIMIT];
     const size_t chapter=s_reader_session.position.chapter, page=s_reader_session.position.page;
-    const bool art_body=s_view==READING && s_text && !reader_images_hidden() && !reader_art_first_comic();
+    const bool art_body=s_view==READING && s_text && s_reader_panel!=READER_PANEL_ORIGINAL &&
+        !reader_images_hidden() && !reader_art_first_comic();
     const EpdRect body=reader_area();
     const bool paints_body=redraw==APP_REDRAW_PAGE || redraw==APP_REDRAW_FULL ||
         (s_area.x<=body.x && s_area.y<=body.y && s_area.x+s_area.width>=body.x+body.width &&
@@ -4517,7 +4566,10 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         .image_gray_refresh = image_gray_refresh,
         .comic_page = image_gray_refresh && reader_art_first_comic(),
         .water_effect = !reader_night_active() && app_settings_reader_turn_effect() == 1,
-        .cleanup = s_reader_cleanup, .tools_toggle = tools_toggle,
+        // 原图进出和移动使用一次整屏 GC16，避免前一幅图的灰阶残留。/ Settle the entire screen once on image entry, pan and exit.
+        .cleanup = s_reader_cleanup || (s_view==READING && redraw==APP_REDRAW_PAGE &&
+                   (s_reader_panel==READER_PANEL_ORIGINAL || s_presented_panel==READER_PANEL_ORIGINAL)),
+        .tools_toggle = tools_toggle,
         .closing_tools_to_text = s_presented_panel == READER_PANEL_TOOLS &&
             s_reader_panel == READER_PANEL_NONE && reader_text_body(),
         .closing_panel_to_text = (s_presented_panel != READER_PANEL_NONE || s_dictionary_presented) &&
@@ -4795,6 +4847,7 @@ static void reader_bind_chapter(void) {
     s_image_count = content->image_count;
 }
 static void free_book(void) {
+    reader_close_original();
 #ifdef MOGO_TTS
     tts_close_session(true);
 #endif
@@ -7132,6 +7185,8 @@ static bool reader_orientation_portrait(void) {
     return reader_orientation_portrait_opts(true);
 }
 static bool reader_orientation_sync(void) {
+    // 原图沿用打开时的方向和像素尺寸。/ Keep the orientation used for the full-screen decode.
+    if (s_view==READING && s_reader_panel==READER_PANEL_ORIGINAL) return false;
     if (s_view != READING || !s_text || (s_reader_panel != READER_PANEL_NONE && s_reader_panel != READER_PANEL_TOOLS))
         return reader_orientation_portrait();
     const display_orientation_t next = s_orientation.locked;
@@ -7155,7 +7210,9 @@ static void on_rotation_toggle(app_ctx_t *ctx) {
 }
 static bool on_system_overlay_opts(app_ctx_t *ctx, bool save_after) {
     reader_orientation_cancel(&s_orientation);
-    bool changed = reader_orientation_portrait_opts(save_after);
+    const bool original=s_reader_panel==READER_PANEL_ORIGINAL;
+    if (original) reader_close_original();
+    bool changed = reader_orientation_portrait_opts(save_after) || original;
     if (changed) {
         if (s_text) (void)ui_reader_background_prepare(reader_background_path());
         render(ctx, ctx->fb);
@@ -9997,7 +10054,42 @@ static app_redraw_t shelf_initials_gesture(app_ctx_t *ctx, const ui_gesture_even
     return APP_REDRAW_PAGE;
 }
 
+static int original_offset(int value,int size,int screen) {
+    if (size<=screen || value<0) return 0;
+    return value>size-screen ? size-screen : value;
+}
+
+static app_redraw_t reader_original_gesture(const ui_gesture_event_t *ev) {
+    if (ev->type==UI_GESTURE_TAP) {
+        reader_close_original();
+        return APP_REDRAW_PAGE;
+    }
+    const reader_art_bitmap_t *src=&s_original.native,*fit=&s_original.fit;
+    if (!src->gray) return APP_REDRAW_NONE;
+    const int w=READER_WIDTH,h=READER_HEIGHT;
+    if (ev->type==UI_GESTURE_LONG_PRESS) {
+        if (!s_original.zoomed) {
+            // 让长按的源像素尽量落到屏幕中央。/ Center the held source pixel where the image edges allow it.
+            const int x=ev->x0-(w-fit->width)/2,y=ev->y0-(h-fit->height)/2;
+            if (x<0 || y<0 || x>=fit->width || y>=fit->height) return APP_REDRAW_NONE;
+            s_original.x=original_offset((2*x+1)*src->width/(2*fit->width)-w/2,src->width,w);
+            s_original.y=original_offset((2*y+1)*src->height/(2*fit->height)-h/2,src->height,h);
+        }
+        s_original.zoomed=!s_original.zoomed;
+        return APP_REDRAW_PAGE;
+    }
+    if (!s_original.zoomed || (ev->type!=UI_GESTURE_SWIPE_L && ev->type!=UI_GESTURE_SWIPE_R &&
+        ev->type!=UI_GESTURE_SWIPE_U && ev->type!=UI_GESTURE_SWIPE_D)) return APP_REDRAW_NONE;
+    const int x=original_offset(s_original.x+ev->x0-ev->x,src->width,w);
+    const int y=original_offset(s_original.y+ev->y0-ev->y,src->height,h);
+    if (x==s_original.x && y==s_original.y) return APP_REDRAW_NONE;
+    s_original.x=x;
+    s_original.y=y;
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+    if (s_view==READING && s_reader_panel==READER_PANEL_ORIGINAL) return reader_original_gesture(ev);
     if (s_view == OPENING) {
         return ev->type == UI_GESTURE_TAP && ui_rect_hit(open_error_button(), ev->x0, ev->y0)
             ? reader_open_cancel(ctx) : APP_REDRAW_NONE;
@@ -10079,6 +10171,8 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     if (s_open_error[0]) return open_error_gesture(ev);
     if (s_view == READING && s_landscape_notice_open) return reader_landscape_notice_gesture(ctx, ev);
     if (ev->type == UI_GESTURE_PRESS || ev->type == UI_GESTURE_TAP) cancel_auto_resume();
+    if (ev->type==UI_GESTURE_LONG_PRESS && reader_open_original(ctx,ev->x0,ev->y0))
+        return APP_REDRAW_PAGE;
     bool dictionary_handled = false;
     app_redraw_t dictionary = dictionary_gesture(ctx, ev, &dictionary_handled);
     if (dictionary_handled) return dictionary;
@@ -10492,11 +10586,17 @@ bool app_book_power_short_turns_page(void) {
 }
 
 static app_redraw_t on_power_short(app_ctx_t* ctx) {
+    if (s_view==READING && s_reader_panel==READER_PANEL_ORIGINAL && app_book_power_short_turns_page()) {
+        reader_close_original();
+        return APP_REDRAW_PAGE;
+    }
 #ifdef MOGO_TTS
     if (s_view == TTS_STANDBY) return tts_exit_standby();
     if (s_view == TTS_PLAYER && tts_busy()) return tts_enter_standby();
-    if (s_view == READING && s_tts_active && tts_busy() && !app_book_power_short_turns_page())
+    if (s_view == READING && s_tts_active && tts_busy() && !app_book_power_short_turns_page()) {
+        if (s_reader_panel==READER_PANEL_ORIGINAL) reader_close_original();
         return tts_enter_standby();
+    }
 #endif
     if (s_dictionary_selection.active) { dictionary_cancel(); return APP_REDRAW_NONE; }
     if (!app_book_power_short_turns_page()) return APP_REDRAW_NONE;
@@ -10562,7 +10662,7 @@ static bool screen_touch_disabled(app_ctx_t *ctx) {
 static bool normalize_hold_gray(app_ctx_t* ctx) {
     (void)ctx;
     return s_view == READING && s_text && !s_dictionary_view.open &&
-        book_layout_page_image_count(s_reader_session.position.page) > 0;
+        (s_reader_panel == READER_PANEL_ORIGINAL || book_layout_page_image_count(s_reader_session.position.page) > 0);
 }
 static app_redraw_t shelf_turn_page(app_ctx_t *ctx, int direction) {
     int next = ctx->leaf + direction;
@@ -10595,6 +10695,20 @@ static app_redraw_t shelf_key_tick(app_ctx_t *ctx) {
     return redraw==APP_REDRAW_NONE?shelf_key_paint(ctx):redraw;
 }
 
+// 保留截屏、前光、全刷和禁触快捷键，翻页键仅关闭原图。/ Keep screenshot, light, refresh and touch shortcuts. Page keys only dismiss the image.
+static app_redraw_t reader_original_key(app_ctx_t *ctx,app_reader_key_action_t action) {
+    switch (action) {
+        case APP_READER_KEY_NONE: return APP_REDRAW_NONE;
+        case APP_READER_KEY_REFRESH: return APP_REDRAW_FULL;
+        case APP_READER_KEY_TOUCH:
+            (void)book_edge_back(ctx);
+            return reader_key_action(ctx,action);
+        case APP_READER_KEY_SCREENSHOT:
+        case APP_READER_KEY_FRONTLIGHT: return reader_key_action(ctx,action);
+        default: return book_edge_back(ctx).redraw;
+    }
+}
+
 // 接收主循环派发的蓝牙动作：书架与正文执行翻页，正文同时处理返回、手动全刷和前光开关。
 // Apply loop-dispatched BLE actions: shelf and reader turn pages; reader also handles Back, manual refresh and frontlight.
 app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t action) {
@@ -10603,8 +10717,8 @@ app_redraw_t app_book_remote_action(app_ctx_t *ctx, app_reader_key_action_t acti
     if (s_view == SHELF && (action == APP_READER_KEY_PREV || action == APP_READER_KEY_NEXT))
         return shelf_turn_page(ctx, action == APP_READER_KEY_PREV ? -1 : 1);
     const bool blocked = s_scan_pending || s_clear_confirm || s_landscape_notice_open;
-    return s_view == READING && reader_controller_remote_allowed(action, blocked) ?
-        reader_key_action(ctx, action) : APP_REDRAW_NONE;
+    if (s_view!=READING || !reader_controller_remote_allowed(action,blocked)) return APP_REDRAW_NONE;
+    return s_reader_panel==READER_PANEL_ORIGINAL ? reader_original_key(ctx,action) : reader_key_action(ctx,action);
 }
 static app_redraw_t reader_volume_tick(app_ctx_t *ctx) {
 #ifdef MOGO_TTS
@@ -10644,6 +10758,7 @@ app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_
     const app_reader_key_action_t action = app_settings_key_binding(key, gesture);
     ctx->user_activity = true;
     s_stats_activity_ms = ctx->now_ms;
+    if (s_reader_panel==READER_PANEL_ORIGINAL) return reader_original_key(ctx,action);
     const bool blocked = s_scan_pending || s_clear_confirm || s_landscape_notice_open;
     const bool up_hidden = key == APP_KEY_UP && !app_settings_reader_touch_disabled() &&
         !app_book_reader_body_visible() && !s_dictionary_selection.active;
@@ -11075,6 +11190,7 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
                 s_reader_tools_toggle = true;
             } else toggle_reader_tools_panel();
             break;
+        case READER_PANEL_ORIGINAL: reader_close_original(); break;
         case READER_PANEL_NOTE:
 #ifdef ESP_PLATFORM
             reader_close_rich_note();

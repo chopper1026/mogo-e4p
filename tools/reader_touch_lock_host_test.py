@@ -25,7 +25,7 @@ typedef struct {int64_t now_ms; bool user_activity,request_return;app_touch_t *t
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
-enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND};
+enum {SHELF,READING,TOC,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_ORIGINAL,READER_PANEL_BACKGROUND};
 static void ui_reader_bg_sheet_close(void){}
 #define ESP_OK 0
 typedef enum {APP_KEY_SINGLE,APP_KEY_DOUBLE,APP_KEY_HOLD} app_key_gesture_t;
@@ -80,7 +80,7 @@ unit += header[header.rindex('typedef enum {', 0, end):end] + '\n'
 unit += function('reader_controller_key_route', book.with_name('reader_controller.c')) + '\n'
 unit += function('reader_volume_poll', ROOT/'main/apps/reader_motion.c') + '\n'
 for name in ('reader_notice_tick','reader_toggle_touch','screen_touch_disabled','toggle_reader_tools_panel',
-             'reader_key_action',
+             'reader_key_action','reader_original_key',
              'app_book_reader_keys_active','app_book_key_gesture','reader_volume_tick'):
     unit += function(name, book) + '\n'
 unit += r'''
@@ -99,6 +99,10 @@ static void key_priority(void){
 int main(void){
  key_priority();
  app_touch_t contact={0};app_ctx_t ctx={.now_ms=1000,.touch=&contact};
+ s_view=READING;s_reader_panel=READER_PANEL_ORIGINAL;up_action=APP_READER_KEY_NEXT;
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE&&!turns);
+ up_action=APP_READER_KEY_SCREENSHOT;
+ assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_ORIGINAL);
  s_view=READING;s_reader_panel=READER_PANEL_TOOLS;up_action=APP_READER_KEY_BACK;
  assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE);up_action=APP_READER_KEY_TOUCH;s_reader_panel=READER_PANEL_NONE;
  assert(!screen_touch_disabled(&ctx));

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from PIL import Image
+from PIL import Image, ImageDraw, ImageChops, ImageStat
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,7 +37,7 @@ def main():
             raise SystemExit("Build the firmware once to prepare the pinned libpng sources.")
         (work / "pnglibconf.h").write_bytes((png / "scripts/pnglibconf.h.prebuilt").read_bytes())
         includes = ["tools/webp_test_stubs", "tools/book_epub_stubs", "tools/zip_host_stubs",
-                    "main/book", "main/image", "components/jpegdec/src",
+                    "main/book", "main/image", "main/ui", "components/jpegdec/src",
                     "managed_components/espressif__esp_jpeg/tjpgd",
                     "managed_components/espressif__esp_jpeg/include",
                     "components/webp_decoder/include", "components/webp_decoder/libwebp",
@@ -52,6 +52,7 @@ def main():
                    "main/reader_engine/re_doc.c", "main/reader_engine/re_dom.c", "main/reader_engine/re_html.c",
                    "main/reader_engine/re_html_entity.c", "main/reader_engine/re_arena.c", "main/reader_engine/re_font_obfuscation.c", "main/reader_engine/re_woff1.c", "tools/book_epub_stubs/reader_arena_mm.c",
                    "main/book/html_text.c", "main/reader_engine/re_css_lex.c", "main/reader_engine/re_css_match.c", "main/reader_engine/re_legacy_text.c", "main/reader_engine/re_utf8_scalar.c", "main/book/book_index_cache.c",
+                   "main/image/image_jpeg_native.c", "main/ui/ui_image_dither.c",
                    "main/image/book_image_header.c", "main/image/image_decode.c", "main/image/image_webp.c",
                    "managed_components/espressif__esp_jpeg/tjpgd/tjpgd.c",
                    "components/jpegdec/src/JPEGDEC.cpp", "components/jpegdec/src/jpegdec_shim.cpp"]
@@ -81,6 +82,29 @@ def main():
         gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
         exe = work / "test"
         subprocess.run(["c++", *flags, gc, *objects, "-lz", "-lm", "-o", str(exe)], check=True)
+        # 同一张细线图比较旧解码、高清整图与原始像素，包含非整数缩放。
+        # Compare legacy, fitted and native pixels on identical fine lines at a non-integral ratio.
+        chart = Image.new("RGB", (1501, 1001), "white")
+        draw = ImageDraw.Draw(chart)
+        for x in range(0, 1500, 8):
+            draw.line((x, 0, x, 499), fill="black", width=3)
+        for y in range(500, 1000, 7):
+            draw.line((0, y, 1500, y), fill="black", width=2)
+        for name in ("progressive.jpg", "baseline.jpg", "detail.png", "detail.webp"):
+            path = work / name
+            chart.save(path, progressive=name.startswith("progressive"), quality=96, lossless=True)
+            subprocess.run([str(exe), "detail", str(path)], check=True)
+            src = Image.open(path).convert("L")
+            reference = src.resize((684,456), Image.Resampling.LANCZOS)
+            native = Image.frombytes("L", src.size, Path(str(path)+".native").read_bytes())
+            fit = Image.frombytes("L", reference.size, Path(str(path)+".fit").read_bytes())
+            error = lambda a,b: ImageStat.Stat(ImageChops.difference(a,b)).mean[0]
+            assert error(native, src) < 1.0, name
+            assert error(fit, reference) < 24, name
+            if name.startswith("progressive"):
+                prior = Image.frombytes("L", reference.size, Path(str(path)+".prior").read_bytes())
+                print(f"JPEG detail MAE vs Lanczos, 16 gray levels: {error(prior,reference):.2f} -> {error(fit,reference):.2f}", flush=True)
+                assert error(fit,reference) < error(prior,reference) / 3
         # 同一内存解码入口的漫画 JPEG 回退：奇数尺寸、明暗方向和缩放边界。
         # The same memory decoder's comic JPEG fallback covers odd edges, tone direction and scale bounds.
         stripes = Image.new("RGB", (849, 619), (220, 220, 220))

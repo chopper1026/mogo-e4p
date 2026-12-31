@@ -140,10 +140,8 @@ book_crop_t book_cover_crop(unsigned src_width, unsigned src_height,
 /* ---- JPEG 帧头 / JPEG frame header ---- */
 
 // 读 SOF 标记与帧尺寸，只走标记段、不解码。
-// 0xC0 是基线，0xC2 是渐进式；ROM TJpgDec 只解基线，所以渐进式要交给 JPEGDEC。
-// Walk the marker segments and read the SOF marker plus the frame size. 0xC0 is baseline and
-// 0xC2 is progressive; the ROM TJpgDec decodes baseline only, so progressive frames go to
-// JPEGDEC.
+// 0xC0 是基线，0xC2 是渐进式；普通路径使用 JPEGDEC 预览，高清查看优先完整解码。
+// SOF0 denotes baseline, SOF2 progressive. Ordinary views use JPEGDEC previews, detail views prefer full decoding.
 
 
 // 把整幅 RGB565 重采样到目标灰阶：长边铺满、居中裁剪，再双线性。
@@ -510,6 +508,101 @@ static bool png_gray_input(const uint8_t *data, size_t size, FILE *file, unsigne
 static bool valid_gray_output(image_gray_output_t output) {
     return output.pixels && output.width && output.height && output.width <= 1216 &&
            output.height <= 1216 && (size_t)output.width * output.height <= 684u * 1216u;
+}
+
+/* ---- 高清整图与原始灰阶 / Fitted detail and native gray ---- */
+
+static uint8_t *detail_source(const uint8_t *data, size_t size, bool png, unsigned w, unsigned h) {
+    if (!w || !h || w > 8192 || h > 8192 || (uint64_t)w*h > IMAGE_DETAIL_PIXELS) return NULL;
+    const bool webp = size >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data+8, "WEBP", 4);
+    if (!png && !webp) return image_jpeg_native(data, size, w, h);
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < (size_t)w*h + 1024u*1024u)
+        return NULL;
+    uint8_t *gray = cover_alloc((size_t)w*h);
+    if (!gray) return NULL;
+    if (webp ? image_webp_native(data, size, w, h, gray)
+             : png_gray_input(data, size, NULL, w, h, gray, NULL)) return gray;
+    free(gray);
+    return NULL;
+}
+
+// 按覆盖面积累加每个源像素，防止大幅缩小时细线落在采样点之间。每轴独立取整，累加器不超过 255×8192。
+// Integrate every source pixel so thin strokes cannot fall between taps. Round each axis separately to bound sums at 255×8192.
+static bool detail_reduce(const uint8_t *src, unsigned w, unsigned h, image_gray_output_t dst) {
+    const unsigned dw = dst.width, dh = dst.height;
+    uint32_t *sums = heap_caps_calloc(dw, sizeof(*sums), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!sums) return false;
+    unsigned dy = 0, left_y = h;
+    for (unsigned y = 0; y < h; ++y) {
+        decode_yield(y);
+        const unsigned take_y = left_y < dh ? left_y : dh;
+        unsigned dx = 0, left_x = w, total = 0;
+        for (unsigned x = 0; x < w; ++x) {
+            const unsigned gray = src[(size_t)y*w+x];
+            if (left_x > dw) {
+                total += gray*dw;
+                left_x -= dw;
+                continue;
+            }
+            const unsigned sample = (total + gray*left_x + w/2)/w;
+            sums[dx] += sample*take_y;
+            if (left_y <= dh) {
+                dst.pixels[(size_t)dy*dw+dx] = (uint8_t)((sums[dx]+h/2)/h);
+                sums[dx] = sample*(dh-take_y);
+            }
+            ++dx;
+            total = gray*(dw-left_x);
+            left_x += w-dw;
+        }
+        if (left_y <= dh) { ++dy; left_y += h; }
+        left_y -= dh;
+    }
+    free(sums);
+    return dy == dh;
+}
+
+// 仅补偿缩放后的局部对比度，限制过冲，保持纸白、实黑和平坦灰面。
+// Restore local contrast after scaling, bounding overshoot and preserving flat tones and endpoints.
+static void detail_edges(image_gray_output_t dst) {
+    const unsigned w = dst.width, h = dst.height;
+    if (w < 3 || h < 3) return;
+    uint8_t *prev = cover_alloc(w);
+    if (!prev) return;
+    memcpy(prev, dst.pixels, w);
+    for (unsigned y = 1; y+1 < h; ++y) {
+        uint8_t *row = dst.pixels + (size_t)y*w;
+        int left = row[0];
+        for (unsigned x = 1; x+1 < w; ++x) {
+            const int g = row[x];
+            const int high = (4*g - left - row[x+1] - prev[x] - row[w+x])/6;
+            const int v = g + (high < -18 ? -18 : high > 18 ? 18 : high);
+            row[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+            prev[x] = (uint8_t)g;
+            left = g;
+        }
+    }
+    free(prev);
+}
+
+bool image_detail_grayscale(const uint8_t *data, size_t size, bool png, unsigned w, unsigned h,
+                            image_gray_output_t fit, uint8_t **native) {
+    if (!native) return false;
+    *native = NULL;
+    if (!data || !size || !valid_gray_output(fit) || !w || !h) return false;
+    uint8_t *src = detail_source(data, size, png, w, h);
+    const bool reduce = w >= fit.width && h >= fit.height && (w > fit.width || h > fit.height);
+    if (src) {
+        bool ok = reduce ? detail_reduce(src, w, h, fit)
+                         : resample_gray8(src, w, w, h, fit.width, fit.height, fit.pixels);
+        if (ok && reduce) *native = src;
+        else free(src);
+        if (ok) {
+            if (w != fit.width || h != fit.height) detail_edges(fit);
+            return true;
+        }
+    }
+    // 超限或内存不足仍能按普通路径查看整图。/ Keep fitted viewing available when the native plane does not fit.
+    return book_image_grayscale(data, size, png, fit.width, fit.height, fit.pixels);
 }
 
 bool image_try_grayscale_pair(const uint8_t *data, size_t size, bool png,

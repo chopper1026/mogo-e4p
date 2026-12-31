@@ -11,6 +11,7 @@ unit = '''
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 typedef struct { int target; } app_ctx_t;
 typedef enum { APP_REDRAW_NONE, APP_REDRAW_AREA, APP_REDRAW_PAGE } app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
@@ -21,6 +22,9 @@ enum { CATEGORY_IDLE };
 static struct {int command;} s_category_ui;
 static book_view_t s_view;
 static reader_panel_t s_reader_panel;
+typedef struct {const uint8_t *gray;} reader_art_bitmap_t;
+typedef struct {reader_art_bitmap_t fit,native;} reader_original_t;
+static reader_original_t s_original;
 static int s_reader_slider;
 static bool s_open_error[1], s_shelf_categories, s_shelf_selecting, s_clear_confirm, s_batch_confirm, s_initials_open;
 static bool s_toc_jump_open,s_toc_jump_drag,s_text,s_bookmark_delete_confirm,s_bookmark_delete_error;
@@ -72,14 +76,17 @@ unit += 'static struct { bool picker; } s_grid;\n'
 unit += function('reader_controls_grid_back', BOOK.with_name('reader_controls_settings.c')) + '\n'
 unit += 'static struct { bool editing, confirm, delete_error; } s_list;\nstatic void annotation_selection_clear(void){}\nstatic void annotation_view_refresh(const void *s){(void)s;}\n'
 unit += function('reader_annotations_list_back', BOOK.with_name('reader_annotations.c')) + '\n'
-for name in ('reader_chapter_scrubber_reset', 'toc_unwind_local', 'toggle_reader_tools_panel', 'book_edge_back'):
+for name in ('reader_close_original', 'reader_chapter_scrubber_reset', 'toc_unwind_local', 'toggle_reader_tools_panel', 'book_edge_back'):
     unit += function(name, BOOK) + '\n'
 unit += '''
 static app_redraw_t expect_back(app_ctx_t *ctx, bool accepted) {
     app_back_result_t back = book_edge_back(ctx); assert(back.accepted == accepted); return back.redraw;
 }
 int main(void) {
-    app_ctx_t ctx={.target=-1}; s_view=READING; s_reader_panel=READER_PANEL_KEY_PICKER;
+    app_ctx_t ctx={.target=-1}; s_view=READING; s_reader_panel=READER_PANEL_ORIGINAL;
+    s_original.native.gray=malloc(32);s_original.fit.gray=malloc(16);assert(s_original.fit.gray);
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE && !s_original.fit.gray && !s_original.native.gray && ctx.target==-1);
+    s_reader_panel=READER_PANEL_KEY_PICKER;
     reader_panel_t chain[]={READER_PANEL_KEY_SETTINGS,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TOOLS,READER_PANEL_NONE};
     for(unsigned i=0;i<sizeof(chain)/sizeof(*chain);++i){
         assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==chain[i] && ctx.target==-1);
