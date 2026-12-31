@@ -1551,6 +1551,26 @@ static bool nvs_put_str(const char *key, const char *value) {
     return err == ESP_OK;
 }
 
+bool app_settings_select_theme_bg(const char *pack, const char *item, uint8_t raw) {
+    if (!theme_bg_id_valid(pack, false) || !theme_bg_id_valid(item, true) ||
+        (raw >> 5) > 2u || (raw & 0x1fu) >= 24u) return false;
+    bool new_pack = strcmp(pack, s_theme_bg_pack) != 0;
+    bool new_item = strcmp(item, s_theme_bg_item) != 0;
+    if (!new_pack && !new_item && raw == s_theme_bg) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = new_item ? nvs_set_str(h, NVS_KEY_THEME_BG_ITEM, item) : ESP_OK;
+    if (err == ESP_OK && new_pack) err = nvs_set_str(h, NVS_KEY_THEME_BG_PACK, pack);
+    if (err == ESP_OK && raw != s_theme_bg) err = nvs_set_u8(h, NVS_KEY_THEME_BG, raw);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    if (new_pack) strlcpy(s_theme_bg_pack, pack, sizeof(s_theme_bg_pack));
+    if (new_item) strlcpy(s_theme_bg_item, item, sizeof(s_theme_bg_item));
+    s_theme_bg = raw;
+    return true;
+}
+
 const char *app_settings_device_name(void) { return s_device_name; }
 void app_settings_set_device_name(const char *name) {
     if (!name || !name[0] || strnlen(name, sizeof(s_device_name)) >= sizeof(s_device_name)) return;

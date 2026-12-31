@@ -80,6 +80,9 @@ static void test_directory_upload(void) {
     for (const char **p = (const char *[]){"mimo.key","MIMO.KEY","mi%6Do%2ekey","mimo.key.tmp",
                                            "MIMOKE~1.TMP","MiM~abcd.tmp","mimo.key/inside",NULL}; *p; ++p)
         assert(!sd_decode_relative(*p, relative, false));
+    assert(!sd_decode_relative(".readpico%2Fcustom-backgrounds%2Fheader%2Findex.bin", relative, false));
+    assert(!sd_relative_valid(".READPICO/CUSTOM-BACKGROUNDS/nav", false));
+    assert(sd_relative_valid("books/custom-backgrounds", false));
     assert(sd_relative_valid("books/mimo.key", false));
     assert(sd_relative_valid("mimo.key.txt", false));
     assert(sd_relative_valid("ordinary.tmp", false));

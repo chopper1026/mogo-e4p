@@ -138,6 +138,10 @@ typedef struct {
 typedef struct {wifi_transfer_mode_t mode;bool network_only,use_selected_wifi;const char *locale;const char* root_dir;bool is_flash;size_t file_limit;uint64_t(*free_bytes_cb)(void*);void* free_bytes_ctx;bool(*title_get_cb)(const char*,char*,size_t);int(*title_set_cb)(const char*,const char*);int(*file_changed_cb)(const char*);void(*file_deleted_cb)(const char*);bool(*file_moved_cb)(const char*,const char*,uint32_t);void(*directory_deleted_cb)(const char*);bool(*path_moved_cb)(const char*,const char*);bool(*wallpaper_set_cb)(const char*);bool(*signature_get_cb)(char*,size_t);int(*signature_set_cb)(const char*);
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *);
     bool (*syslog_flush_cb)(uint32_t);
+    int (*album_list_cb)(bool nav, bool (*emit)(void *, const char *, const char *, bool), void *ctx); ///< 枚举相册 / List album
+    bool (*album_path_cb)(bool nav, const char *id, char *out, size_t cap); ///< 解析已收录图片 / Resolve indexed image
+    int (*album_upload_cb)(bool nav, const char *name, const uint8_t *data, size_t len, bool apply); ///< 校验并入库 / Validate and save
+    int (*album_delete_cb)(bool nav, const char *id); ///< 删除相册项 / Remove album item
 } wifi_transfer_cfg_t;
 typedef struct {wifi_transfer_mode_t mode;wifi_transfer_state_t state;uint32_t session_id;bool wifi_configured,network_ready,network_only;char ssid[33],wifi_ssid[33],url[64],cur_name[241];unsigned sta_count,done_count,changed_count;size_t cur_bytes,cur_total;int last_error;} wifi_transfer_status_t;
 #define WIFI_TRANSFER_PASSWORD "mogo1234"
@@ -183,7 +187,7 @@ static inline int wifi_transfer_select_saved_wifi(const char* ssid) {
 }
 static bool test_use_selected_wifi;
 static int test_start_error;
-static inline int wifi_transfer_start(const wifi_transfer_cfg_t* c) {test_use_selected_wifi=c->use_selected_wifi;if(test_start_error)return test_start_error;if (test_wifi_running) return ESP_FAIL;if (!c->network_only && (!c->file_changed_cb || !c->wallpaper_set_cb || !c->syslog_info_cb || !c->syslog_flush_cb || c->file_changed_cb("/flash/books/test.txt"))) return ESP_FAIL;return 0;}
+static inline int wifi_transfer_start(const wifi_transfer_cfg_t* c) {test_use_selected_wifi=c->use_selected_wifi;if(test_start_error)return test_start_error;if (test_wifi_running) return ESP_FAIL;if (!c->network_only && (!c->album_list_cb || !c->album_path_cb || !c->album_upload_cb || !c->album_delete_cb || !c->file_changed_cb || !c->wallpaper_set_cb || !c->syslog_info_cb || !c->syslog_flush_cb || c->file_changed_cb("/flash/books/test.txt"))) return ESP_FAIL;return 0;}
 static inline void wifi_transfer_service_poll(void) {}
 static inline int wifi_transfer_save_wifi(const char* s,const char* p) {(void)p;test_save_count++;snprintf(test_saved_ssid,33,"%s",s);return test_save_error;}
 static inline int wifi_transfer_scan_wifi(wifi_transfer_network_t* out,size_t* count) {*count=test_scan_error?0:test_scan_count;for(size_t i=0;i<*count;i++){out[i]=(wifi_transfer_network_t){.supported=true,.requires_password=true};snprintf(out[i].ssid,33,"network%u",(unsigned)i);}if(*count)snprintf(out[0].ssid,33,"中文家庭网络");return test_scan_error;}

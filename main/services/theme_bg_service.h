@@ -61,7 +61,7 @@ typedef struct {
 
 typedef struct {
     uint8_t count;
-    theme_bg_pack_summary_t packs[THEME_BG_MAX_PACKS];
+    theme_bg_pack_summary_t packs[THEME_BG_MAX_PACKS + 1u];
 } theme_bg_catalog_view_t;
 
 typedef struct {
@@ -89,6 +89,15 @@ typedef struct {
     uint8_t installed_count;
     uint8_t total_count;
 } theme_bg_active_detail_t;
+
+/// 刷新并枚举传书相册。/ Refresh and enumerate a transfer album.
+int theme_bg_personal_list(bool nav, bool (*emit)(void *, const char *, const char *, bool), void *ctx);
+/// 写入并可选启用，202 表示仅写入成功。/ Store and optionally apply. 202 means saved only.
+int theme_bg_personal_upload(bool nav, const char *name, const uint8_t *data, size_t length, bool apply);
+/// 删除并更新当前选择。/ Delete an image and update the selection.
+int theme_bg_personal_delete(bool nav, const char *id);
+/// 从内存快照解析图片路径。/ Resolve an image path from the in-memory snapshot.
+bool theme_bg_personal_path(bool nav, const char *id, char *out, size_t cap);
 
 /// 启动时初始化互斥锁与状态（不阻塞访问 TF 卡）。/ Initialize service state at boot without blocking on TF I/O.
 void theme_bg_service_init(void);

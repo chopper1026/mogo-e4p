@@ -408,6 +408,18 @@ bool theme_bg_clear_pack_cache(const char *pack_code) {
     }
     return true;
 }
+static unsigned thumb_mask;
+bool ui_header_bg_thumbnail(unsigned slot, const char *id) {
+    assert(slot < 6);
+    if (id) thumb_mask |= 1u << slot;
+    else thumb_mask &= ~(1u << slot);
+    return id != NULL;
+}
+bool ui_header_bg_draw_thumbnail(uint8_t *fb, unsigned slot, int x, int y) {
+    (void)fb;
+    assert(slot < 6 && x >= 36 && y >= 374);
+    return (thumb_mask & (1u << slot)) != 0;
+}
 void ui_header_bg_sync(void) { ++tb_header_syncs; }
 bool ui_header_bg_draw_preview(uint8_t *fb, EpdRect dest, int radius, int fade_px) {
     (void)fb; (void)dest; (void)radius; (void)fade_px;
@@ -1004,7 +1016,7 @@ int main(void) {
     assert(s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin && !strcmp(s_nav_pack_view.code, "nav_city"));
     render(&ctx, NULL);
     tap_doc_rect(&ctx, nav_cloud_card_rect(1), APP_REDRAW_PAGE);
-    assert(!strcmp(nav_key, "nav_city/city1") && nav_theme == APP_NAV_CLASSIC && s_nav_active_enabled && s_nav_active_is_cloud);
+    assert(!strcmp(nav_key, "nav_city/city1") && nav_theme == APP_NAV_CLASSIC && s_nav_active_enabled && s_nav_active_is_external);
     back(&ctx);
     assert(s_page == COMP_PAGE_NAV_BACKGROUND);
     render(&ctx, NULL);
@@ -1040,6 +1052,45 @@ int main(void) {
     back(&ctx);
     assert(s_page == COMP_PAGE_HOME);
 
+    // 个人系列无云端热区，翻页换图，失卡释放。/ Personal packs have no cloud actions and release on media loss.
+    s_tb_status.busy = false;
+    s_tb_pack_count = 4;
+    theme_bg_pack_view_t *mine = &s_tb_packs[3];
+    strcpy(mine->code, THEME_BG_PERSONAL);
+    strcpy(mine->name, "我的上传");
+    mine->enabled = true;
+    mine->rotation = THEME_BG_ROTATION_DAILY;
+    mine->total_count = mine->item_count = mine->installed_count = 7;
+    for (unsigned i=0;i<7;++i) {
+        mine->items[i].installed = true;
+        snprintf(mine->items[i].key, sizeof(mine->items[i].key), "img%u", i);
+    }
+    open_theme_pack(THEME_BG_PERSONAL);
+    s_theme_pack_page = 0; header_previews();
+    assert(thumb_mask == 63);
+    render(&ctx,NULL);
+    tap_doc_rect(&ctx,theme_pack_sync_button(),APP_REDRAW_NONE);
+    tap_doc_rect(&ctx,theme_pack_clear_button(),APP_REDRAW_NONE);
+    assert(comp_step_tab(&ctx,1)==APP_REDRAW_PAGE && thumb_mask==1);
+    tap_doc_rect(&ctx,theme_pack_gallery_cell(0),APP_REDRAW_PAGE);
+    assert(!strcmp(s_tb_pack,THEME_BG_PERSONAL) && !strcmp(s_tb_fixed_key,"img6") && s_tb_mode==THEME_BG_MODE_FIXED);
+    tap_doc_rect(&ctx,theme_pack_mode_tab(0),APP_REDRAW_PAGE);
+    assert(s_tb_mode==THEME_BG_MODE_AUTO);
+    back(&ctx); assert(!thumb_mask);
+    mock_nav_pack_count = 4;
+    mock_nav_packs[3] = *mine;
+    open_nav_pack(false,THEME_BG_PERSONAL);
+    render(&ctx,NULL);
+    tap_doc_rect(&ctx,nav_pack_sync_button(),APP_REDRAW_NONE);
+    tap_doc_rect(&ctx,nav_pack_clear_button(),APP_REDRAW_NONE);
+    tap_doc_rect(&ctx,nav_cloud_card_rect(0),APP_REDRAW_PAGE);
+    assert(!strcmp(nav_key, THEME_BG_PERSONAL "/img0"));
+    // app_media 先清空服务缓存，再通知页面。/ app_media clears the service cache before notifying the page.
+    mock_nav_packs[3].enabled = false;
+    mock_nav_packs[3].item_count = mock_nav_packs[3].installed_count = mock_nav_packs[3].total_count = 0;
+    components_media_lost(&ctx);
+    assert(!s_nav_pack_view.item_count && !s_nav_pack_view.enabled);
+    back(&ctx); back(&ctx);
     // Lifecycle leave, area hint, menu disable & bulk_io balance
     assert(!no_menu(&ctx));
     display_rect_t ah = area(&ctx);

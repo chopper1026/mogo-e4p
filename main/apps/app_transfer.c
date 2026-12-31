@@ -51,6 +51,7 @@
 #include "display_refresh.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "theme_bg_service.h"
 #include "wifi_transfer.h"
 #include "network_local_wifi.h"
 #include "memory_peak.h"
@@ -2677,6 +2678,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                     .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_capacity_roots[s_root.is_flash],
                     .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
                     .file_moved_cb = transfer_file_moved, .path_moved_cb = transfer_path_moved,
+                    .album_list_cb = theme_bg_personal_list, .album_path_cb = theme_bg_personal_path,
+                    .album_upload_cb = theme_bg_personal_upload, .album_delete_cb = theme_bg_personal_delete,
                     .wallpaper_set_cb = transfer_set_wallpaper,
                     .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                     .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,
@@ -2727,6 +2730,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
                 .locale = ui_locale_tag(), .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_capacity_roots[s_root.is_flash],
                 .file_changed_cb = book_progress_forget, .file_deleted_cb = transfer_file_deleted,
                 .file_moved_cb = transfer_file_moved, .path_moved_cb = transfer_path_moved,
+                .album_list_cb = theme_bg_personal_list, .album_path_cb = theme_bg_personal_path,
+                .album_upload_cb = theme_bg_personal_upload, .album_delete_cb = theme_bg_personal_delete,
                 .wallpaper_set_cb = transfer_set_wallpaper,
                 .syslog_info_cb = transfer_syslog_info, .syslog_flush_cb = transfer_syslog_flush,
                 .signature_get_cb = transfer_signature_get, .signature_set_cb = transfer_signature_set,

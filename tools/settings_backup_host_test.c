@@ -2736,6 +2736,15 @@ static void test_cover_wallpaper_backup(void) {
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     off.style=APP_OFF_SYSTEM;
     assert(app_settings_set_shutdown_wallpaper(&off));
+    // 个人相册选择只在写入成功后发布。/ Publish a personal selection only on successful save.
+    assert(app_settings_select_theme_bg("mogo_personal","abcd",1u << 5));
+    assert(!app_settings_select_theme_bg("../other","bad",0));
+    commit_fails = true;
+    assert(!app_settings_select_theme_bg("solar_terms","",0));
+    commit_fails = false;
+    assert(!strcmp(app_settings_theme_bg_pack(),"mogo_personal") &&
+           !strcmp(app_settings_theme_bg_item(),"abcd") && app_settings_theme_bg_raw() == (1u << 5));
+    assert(app_settings_select_theme_bg("solar_terms","",0));
     assert(app_settings_set_theme_bg_raw((1u << 5) | 15u));
     assert(!app_settings_set_theme_bg_raw((3u << 5) | 0u));
     assert(!app_settings_set_theme_bg_raw((0u << 5) | 24u));

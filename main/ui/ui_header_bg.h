@@ -39,6 +39,11 @@ typedef struct {
     EpdRect rects[UI_HEADER_BG_MAX_RECTS];
 } ui_header_bg_protect_t;
 
+/// 非绘制阶段加载或释放一格个人缩略图。/ Load or release one personal thumbnail outside painting.
+bool ui_header_bg_thumbnail(unsigned slot, const char *id);
+/// 仅绘制已缓存的缩略图。/ Paint only the cached thumbnail.
+bool ui_header_bg_draw_thumbnail(uint8_t *fb, unsigned slot, int x, int y);
+
 /// 按当前设置、节气日历与本地缓存同步常驻背景缓冲；仅在 on_enter / on_media_ready / tick 中调用。
 /// Sync the resident 4bpp header cache against settings, calendar term and TF files; call outside render().
 void ui_header_bg_sync(void);

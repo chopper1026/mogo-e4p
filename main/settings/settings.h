@@ -664,6 +664,9 @@ bool app_settings_set_theme_bg_pack(const char *pack_code);
 const char *app_settings_theme_bg_item(void);
 bool app_settings_set_theme_bg_item(const char *item_key);
 
+/// 同时保存主题系列、画面与模式，成功后再更新内存。/ Publish pack, artwork and mode together after saving.
+bool app_settings_select_theme_bg(const char *pack, const char *item, uint8_t raw);
+
 /// 同页选择保存成功后才发布；书籍封面的 option 为 0 完整显示、1 裁剪填满；时钟为 0 竖屏、1 横屏。
 /// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop; Clock uses 0 for portrait or 1 for landscape.
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option);

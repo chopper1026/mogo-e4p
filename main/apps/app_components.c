@@ -5,9 +5,9 @@
  * 中文：内置首页组件库、天气选城与多主题背景双层管理页，复用共用键盘；不直接访问外部供应商。
  * English: Built-in Home component library, weather city picker and two-tier multi-pack header theme pages using the shared keyboard, never external providers directly.
  *
- * 冻结：render() 必须纯绘制，绝不在绘制中访问 TF 卡、网络或动态分配；主题目录/包视图快照仅在 enter/gesture/tick/back 中刷新。
+ * 冻结：render() 必须纯绘制，绝不在绘制中访问 TF 卡、网络或动态分配；为支持个人相册拔插卡，允许在介质回调及 enter/gesture/tick/back 中刷新快照，失卡只清理内存。
  * 用户2026-12-20修订：首页布局编排迁入首页 1:1 所见即所得编辑态；本页精简为「首页外观与样式」，取消旧双标签页，顶部保留「编辑首页布局」入口直跳首页编辑态。
- * Frozen: render() must stay pure painting with zero TF, network or heap allocation; theme catalog/pack snapshots refresh only in enter/gesture/tick/back.
+ * Frozen: render() must stay pure painting with zero TF, network or heap allocation; album snapshots may refresh on media events and enter/gesture/tick/back. Loss only clears memory.
  * User revision 2026-12-20: Home layout editing moved to 1:1 WYSIWYG inline Home edit mode; this page streamlines directly to Home Appearance & Styles with a top entry jumping straight into Home edit mode.
  */
 #include "../ui/ui_locale.h"
@@ -76,7 +76,7 @@ static char s_nav_pack_code[THEME_BG_CODE_MAX];
 static app_nav_background_t s_nav_last_bg;
 static char s_nav_last_item[THEME_BG_NAV_REF_MAX];
 static bool s_nav_active_enabled;
-static bool s_nav_active_is_cloud;
+static bool s_nav_active_is_external;
 static char s_nav_active_pack_code[THEME_BG_CODE_MAX];
 static char s_nav_active_pack_name[THEME_BG_NAME_MAX];
 static char s_nav_active_item_name[THEME_BG_NAME_MAX];
@@ -422,13 +422,13 @@ static unsigned nav_pack_page_count(void) {
 }
 
 static void nav_previews(bool show) {
-    bool use_cloud = show && s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin;
+    bool use_external = show && s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin;
     unsigned start = s_nav_pack_page * COMP_NAV_PACK_PER_PAGE;
     for (unsigned slot = 1; slot <= COMP_NAV_PACK_PER_PAGE; ++slot) {
         unsigned idx = start + slot - 1u;
         char ref[THEME_BG_NAV_REF_MAX] = {0};
         const char *arg = NULL;
-        if (use_cloud && idx < s_nav_pack_view.item_count && s_nav_pack_view.items[idx].installed &&
+        if (use_external && idx < s_nav_pack_view.item_count && s_nav_pack_view.items[idx].installed &&
             theme_bg_nav_ref_format(s_nav_pack_view.code, s_nav_pack_view.items[idx].key, ref, sizeof(ref))) {
             arg = ref;
         }
@@ -441,7 +441,7 @@ static void nav_bg_summary_text(char *out, size_t cap) {
         snprintf(out, cap, "%s", ui_tr("无背景"));
         return;
     }
-    if (s_nav_active_is_cloud && s_nav_active_pack_name[0] && s_nav_active_item_name[0]) {
+    if (s_nav_active_is_external && s_nav_active_pack_name[0] && s_nav_active_item_name[0]) {
         snprintf(out, cap, "%s · %s", ui_tr(s_nav_active_pack_name), ui_tr(s_nav_active_item_name));
         return;
     }
@@ -452,7 +452,7 @@ static void refresh_nav_views(void) {
     theme_bg_get_nav_catalog(&s_nav_cat_view);
 
     s_nav_active_enabled = false;
-    s_nav_active_is_cloud = false;
+    s_nav_active_is_external = false;
     s_nav_active_pack_code[0] = 0;
     s_nav_active_pack_name[0] = 0;
     s_nav_active_item_name[0] = 0;
@@ -468,7 +468,7 @@ static void refresh_nav_views(void) {
         for (unsigned i = 0; i < s_nav_tmp_view.item_count; ++i) {
             if (s_nav_tmp_view.items[i].installed && strcmp(s_nav_tmp_view.items[i].key, ref_key) == 0) {
                 s_nav_active_enabled = true;
-                s_nav_active_is_cloud = true;
+                s_nav_active_is_external = true;
                 snprintf(s_nav_active_pack_code, sizeof(s_nav_active_pack_code), "%s", s_nav_tmp_view.code);
                 snprintf(s_nav_active_pack_name, sizeof(s_nav_active_pack_name), "%s",
                          s_nav_tmp_view.name[0] ? s_nav_tmp_view.name : s_nav_tmp_view.code);
@@ -486,7 +486,7 @@ static void refresh_nav_views(void) {
         app_nav_background_t bg = app_settings_nav_background();
         if (bg > APP_NAV_BG_NONE && bg < APP_NAV_BG_COUNT) {
             s_nav_active_enabled = true;
-            s_nav_active_is_cloud = false;
+            s_nav_active_is_external = false;
             snprintf(s_nav_active_pack_name, sizeof(s_nav_active_pack_name), "%s", "内置精选");
             snprintf(s_nav_active_item_name, sizeof(s_nav_active_item_name), "%s", nav_builtin_name(bg));
             s_nav_active_installed = APP_NAV_BG_COUNT - 1u;
@@ -673,6 +673,17 @@ static EpdRect city_page_button(bool next) { return (EpdRect){next ? 576 : 36, 1
 
 /* ---- 状态刷新与业务辅助 / State Sync & Model Helpers ---- */
 
+static bool personal(const char *code) { return !strcmp(code, THEME_BG_PERSONAL); }
+
+static void header_previews(void) {
+    bool show = s_page == COMP_PAGE_THEME_PACK && personal(s_pack_view.code);
+    for (unsigned i = 0; i < COMP_THEME_GALLERY_PER_PAGE; ++i) {
+        unsigned idx = s_theme_pack_page * COMP_THEME_GALLERY_PER_PAGE + i;
+        const char *id = show && idx < s_pack_view.item_count ? s_pack_view.items[idx].key : NULL;
+        (void)ui_header_bg_thumbnail(i, id);
+    }
+}
+
 static void refresh_theme_views(void) {
     theme_bg_get_status(&s_theme_status);
     bool on_nav = (s_page == COMP_PAGE_NAV_BACKGROUND || s_page == COMP_PAGE_NAV_PACK);
@@ -709,6 +720,7 @@ static void open_theme_pack(const char *pack_code) {
         }
         clamp_pages();
     }
+    header_previews();
 }
 
 static const char *theme_pack_pick_fixed_key(void) {
@@ -735,7 +747,9 @@ static const theme_bg_pack_summary_t *find_active_catalog_pack(void) {
     for (unsigned i = 0; i < s_cat_view.count; ++i) {
         if (strcmp(s_cat_view.packs[i].code, active_code) == 0) return &s_cat_view.packs[i];
     }
-    return s_cat_view.count ? &s_cat_view.packs[0] : NULL;
+    for (unsigned i = 0; i < s_cat_view.count; ++i)
+        if (!strcmp(s_cat_view.packs[i].code, THEME_BG_DEFAULT_PACK)) return &s_cat_view.packs[i];
+    return NULL;
 }
 
 static void theme_bg_summary_text(char *out, size_t cap) {
@@ -749,7 +763,9 @@ static void theme_bg_summary_text(char *out, size_t cap) {
         return;
     }
     const theme_bg_pack_summary_t *p = find_active_catalog_pack();
-    if (p && p->installed_count == 0) {
+    if (p && personal(p->code) && !p->installed_count) {
+        snprintf(out, cap, "%s", ui_tr(p->enabled ? "暂无自定义背景" : "请检查 TF 卡"));
+    } else if (p && p->installed_count == 0) {
         snprintf(out, cap, "%s", ui_tr("未下载"));
     } else if (p && p->name[0]) {
         snprintf(out, cap, "%s", ui_tr(p->name));
@@ -822,9 +838,31 @@ static void enter(app_ctx_t *ctx) {
 static void components_media_ready(app_ctx_t *ctx) {
     (void)ctx;
     theme_bg_refresh_local();
+    ui_header_bg_sync();
+    refresh_theme_views();
+    header_previews();
     ui_nav_bg_sync();
     refresh_nav_views();
     if (s_page == COMP_PAGE_NAV_PACK && !s_nav_pack_builtin) nav_previews(true);
+}
+
+static void components_media_lost(app_ctx_t *ctx) {
+    (void)ctx;
+    if (personal(s_pack_view.code)) {
+        s_pack_view.enabled = false;
+        s_pack_view.item_count = s_pack_view.installed_count = s_pack_view.total_count = 0;
+        s_pack_view.active_index = -1;
+        s_theme_pack_page = 0;
+    }
+    if (personal(s_nav_pack_view.code)) {
+        s_nav_pack_view.enabled = false;
+        s_nav_pack_view.item_count = s_nav_pack_view.installed_count = s_nav_pack_view.total_count = 0;
+        s_nav_pack_view.active_index = -1;
+        s_nav_pack_page = 0;
+    }
+    s_active_detail.active = false;
+    theme_bg_get_catalog(&s_cat_view);
+    refresh_nav_views();
 }
 
 static void before_lock(app_ctx_t *ctx) {
@@ -842,6 +880,7 @@ static void before_lock(app_ctx_t *ctx) {
 
 static void leave(app_ctx_t *ctx) {
     before_lock(ctx);
+    for (unsigned i = 0; i < COMP_THEME_GALLERY_PER_PAGE; ++i) (void)ui_header_bg_thumbnail(i, NULL);
     nav_previews(false);
     ui_keyboard_end();
     app_weather_clear_search();
@@ -1165,8 +1204,8 @@ static void render_nav_background(uint8_t *fb) {
         bool is_builtin = (idx == 0u);
         const theme_bg_pack_summary_t *p = is_builtin ? NULL : &s_nav_cat_view.packs[idx - 1u];
         EpdRect card = nav_pack_card_rect(idx - start);
-        bool is_active = enabled && (is_builtin ? !s_nav_active_is_cloud
-                                                : (s_nav_active_is_cloud && p && strcmp(p->code, s_nav_active_pack_code) == 0));
+        bool is_active = enabled && (is_builtin ? !s_nav_active_is_external
+                                                : (s_nav_active_is_external && p && strcmp(p->code, s_nav_active_pack_code) == 0));
         if (is_active) draw_stroke_rect(fb, card, 20, 3, UI_GRAY_BLACK);
         else draw_stroke_rect(fb, card, 20, 2, 0x80);
 
@@ -1192,7 +1231,7 @@ static void render_nav_background(uint8_t *fb) {
             draw_pill_tag(fb, pill_x, ty, pill_h, p_pill_px, "使用中", true, &pw);
             pill_x += pw + 8;
         }
-        const char *src_lbl = is_builtin ? "内置" : "官网";
+        const char *src_lbl = is_builtin ? "内置" : personal(p->code) ? "本地" : "官网";
         int src_w = measure_pill_w(p_pill_px, src_lbl, 48);
         if (pill_x + src_w < card.x + card.width - 38) {
             draw_pill_tag(fb, pill_x, ty, pill_h, p_pill_px, src_lbl, false, NULL);
@@ -1205,7 +1244,11 @@ static void render_nav_background(uint8_t *fb) {
         int bar_cy = card.y + (card.height * 79) / 100;
         unsigned inst = is_builtin ? (APP_NAV_BG_COUNT - 1u) : (unsigned)p->installed_count;
         unsigned tot = is_builtin ? (APP_NAV_BG_COUNT - 1u) : (unsigned)p->total_count;
-        if (inst > 0u && tot > 0u) {
+        if (!is_builtin && personal(p->code)) {
+            char ratio[32];
+            snprintf(ratio, sizeof(ratio), "%u / %u", (unsigned)p->installed_count, THEME_BG_MAX_ITEMS);
+            text(fb, tx, bar_cy, p_meta_px, ratio, EPD_DRAW_ALIGN_LEFT);
+        } else if (inst > 0u && tot > 0u) {
             EpdRect track = {tx, bar_cy - 5, 272, 10};
             ui_fill_round_rect_raw(fb, track, 5, 0xd0);
             int fill_w = (track.width * (int)inst) / (int)tot;
@@ -1235,6 +1278,14 @@ static void render_nav_background(uint8_t *fb) {
     }
 }
 
+static void album_hint(uint8_t *fb, const theme_bg_pack_view_t *v, bool nav, int y) {
+    const char *line = !v->enabled ? "请检查 TF 卡" : !v->item_count ? "暂无自定义背景" : "点击图片即可使用";
+    fitted_align(fb, 342, y, comp_px_cap(22, 28), s_notice[0] ? s_notice : line, 554, EPD_DRAW_ALIGN_CENTER, false);
+    fitted_align(fb, 342, y + 46, comp_px_cap(18, 23), "传书网页 · 自定义背景", 554, EPD_DRAW_ALIGN_CENTER, false);
+    if (!v->item_count)
+        fitted_align(fb, 342, 522, 30, nav ? "684 × 104" : "684 × 200", 554, EPD_DRAW_ALIGN_CENTER, false);
+}
+
 static void render_nav_pack_header(uint8_t *fb) {
     ui_nav_status(fb);
     ui_draw_icon(fb, 48, 114, 32, UI_ICON_CHEVRON_LEFT, UI_GRAY_BLACK);
@@ -1247,7 +1298,7 @@ static void render_nav_pack_header(uint8_t *fb) {
         snprintf(count_lbl, sizeof(count_lbl), "%s %u / %u",
                  ui_tr("内置"), (unsigned)(APP_NAV_BG_COUNT - 1u), (unsigned)(APP_NAV_BG_COUNT - 1u));
     } else {
-        snprintf(count_lbl, sizeof(count_lbl), ui_tr("已装 %u / %u"),
+        snprintf(count_lbl, sizeof(count_lbl), personal(s_nav_pack_view.code) ? "%u / 32" : ui_tr("已装 %u / %u"),
                  (unsigned)s_nav_pack_view.installed_count, (unsigned)s_nav_pack_view.total_count);
     }
     int cnt_px = comp_px_cap(19, 25);
@@ -1276,7 +1327,7 @@ static void render_nav_pack(uint8_t *fb) {
         fitted(fb, 76, 191, comp_px_cap(18, 23), tip, 554);
 
         app_nav_background_t cur_bg = app_settings_nav_background();
-        bool builtin_active = s_nav_active_enabled && !s_nav_active_is_cloud;
+        bool builtin_active = s_nav_active_enabled && !s_nav_active_is_external;
         for (unsigned i = 0; i < APP_NAV_BG_COUNT - 1u; ++i) {
             unsigned id = APP_NAV_BG_SUNSET + i;
             EpdRect card = nav_builtin_card_rect(i);
@@ -1316,70 +1367,76 @@ static void render_nav_pack(uint8_t *fb) {
     EpdRect ctrl = nav_pack_ctrl_rect();
     draw_stroke_rect(fb, ctrl, 22, 2, 0x70);
 
-    EpdRect sync_btn = nav_pack_sync_button();
-    bool busy = theme_job_active();
-    unsigned missing = s_nav_pack_view.total_count > s_nav_pack_view.installed_count
-        ? (unsigned)(s_nav_pack_view.total_count - s_nav_pack_view.installed_count) : 0u;
-    bool need_download = !busy && (s_nav_pack_view.installed_count == 0 || missing > 0u);
-    if (need_download) ui_fill_round_rect_raw(fb, sync_btn, 14, UI_GRAY_BLACK);
-    else draw_stroke_rect(fb, sync_btn, 14, 2, UI_GRAY_BLACK);
-
-    char sync_lbl[64];
-    if (busy) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("取消下载"));
-    else if (s_nav_pack_view.installed_count == 0) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("在线下载全部背景"));
-    else if (missing > 0u) snprintf(sync_lbl, sizeof(sync_lbl), ui_tr("下载剩余 %u 张背景"), missing);
-    else snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("检查并更新全部背景"));
-
-    int sync_px = comp_px_cap(20, 26);
-    int sy_cy = sync_btn.y + sync_btn.height / 2;
-    if (!busy) {
-        int sw = ui_text_fixed_width_px(sync_px, sync_lbl);
-        int max_sw = sync_btn.width - 48;
-        if (sw > max_sw) sw = max_sw;
-        int start_x = sync_btn.x + (sync_btn.width - (22 + 8 + sw)) / 2;
-        ui_draw_icon(fb, start_x + 11, sy_cy, 22, need_download ? UI_ICON_DOWNLOAD : UI_ICON_REFRESH_CW,
-                     need_download ? UI_GRAY_WHITE : UI_GRAY_BLACK);
-        fitted_align(fb, start_x + 30, sy_cy, sync_px, sync_lbl, max_sw, EPD_DRAW_ALIGN_LEFT, need_download);
+    bool local = personal(s_nav_pack_view.code);
+    if (local) {
+        album_hint(fb, &s_nav_pack_view, true, ctrl.y + 42);
+        if (!s_nav_pack_view.item_count) return;
     } else {
-        ui_text_fixed_vc(fb, sync_btn.x + sync_btn.width / 2, sy_cy, sync_px, sync_lbl,
-                         EPD_DRAW_ALIGN_CENTER, false);
+        EpdRect sync_btn = nav_pack_sync_button();
+        bool busy = theme_job_active();
+        unsigned missing = s_nav_pack_view.total_count > s_nav_pack_view.installed_count
+            ? (unsigned)(s_nav_pack_view.total_count - s_nav_pack_view.installed_count) : 0u;
+        bool need_download = !busy && (s_nav_pack_view.installed_count == 0 || missing > 0u);
+        if (need_download) ui_fill_round_rect_raw(fb, sync_btn, 14, UI_GRAY_BLACK);
+        else draw_stroke_rect(fb, sync_btn, 14, 2, UI_GRAY_BLACK);
+
+        char sync_lbl[64];
+        if (busy) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("取消下载"));
+        else if (s_nav_pack_view.installed_count == 0) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("在线下载全部背景"));
+        else if (missing > 0u) snprintf(sync_lbl, sizeof(sync_lbl), ui_tr("下载剩余 %u 张背景"), missing);
+        else snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("检查并更新全部背景"));
+
+        int sync_px = comp_px_cap(20, 26);
+        int sy_cy = sync_btn.y + sync_btn.height / 2;
+        if (!busy) {
+            int sw = ui_text_fixed_width_px(sync_px, sync_lbl);
+            int max_sw = sync_btn.width - 48;
+            if (sw > max_sw) sw = max_sw;
+            int start_x = sync_btn.x + (sync_btn.width - (22 + 8 + sw)) / 2;
+            ui_draw_icon(fb, start_x + 11, sy_cy, 22, need_download ? UI_ICON_DOWNLOAD : UI_ICON_REFRESH_CW,
+                         need_download ? UI_GRAY_WHITE : UI_GRAY_BLACK);
+            fitted_align(fb, start_x + 30, sy_cy, sync_px, sync_lbl, max_sw, EPD_DRAW_ALIGN_LEFT, need_download);
+        } else {
+            ui_text_fixed_vc(fb, sync_btn.x + sync_btn.width / 2, sy_cy, sync_px, sync_lbl,
+                             EPD_DRAW_ALIGN_CENTER, false);
+        }
+
+        EpdRect clr_btn = nav_pack_clear_button();
+        bool clr_enabled = !busy && s_nav_pack_view.installed_count > 0;
+        draw_stroke_rect(fb, clr_btn, 14, clr_enabled ? 2 : 1, clr_enabled ? 0x50 : 0xb0);
+        ui_text_fixed_ink_vc(fb, clr_btn.x + clr_btn.width / 2, clr_btn.y + clr_btn.height / 2,
+                             comp_px_cap(19, 25), s_nav_clear_confirm ? "再点确认" : "清空缓存",
+                             EPD_DRAW_ALIGN_CENTER, clr_enabled ? UI_GRAY_BLACK : 0x90);
+
+        char status_line[128] = "";
+        const char *notice = nav_notice_text();
+        if (notice[0]) snprintf(status_line, sizeof(status_line), "%s", notice);
+        else if (s_nav_pack_view.item_count == 0)
+            snprintf(status_line, sizeof(status_line), "%s", ui_tr("尚未下载背景图 · 点上方按钮在线下载"));
+        else if (s_nav_active_enabled && s_nav_active_is_external &&
+                 strcmp(s_nav_active_pack_code, s_nav_pack_view.code) == 0 && s_nav_active_item_name[0])
+            snprintf(status_line, sizeof(status_line), "%s：%s", ui_tr("当前生效"), ui_tr(s_nav_active_item_name));
+        else
+            snprintf(status_line, sizeof(status_line), "%s", ui_tr("已下载项点按即启用，未下载项点按可单独下载"));
+
+        int st_cy = ctrl.y + 104;
+        epd_fill_circle(64, st_cy, 4, (s_nav_pack_view.active_pack || busy) ? UI_GRAY_BLACK : 0x90, fb);
+        fitted(fb, 78, st_cy, comp_px_cap(18, 23), status_line, 552);
+
+        if (s_nav_pack_view.item_count == 0) {
+            EpdRect empty = {36, 356, 612, 232};
+            ui_fill_round_rect_raw(fb, empty, 20, 0xe0);
+            draw_stroke_rect(fb, empty, 20, 1, 0xa0);
+            ui_draw_icon(fb, 342, empty.y + 72, 36, UI_ICON_DOWNLOAD, UI_GRAY_BLACK);
+            ui_text_fixed_vc(fb, 342, empty.y + 132, comp_px_cap(25, 32), "尚未同步此系列清单",
+                             EPD_DRAW_ALIGN_CENTER, false);
+            fitted_align(fb, 342, empty.y + 176, comp_px_cap(19, 25),
+                         "点击上方「在线下载全部背景」即可获取并安装画面",
+                         564, EPD_DRAW_ALIGN_CENTER, false);
+            return;
+        }
+
     }
-
-    EpdRect clr_btn = nav_pack_clear_button();
-    bool clr_enabled = !busy && s_nav_pack_view.installed_count > 0;
-    draw_stroke_rect(fb, clr_btn, 14, clr_enabled ? 2 : 1, clr_enabled ? 0x50 : 0xb0);
-    ui_text_fixed_ink_vc(fb, clr_btn.x + clr_btn.width / 2, clr_btn.y + clr_btn.height / 2,
-                         comp_px_cap(19, 25), s_nav_clear_confirm ? "再点确认" : "清空缓存",
-                         EPD_DRAW_ALIGN_CENTER, clr_enabled ? UI_GRAY_BLACK : 0x90);
-
-    char status_line[128] = "";
-    const char *notice = nav_notice_text();
-    if (notice[0]) snprintf(status_line, sizeof(status_line), "%s", notice);
-    else if (s_nav_pack_view.item_count == 0)
-        snprintf(status_line, sizeof(status_line), "%s", ui_tr("尚未下载背景图 · 点上方按钮在线下载"));
-    else if (s_nav_active_enabled && s_nav_active_is_cloud &&
-             strcmp(s_nav_active_pack_code, s_nav_pack_view.code) == 0 && s_nav_active_item_name[0])
-        snprintf(status_line, sizeof(status_line), "%s：%s", ui_tr("当前生效"), ui_tr(s_nav_active_item_name));
-    else
-        snprintf(status_line, sizeof(status_line), "%s", ui_tr("已下载项点按即启用，未下载项点按可单独下载"));
-
-    int st_cy = ctrl.y + 104;
-    epd_fill_circle(64, st_cy, 4, (s_nav_pack_view.active_pack || busy) ? UI_GRAY_BLACK : 0x90, fb);
-    fitted(fb, 78, st_cy, comp_px_cap(18, 23), status_line, 552);
-
-    if (s_nav_pack_view.item_count == 0) {
-        EpdRect empty = {36, 356, 612, 232};
-        ui_fill_round_rect_raw(fb, empty, 20, 0xe0);
-        draw_stroke_rect(fb, empty, 20, 1, 0xa0);
-        ui_draw_icon(fb, 342, empty.y + 72, 36, UI_ICON_DOWNLOAD, UI_GRAY_BLACK);
-        ui_text_fixed_vc(fb, 342, empty.y + 132, comp_px_cap(25, 32), "尚未同步此系列清单",
-                         EPD_DRAW_ALIGN_CENTER, false);
-        fitted_align(fb, 342, empty.y + 176, comp_px_cap(19, 25),
-                     "点击上方「在线下载全部背景」即可获取并安装画面",
-                     564, EPD_DRAW_ALIGN_CENTER, false);
-        return;
-    }
-
     unsigned start = s_nav_pack_page * COMP_NAV_PACK_PER_PAGE;
     unsigned end = start + COMP_NAV_PACK_PER_PAGE;
     if (end > s_nav_pack_view.item_count) end = s_nav_pack_view.item_count;
@@ -1393,7 +1450,7 @@ static void render_nav_pack(uint8_t *fb) {
                            s_theme_status.current_key[0] &&
                            strcmp(s_theme_status.current_key, item->key) == 0 &&
                            (!s_theme_status.busy_pack[0] || strcmp(s_theme_status.busy_pack, s_nav_pack_view.code) == 0);
-        bool sel = s_nav_active_enabled && s_nav_active_is_cloud &&
+        bool sel = s_nav_active_enabled && s_nav_active_is_external &&
                    s_nav_pack_view.active_pack && s_nav_pack_view.active_index == (int8_t)idx;
 
         if (sel) draw_stroke_rect(fb, card, 20, 3, UI_GRAY_BLACK);
@@ -1404,7 +1461,7 @@ static void render_nav_pack(uint8_t *fb) {
         const char *nm = item->name[0] ? ui_tr(item->name) : item->key;
         fitted(fb, card.x + 22, cy, title_px, nm, 320);
         int px = card.x + 22 + ui_text_fixed_width_px(title_px, nm) + 10;
-        const char *tag = sel ? "使用中" : downloading ? "下载中…" : installed ? "已下载" : "未下载";
+        const char *tag = sel ? "使用中" : local ? "本地" : downloading ? "下载中…" : installed ? "已下载" : "未下载";
         if (px + measure_pill_w(pill_px, tag, 48) < card.x + card.width - 110) {
             draw_pill_tag(fb, px, cy, pill_h, pill_px, tag, sel, NULL);
         }
@@ -1459,6 +1516,8 @@ static void render_theme_list(uint8_t *fb) {
     EpdRect hero = theme_hero_rect();
     draw_stroke_rect(fb, hero, 22, 2, 0x70);
     EpdRect preview = {hero.x + 14, hero.y + 14, 584, 164};
+    const theme_bg_pack_summary_t *active_pack = find_active_catalog_pack();
+    bool local = active_pack && personal(active_pack->code);
     bool has_live = enabled && s_active_detail.active &&
                     ui_header_bg_draw_preview(fb, preview, 14, 68);
     if (has_live) {
@@ -1475,13 +1534,12 @@ static void render_theme_list(uint8_t *fb) {
         ui_fill_round_rect_raw(fb, preview, 14, 0xe0);
         draw_stroke_rect(fb, preview, 14, 1, 0xa0);
         ui_text_fixed_vc(fb, 342, preview.y + 62, comp_px_cap(24, 31),
-                         enabled ? "尚未下载主题画面" : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
+                         enabled ? (local ? "此插图暂无法显示" : "尚未下载主题画面") : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
         fitted_align(fb, 342, preview.y + 108, comp_px_cap(18, 24),
-                     enabled ? "点下方系列进入并在线下载背景图" : "打开右上角开关即可恢复顶部背景",
+                     enabled ? (local ? "传书网页 · 自定义背景" : "点下方系列进入并在线下载背景图") : "打开右上角开关即可恢复顶部背景",
                      548, EPD_DRAW_ALIGN_CENTER, false);
     }
 
-    const theme_bg_pack_summary_t *active_pack = find_active_catalog_pack();
     char hero_title[128];
     char hero_sub[128];
     if (!enabled) {
@@ -1590,7 +1648,11 @@ static void render_theme_list(uint8_t *fb) {
         fitted(fb, tx, card.y + (card.height * 53) / 100, p_desc_px, desc, 408);
 
         int bar_cy = card.y + (card.height * 79) / 100;
-        if (p->installed_count > 0 && p->total_count > 0) {
+        if (personal(p->code)) {
+            char ratio[32];
+            snprintf(ratio, sizeof(ratio), "%u / %u", (unsigned)p->installed_count, THEME_BG_MAX_ITEMS);
+            text(fb, tx, bar_cy, p_meta_px, ratio, EPD_DRAW_ALIGN_LEFT);
+        } else if (p->installed_count > 0 && p->total_count > 0) {
             EpdRect track = {tx, bar_cy - 5, 272, 10};
             ui_fill_round_rect_raw(fb, track, 5, 0xd0);
             int fill_w = (track.width * (int)p->installed_count) / (int)p->total_count;
@@ -1629,7 +1691,7 @@ static void render_theme_pack_header(uint8_t *fb) {
     const char *title = s_pack_view.name[0] ? s_pack_view.name : s_theme_pack_code;
 
     char count_lbl[36];
-    snprintf(count_lbl, sizeof(count_lbl), ui_tr("已装 %u / %u"),
+    snprintf(count_lbl, sizeof(count_lbl), personal(s_pack_view.code) ? "%u / 32" : ui_tr("已装 %u / %u"),
              (unsigned)s_pack_view.installed_count, (unsigned)s_pack_view.total_count);
     int cnt_px = comp_px_cap(19, 25);
     int pill_w = measure_pill_w(cnt_px, count_lbl, 136);
@@ -1664,6 +1726,23 @@ static void render_theme_pack(uint8_t *fb) {
         if (active) ui_fill_round_rect_raw(fb, tab, 12, UI_GRAY_BLACK);
         fitted_align(fb, tab.x + tab.width / 2, tab.y + tab.height / 2, tab_px,
                      tab_labels[i], tab.width - 16, EPD_DRAW_ALIGN_CENTER, active);
+    }
+
+    if (personal(s_pack_view.code)) {
+        album_hint(fb, &s_pack_view, false, ctrl.y + 108);
+        unsigned start = s_theme_pack_page * COMP_THEME_GALLERY_PER_PAGE;
+        for (unsigned i = 0; i < COMP_THEME_GALLERY_PER_PAGE && start + i < s_pack_view.item_count; ++i) {
+            EpdRect cell = theme_pack_gallery_cell(i);
+            bool selected = s_pack_view.active_pack && s_pack_view.active_index == (int)(start + i);
+            draw_stroke_rect(fb, cell, 18, selected ? 3 : 1, selected ? UI_GRAY_BLACK : 0x80);
+            if (!ui_header_bg_draw_thumbnail(fb, i, cell.x + 14, cell.y + 12))
+                fitted(fb, cell.x + 16, cell.y + 50, 18, "此插图暂无法显示", 266);
+            fitted(fb, cell.x + 16, cell.y + 116, comp_px_cap(22, 28), s_pack_view.items[start + i].name, 266);
+            if (selected) text(fb, cell.x + 16, cell.y + 151, 18,
+                               mode == THEME_BG_MODE_FIXED ? "已固定" : "当前", EPD_DRAW_ALIGN_LEFT);
+        }
+        if (s_pack_view.item_count) draw_pager_bar(fb, s_theme_pack_page, theme_pack_page_count(), NULL);
+        return;
     }
 
     EpdRect sync_btn = theme_pack_sync_button();
@@ -2030,6 +2109,7 @@ static app_redraw_t comp_step_page(int delta) {
         if (next < 0 || next >= (int)pages) return APP_REDRAW_NONE;
         s_theme_clear_confirm = false;
         s_theme_pack_page = (unsigned)next;
+        header_previews();
         return APP_REDRAW_PAGE;
     }
     return APP_REDRAW_NONE;
@@ -2109,6 +2189,7 @@ static void back(app_ctx_t *ctx) {
         s_theme_clear_confirm = false;
         s_notice[0] = 0;
         s_page = COMP_PAGE_THEME_LIST;
+        header_previews();
         ui_header_bg_sync();
         refresh_theme_views();
     } else if (s_page == COMP_PAGE_THEME_LIST) {
@@ -2232,9 +2313,11 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
 
     for (unsigned i = 0; i < 2u; ++i) {
         if (!ui_rect_hit(theme_pack_mode_tab(i), x, y)) continue;
+        if (personal(s_pack_view.code) && !s_pack_view.item_count) return APP_REDRAW_NONE;
         s_theme_clear_confirm = false;
         theme_bg_mode_t target = (i == 0u) ? THEME_BG_MODE_AUTO : THEME_BG_MODE_FIXED;
-        const char *key = (target == THEME_BG_MODE_FIXED) ? theme_pack_pick_fixed_key() : theme_bg_active_fixed_key();
+        const char *key = target == THEME_BG_MODE_FIXED ? theme_pack_pick_fixed_key()
+            : s_pack_view.active_pack ? theme_bg_active_fixed_key() : "";
         if (!theme_bg_select(s_pack_view.code, target, key)) {
             snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("设置保存失败，请稍后重试"));
         } else {
@@ -2245,7 +2328,7 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_pack_sync_button(), x, y)) {
+    if (!personal(s_pack_view.code) && ui_rect_hit(theme_pack_sync_button(), x, y)) {
         s_theme_clear_confirm = false;
         if (theme_job_active()) {
             s_pending_job = THEME_PENDING_NONE;
@@ -2260,7 +2343,7 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_pack_clear_button(), x, y)) {
+    if (!personal(s_pack_view.code) && ui_rect_hit(theme_pack_clear_button(), x, y)) {
         if (theme_job_active() || !s_pack_view.installed_count) return APP_REDRAW_NONE;
         if (!s_theme_clear_confirm) {
             s_theme_clear_confirm = true;
@@ -2314,6 +2397,10 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
                 snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("下载中，请稍候或先取消"));
                 return APP_REDRAW_PAGE;
             }
+            if (personal(s_pack_view.code) && !ui_header_bg_thumbnail(idx - start, s_pack_view.items[idx].key)) {
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("此插图暂无法显示"));
+                return APP_REDRAW_PAGE;
+            }
             const theme_bg_item_view_t *item = &s_pack_view.items[idx];
             if (item->installed) {
                 if (!theme_bg_select(s_pack_view.code, THEME_BG_MODE_FIXED, item->key)) {
@@ -2355,7 +2442,7 @@ static app_redraw_t gesture_nav_list(app_ctx_t *ctx, const ui_gesture_event_t *e
         if (ui_rect_hit(theme_master_toggle_rect(), x, y)) {
             bool ok = false;
             if (s_nav_active_enabled) {
-                if (s_nav_active_is_cloud) {
+                if (s_nav_active_is_external) {
                     snprintf(s_nav_last_item, sizeof(s_nav_last_item), "%s", app_settings_nav_item());
                 } else {
                     s_nav_last_bg = app_settings_nav_background();
@@ -2363,19 +2450,19 @@ static app_redraw_t gesture_nav_list(app_ctx_t *ctx, const ui_gesture_event_t *e
                 }
                 ok = app_settings_set_nav_background(APP_NAV_BG_NONE);
             } else {
-                bool restored_cloud = false;
+                bool restored_external = false;
                 char rp[THEME_BG_CODE_MAX] = {0}, rk[THEME_BG_CODE_MAX] = {0};
                 if (s_nav_last_item[0] &&
                     theme_bg_nav_ref_parse(s_nav_last_item, rp, sizeof(rp), rk, sizeof(rk)) &&
                     theme_bg_get_nav_pack_view(rp, &s_nav_tmp_view)) {
                     for (unsigned i = 0; i < s_nav_tmp_view.item_count; ++i) {
                         if (s_nav_tmp_view.items[i].installed && strcmp(s_nav_tmp_view.items[i].key, rk) == 0) {
-                            restored_cloud = true;
+                            restored_external = true;
                             break;
                         }
                     }
                 }
-                if (restored_cloud) {
+                if (restored_external) {
                     ok = app_settings_set_nav_item(s_nav_last_item);
                 } else {
                     app_nav_background_t target = (s_nav_last_bg > APP_NAV_BG_NONE && s_nav_last_bg < APP_NAV_BG_COUNT)
@@ -2401,7 +2488,7 @@ static app_redraw_t gesture_nav_list(app_ctx_t *ctx, const ui_gesture_event_t *e
     }
 
     if (ui_rect_hit(nav_hero_manage_button(), x, y)) {
-        if (s_nav_active_enabled && s_nav_active_is_cloud && s_nav_active_pack_code[0]) {
+        if (s_nav_active_enabled && s_nav_active_is_external && s_nav_active_pack_code[0]) {
             open_nav_pack(false, s_nav_active_pack_code);
         } else {
             open_nav_pack(true, NULL);
@@ -2474,7 +2561,7 @@ static app_redraw_t gesture_nav_pack(app_ctx_t *ctx, const ui_gesture_event_t *e
         if (ui_rect_hit(pager_next_rect(), x, y)) return comp_step_page(1);
     }
 
-    if (ui_rect_hit(nav_pack_sync_button(), x, y)) {
+    if (!personal(s_nav_pack_view.code) && ui_rect_hit(nav_pack_sync_button(), x, y)) {
         s_nav_clear_confirm = false;
         if (theme_job_active()) {
             s_pending_job = THEME_PENDING_NONE;
@@ -2489,7 +2576,7 @@ static app_redraw_t gesture_nav_pack(app_ctx_t *ctx, const ui_gesture_event_t *e
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(nav_pack_clear_button(), x, y)) {
+    if (!personal(s_nav_pack_view.code) && ui_rect_hit(nav_pack_clear_button(), x, y)) {
         if (theme_job_active() || !s_nav_pack_view.installed_count) return APP_REDRAW_NONE;
         if (!s_nav_clear_confirm) {
             s_nav_clear_confirm = true;
@@ -2963,6 +3050,7 @@ const app_desc_t app_components = {
     .menu_handle_enabled = no_menu,
     .on_enter = enter,
     .on_exit = leave,
+    .on_media_lost = components_media_lost,
     .on_media_ready = components_media_ready,
     .on_before_lock=before_lock,
     .render = render,

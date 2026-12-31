@@ -12,6 +12,16 @@ const char *ui_locale_tag(void){return "zh-CN";}
 #include <assert.h>
 #include "../components/wifi_transfer/transfer_signature.h"
 int64_t device_local_seconds(int64_t utc) { return utc + 8 * 3600; }
+int theme_bg_personal_list(bool nav, bool (*emit)(void *, const char *, const char *, bool), void *ctx) {
+    (void)nav; (void)emit; (void)ctx; return 200;
+}
+int theme_bg_personal_upload(bool nav, const char *name, const uint8_t *data, size_t len, bool apply) {
+    (void)nav; (void)name; (void)data; (void)len; (void)apply; return 200;
+}
+int theme_bg_personal_delete(bool nav, const char *id) { (void)nav; (void)id; return 200; }
+bool theme_bg_personal_path(bool nav, const char *id, char *out, size_t cap) {
+    (void)nav; (void)id; (void)out; (void)cap; return false;
+}
 static bool test_usb_active;
 static esp_err_t test_usb_stop_error;
 esp_err_t usb_storage_start(void) { test_usb_active = true; return ESP_OK; }

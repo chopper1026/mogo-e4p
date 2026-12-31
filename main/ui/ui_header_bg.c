@@ -370,7 +370,45 @@ static bool ensure_buffers(void) {
     return false;
 }
 
+/* ---- 个人相册当前页缩略图 / Current personal album page ---- */
+
+enum { THUMB_W = 270, THUMB_H = 79, THUMB_COUNT = 6 };
+static struct {
+    uint8_t *pixels;
+    char id[THEME_BG_CODE_MAX];
+} thumbs[THUMB_COUNT];
+
+bool ui_header_bg_thumbnail(unsigned slot, const char *id) {
+    if (slot >= THUMB_COUNT) return false;
+    if (thumbs[slot].pixels && id && !strcmp(id, thumbs[slot].id)) return true;
+    free(thumbs[slot].pixels);
+    thumbs[slot].pixels = NULL;
+    char path[160];
+    if (!id || !theme_bg_personal_path(false, id, path, sizeof(path))) return false;
+    uint8_t *gray = heap_caps_malloc(THUMB_W * THUMB_H, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!gray) return false;
+    if (book_image_file_grayscale(path, true, THUMB_W, THUMB_H, gray)) {
+        uint8_t *pixels = heap_caps_malloc(THUMB_W * THUMB_H / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (pixels) {
+            ui_header_bg_pack_gray8(gray, THUMB_W, THUMB_H, pixels);
+            thumbs[slot].pixels = pixels;
+            strlcpy(thumbs[slot].id, id, sizeof(thumbs[slot].id));
+        }
+    }
+    free(gray);
+    return thumbs[slot].pixels != NULL;
+}
+
+bool ui_header_bg_draw_thumbnail(uint8_t *fb, unsigned slot, int x, int y) {
+    if (slot >= THUMB_COUNT || !thumbs[slot].pixels) return false;
+    for (int dy = 0; dy < THUMB_H; ++dy)
+        for (int dx = 0; dx < THUMB_W; ++dx)
+            epd_draw_pixel(x + dx, y + dy, packed_get(thumbs[slot].pixels, THUMB_W / 2, dx, dy) * 17, fb);
+    return true;
+}
+
 void ui_header_bg_release(void) {
+    for (unsigned i = 0; i < THUMB_COUNT; ++i) (void)ui_header_bg_thumbnail(i, NULL);
     ui_nav_bg_release();
     free_buffers();
     s_loaded_gen = 0;

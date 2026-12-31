@@ -12,6 +12,9 @@
  */
 #include "theme_bg_service.h"
 #include "../time/device_zone.h"
+#include "custom_bg_store.h"
+#include "image_decode.h"
+#include "esp_random.h"
 #include "theme_bg_release.h"
 #include "../time/time_sync_policy.h"
 #include <arpa/inet.h>
@@ -151,6 +154,9 @@ EXT_RAM_BSS_ATTR static theme_bg_catalog_file_t s_catalog;
 EXT_RAM_BSS_ATTR static theme_bg_catalog_file_t s_nav_catalog;
 EXT_RAM_BSS_ATTR static theme_bg_pack_index_t s_nav_packs[THEME_BG_MAX_PACKS];
 EXT_RAM_BSS_ATTR static theme_bg_pack_index_t s_packs[THEME_BG_MAX_PACKS];
+
+EXT_RAM_BSS_ATTR static custom_bg_album_t s_albums[2];
+static bool s_album_ready[2];
 
 static void lock_take(void) {
     if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -339,7 +345,7 @@ static bool load_catalog_file_at(const char *path, bool reject_legacy_nav, theme
             tmp->packs[i].code[THEME_BG_CODE_MAX - 1] = '\0';
             tmp->packs[i].name[THEME_BG_NAME_MAX - 1] = '\0';
             tmp->packs[i].description[THEME_BG_DESC_MAX - 1] = '\0';
-            if (!theme_bg_identifier_valid(tmp->packs[i].code) ||
+            if (!theme_bg_identifier_valid(tmp->packs[i].code) || !strcmp(tmp->packs[i].code, THEME_BG_PERSONAL) ||
                 (reject_legacy_nav && !strcmp(tmp->packs[i].code, THEME_BG_NAV_PACK))) {
                 ok = false;
                 break;
@@ -470,11 +476,27 @@ static void scan_single_pack_files(const theme_bg_catalog_pack_t *meta, uint16_t
     }
 }
 
+static bool refresh_albums(void) {
+    custom_bg_album_t *a = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*a), 0, 0);
+    if (!a) return false;
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        bool ready = custom_bg_load(slot, a);
+        lock_take();
+        s_albums[slot] = *a;
+        s_album_ready[slot] = ready;
+        lock_give();
+    }
+    (void)mm_free(a);
+    return true;
+}
+
 static void scan_local_files(void) {
     board_sd_info_t card;
     if (board_sd_get_info(&card) != ESP_OK || !card.mounted) {
         lock_take();
         init_catalog_defaults_locked();
+        memset(s_albums, 0, sizeof(s_albums));
+        memset(s_album_ready, 0, sizeof(s_album_ready));
         s_local_scanned = false;
         s_status.installed_mask = 0;
         s_status.installed_count = 0;
@@ -492,6 +514,7 @@ static void scan_local_files(void) {
         return;
     }
 
+    refresh_albums();
     theme_bg_catalog_file_t *cat = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*cat), 0, 0);
     theme_bg_catalog_file_t *nav_cat = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*nav_cat), 0, 0);
     theme_bg_pack_index_t *tmp_idx = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*tmp_idx), 0, 0);
@@ -1410,7 +1433,7 @@ done:
 static bool start_job(req_kind_t kind, bool nav, const char *pack_code, const char *item_key) {
     if (!s_lock) theme_bg_service_init();
     if (atomic_load(&s_busy)) return false;
-    if (kind != REQ_SYNC_CATALOG && !theme_bg_identifier_valid(pack_code)) return false;
+    if (kind != REQ_SYNC_CATALOG && (!theme_bg_identifier_valid(pack_code) || !strcmp(pack_code, THEME_BG_PERSONAL))) return false;
     if (kind == REQ_DOWNLOAD_ITEM && !theme_bg_identifier_valid(item_key)) return false;
 
     lock_take();
@@ -1490,6 +1513,8 @@ void theme_bg_on_media_lost(void) {
     lock_take();
     init_catalog_defaults_locked();
     s_local_scanned = false;
+    memset(s_albums, 0, sizeof(s_albums));
+    memset(s_album_ready, 0, sizeof(s_album_ready));
     s_status.installed_mask = 0;
     s_status.installed_count = 0;
     for (uint8_t p = 0; p < s_catalog.pack_count && p < THEME_BG_MAX_PACKS; ++p) {
@@ -1551,10 +1576,8 @@ bool theme_bg_select(const char *pack_code, theme_bg_mode_t mode, const char *fi
         int ti = theme_bg_term_find_key(save_item);
         if (ti >= 0) fixed_term = (uint8_t)ti;
     }
-    if (!app_settings_set_theme_bg_pack(target_pack)) return false;
-    if (!app_settings_set_theme_bg_item(save_item)) return false;
     uint8_t encoded = theme_bg_config_encode(mode, fixed_term);
-    if (!app_settings_set_theme_bg_raw(encoded)) return false;
+    if (!app_settings_select_theme_bg(target_pack, save_item, encoded)) return false;
 
     atomic_fetch_add(&s_asset_gen, 1u);
     lock_take();
@@ -1599,16 +1622,61 @@ int32_t theme_bg_current_local_day(void) {
     return (int32_t)(device_local_seconds(tv.tv_sec) / 86400LL);
 }
 
+/* ---- 个人相册快照 / Personal album snapshots ---- */
+
+static void album_summary(bool nav, bool active, theme_bg_catalog_view_t *out) {
+    theme_bg_pack_summary_t *p = &out->packs[0];
+    strcpy(p->code, THEME_BG_PERSONAL);
+    snprintf(p->name, sizeof(p->name), "%s", ui_tr("我的上传"));
+    snprintf(p->description, sizeof(p->description), "%s", ui_tr(s_album_ready[nav] ? "通过传书网页添加个人图片" : "请检查 TF 卡"));
+    p->enabled = s_album_ready[nav];
+    p->active = active;
+    p->rotation = THEME_BG_ROTATION_DAILY;
+    p->installed_count = p->total_count = s_albums[nav].count;
+}
+
+static void album_view(bool nav, theme_bg_pack_view_t *v) {
+    const custom_bg_album_t *a = &s_albums[nav];
+    memset(v, 0, sizeof(*v));
+    strcpy(v->code, THEME_BG_PERSONAL);
+    snprintf(v->name, sizeof(v->name), "%s", ui_tr("我的上传"));
+    v->enabled = s_album_ready[nav];
+    v->rotation = THEME_BG_ROTATION_DAILY;
+    v->installed_count = v->total_count = v->item_count = a->count;
+    const char *ref = app_settings_nav_item();
+    v->active_pack = nav ? !strncmp(ref, THEME_BG_PERSONAL "/", sizeof(THEME_BG_PERSONAL))
+                         : !strcmp(theme_bg_active_pack_code(), THEME_BG_PERSONAL);
+    v->active_index = -1;
+    for (unsigned i = 0; i < a->count; ++i) {
+        strcpy(v->items[i].key, a->entries[i].id);
+        strcpy(v->items[i].name, a->entries[i].name);
+        v->items[i].installed = true;
+        if (nav && v->active_pack && !strcmp(ref + sizeof(THEME_BG_PERSONAL), a->entries[i].id))
+            v->active_index = (int8_t)i;
+    }
+    if (!nav && v->active_pack)
+        v->active_index = theme_bg_resolve_pack_item(theme_bg_mode(), v->rotation, theme_bg_active_fixed_key(),
+            -1, theme_bg_current_local_day(), v->items, v->item_count);
+}
+
+bool theme_bg_personal_path(bool nav, const char *id, char *out, size_t cap) {
+    lock_take();
+    bool ok = s_album_ready[nav] && custom_bg_path(nav, &s_albums[nav], id, out, cap);
+    lock_give();
+    return ok;
+}
+
 void theme_bg_get_catalog(theme_bg_catalog_view_t *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
     const char *active_code = theme_bg_active_pack_code();
     lock_take();
     init_catalog_defaults_locked();
-    out->count = s_catalog.pack_count;
+    album_summary(false, !strcmp(active_code, THEME_BG_PERSONAL), out);
+    out->count = s_catalog.pack_count + 1u;
     for (uint8_t i = 0; i < s_catalog.pack_count && i < THEME_BG_MAX_PACKS; ++i) {
         const theme_bg_catalog_pack_t *src = &s_catalog.packs[i];
-        theme_bg_pack_summary_t *dst = &out->packs[i];
+        theme_bg_pack_summary_t *dst = &out->packs[i + 1u];
         snprintf(dst->code, sizeof(dst->code), "%s", src->code);
         snprintf(dst->name, sizeof(dst->name), "%s", src->name);
         snprintf(dst->description, sizeof(dst->description), "%s", src->description);
@@ -1631,10 +1699,11 @@ void theme_bg_get_nav_catalog(theme_bg_catalog_view_t *out) {
                                              active_key, sizeof(active_key));
     lock_take();
     init_catalog_defaults_locked();
-    out->count = s_nav_catalog.pack_count;
+    album_summary(true, has_active && !strcmp(active_pack, THEME_BG_PERSONAL), out);
+    out->count = s_nav_catalog.pack_count + 1u;
     for (uint8_t i = 0; i < s_nav_catalog.pack_count && i < THEME_BG_MAX_PACKS; ++i) {
         const theme_bg_catalog_pack_t *src = &s_nav_catalog.packs[i];
-        theme_bg_pack_summary_t *dst = &out->packs[i];
+        theme_bg_pack_summary_t *dst = &out->packs[i + 1u];
         snprintf(dst->code, sizeof(dst->code), "%s", src->code);
         snprintf(dst->name, sizeof(dst->name), "%s", src->name);
         snprintf(dst->description, sizeof(dst->description), "%s", src->description);
@@ -1657,6 +1726,7 @@ bool theme_bg_nav_path(const char *ref, char *path, size_t cap) {
     bool scanned = s_local_scanned;
     lock_give();
     if (!scanned && !atomic_load(&s_busy)) scan_local_files();
+    if (!strcmp(pack, THEME_BG_PERSONAL)) return theme_bg_personal_path(true, key, path, cap);
     lock_take();
     int pslot = find_nav_pack_slot_locked(pack);
     int i = pslot >= 0 ? find_item_in_index(&s_nav_packs[pslot], key) : -1;
@@ -1732,6 +1802,11 @@ static void fill_pack_view_locked(const theme_bg_catalog_pack_t *cat, const them
 bool theme_bg_get_nav_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
     if (!out || !pack_code || !pack_code[0]) return false;
     lock_take();
+    if (!strcmp(pack_code, THEME_BG_PERSONAL)) {
+        album_view(true, out);
+        lock_give();
+        return true;
+    }
     init_catalog_defaults_locked();
     int slot = find_nav_pack_slot_locked(pack_code);
     if (slot < 0) {
@@ -1748,6 +1823,11 @@ bool theme_bg_get_nav_pack_view(const char *pack_code, theme_bg_pack_view_t *out
 bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
     if (!out || !pack_code || !pack_code[0]) return false;
     lock_take();
+    if (!strcmp(pack_code, THEME_BG_PERSONAL)) {
+        album_view(false, out);
+        lock_give();
+        return true;
+    }
     init_catalog_defaults_locked();
     int slot = find_pack_slot_locked(pack_code);
     if (slot >= 0) {
@@ -1792,7 +1872,9 @@ bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
     bool ok = false;
     if (found && view->active_index >= 0 && view->active_index < (int)view->item_count) {
         const theme_bg_item_view_t *item = &view->items[view->active_index];
-        if (item->installed && item_file_path(view->code, item->key, out->path, sizeof(out->path))) {
+        if (item->installed && (!strcmp(view->code, THEME_BG_PERSONAL)
+                ? theme_bg_personal_path(false, item->key, out->path, sizeof(out->path))
+                : item_file_path(view->code, item->key, out->path, sizeof(out->path)))) {
             out->active = true;
             snprintf(out->pack_code, sizeof(out->pack_code), "%s", view->code);
             snprintf(out->pack_name, sizeof(out->pack_name), "%s", view->name);
@@ -1886,7 +1968,7 @@ bool theme_bg_quiesce(unsigned timeout_ms) {
 
 bool theme_bg_clear_pack_cache(const char *pack_code) {
     if (!s_lock) theme_bg_service_init();
-    if (atomic_load(&s_busy) || !theme_bg_identifier_valid(pack_code)) return false;
+    if (atomic_load(&s_busy) || !theme_bg_identifier_valid(pack_code) || !strcmp(pack_code, THEME_BG_PERSONAL)) return false;
 
     board_sd_info_t card;
     if (board_sd_get_info(&card) != ESP_OK || !card.mounted) {
@@ -1947,7 +2029,7 @@ bool theme_bg_clear_pack_cache(const char *pack_code) {
 
 bool theme_bg_clear_nav_pack_cache(const char *pack_code) {
     if (!s_lock) theme_bg_service_init();
-    if (atomic_load(&s_busy) || !theme_bg_identifier_valid(pack_code)) return false;
+    if (atomic_load(&s_busy) || !theme_bg_identifier_valid(pack_code) || !strcmp(pack_code, THEME_BG_PERSONAL)) return false;
 
     board_sd_info_t card;
     if (board_sd_get_info(&card) != ESP_OK || !card.mounted) {
@@ -2002,4 +2084,94 @@ bool theme_bg_clear_nav_pack_cache(const char *pack_code) {
 
 bool theme_bg_clear_cache(void) {
     return theme_bg_clear_pack_cache(THEME_BG_DEFAULT_PACK);
+}
+
+/* ---- 传书网页个人相册 / Transfer workspace albums ---- */
+
+// 传书服务串行持有文件操作权；用独立副本提交，成功后才发布给 UI。
+// The transfer service serializes file operations. Publish a private copy to the UI only after commit.
+static void publish_album(bool nav, const custom_bg_album_t *album) {
+    lock_take();
+    s_albums[nav] = *album;
+    s_album_ready[nav] = true;
+    ++s_status.revision;
+    atomic_fetch_add(&s_asset_gen, 1u);
+    lock_give();
+}
+
+int theme_bg_personal_list(bool nav, bool (*emit)(void *, const char *, const char *, bool), void *ctx) {
+    theme_bg_pack_view_t *v = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*v), 0, 0);
+    if (!v) return 500;
+    if (!refresh_albums()) {
+        (void)mm_free(v);
+        return 500;
+    }
+    lock_take();
+    album_view(nav, v);
+    lock_give();
+    int result = v->enabled ? 200 : 500;
+    for (unsigned i = 0; i < v->item_count && result == 200; ++i) {
+        if (!emit(ctx, v->items[i].key, v->items[i].name, v->active_index == (int)i)) result = 500;
+    }
+    (void)mm_free(v);
+    return result;
+}
+
+int theme_bg_personal_upload(bool nav, const char *name, const uint8_t *data, size_t length, bool apply) {
+    if (!custom_bg_name_valid(name) || !custom_bg_png_valid(nav, data, length)) return 400;
+    unsigned height = nav ? THEME_BG_NAV_HEIGHT : THEME_BG_HEIGHT;
+    uint8_t *gray = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, THEME_BG_WIDTH * height, 0, 0);
+    if (!gray) return 500;
+    bool decoded = book_image_grayscale(data, length, true, THEME_BG_WIDTH, height, gray);
+    (void)mm_free(gray);
+    if (!decoded) return 400;
+    char id[17];
+    snprintf(id, sizeof(id), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    custom_bg_album_t *a = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*a), 0, 0);
+    if (!a) return 500;
+    int result = 500;
+    if (custom_bg_load(nav, a)) {
+        if (a->count >= THEME_BG_MAX_ITEMS) result = 409;
+        else if (!custom_bg_add(nav, a, id, name, data, length)) result = 507;
+        else {
+            publish_album(nav, a);
+            result = 200;
+            if (apply) {
+                char ref[THEME_BG_NAV_REF_MAX];
+                bool selected = nav ? theme_bg_nav_ref_format(THEME_BG_PERSONAL, id, ref, sizeof(ref)) &&
+                                      app_settings_set_nav_item(ref)
+                                    : theme_bg_select(THEME_BG_PERSONAL, THEME_BG_MODE_FIXED, id);
+                if (!selected) result = 202;
+            }
+        }
+    }
+    (void)mm_free(a);
+    return result;
+}
+
+int theme_bg_personal_delete(bool nav, const char *id) {
+    custom_bg_album_t *a = mm_alloc(MM_OWNER_NETWORK, MM_POOL_PSRAM, sizeof(*a), 0, 0);
+    if (!a) return 500;
+    int result = 500;
+    char path[160];
+    if (custom_bg_load(nav, a)) {
+        if (!custom_bg_path(nav, a, id, path, sizeof(path))) result = 404;
+        else if (!custom_bg_remove(nav, a, id)) result = 507;
+        else {
+            publish_album(nav, a);
+            result = 200;
+            if (nav) {
+                char ref[THEME_BG_NAV_REF_MAX];
+                if (theme_bg_nav_ref_format(THEME_BG_PERSONAL, id, ref, sizeof(ref)) &&
+                    !strcmp(app_settings_nav_item(), ref) && !app_settings_set_nav_item("")) result = 202;
+            } else if (!strcmp(theme_bg_active_pack_code(), THEME_BG_PERSONAL)) {
+                bool pinned = !strcmp(theme_bg_active_fixed_key(), id);
+                theme_bg_mode_t mode = theme_bg_mode();
+                if ((!a->count || pinned) && !theme_bg_select(THEME_BG_PERSONAL,
+                    a->count && mode == THEME_BG_MODE_AUTO ? mode : THEME_BG_MODE_OFF, "")) result = 202;
+            }
+        }
+    }
+    (void)mm_free(a);
+    return result;
 }

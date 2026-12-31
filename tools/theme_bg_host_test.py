@@ -29,6 +29,46 @@ static void packed_set(uint8_t *buf, int stride, int x, int y, uint8_t nib) {
     else *p = (uint8_t)((*p & 0x0Fu) | ((nib & 0x0Fu) << 4));
 }
 
+#include "custom_bg_store.h"
+
+static void test_personal(void) {
+    const char *root = CUSTOM_BG_ROOT "/custom-backgrounds/header/";
+    custom_bg_album_t a, other;
+    char file[256], backup[256], id[17];
+    uint8_t data[262144];
+    FILE *fp = fopen(CUSTOM_BG_ROOT "/sample.png", "rb");
+    assert(fp);
+    size_t n = fread(data, 1, sizeof(data), fp);
+    fclose(fp);
+    assert(custom_bg_png_valid(false, data, n));
+    assert(!custom_bg_png_valid(true, data, n));
+    assert(!custom_bg_png_valid(false, data, n-1));
+    data[50]^=1;
+    assert(!custom_bg_png_valid(false, data, n));
+    data[50]^=1;
+    assert(custom_bg_load(false, &a) && !a.count);
+    assert(!custom_bg_name_valid("a\xff") && !custom_bg_name_valid("\xe4\xb8"));
+    assert(!custom_bg_name_valid("a\n") && custom_bg_name_valid("书架🌙"));
+    assert(!custom_bg_add(false, &a, "../invalid", "Photo", data, n));
+    for (unsigned i = 0; i < 32; ++i) {
+        snprintf(id, sizeof(id), "%016x", i);
+        assert(custom_bg_add(false, &a, id, "同名", data, n));
+        assert(custom_bg_load(false, &a) && a.count == i+1);
+    }
+    assert(!custom_bg_add(false, &a, "abcd1234abcd1234", "Full", data, n));
+    assert(custom_bg_load(true, &other) && !other.count);
+    assert(!custom_bg_path(false, &a, "../../index.bin", file, sizeof(file)));
+    snprintf(file,sizeof(file),"%sindex.bin",root);
+    snprintf(backup,sizeof(backup),"%sindex.bak",root);
+    assert(!rename(file,backup));
+    assert(custom_bg_load(false, &a) && a.count == 32);
+    assert(custom_bg_remove(false, &a, "0000000000000001"));
+    assert(custom_bg_load(false, &a) && a.count == 31 && !strcmp(a.entries[1].id,"0000000000000002"));
+    assert(!custom_bg_remove(false, &a, "0000000000000001"));
+    fp = fopen(file,"wb"); assert(fp); fputs("broken",fp); fclose(fp);
+    assert(!custom_bg_load(false, &a));
+}
+
 static void test_solar_term_calendar(void) {
     // 2026 关键边界验证：元旦=冬至(21)，2月3日=大寒(23)，2月4日=立春(0)，11月28日=小雪(19)
     assert(calendar_solar_term_for_date(2026, 1, 1) == 21);
@@ -170,6 +210,7 @@ static void test_model_and_manifest(void) {
         "{\"code\":\"solar_terms\",\"name\":\"二十四节气\",\"description\":\"传统水墨\","
         "\"rotationMode\":\"solar_term\",\"sortOrder\":10,\"enabled\":true,\"revision\":98,"
         "\"width\":684,\"height\":200,\"totalCount\":24,\"uploadedCount\":24},"
+        "{\"code\":\"mogo_personal\",\"name\":\"Reserved\",\"enabled\":true,\"width\":684,\"height\":200},"
         "{\"code\":\"cities\",\"name\":\"城市建筑\",\"description\":\"天际线剪影\","
         "\"rotationMode\":\"daily\",\"sortOrder\":20,\"enabled\":true,\"revision\":3,"
         "\"width\":684,\"height\":200,\"totalCount\":12,\"uploadedCount\":4}"
@@ -464,6 +505,7 @@ static void test_header_tone_packing(void) {
 }
 
 int main(void) {
+    test_personal();
     test_solar_term_calendar();
     test_model_and_manifest();
     test_header_compositor();
@@ -491,7 +533,8 @@ with tempfile.TemporaryDirectory(prefix="theme-bg-test-") as directory:
 static int reads;
 static unsigned gen = 1;
 static uint32_t theme_bg_asset_generation(void) { return gen; }
-static const char *app_settings_nav_item(void) { return "mist_ferry"; }
+static char nav_ref[THEME_BG_NAV_REF_MAX] = "mist_ferry";
+static const char *app_settings_nav_item(void) { return nav_ref; }
 static bool theme_bg_nav_path(const char *key, char *path, size_t cap) {
     snprintf(path, cap, "%s", key);
     return strcmp(key, "missing") != 0;
@@ -523,28 +566,112 @@ static void test_nav_cache(void) {
     assert(!ui_nav_bg_draw(fb,0,0,UI_NAV_TOP,684));
 }
 '''
-    src.write_text(UNIT.replace('int main(void) {',stub + nav + '\nint main(void) {\n    test_nav_cache();'))
+    # 对实际上传回调替换硬件和 NVS，读写真实临时目录。/ Run actual callbacks with fake hardware and NVS, using real files.
+    service = (ROOT / "main/services/theme_bg_service.c").read_text()
+    album = r'''
+#include <stdatomic.h>
+#include "theme_bg_service.h"
+static theme_bg_status_t s_status;
+static atomic_uint s_asset_gen;
+static custom_bg_album_t s_albums[2];
+static bool s_album_ready[2], fail_setting;
+static theme_bg_mode_t selection = THEME_BG_MODE_OFF;
+static char fixed_key[THEME_BG_CODE_MAX];
+#define mm_alloc(owner,pool,n,x,y) malloc(n)
+#define ui_tr(s) (s)
+#define mm_free free
+static void lock_take(void) {}
+static void lock_give(void) {}
+static uint32_t esp_random(void) { static unsigned n; return ++n; }
+static bool book_image_grayscale(const uint8_t *data, size_t len, bool crop, int w, int h, uint8_t *dst) {
+    return data && len && crop && w == 684 && (h == 200 || h == 104) && dst;
+}
+static bool app_settings_set_nav_item(const char *key) { strcpy(nav_ref,key); return true; }
+int32_t theme_bg_current_local_day(void) { return 1; }
+const char *theme_bg_active_pack_code(void) { return THEME_BG_PERSONAL; }
+const char *theme_bg_active_fixed_key(void) { return fixed_key; }
+theme_bg_mode_t theme_bg_mode(void) { return selection; }
+bool theme_bg_select(const char *code, theme_bg_mode_t mode, const char *key) {
+    assert(!strcmp(code, THEME_BG_PERSONAL));
+    if (fail_setting) return false;
+    selection = mode; strcpy(fixed_key, key); return true;
+}
+static bool count_active(void *ctx, const char *id, const char *name, bool active) {
+    assert(strlen(id) == 16 && *name);
+    ((unsigned *)ctx)[active]++;
+    return true;
+}
+static void test_callbacks(void) {
+    uint8_t data[262144];
+    char id[2][17], path[160];
+    for (int nav = 0; nav <= 1; nav++) {
+        FILE *fp = fopen(nav ? CUSTOM_BG_ROOT "/nav.png" : CUSTOM_BG_ROOT "/sample.png", "rb");
+        assert(fp);
+        size_t n = fread(data, 1, sizeof(data), fp);
+        fclose(fp);
+        assert(theme_bg_personal_upload(!nav, "wrong", data, n, true) == 400);
+        assert(theme_bg_personal_upload(nav, "保存", data, n, false) == 200);
+        assert(!strcmp(nav_ref, "mist_ferry") && (nav || selection == THEME_BG_MODE_OFF));
+        if (!nav) {
+            fail_setting = true;
+            assert(theme_bg_personal_upload(false, "未启用", data, n, true) == 202);
+            assert(selection == THEME_BG_MODE_OFF && s_albums[0].count == 2);
+            fail_setting = false;
+        }
+        assert(theme_bg_personal_upload(nav, "立即使用", data, n, true) == 200);
+        unsigned counts[2] = {0};
+        assert(theme_bg_personal_list(nav, count_active, counts) == 200);
+        assert(counts[0] == 2u - nav && counts[1] == 1);
+        strcpy(id[nav],s_albums[nav].entries[counts[0]].id);
+        assert(theme_bg_personal_path(nav,id[nav],path,sizeof(path)));
+        assert(!theme_bg_personal_path(!nav,id[nav],path,sizeof(path)));
+    }
+    assert(theme_bg_personal_delete(true, id[1]) == 200 && !*nav_ref);
+    assert(theme_bg_personal_delete(true, id[1]) == 404);
+    assert(selection == THEME_BG_MODE_FIXED && !strcmp(id[0], fixed_key));
+    assert(theme_bg_personal_delete(false, id[0]) == 200 && selection == THEME_BG_MODE_OFF);
+    selection = THEME_BG_MODE_AUTO;
+    for (int i = 1; i >= 0; i--) {
+        assert(selection == THEME_BG_MODE_AUTO);
+        strcpy(id[0], s_albums[0].entries[i].id);
+        assert(theme_bg_personal_delete(false, id[0]) == 200);
+    }
+    assert(selection == THEME_BG_MODE_OFF && !s_albums[0].count);
+    strcpy(id[1], s_albums[1].entries[0].id);
+    assert(theme_bg_personal_delete(true, id[1]) == 200);
+}
+'''
+    album += service[service.index('static bool refresh_albums(void) {'):service.index('static void scan_local_files(void) {')]
+    album += service[service.index('static void album_view('):service.index('void theme_bg_get_catalog(')]
+    album += service[service.index('static void publish_album('):]
+    src.write_text(UNIT.replace('int main(void) {',stub + nav + album + '\nint main(void) {\n    test_nav_cache(); test_callbacks();'))
     # 复用实际旋转枚举，宿主只替换几何类型。/ Reuse the real rotation enum; only stub the geometry type.
     epdiy = (ROOT / "components/epdiy/src/epdiy.h").read_text()
     rotation = epdiy[epdiy.index("enum EpdRotation {"):].split("};", 1)[0] + "};"
     (tmp / "epdiy.h").write_text("#pragma once\ntypedef struct { int x, y, width, height; } EpdRect;\n" + rotation + "\n")
+    # 生成标准灰度样本。/ Generate a standard grayscale fixture.
+    from PIL import Image
+    Image.new("L", (684, 200), 123).save(tmp / "sample.png")
+    Image.new("L", (684, 104), 123).save(tmp / "nav.png")
     cjson_obj = tmp / "cJSON.o"
     subprocess.run([
         "cc", "-std=c11", "-Wno-deprecated-declarations", "-fsanitize=address,undefined",
         "-c", str(ROOT / "managed_components/espressif__cjson/cJSON/cJSON.c"), "-o", str(cjson_obj),
     ], cwd=ROOT, check=True)
     subprocess.run([
-        "cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+        "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
         "-DUI_HEADER_BG_HOST_ONLY=1",
         f"-I{tmp}", "-Imain", "-Imain/time", "-Imain/services", "-Imain/ui",
         "-Imanaged_components/espressif__cjson/cJSON",
         str(src),
         str(ROOT / "main/time/device_zone.c"), str(ROOT / "main/time/calendar.c"),
+        '-DCUSTOM_BG_ROOT="' + str(tmp) + '"',
+        str(ROOT / "main/services/custom_bg_store.c"),
         str(ROOT / "main/services/theme_bg_model.c"),
         str(ROOT / "main/ui/ui_image_dither.c"),
         str(ROOT / "main/ui/ui_header_bg.c"),
         str(cjson_obj),
-        "-lm",
+        "-lm", "-lz",
         "-o", str(bin_path),
     ], cwd=ROOT, check=True)
     subprocess.run([str(bin_path)], cwd=ROOT, check=True)

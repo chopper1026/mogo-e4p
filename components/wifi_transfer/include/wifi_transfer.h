@@ -71,6 +71,10 @@ typedef struct {
     bool (*path_moved_cb)(const char *old_path, const char *new_path); ///< 以改名根路径更新相关设置；失败返回 false / Rebase saved paths from the rename roots; false on failure
     bool (*signature_get_cb)(char *out, size_t cap); ///< 复制当前签名，不依赖页面 / Copy current signature without page dependencies
     esp_err_t (*signature_set_cb)(const char *text); ///< 持久保存签名，空串清除 / Persist a signature; empty clears it
+    int (*album_list_cb)(bool nav, bool (*emit)(void *, const char *, const char *, bool), void *ctx); ///< 枚举相册 / List album
+    bool (*album_path_cb)(bool nav, const char *id, char *out, size_t cap); ///< 解析已收录图片 / Resolve indexed image
+    int (*album_upload_cb)(bool nav, const char *name, const uint8_t *data, size_t len, bool apply); ///< 校验并入库 / Validate and save
+    int (*album_delete_cb)(bool nav, const char *id); ///< 删除相册项 / Remove album item
     bool (*wallpaper_set_cb)(const char *path); ///< 图片上传完成后设为锁屏壁纸 / Select an uploaded image as lock wallpaper
     bool (*syslog_info_cb)(wifi_transfer_syslog_info_t *out); ///< 查询系统日志状态与文件大小 / Query system-log status and file sizes
     bool (*syslog_flush_cb)(uint32_t timeout_ms); ///< 下载前排空系统日志内存缓冲 / Flush in-memory system-log buffers before download

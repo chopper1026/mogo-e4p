@@ -2,6 +2,18 @@
 
 ## 使用 / Use
 
+### 我的上传 / My uploads
+
+**自定义背景（未发布）**　插入 TF 卡，在 WiFi 或热点传书网页打开「自定义背景」。选择「主题背景」（684 × 200）或「菜单栏背景」（684 × 104），拖动、缩放、调亮并命名。界面参考线仅供预览。默认只保存，勾选「上传后立即使用」可直接固定该图。退出传输后，长按首页组件进入「外观与样式」，在对应背景的「我的上传」中点图选用。顶部还可每日轮换。两个相册各存 32 张，在网页确认删除。图片仅保存在 TF 卡，不随设置备份迁移。
+
+网页本地合成白底、调整亮度、导出 8 位灰度 PNG（单张上限 256 KiB），名称为 1–48 个 UTF-8 字节，可重名。顶部在首页、书架、文件、设置分别展示前 168、176、200、160 行，底部淡出分别为 64、40、40、40 行。菜单栏图标下方自动提亮。预览为示意，屏幕仍使用原有灰阶补偿与抖动。切换标签可继续用原图重新裁剪。
+
+删除当前固定顶部图或删空每日轮换相册会关闭该顶部背景。轮换按本地日期和当前相册顺序取模，增删会改变当天的结果。未校时使用第一张。删除当前菜单栏图恢复原内置选择（含无背景）。临时拔卡不清除偏好，缺图或解码失败时顶部留白，菜单栏使用内置选择。
+
+Under **Custom backgrounds** on the local transfer page, crop, adjust brightness and name a header (684 × 200) or navigation image (684 × 104). The browser sends only a grayscale PNG, without guides. Each album holds 32 files on the TF card, up to 256 KiB each. Names may repeat and take 1–48 UTF-8 bytes. Upload saves by default. Apply after upload pins the image. Alternatively choose a thumbnail in Appearance → Header Themes or Nav backdrop → My uploads. Only headers offer daily rotation. Changing the album can change today’s selection. Removing a pinned header or the last rotating image turns the header off. Removing the selected nav image restores the built-in choice. Removing the card temporarily preserves preferences.
+
+### 菜单栏系列 / Navigation packs
+
 长按首页上方或下方组件，进入「外观与样式」。在「菜单栏主题」选择经典（默认）、索引页签或墨色圆章。点「菜单栏背景」进入与「主题背景」同款的双层管理页：顶栏右上角可一键开启或关闭（关闭即纯白无背景，重开自动恢复上次选择），主卡实时预览当前背景与菜单栏主题的叠加效果，下方列出「内置精选」与官网同步的多套菜单栏背景系列。点击「同步目录」拉取官网所有 684×104 菜单栏系列，点进任意系列可整套下载、点选单张下载、直接选用或二次确认清空该系列缓存。主题和背景可自由搭配，点选即保存，首页、书架、文件和设置共用。
 Hold either Home widget and open Appearance. Under Nav theme, select Classic (default), Tabs or Ink seal. Open Nav backdrop for the two-tier manager matching Header Themes: toggle on/off in the top-right header (off restores pure white and remembers the last selection), view the live combined backdrop + nav theme preview card, and browse Built-in plus official packs below. Tap Sync catalog to fetch official 684x104 nav packs, then open any pack to download all, download single items, select immediately, or clear pack cache with two-tap confirmation. Each choice saves immediately and applies across Home, Bookshelf, Files and Settings.
 

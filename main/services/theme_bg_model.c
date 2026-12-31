@@ -271,7 +271,8 @@ static bool catalog_parse_for_height(const char *json, size_t length, uint16_t e
         cJSON *total = cJSON_GetObjectItemCaseSensitive(entry, "totalCount");
         cJSON *uploaded = cJSON_GetObjectItemCaseSensitive(entry, "uploadedCount");
 
-        if (!cJSON_IsString(code) || !theme_bg_identifier_valid(code->valuestring)) continue;
+        if (!cJSON_IsString(code) || !theme_bg_identifier_valid(code->valuestring) ||
+            !strcmp(code->valuestring, THEME_BG_PERSONAL)) continue;
         if (exclude_legacy_nav && !strcmp(code->valuestring, THEME_BG_NAV_PACK)) continue;
         if (!cJSON_IsString(name) || !name->valuestring[0] || !cJSON_IsBool(enabled)) continue;
         if (!cJSON_IsNumber(width) || (uint32_t)width->valuedouble != THEME_BG_WIDTH) continue;
@@ -340,7 +341,8 @@ static bool pack_manifest_parse_for_height(
     cJSON *total = cJSON_GetObjectItemCaseSensitive(root, "totalCount");
     cJSON *items = cJSON_GetObjectItemCaseSensitive(root, "items");
 
-    if (!cJSON_IsString(code) || !theme_bg_identifier_valid(code->valuestring)) goto cleanup;
+    if (!cJSON_IsString(code) || !theme_bg_identifier_valid(code->valuestring) ||
+            !strcmp(code->valuestring, THEME_BG_PERSONAL)) goto cleanup;
     if (expected_code && expected_code[0] && strcmp(code->valuestring, expected_code) != 0) goto cleanup;
     if (!cJSON_IsBool(enabled)) goto cleanup;
     if (!cJSON_IsNumber(revision) || revision->valuedouble < 0.0 || revision->valuedouble > 4294967295.0) goto cleanup;

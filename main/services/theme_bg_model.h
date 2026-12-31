@@ -15,6 +15,7 @@
 extern "C" {
 #endif
 
+#define THEME_BG_PERSONAL "mogo_personal"
 #define THEME_BG_DEFAULT_PACK "solar_terms"
 #define THEME_BG_TERM_COUNT 24u
 #define THEME_BG_MAX_PACKS 12u

@@ -4,6 +4,8 @@
  *
  * 热点与已有WiFi、HTTP接收和临时文件提交；容量策略由页面注入。
  * AP/STA networking, HTTP reception and file commit; page injects capacity policy.
+ * 冻结修订：个人背景由专用接口校验与提交，普通文件管理不能绕过相册索引。
+ * Frozen revision: dedicated background uploads own validation and commits. File management cannot bypass album indices.
  * 冻结：分类上传限制书籍/图片/字体格式；目录中的「添加文件」接受任意格式，保留 UTF-8 名字并先验容量。
  * Frozen: Typed uploads limit book/image/font formats; Add File accepts any format within the TF root, preserving UTF-8 names and checking capacity first.
  * 冻结修订（2026-12-29）：为防止普通文件管理读写听书凭据，保留 TF 根目录的密钥、暂存文件及其短名。
@@ -209,6 +211,9 @@ static bool sd_credential_name(const char *name, size_t n) {
 // 网页只接受 TF 卡内相对路径；每段单独检查，不能通过编码后的斜杠绕出根目录。
 // Accept only TF-relative paths; validate every segment after URL decoding.
 static bool sd_relative_valid(const char *relative, bool allow_root) {
+    const char album[] = ".readpico/custom-backgrounds";
+    if (!strncasecmp(relative, album, sizeof(album) - 1) &&
+        (!relative[sizeof(album) - 1] || relative[sizeof(album) - 1] == '/')) return false;
     size_t length = strlen(relative);
     if (!length) return allow_root;
     if (length > TRANSFER_SD_PATH_MAX || relative[0] == '/' || relative[length - 1] == '/') return false;
@@ -2508,6 +2513,113 @@ static esp_err_t upload_handler(httpd_req_t *req) {
     return file_response(req, result, false, path);
 }
 
+/* ---- 个人背景 / Personal backgrounds ---- */
+
+static bool album_emit(void *ctx, const char *id, const char *name, bool active) {
+    cJSON *item = cJSON_CreateObject();
+    if (item && cJSON_AddStringToObject(item, "id", id) && cJSON_AddStringToObject(item, "name", name) &&
+        cJSON_AddBoolToObject(item, "active", active) && cJSON_AddItemToArray(ctx, item)) return true;
+    cJSON_Delete(item);
+    return false;
+}
+
+static esp_err_t album_get(httpd_req_t *req, bool nav, const char *id) {
+    if (!id) {
+        cJSON *items = cJSON_CreateArray();
+        if (!items || s_cfg.album_list_cb(nav, album_emit, items) != 200) {
+            cJSON_Delete(items);
+            return respond_error(req, 500);
+        }
+        return send_json(req, items);
+    }
+    char path[160];
+    FILE *file = s_cfg.album_path_cb(nav, id, path, sizeof(path)) ? fopen(path, "rb") : NULL;
+    if (!file) return wifi_response(req, "404 Not Found", "{\"error\":\"图片不存在\"}");
+    httpd_resp_set_type(req, "image/png");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t result = ESP_OK;
+    size_t total = 0;
+    while (result == ESP_OK) {
+        portENTER_CRITICAL(&s_lock);
+        bool stopping = s_stopping || s_files_disabled;
+        portEXIT_CRITICAL(&s_lock);
+        if (stopping) { result = ESP_FAIL; break; }
+        size_t n = fread(s_buffer, 1, 16384, file);
+        total += n;
+        if (ferror(file) || total > 256u * 1024u) { result = ESP_FAIL; break; }
+        result = httpd_resp_send_chunk(req, s_buffer, n);
+        if (!n) break;
+    }
+    fclose(file);
+    return result;
+}
+
+static int album_put(httpd_req_t *req, bool nav, const char *query) {
+    char encoded[160], name[121], apply[2];
+    if (httpd_query_key_value(query, "name", encoded, sizeof(encoded)) != ESP_OK ||
+        !decode_query(encoded, name) || !name[0] || strlen(name) > 48 ||
+        httpd_query_key_value(query, "apply", apply, sizeof(apply)) != ESP_OK ||
+        (strcmp(apply, "0") && strcmp(apply, "1"))) return 400;
+    if (!req->content_len || req->content_len > 256u * 1024u) return 413;
+    if (s_cfg.free_bytes_cb(s_cfg.free_bytes_ctx) < req->content_len + 32768u) return 507;
+    uint8_t *data = heap_caps_malloc(req->content_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!data) return 500;
+    portENTER_CRITICAL(&s_lock);
+    s_status.state = WIFI_TRANSFER_UPLOADING;
+    s_status.cur_bytes = 0;
+    s_status.cur_total = req->content_len;
+    strlcpy(s_status.cur_name, name, sizeof(s_status.cur_name));
+    portEXIT_CRITICAL(&s_lock);
+    size_t done = 0;
+    while (done < req->content_len) {
+        size_t n = req->content_len - done;
+        int got = receive_http(req, (char *)data + done, n < 16384 ? n : 16384);
+        if (got <= 0) break;
+        done += got;
+        upload_progress(done);
+    }
+    int status = done == req->content_len ? s_cfg.album_upload_cb(nav, name, data, done, *apply == '1') : 408;
+    free(data);
+    set_error(ESP_OK);
+    return status;
+}
+
+static esp_err_t album_handler(httpd_req_t *req) {
+    if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
+    if (s_cfg.is_flash || !s_cfg.album_list_cb || !s_cfg.album_path_cb || !s_cfg.album_upload_cb || !s_cfg.album_delete_cb)
+        return wifi_response(req, "400 Bad Request", "{\"error\":\"请插入 TF 卡后重试\"}");
+    char query[256], slot[8], id[17];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "slot", slot, sizeof(slot)) != ESP_OK ||
+        (strcmp(slot, "header") && strcmp(slot, "nav"))) return respond_error(req, 400);
+    esp_err_t key = httpd_query_key_value(query, "id", id, sizeof(id));
+    if ((key != ESP_ERR_NOT_FOUND && (key != ESP_OK || strlen(id) != 16)) ||
+        (req->method == HTTP_DELETE && key != ESP_OK)) return respond_error(req, 400);
+    bool nav = !strcmp(slot, "nav");
+    portENTER_CRITICAL(&s_lock);
+    bool accepted = admission_begin(s_stopping || s_files_disabled, &s_upload_active);
+    portEXIT_CRITICAL(&s_lock);
+    if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在上传或切换网络，请稍后重试\"}");
+    int status = 0;
+    esp_err_t response = ESP_OK;
+    if (req->method == HTTP_GET) response = album_get(req, nav, key == ESP_OK ? id : NULL);
+    else status = req->method == HTTP_PUT ? album_put(req, nav, query) : s_cfg.album_delete_cb(nav, id);
+    portENTER_CRITICAL(&s_lock);
+    s_upload_active = false;
+    if (status == 200 || status == 202) {
+        ++s_status.changed_count;
+        if (req->method == HTTP_PUT) ++s_status.done_count;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    if (!status) return response;
+    if (status == 409) return wifi_response(req, "409 Conflict", "{\"error\":\"相册已满，请先删除图片\"}");
+    if (status == 404) return wifi_response(req, "404 Not Found", "{\"error\":\"图片不存在\"}");
+    if (status == 200 || status == 202)
+        return wifi_response(req, "200 OK", status == 200 ? "{\"ok\":true}" : "{\"ok\":true,\"settingsFailed\":true}");
+    return respond_error(req, status);
+}
+
 static esp_err_t media_upload_handler(httpd_req_t *req, const char *root, unsigned kind, size_t limit) {
     if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
     if (s_cfg.is_flash) return wifi_response(req, "400 Bad Request", "{\"error\":\"请插入 TF 卡后重试\"}");
@@ -2632,6 +2744,7 @@ static esp_err_t files_list_handler(httpd_req_t *req) {
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
             size_t len = strlen(entry->d_name);
             if (!len || len >= sizeof(items[0].name) || book_staging_name(entry->d_name, len) ||
+                (!strcasecmp(relative, ".readpico") && !strcasecmp(entry->d_name, "custom-backgrounds")) ||
                 (!relative[0] && sd_credential_name(entry->d_name, len))) continue;
             char child[512];
             if (snprintf(child, sizeof(child), "%s/%s", path, entry->d_name) >= (int)sizeof(child)) continue;
@@ -2862,6 +2975,7 @@ static esp_err_t files_mutation_handler(httpd_req_t *req) {
     const cJSON *from = json ? cJSON_GetObjectItemCaseSensitive(json, "path") : NULL;
     const cJSON *to = json ? cJSON_GetObjectItemCaseSensitive(json, "target") : NULL;
     if (!cJSON_IsString(action) || !cJSON_IsString(from) ||
+        (!strcasecmp(from->valuestring, ".readpico") && strcmp(action->valuestring, "mkdir")) ||
         !sd_relative_valid(from->valuestring, !strcmp(action->valuestring, "mkdir")) ||
         (!strcmp(action->valuestring, "delete") ? false :
          (!cJSON_IsString(to) || !sd_relative_valid(to->valuestring, false)))) {
@@ -3294,7 +3408,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
     // File metadata and wallpaper settings access NVS; the HTTP stack must remain readable while caches are disabled.
     // 在无线电启动前预留网页任务，避免 WiFi 内存碎片导致任务创建失败。
     // Reserve the HTTP task before starting the radio to avoid WiFi heap fragmentation.
-    http.stack_size = 12288; http.max_uri_handlers = 32; http.max_open_sockets = 6;
+    http.stack_size = 12288; http.max_uri_handlers = 36; http.max_open_sockets = 6;
     http.recv_wait_timeout = 15;
     http.send_wait_timeout = 6;
     http.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
@@ -3314,6 +3428,9 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/", .method = HTTP_GET, .handler = index_handler },
         { .uri = "/info", .method = HTTP_GET, .handler = info_handler },
         { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
+        { .uri = "/custom-backgrounds", .method = HTTP_GET, .handler = album_handler },
+        { .uri = "/custom-backgrounds", .method = HTTP_PUT, .handler = album_handler },
+        { .uri = "/custom-backgrounds", .method = HTTP_DELETE, .handler = album_handler },
         { .uri = "/image-upload", .method = HTTP_PUT, .handler = image_upload_handler },
         { .uri = "/font-upload", .method = HTTP_PUT, .handler = font_upload_handler },
         { .uri = "/file-upload", .method = HTTP_PUT, .handler = file_upload_handler },
@@ -3344,7 +3461,7 @@ esp_err_t wifi_transfer_start_admitted(const wifi_transfer_cfg_t *cfg, memory_pe
         { .uri = "/api/tts-verify", .method = HTTP_GET, .handler = tts_verify_handler },
 #endif
     };
-    _Static_assert(sizeof(routes) / sizeof(*routes) <= 32, "increase http.max_uri_handlers");
+    _Static_assert(sizeof(routes) / sizeof(*routes) <= 36, "increase http.max_uri_handlers");
     for (size_t i = 0; i < sizeof(routes)/sizeof(*routes); ++i) {
         err = httpd_register_uri_handler(s_http, &routes[i]); if (err != ESP_OK) goto fail;
     }

@@ -23,7 +23,9 @@ class Element {
   close(){this.open=false;}
   focus(){}
   click(){return this.onclick?.();}
-  getContext(){return {setTransform(){},fillRect(){},drawImage(){},fillText(){}};}
+  getContext(){return {setTransform(){},fillRect(){},drawImage(){},fillText(){},save(){},restore(){},
+    strokeRect(){},setLineDash(){},beginPath(){},arc(){},stroke(){},translate(){},putImageData(){},
+    getImageData(x,y,w,h){return {data:new Uint8ClampedArray(w*h*4).fill(90)};}};}
   getBoundingClientRect(){return {width:260,top:0,right:600,bottom:200};}
   setPointerCapture(){}
   toBlob(resolve){assert.equal(this.width,684);assert.equal(this.height,1216);resolve({size:120000});}
@@ -51,6 +53,10 @@ async function setup(options={}) {
   const state={gets:[],mutations:[],sent:[],downloads:[],downloadFetches:[],blobs:[],revoked:[],signature:'慢慢阅读',signatures:[],prompts:[],infoReads:0,logsReads:0,clock:0,tick:null};
   const json=(body,status=200)=>({status,ok:status>=200&&status<300,json:async()=>body});
   const fetch=async(url,request={})=>{
+    if(url.startsWith('/custom-backgrounds?')){
+      if(request.method==='DELETE'){state.mutations.push(url);return json({ok:true});}
+      return json(options.album||[]);
+    }
     if(url==='/logs'){
       ++state.logsReads;
       if(options.logsError)return json({error:'读取系统日志状态失败'},500);
@@ -97,7 +103,7 @@ async function setup(options={}) {
     }
   }
   class ImageMock{naturalWidth=1200;naturalHeight=1600;set src(value){this.url=value;queueMicrotask(()=>this.onload());}}
-  const context=vm.createContext({document,fetch,XMLHttpRequest:XHR,TextEncoder,Blob,AbortController,setTimeout,clearTimeout,
+  const context=vm.createContext({Path2D:class {},document,fetch,XMLHttpRequest:XHR,TextEncoder,Blob,AbortController,setTimeout,clearTimeout,
     performance:{now:()=>state.clock},setInterval:callback=>{state.tick=callback;return 1;},clearInterval:()=>{state.tick=null;},
     location:{host:'192.168.4.1',hash:''},innerWidth:1440,innerHeight:900,window:{addEventListener(){},scrollTo(){}},Image:ImageMock,
     confirm:message=>{state.prompts.push(message);return confirmations.length?confirmations.shift():true;},
@@ -304,6 +310,28 @@ async function edit(t,action,name){
   t.get('cropPreview').onpointermove({pointerId:1,clientX:120,clientY:90});t.get('cropPreview').onpointerup();assert.notDeepEqual(t.run('[cropX,cropY]'),before);
   await t.get('wallpaperSend').onclick();assert.match(t.state.sent.at(-1).url,/^\/image-upload\?name=pico-wallpaper-.+&wallpaper=1$/);assert.match(t.get('wallpaperResult').textContent,/已设为壁纸锁屏/);assert.equal(t.run('records[0].destination'),'pictures/wallpapers');
   // 快捷目录覆盖书籍、字体、常规壁纸、透明书封、阅读背景、图片、全部文件。
+  // 参考线不能进入 PNG，两个位置独立上传。/ Guides never enter the PNG and slots upload independently.
+  for(const slot of ['header','nav']){
+    t=await setup({mode:slot==='header'?'ap':'sta',album:[{id:'0000000000000001',name:'<test>',active:true}]});
+    t.get('bgCanvas').height=200;t.get('bgGuide').checked=true;t.get('bgApply').checked=false;
+    t.get('bgFile').files=[file('sea.png')];t.get('bgFile').onchange();await flush();
+    if(slot==='nav')await t.get('bgNav').onclick();else await t.context.loadAlbum();
+    assert.equal(t.get('bgName').value,'sea');assert.equal(t.get('bgSend').disabled,false);
+    t.get('bgLight').value='5';t.get('bgApply').checked=slot==='nav';await t.get('bgSend').onclick();
+    const {url,file:png}=t.state.sent[0],h=slot==='nav'?104:200;
+    assert.equal(url,'/custom-backgrounds?slot='+slot+'&name=sea&apply='+(slot==='nav'?1:0));
+    const bytes=Buffer.from(await png.arrayBuffer());
+    assert.equal(bytes.readUInt32BE(16),684);assert.equal(bytes.readUInt32BE(20),h);
+    assert.equal(bytes[24],8);assert.equal(bytes[25],0);assert.ok(bytes.length<256*1024);
+    const raw=require('node:zlib').inflateSync(bytes.subarray(41,41+bytes.readUInt32BE(33)));
+    assert.equal(raw.length,685*h);assert.ok(raw.every((v,i)=>v===(i%685?95:0)));
+    await t.get('bgGrid').children[0].children[1].children.at(-1).onclick();
+    assert.match(t.state.prompts.at(-1),/正在使用/);assert.equal(t.state.mutations[0],'/custom-backgrounds?slot='+slot+'&id=0000000000000001');
+  }
+  t=await setup({album:Array(32).fill({name:'a',id:'0000000000000001'})});
+  await t.context.loadAlbum();assert.match(t.get('bgEmpty').textContent,/已满/);
+  assert.equal(t.get('bgSend').disabled,true);
+
   // Quick folder tabs include books, fonts, dedicated wallpaper/cover/background folders, pictures and all files.
   assert.deepEqual(
     Array.from(t.run("[...document.querySelectorAll('[data-folder]')].map(el=>el.dataset.folder)")),
