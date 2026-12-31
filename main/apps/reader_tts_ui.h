@@ -30,6 +30,7 @@ typedef enum {
 typedef enum {
     READER_TTS_SHEET_NONE = 0,
     READER_TTS_SHEET_VOICE,
+    READER_TTS_SHEET_SPEED,
     READER_TTS_SHEET_TIMER,
 } reader_tts_sheet_t;
 
@@ -48,7 +49,9 @@ typedef struct {
     bool paused;
     unsigned voice_index;
     unsigned volume_pct;
+    unsigned speed_pct;
     const char *voice_label;
+    const char *speed_label;
     reader_tts_timer_t timer_mode;
     int timer_remaining_min;    ///< 定时剩余分钟，无倒计时为 0 / Remaining minutes when timed
     reader_tts_sheet_t subsheet;
@@ -66,10 +69,12 @@ typedef enum {
     READER_TTS_HIT_VOL_UP,
     READER_TTS_HIT_VOL_SET,
     READER_TTS_HIT_OPEN_VOICE,
+    READER_TTS_HIT_OPEN_SPEED,
     READER_TTS_HIT_OPEN_TIMER,
     READER_TTS_HIT_OPEN_KEY,
     READER_TTS_HIT_CLOSE_TTS,
     READER_TTS_HIT_SELECT_VOICE,
+    READER_TTS_HIT_SELECT_SPEED,
     READER_TTS_HIT_SELECT_TIMER,
     READER_TTS_HIT_CLOSE_SHEET,
 } reader_tts_hit_t;

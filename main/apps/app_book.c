@@ -2814,7 +2814,9 @@ static void tts_build_view(reader_tts_view_t *v, int64_t now_ms) {
     v->paused = s_tts_paused;
     v->voice_index = tts_voice();
     v->volume_pct = tts_volume();
+    v->speed_pct = tts_speed();
     v->voice_label = tts_voice_label(v->voice_index);
+    v->speed_label = tts_speed_current_label();
     v->timer_mode = s_tts_timer_mode;
     if (s_tts_timer_mode >= READER_TTS_TIMER_15M && s_tts_timer_mode <= READER_TTS_TIMER_60M && s_tts_timer_end_ms > now_ms) {
         int64_t rem_ms = s_tts_timer_end_ms - now_ms;
@@ -2872,12 +2874,14 @@ static app_redraw_t tts_player_partial_sync(app_ctx_t *ctx) {
 }
 
 static audio_step_t tts_skip_blank_pages(app_ctx_t *ctx) {
-    // 遇到纯插图页或无文字页时自动向后最多跳过 10 页寻找下一文字页。
-    // Skip up to 10 image-only or empty pages to find the next readable text page.
+    // 遇到纯插图页、仅含 U+FFFC 或纯装饰符号页时自动向后最多跳过 10 页寻找下一可朗读文字页。
+    // Skip up to 10 image-only or non-speakable pages to find the next readable text page.
     for (int tries = 0; tries < 10 && s_text; ++tries) {
         const char *text = NULL;
         size_t page = s_reader_session.position.page;
-        if (!book_layout_page_is_hidden_image(page) && audio_page_text(page, &text) > 0) return AUDIO_MOVED;
+        size_t len = audio_page_text(page, &text);
+        if (!book_layout_page_is_hidden_image(page) && len > 0 && tts_text_speakable(text, len))
+            return AUDIO_MOVED;
         s_audio_step = AUDIO_ADVANCING;
         (void)turn_page(ctx, 1);
         const audio_step_t step = s_audio_step;
@@ -2885,8 +2889,9 @@ static audio_step_t tts_skip_blank_pages(app_ctx_t *ctx) {
         if (step != AUDIO_MOVED) return step;
     }
     const char *text = NULL;
+    size_t len = audio_page_text(s_reader_session.position.page, &text);
     return s_text && !book_layout_page_is_hidden_image(s_reader_session.position.page) &&
-           audio_page_text(s_reader_session.position.page, &text) > 0 ? AUDIO_MOVED : AUDIO_REFUSED;
+           len > 0 && tts_text_speakable(text, len) ? AUDIO_MOVED : AUDIO_REFUSED;
 }
 
 static size_t audio_next_text(const char **text) {
@@ -3133,6 +3138,9 @@ static app_redraw_t tts_player_tap(app_ctx_t *ctx, int x, int y) {
         case READER_TTS_HIT_OPEN_VOICE:
             s_tts_subsheet = READER_TTS_SHEET_VOICE;
             return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_OPEN_SPEED:
+            s_tts_subsheet = READER_TTS_SHEET_SPEED;
+            return APP_REDRAW_PAGE;
         case READER_TTS_HIT_OPEN_TIMER:
             s_tts_subsheet = READER_TTS_SHEET_TIMER;
             return APP_REDRAW_PAGE;
@@ -3157,6 +3165,11 @@ static app_redraw_t tts_player_tap(app_ctx_t *ctx, int x, int y) {
                     tts_select_voice((unsigned)arg);
                 }
             }
+            return APP_REDRAW_PAGE;
+        case READER_TTS_HIT_SELECT_SPEED:
+            s_tts_subsheet = READER_TTS_SHEET_NONE;
+            tts_set_speed((unsigned)arg);
+            app_settings_set_tts_speed((uint8_t)tts_speed());
             return APP_REDRAW_PAGE;
         case READER_TTS_HIT_SELECT_TIMER:
             s_tts_subsheet = READER_TTS_SHEET_NONE;

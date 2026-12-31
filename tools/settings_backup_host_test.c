@@ -2798,7 +2798,7 @@ static void test_cover_wallpaper_backup(void) {
     _Static_assert(APP_READER_KEY_LOCK == 16 && APP_READER_KEY_NIGHT == 17 && APP_READER_KEY_TTS == 18,
                    "stored key IDs");
     const app_reader_key_action_t actions[] = {APP_READER_KEY_NIGHT, APP_READER_KEY_TTS};
-    const uint8_t voice = app_settings_tts_voice(), volume = app_settings_tts_volume();
+    const uint8_t voice = app_settings_tts_voice(), volume = app_settings_tts_volume(), speed = app_settings_tts_speed();
     for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]); ++i) {
         app_reader_key_action_t previous[APP_KEY_UP + 1][APP_KEY_GESTURES];
         for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g) {
@@ -2812,13 +2812,15 @@ static void test_cover_wallpaper_backup(void) {
             assert(app_settings_key_binding(key, g) == actions[i]);
         app_settings_set_tts_voice(2);
         app_settings_set_tts_volume(30);
+        app_settings_set_tts_speed(150);
         assert((app_settings_backup_save)() == ESP_OK);
         for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g)
             assert(app_settings_set_key_binding(key, g, previous[key][g]));
         app_settings_set_tts_voice(8);
         app_settings_set_tts_volume(70);
+        app_settings_set_tts_speed(175);
         assert(app_settings_backup_restore() == ESP_OK);
-        assert(app_settings_tts_voice() == 8 && app_settings_tts_volume() == 70);
+        assert(app_settings_tts_voice() == 8 && app_settings_tts_volume() == 70 && app_settings_tts_speed() == 175);
         for (unsigned key = 0; key <= APP_KEY_UP; ++key) for (unsigned g = 0; g < APP_KEY_GESTURES; ++g) {
             assert(app_settings_key_binding(key, g) == actions[i]);
             assert(app_settings_set_key_binding(key, g, previous[key][g]));
@@ -2826,6 +2828,7 @@ static void test_cover_wallpaper_backup(void) {
     }
     app_settings_set_tts_voice(voice);
     app_settings_set_tts_volume(volume);
+    app_settings_set_tts_speed(speed);
     assert(app_settings_lock_style()==APP_LOCK_STYLE_CLOCK && app_settings_lock_cover_crop());
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_SYSTEM && app_settings_shutdown_wallpaper()->cover_crop);
     puts("PASS: v49 cover wallpaper and independent crop options round trip, legacy/prototype defaults and failed commit");

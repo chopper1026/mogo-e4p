@@ -202,6 +202,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_SYS_LOG "sys_log"
 #define NVS_KEY_TTS_VOICE "tts_voice"
 #define NVS_KEY_TTS_VOLUME "tts_vol"
+#define NVS_KEY_TTS_SPEED "tts_speed"
 #define NVS_KEY_HAPTIC_LEVEL "haptic_lvl"
 #define NVS_KEY_FONT "font"
 #define NVS_KEY_SYS_FONT "sys_font"
@@ -370,6 +371,22 @@ static bool s_batt_log;
 static bool s_sys_log;
 static uint8_t s_tts_voice = 0;
 static uint8_t s_tts_volume = 40;
+static uint8_t s_tts_speed = 100;
+
+static uint8_t clamp_tts_speed(uint8_t raw) {
+    static const uint8_t presets[] = {80, 100, 125, 150, 175, 200};
+    uint8_t best = 100;
+    unsigned best_diff = raw > best ? (unsigned)(raw - best) : (unsigned)(best - raw);
+    for (size_t i = 0; i < sizeof(presets) / sizeof(*presets); ++i) {
+        uint8_t v = presets[i];
+        unsigned d = raw > v ? (unsigned)(raw - v) : (unsigned)(v - raw);
+        if (d < best_diff) {
+            best = v;
+            best_diff = d;
+        }
+    }
+    return best;
+}
 static char s_font[FONT_PATH_MAX];
 static char s_system_font[FONT_PATH_MAX];
 static uint8_t s_system_size = 120;
@@ -839,6 +856,8 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_TTS_VOICE, &raw) == ESP_OK && raw < 9) s_tts_voice = raw;
     raw = 40;
     if (nvs_get_u8(h, NVS_KEY_TTS_VOLUME, &raw) == ESP_OK && raw <= 100) s_tts_volume = (uint8_t)(((raw + 5u) / 10u) * 10u);
+    raw = 100;
+    if (nvs_get_u8(h, NVS_KEY_TTS_SPEED, &raw) == ESP_OK && raw >= 50 && raw <= 250) s_tts_speed = clamp_tts_speed(raw);
     size_t font_len = sizeof(s_font);
     if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
         s_font[0] = '\0';
@@ -1482,6 +1501,14 @@ void app_settings_set_tts_volume(uint8_t volume) {
     if (volume == s_tts_volume) return;
     s_tts_volume = volume;
     nvs_put_u8(NVS_KEY_TTS_VOLUME, volume);
+}
+
+uint8_t app_settings_tts_speed(void) { return s_tts_speed; }
+void app_settings_set_tts_speed(uint8_t speed_pct) {
+    speed_pct = clamp_tts_speed(speed_pct);
+    if (speed_pct == s_tts_speed) return;
+    s_tts_speed = speed_pct;
+    nvs_put_u8(NVS_KEY_TTS_SPEED, speed_pct);
 }
 
 uint8_t app_settings_haptic_intensity(void) { return s_haptic_intensity; }

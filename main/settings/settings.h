@@ -666,12 +666,14 @@ bool app_settings_set_theme_bg_item(const char *item_key);
 /// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop; Clock uses 0 for portrait or 1 for landscape.
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option);
 
-/// 听书默认音色编号（0..8，默认 0 茉莉）与外放音量（0..100，按 10 步进，默认 40）。
-/// Persisted TTS voice index (0..8, default 0) and speaker volume (0..100 in 10-point steps, default 40).
+/// 听书默认音色编号（0..8，默认 0 茉莉）、外放音量（0..100，按 10 步进，默认 40）与倍速百分比（80..200，默认 100）。
+/// Persisted TTS voice (0..8, default 0), speaker volume (0..100 in 10-point steps, default 40) and speed percent (80..200, default 100).
 uint8_t app_settings_tts_voice(void);
 void app_settings_set_tts_voice(uint8_t voice);
 uint8_t app_settings_tts_volume(void);
 void app_settings_set_tts_volume(uint8_t volume);
+uint8_t app_settings_tts_speed(void);
+void app_settings_set_tts_speed(uint8_t speed_pct);
 
 #ifdef __cplusplus
 }

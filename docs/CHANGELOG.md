@@ -3,6 +3,11 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 听书播放器底部工具栏新增「倍速」入口，支持 `0.8× / 1.0× / 1.25× / 1.5× / 1.75× / 2.0×` 六档本机实时变速不变调，播放中切换立即生效且不重发网络请求，本机 NVS 自动记忆。/ Added a Speed button to the read-aloud player with six live pitch-preserving presets (`0.8×` to `2.0×`), persisted locally in NVS without re-fetching audio.
+- 优化精排书籍听书输出：发往小米 MiMo 前自动剥离会误触内联标签的括号、`U+FFFC` 图片占位符、纯符号分隔行、框线与屏蔽块（如 `███` 跳过留短停顿），并自动跳过纯图或纯符号页，减少对话框样式杂音。/ Sanitize rich-layout book text before sending to MiMo—stripping tag-triggering brackets, `U+FFFC` image placeholders, decorative rules, box drawings and redaction blocks (`███` replaced by a brief pause)—and skip non-speakable pages.
+
 ## v1.4.0 · 2026-12-29
 
 - 部分 EPUB 长章打开后即可先读前几页，余下内容在空闲时继续排版。总页数暂显示为 `--`，章内进度条先用百分比，排完后恢复页码。/ Long EPUB chapters with regular paragraphs can open on the first few pages while pagination continues at idle. Until the total is known, the page counter shows `--` and the chapter slider uses percentages.

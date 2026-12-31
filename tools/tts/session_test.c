@@ -142,8 +142,14 @@ tts_fetch_result_t tts_fetch(const char *key,unsigned voice,const char *text,siz
           assert(sample=='D' && (mode==22 || release_audio));
       }
   }
+  if(mode==23) {
+      // 验证送往云端的精排文本已剥离括号、图片占位符与遮盖块。
+      // Verify outgoing rich-layout text has brackets, U+FFFC and redaction blocks stripped.
+      const char *want="三大文明死敌\n明天就是实行，计划的日子了。";
+      assert(length==strlen(want) && !memcmp(text,want,length));
+  }
   int blocks=mode==9 || mode==16 ? 2300 : mode==10 ? 100 : mode==11 ? 250 : mode==17 ? 500 :
-             mode==12 ? 26 : mode==13 ? 400 : mode==15 ? 2666 : 10;
+             mode==12 ? 26 : mode==13 ? 400 : mode==15 ? 2666 : mode==24 ? 100 : 10;
   if (mode==18 || mode==19) blocks=100;
   if (mode==20) blocks=50;
   if (mode==21 || mode==22) blocks=sample=='B' ? 900 : mode==22 ? 300 : 125;
@@ -391,4 +397,50 @@ int main(void){
         if(mode==15) assert(writes==(64*16000+239)/240);
     }
     puts("PASS bounded audio memory, prefetch, cancellation and chunk cleanup");
+
+    // 精排对话框净化与纯图/纯符号页跳过（零 HTTP 请求）。
+    // Rich-layout box sanitization and skipping image/symbol-only pages with zero fetches.
+    mode=23;
+    fetches=writes=0;
+    const char *box_page="\xef\xbf\xbc\n——\n[【三大文明死敌】]\n[明天就是实行███计划的日子了。]\n";
+    const char *empty_page="\xef\xbf\xbc\n——\n***\n";
+    tts_start(box_page,strlen(box_page));
+    tts_prefetch_page(empty_page,strlen(empty_page));
+    unsigned box_turns=0;
+    while (tasks) {
+        if (tts_turn_due()) {
+            if (!box_turns) {
+                tts_page_advanced(empty_page,strlen(empty_page));
+                tts_prefetch_page(NULL,0);
+            } else tts_finish_book();
+            ++box_turns;
+        }
+        usleep(40);
+    }
+    assert(box_turns==2 && fetches==1 && writes>0 && !leases && !live_bytes && tts_state()==TTS_DONE);
+    puts("PASS rich-layout sanitization and empty-page zero-fetch skip");
+
+    // 倍速实时生效：2.0× 输出约减半，0.8× 输出约增至 1.25 倍，且释放干净。
+    // Live speed playback: ~0.5x writes at 2.0x and ~1.25x writes at 0.8x with clean release.
+    mode=24;
+    unsigned writes_100=0, writes_200=0, writes_80=0;
+    const unsigned spds[]={100,200,80};
+    for (unsigned s=0;s<3;++s) {
+        tts_set_speed(spds[s]);
+        assert(tts_speed()==spds[s]);
+        writes=fetches=0;
+        tts_start("A.",2);
+        tts_prefetch_page(NULL,0);
+        while (tasks) {
+            if (tts_turn_due()) tts_finish_book();
+            usleep(40);
+        }
+        assert(fetches==1 && !leases && !live_bytes && tts_state()==TTS_DONE);
+        if (spds[s]==100) writes_100=writes;
+        else if (spds[s]==200) writes_200=writes;
+        else writes_80=writes;
+    }
+    assert(writes_100==160u && writes_200>=75u && writes_200<=90u && writes_80>=190u && writes_80<=210u);
+    tts_set_speed(100);
+    puts("PASS live 2.0x / 0.8x speed scaling and cleanup");
 }

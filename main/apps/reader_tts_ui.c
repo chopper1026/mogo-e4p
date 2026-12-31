@@ -75,21 +75,28 @@ static EpdRect r_vol_up(void) { return (EpdRect){568, 984, 68, 68}; }
 EpdRect reader_tts_player_volume_rect(void) { return (EpdRect){36, 980, 612, 76}; }
 
 static EpdRect r_bottom_tab(int idx) {
-    // 底部 4 项极简无框图标行：音色 / 定时 / 密钥 / 关闭。
-    // Four borderless bottom utility items: Voice / Timer / Key / Close.
-    const int x0 = 36, w = 612 / 4;
+    // 底部 5 项极简无框图标行：音色 / 倍速 / 定时 / 密钥 / 关闭。
+    // Five borderless bottom utility items: Voice / Speed / Timer / Key / Close.
+    const int x0 = 32, w = 620 / 5;
     return (EpdRect){x0 + idx * w, 1080, w, 106};
 }
 
-enum { VOICE_SHEET_TOP = 548, TIMER_SHEET_TOP = 604 };
+enum { VOICE_SHEET_TOP = 548, SPEED_SHEET_TOP = 708, TIMER_SHEET_TOP = 604 };
 static int subsheet_top(reader_tts_sheet_t sheet) {
-    return sheet == READER_TTS_SHEET_VOICE ? VOICE_SHEET_TOP : TIMER_SHEET_TOP;
+    if (sheet == READER_TTS_SHEET_VOICE) return VOICE_SHEET_TOP;
+    if (sheet == READER_TTS_SHEET_SPEED) return SPEED_SHEET_TOP;
+    return TIMER_SHEET_TOP;
 }
 static EpdRect r_sheet_close(int top) { return (EpdRect){584, top + 34, 60, 60}; }
 static EpdRect r_voice_cell(unsigned idx) {
     if (idx < 4) return (EpdRect){44 + (int)idx * 152, VOICE_SHEET_TOP + 168, 140, 76};
     if (idx < 8) return (EpdRect){44 + (int)(idx - 4) * 152, VOICE_SHEET_TOP + 306, 140, 76};
     return (EpdRect){44, VOICE_SHEET_TOP + 444, 596, 76};
+}
+static EpdRect r_speed_cell(unsigned idx) {
+    const int col = (int)(idx % 3u);
+    const int row = (int)(idx / 3u);
+    return (EpdRect){44 + col * 204, SPEED_SHEET_TOP + 132 + row * 108, 188, 84};
 }
 static EpdRect r_timer_row(int idx) {
     return (EpdRect){44, TIMER_SHEET_TOP + 112 + idx * 94, 596, 94};
@@ -190,7 +197,8 @@ static void draw_subsheet(uint8_t *fb, const reader_tts_view_t *v) {
     ui_draw_round_rect(fb, (EpdRect){0, top, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - top + 28}, 28, 0x70);
     ui_fill_round_rect(fb, (EpdRect){(UI_LOCK_WIDTH - 76) / 2, top + 16, 76, 6}, 3, 0xc0);
 
-    const char *title = v->subsheet == READER_TTS_SHEET_VOICE ? "选择音色" : "定时关闭";
+    const char *title = v->subsheet == READER_TTS_SHEET_VOICE ? "选择音色" :
+                        v->subsheet == READER_TTS_SHEET_SPEED ? "朗读倍速" : "定时关闭";
     ui_text_box(fb, (EpdRect){44, top + 36, 480, 56}, 30, title, EPD_DRAW_ALIGN_LEFT, false);
     EpdRect close_r = r_sheet_close(top);
     const int ccx = close_r.x + close_r.width / 2;
@@ -218,6 +226,17 @@ static void draw_subsheet(uint8_t *fb, const reader_tts_view_t *v) {
         }
         ui_text_box(fb, (EpdRect){44, top + 544, 596, 36}, 19,
                     "切换后将从当前句无缝续播", EPD_DRAW_ALIGN_CENTER, false);
+    } else if (v->subsheet == READER_TTS_SHEET_SPEED) {
+        const size_t n = tts_speed_count();
+        const unsigned cur_speed = v->speed_pct ? v->speed_pct : 100u;
+        for (unsigned i = 0; i < n; ++i) {
+            EpdRect box = r_speed_cell(i);
+            const bool selected = cur_speed == tts_speed_value(i);
+            ui_fill_round_rect(fb, box, 18, selected ? UI_GRAY_BLACK : 0xee);
+            ui_text_box(fb, box, 28, tts_speed_label(i), EPD_DRAW_ALIGN_CENTER, selected);
+        }
+        ui_text_box(fb, (EpdRect){44, top + 368, 596, 36}, 19,
+                    "切换后实时生效，不中断当前朗读", EPD_DRAW_ALIGN_CENTER, false);
     } else if (v->subsheet == READER_TTS_SHEET_TIMER) {
         for (int i = 0; i < READER_TTS_TIMER_COUNT; ++i) {
             EpdRect row = r_timer_row(i);
@@ -299,34 +318,42 @@ void reader_tts_draw_player(uint8_t *fb, const reader_tts_view_t *v) {
     // 居中对称音量条（无百分比数字）。
     reader_tts_draw_player_volume(fb, v->volume_pct);
 
-    // 底部极简去边框 4 图标工具行：音色 / 定时 / 密钥 / 关闭（统一 40px 4bpp 抗锯齿图标）。
-    ui_hairline(fb, 1072, 56, 572, 0xd0);
+    // 底部极简去边框 5 图标工具行：音色 / 倍速 / 定时 / 密钥 / 关闭。
+    ui_hairline(fb, 1072, 48, 588, 0xd0);
     char timer_lbl[24];
     if (v->timer_mode == READER_TTS_TIMER_CHAPTER) snprintf(timer_lbl, sizeof(timer_lbl), "%s", ui_tr("本章末"));
     else if (v->timer_mode != READER_TTS_TIMER_OFF && v->timer_remaining_min > 0)
         snprintf(timer_lbl, sizeof(timer_lbl), ui_tr("%d分"), v->timer_remaining_min);
     else snprintf(timer_lbl, sizeof(timer_lbl), "%s", ui_tr("定时"));
+    const char *speed_text = v->speed_label && v->speed_label[0] ? v->speed_label : "1.0×";
 
-    const char *labels[4] = {
+    const char *labels[5] = {
         voice_name,
+        "倍速",
         timer_lbl,
         v->key_configured ? "密钥" : "配置密钥",
         "关闭",
     };
-    const ui_icon_t tab_icons[4] = {
+    const ui_icon_t tab_icons[5] = {
+        UI_ICON_MOGO_MIC,
         UI_ICON_MOGO_MIC,
         UI_ICON_TIMER,
         UI_ICON_MOGO_KEY,
         UI_ICON_POWER,
     };
     const bool key_alert = !v->key_configured || v->state == TTS_KEY_ERROR || v->state == TTS_LIMIT_ERROR;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         EpdRect cell = r_bottom_tab(i);
         const int icx = cell.x + cell.width / 2;
         const int icy = cell.y + 32;
-        ui_draw_icon(fb, icx, icy, 40, tab_icons[i], UI_GRAY_BLACK);
-        if (i == 2 && key_alert) epd_fill_circle(icx + 20, icy - 14, 5, UI_GRAY_BLACK, fb);
-        ui_text_box(fb, (EpdRect){cell.x + 4, cell.y + 62, cell.width - 8, 34}, 20, labels[i], EPD_DRAW_ALIGN_CENTER, false);
+        if (i == 1) {
+            ui_text_box(fb, (EpdRect){cell.x + 2, cell.y + 12, cell.width - 4, 42},
+                        26, speed_text, EPD_DRAW_ALIGN_CENTER, false);
+        } else {
+            ui_draw_icon(fb, icx, icy, 40, tab_icons[i], UI_GRAY_BLACK);
+            if (i == 3 && key_alert) epd_fill_circle(icx + 20, icy - 14, 5, UI_GRAY_BLACK, fb);
+        }
+        ui_text_box(fb, (EpdRect){cell.x + 2, cell.y + 62, cell.width - 4, 34}, 20, labels[i], EPD_DRAW_ALIGN_CENTER, false);
     }
 
     draw_subsheet(fb, v);
@@ -343,6 +370,13 @@ reader_tts_hit_t reader_tts_player_hit(const reader_tts_view_t *v, int x, int y,
                 if (ui_rect_hit(r_voice_cell(i), x, y)) {
                     if (arg) *arg = (int)i;
                     return READER_TTS_HIT_SELECT_VOICE;
+                }
+            }
+        } else if (v->subsheet == READER_TTS_SHEET_SPEED) {
+            for (unsigned i = 0; i < tts_speed_count(); ++i) {
+                if (ui_rect_hit(r_speed_cell(i), x, y)) {
+                    if (arg) *arg = (int)tts_speed_value(i);
+                    return READER_TTS_HIT_SELECT_SPEED;
                 }
             }
         } else if (v->subsheet == READER_TTS_SHEET_TIMER) {
@@ -373,9 +407,10 @@ reader_tts_hit_t reader_tts_player_hit(const reader_tts_view_t *v, int x, int y,
         return READER_TTS_HIT_VOL_SET;
     }
     if (ui_rect_hit(r_bottom_tab(0), x, y)) return READER_TTS_HIT_OPEN_VOICE;
-    if (ui_rect_hit(r_bottom_tab(1), x, y)) return READER_TTS_HIT_OPEN_TIMER;
-    if (ui_rect_hit(r_bottom_tab(2), x, y)) return READER_TTS_HIT_OPEN_KEY;
-    if (ui_rect_hit(r_bottom_tab(3), x, y)) return READER_TTS_HIT_CLOSE_TTS;
+    if (ui_rect_hit(r_bottom_tab(1), x, y)) return READER_TTS_HIT_OPEN_SPEED;
+    if (ui_rect_hit(r_bottom_tab(2), x, y)) return READER_TTS_HIT_OPEN_TIMER;
+    if (ui_rect_hit(r_bottom_tab(3), x, y)) return READER_TTS_HIT_OPEN_KEY;
+    if (ui_rect_hit(r_bottom_tab(4), x, y)) return READER_TTS_HIT_CLOSE_TTS;
     return READER_TTS_HIT_NONE;
 }
 

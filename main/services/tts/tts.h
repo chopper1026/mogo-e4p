@@ -22,6 +22,15 @@ void tts_adjust_volume(bool increase);
 /// 直接设置外放音量（0..100，按 10 步进对齐）。/ Set speaker volume directly (0..100, snapped to 10-point steps).
 void tts_set_volume(unsigned volume_pct);
 unsigned tts_volume(void);
+/// 朗读倍速档位（0.8×..2.0×），播放中可实时切换且不变调。/ Playback speed presets (0.8x..2.0x), adjustable live without pitch shift.
+size_t tts_speed_count(void);
+unsigned tts_speed_value(size_t index);
+const char *tts_speed_label(size_t index);
+const char *tts_speed_current_label(void);
+unsigned tts_speed(void);
+void tts_set_speed(unsigned speed_pct);
+/// 判断页面或片段经净化后是否含可朗读文字。/ Return whether a page or slice retains speakable text after sanitization.
+bool tts_text_speakable(const char *text, size_t length);
 tts_state_t tts_state(void);
 bool tts_busy(void);
 /// 从可见页开头开始，排版对象只在主任务访问。/ Start at the visible page. Layout stays on the UI task.

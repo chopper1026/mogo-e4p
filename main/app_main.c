@@ -149,6 +149,7 @@ void app_main(void) {
     app_settings_init();
 #ifdef MOGO_TTS
     tts_set_defaults(app_settings_tts_voice(), app_settings_tts_volume());
+    tts_set_speed(app_settings_tts_speed());
 #endif
     mm_init();
     mm_set_clean_callback(app_lifecycle_memory_clean);

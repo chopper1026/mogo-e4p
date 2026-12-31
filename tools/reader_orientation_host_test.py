@@ -294,6 +294,7 @@ size_t tts_resume_offset(void){return 11;}
 void tts_pause(void){++pauses;}
 void tts_finish_book(void){++finishes;}
 void tts_select_voice(unsigned voice){(void)voice;}
+bool tts_text_speakable(const char *text,size_t length){return text && length;}
 bool tts_pages_match(const char *p,size_t n,const char *q,size_t m){
     assert(p && n && q && m && q==p+n);++checks;return match;
 }

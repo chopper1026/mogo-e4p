@@ -14,16 +14,17 @@ with tempfile.TemporaryDirectory(prefix="mogo-tts-") as tmp:
     flags = compiler + [
         "-std=gnu17", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
         "-Wall", "-Wextra", "-Werror", "-I" + tmp, "-Itools/ota_stubs", "-Imain/services",
-        "-Imain/services/tts", "main/services/tts/tts_audio.c"]
+        "-Imain/services/tts", "main/services/tts/tts_audio.c",
+        "main/services/tts/tts_speed.c", "main/services/tts/tts_text.c"]
     json_dir = "managed_components/espressif__cjson/cJSON"
     # 只对上游 cJSON 的旧版格式化调用放宽弃用警告。/ Scope the legacy sprintf exception to upstream cJSON.
     obj = work / "cjson.o"
-    subprocess.run(flags[:-1] + ["-Wno-deprecated-declarations", "-c", json_dir + "/cJSON.c", "-o", obj],
+    subprocess.run(flags[:-3] + ["-Wno-deprecated-declarations", "-c", json_dir + "/cJSON.c", "-o", obj],
                    cwd=ROOT, env=env, check=True, timeout=25)
     key_file = str(work / "mimo.key")
     key_tmp = str(work / "mimo.key.tmp")
     for name, extra in (
-        ("audio", []),
+        ("audio", ["-lm"]),
         ("session", ["-Icomponents/board_support/include", "-pthread", "main/services/tts/tts.c"]),
         ("provider", [
             "-DCONFIG_MBEDTLS_DYNAMIC_BUFFER=1",

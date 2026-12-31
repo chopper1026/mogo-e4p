@@ -158,6 +158,8 @@ idf_component_register(
         "services/tts/tts.c"
         "services/tts/tts_audio.c"
         "services/tts/tts_provider.c"
+        "services/tts/tts_speed.c"
+        "services/tts/tts_text.c"
         "apps/reader_tts_ui.c"
         ${cellular_sources}
         "services/lock_style_images.c"
@@ -412,8 +414,8 @@ if(NOT CONFIG_MOGO_TTS OR NOT CONFIG_MBEDTLS_CERTIFICATE_BUNDLE OR NOT CONFIG_MB
     message(FATAL_ERROR "mogo requires the CA bundle and certificate validity checks for read-aloud")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_TTS=1)
-# 保留双相重采样的速度优化。/ Optimize the two-phase resampler for speed.
-set_property(SOURCE "services/tts/tts_audio.c" APPEND PROPERTY COMPILE_OPTIONS "-O3")
+# 保留双相重采样与实时变速的速度优化。/ Optimize the two-phase resampler and live speed processor for speed.
+set_property(SOURCE "services/tts/tts_audio.c" "services/tts/tts_speed.c" APPEND PROPERTY COMPILE_OPTIONS "-O3")
 include("${CMAKE_CURRENT_LIST_DIR}/services/cloudzao_build_config.cmake")
 mogo_cloudzao_integration_id(cloudzao_integration_id)
 if(CONFIG_MOGO_CLOUDZAO_TRANSFER)
