@@ -69,6 +69,10 @@ typedef dma_descriptor_t lcd_dma_desc_t;
 typedef dma_descriptor_t lcd_dma_desc_t;
 #endif
 #include <hal/gdma_ll.h>
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+#include <esp_ipc.h>
+#include <hal/axi_dma_ll.h>
+#endif
 #include <hal/gpio_hal.h>
 #include <hal/lcd_hal.h>
 #include <hal/lcd_ll.h>
@@ -142,6 +146,9 @@ typedef enum {
     LCD_FINISH_VSYNC = 1,
     LCD_FINISH_NO_VSYNC = 2,
     LCD_FINISH_ABORT = 3,
+    LCD_FINISH_REPEAT, ///< 描述符未交替 / Repeated EOF descriptor
+    LCD_FINISH_GAP, ///< 超过双缓冲窗口 / Missed both buffer deadlines
+    LCD_FINISH_REFILL, ///< 回填超时 / Refill overrun
 } lcd_finish_reason_t;
 
 typedef struct {
@@ -156,8 +163,13 @@ typedef struct {
 
 typedef struct {
     lcd_hal_context_t hal;
-    intr_handle_t vsync_intr;
-    intr_handle_t done_intr;
+    intr_handle_t panel_intr;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    axi_dma_dev_t* dma_dev;
+    int dma_channel;
+    uintptr_t previous_eof;
+    int bounce_us;
+#endif
 
     frame_done_func_t frame_done_cb;
     line_cb_func_t line_source_cb;
@@ -223,6 +235,17 @@ typedef struct {
 
 static s3_lcd_t lcd = { 0 };
 
+#define PANEL_EVENTS (LCD_LL_EVENT_VSYNC_END | LCD_LL_EVENT_TRANS_DONE)
+
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+// 仅操作本显示通道。停机期间的 EOF 不能进入下一相。
+// Touch only this display channel. Never carry pending EOF events into the next phase.
+static void IRAM_ATTR scan_interrupts(bool enabled) {
+    axi_dma_ll_tx_enable_interrupt(lcd.dma_dev, lcd.dma_channel, GDMA_LL_EVENT_TX_EOF, enabled);
+    lcd_ll_enable_interrupt(lcd.hal.dev, PANEL_EVENTS, enabled);
+}
+#endif
+
 void IRAM_ATTR epd_lcd_line_source_cb(line_cb_func_t line_source, void* payload) {
     lcd.line_source_cb = line_source;
     lcd.line_cb_payload = payload;
@@ -238,10 +261,17 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(lcd_finish_reason_t reason) {
         return;
     }
     lcd.frame_finishing = true;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    scan_interrupts(false);
+    if (reason == LCD_FINISH_REPEAT || reason == LCD_FINISH_GAP || reason == LCD_FINISH_REFILL) {
+        rmt_ll_tx_stop(&RMT, RMT_CKV_CHAN);
+    }
+#endif
     // 缓存关闭时中断仍可运行：只快照内部 RAM 中的数值，先停扫描并唤醒等待任务。
     // The ISR can run with caches off: snapshot only internal RAM counters, then stop and notify.
-    const bool early = lcd.lines_fed + BOUNCE_BUF_LINES < (size_t)lcd.display_lines;
-    if (early || reason == LCD_FINISH_NO_VSYNC) {
+    const bool early = lcd.lines_fed < (size_t)lcd.display_lines;
+    const bool incomplete = early || reason != LCD_FINISH_VSYNC;
+    if (incomplete) {
         lcd.frame_warning.reason = reason;
         lcd.frame_warning.early = early;
         lcd.frame_warning.display_lines = lcd.display_lines;
@@ -257,7 +287,7 @@ static IRAM_ATTR void lcd_finish_frame_from_isr(lcd_finish_reason_t reason) {
     lcd_ll_stop(lcd.hal.dev);
     gdma_stop(lcd.dma_chan);
     if (lcd.frame_done_cb != NULL) {
-        lcd.frame_done_cb(lcd.frame_cb_payload);
+        lcd.frame_done_cb(lcd.frame_cb_payload, incomplete);
     }
 }
 
@@ -271,6 +301,13 @@ bool epd_lcd_report_frame_warning(void) {
     }
     const lcd_frame_warning_t warning = lcd.frame_warning;
     lcd.frame_warning.reason = LCD_FINISH_NONE;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // 只在任务汇合后输出故障数据，不在 ISR 中格式化。
+    // Emit fault telemetry only after the join, never format it inside an ISR.
+    ESP_LOGW(TAG, "LCD_DMA reason=%d eof=%u gap_us=%lld work_us=%lld block_us=%d",
+             (int)warning.reason, (unsigned)warning.eof_count,
+             (long long)lcd.eof_dt_max_us, (long long)lcd.eof_work_max_us, lcd.bounce_us);
+#endif
     if (warning.reason == LCD_FINISH_NO_VSYNC) {
         ESP_LOGW(TAG, "frame ended without VSYNC (scanned=%u/%d)",
                  (unsigned)warning.scanned, warning.display_lines);
@@ -455,7 +492,7 @@ static void deinit_ckv_rmt() {
 }
 
 __attribute__((optimize("O3"))) IRAM_ATTR static void lcd_isr_vsync(void* args) {
-    bool need_yield = false;
+    (void)args;
 
     uint32_t intr_status = lcd_ll_get_interrupt_status(lcd.hal.dev);
     lcd_ll_clear_interrupt_status(lcd.hal.dev, intr_status);
@@ -466,11 +503,14 @@ __attribute__((optimize("O3"))) IRAM_ATTR static void lcd_isr_vsync(void* args) 
             batches_needed = 1;
         }
         if (lcd.batches + 1 >= (size_t)batches_needed) {
+            // 完成回调可立刻唤醒另一核开始新相，之后不能再写本相状态。
+            // The callback can start the next phase on the other core. Do not touch phase state afterward.
             lcd_finish_frame_from_isr(LCD_FINISH_VSYNC);
+            return;
         } else {
             int ckv_cycles = 0;
             // last batch
-            if (lcd.batches == batches_needed - 1) {
+            if (lcd.batches == (size_t)batches_needed - 1) {
                 lcd_ll_enable_auto_next_frame(lcd.hal.dev, false);
                 lcd_ll_set_vertical_timing(lcd.hal.dev, 1, 0, lcd.display_lines % LINE_BATCH, 10);
                 ckv_cycles = lcd.display_lines % LINE_BATCH + 10;
@@ -488,25 +528,23 @@ __attribute__((optimize("O3"))) IRAM_ATTR static void lcd_isr_vsync(void* args) 
 
         lcd.batches += 1;
     }
-
-    if (need_yield) {
-        portYIELD_FROM_ISR();
-    }
-};
+}
 
 // ISR handling bounce buffer refill
 static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     gdma_channel_handle_t dma_chan, gdma_event_data_t* event_data, void* user_data
 ) {
     (void)dma_chan;
-    (void)event_data;
     (void)user_data;
     if (lcd.frame_finishing) {
         return false;
     }
     const int64_t t0 = esp_timer_get_time();
+    // 首次 EOF 尚无前一描述符，用启动时刻检查延迟，稳态间隔统计仍从第二次开始。
+    // Check the first EOF against scan start. Keep steady-state timing statistics from the second EOF.
+    const int64_t previous = lcd.eof_last_us > 0 ? lcd.eof_last_us : lcd.frame_t0_us;
+    const int64_t dt = previous > 0 ? t0 - previous : 0;
     if (lcd.eof_last_us > 0) {
-        const int64_t dt = t0 - lcd.eof_last_us;
         if (lcd.eof_dt_n == 0) {
             lcd.eof_dt_min_us = dt;
             lcd.eof_dt_max_us = dt;
@@ -522,6 +560,21 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
         lcd.eof_dt_n += 1;
     }
     lcd.eof_last_us = t0;
+
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // 只比较连续的硬件地址。失步后不能按软件奇偶写入 DMA 正在读取的块。
+    // Compare hardware addresses to each other. After sync loss, parity can select a live DMA buffer.
+    const uintptr_t desc = event_data ? event_data->tx_eof_desc_addr : 0;
+    const bool repeated = desc && desc == lcd.previous_eof;
+    lcd.previous_eof = desc;
+    if (repeated || dt >= 2 * lcd.bounce_us) {
+        if (dt > lcd.eof_dt_max_us) lcd.eof_dt_max_us = dt;
+        lcd_finish_frame_from_isr(repeated ? LCD_FINISH_REPEAT : LCD_FINISH_GAP);
+        return false;
+    }
+#else
+    (void)event_data;
+#endif
 
     // 一个 bounce 完成即表示这 8 行已被 LCD 取走。供数线程始终领先两个
     // bounce，lines_fed 不能代表扫描进度，这里可以。
@@ -550,6 +603,12 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
     }
     lcd.eof_work_sum_us += work;
     lcd.eof_work_n += 1;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    if (work >= lcd.bounce_us) {
+        lcd_finish_frame_from_isr(LCD_FINISH_REFILL);
+        return awoken;
+    }
+#endif
 
     // 正常帧由 VSYNC 结束；只有 VSYNC 丢失时才按扫描行数兜底。阈值必须晚于
     // 一整帧，否则会在末行扫完前停掉 LCD，末尾几条门极永远得不到驱动。
@@ -561,6 +620,29 @@ static IRAM_ATTR bool lcd_rgb_panel_eof_handler(
         lcd_finish_frame_from_isr(LCD_FINISH_NO_VSYNC);
     }
     return awoken;
+}
+
+// S31 的射频处理在核 0。只在初始化时切核，让 DMA 和帧结束中断同核同级串行执行。
+// S31 radio work runs on core 0. Switch cores only at setup and serialize both IRQs at one level.
+static void register_scan_interrupts(void* arg) {
+    esp_err_t* result = arg;
+    int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    flags |= ESP_INTR_FLAG_LEVEL3;
+#else
+    flags |= ESP_INTR_FLAG_LOWMED;
+#endif
+    *result = esp_intr_alloc_intrstatus(LCD_PERIPH_PANEL.irq_id, flags,
+        (uint32_t)lcd_ll_get_interrupt_status_reg(lcd.hal.dev), PANEL_EVENTS,
+        lcd_isr_vsync, NULL, &lcd.panel_intr);
+    if (*result != ESP_OK) return;
+    gdma_tx_event_callbacks_t cbs = { .on_trans_eof = lcd_rgb_panel_eof_handler };
+    *result = gdma_register_tx_event_callbacks(lcd.dma_chan, &cbs, NULL);
+    if (*result != ESP_OK) {
+        esp_intr_free(lcd.panel_intr);
+        return;
+    }
+    *result = esp_intr_enable(lcd.panel_intr);
 }
 
 static esp_err_t init_dma_trans_link() {
@@ -582,6 +664,9 @@ static esp_err_t init_dma_trans_link() {
 
     // alloc DMA channel and connect to LCD peripheral
     gdma_channel_alloc_config_t dma_chan_config = {
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+        .intr_priority = 3,
+#endif
 #if CONFIG_LCD_RGB_ISR_IRAM_SAFE
         .flags.isr_cache_safe = true,
 #endif
@@ -619,14 +704,25 @@ static esp_err_t init_dma_trans_link() {
     ESP_RETURN_ON_ERROR(gdma_set_transfer_ability(lcd.dma_chan, &ability), TAG, "dma setup error");
 #endif
 
-    gdma_tx_event_callbacks_t cbs = {
-        .on_trans_eof = lcd_rgb_panel_eof_handler,
-    };
-    ESP_RETURN_ON_ERROR(
-        gdma_register_tx_event_callbacks(lcd.dma_chan, &cbs, NULL), TAG, "dma setup error"
-    );
-
-    return ESP_OK;
+    esp_err_t result = ESP_FAIL;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    int group;
+    ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(lcd.dma_chan, &group, &lcd.dma_channel),
+                        TAG, "dma setup error");
+    lcd.dma_dev = AXI_DMA_LL_GET_HW(group - GDMA_LL_AXI_GROUP_START_ID);
+    ESP_RETURN_ON_FALSE(lcd.dma_dev, ESP_ERR_INVALID_STATE, TAG, "dma setup error");
+    lcd.frame_finishing = true;
+#if !CONFIG_FREERTOS_UNICORE
+    ESP_RETURN_ON_ERROR(esp_ipc_call_blocking(1, register_scan_interrupts, &result),
+                        TAG, "install interrupt failed");
+#else
+    register_scan_interrupts(&result);
+#endif
+    scan_interrupts(false);
+#else
+    register_scan_interrupts(&result);
+#endif
+    return result;
 }
 
 void deinit_dma_trans_link() {
@@ -883,24 +979,6 @@ static esp_err_t init_lcd_peripheral() {
 #endif
     ESP_RETURN_ON_ERROR(ret, TAG, "set source clock failed");
 
-    // install interrupt service, (LCD peripheral shares the interrupt source with Camera by
-    // different mask)
-    int flags = ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_INTRDISABLED | ESP_INTR_FLAG_SHARED
-                | ESP_INTR_FLAG_LOWMED;
-
-    int source = LCD_PERIPH_PANEL.irq_id;
-    uint32_t status = (uint32_t)lcd_ll_get_interrupt_status_reg(lcd.hal.dev);
-    ret = esp_intr_alloc_intrstatus(
-        source, flags, status, LCD_LL_EVENT_VSYNC_END, lcd_isr_vsync, NULL, &lcd.vsync_intr
-    );
-    ESP_RETURN_ON_ERROR(ret, TAG, "install interrupt failed");
-
-    status = (uint32_t)lcd_ll_get_interrupt_status_reg(lcd.hal.dev);
-    ret = esp_intr_alloc_intrstatus(
-        source, flags, status, LCD_LL_EVENT_TRANS_DONE, lcd_isr_vsync, NULL, &lcd.done_intr
-    );
-    ESP_RETURN_ON_ERROR(ret, TAG, "install interrupt failed");
-
     lcd_ll_fifo_reset(lcd.hal.dev);
     lcd_ll_reset(lcd.hal.dev);
 #if defined(CONFIG_IDF_TARGET_ESP32S31)
@@ -944,21 +1022,17 @@ static esp_err_t init_lcd_peripheral() {
     // send next frame automatically in stream mode
     lcd_ll_enable_auto_next_frame(lcd.hal.dev, false);
 
-    lcd_ll_enable_interrupt(lcd.hal.dev, LCD_LL_EVENT_VSYNC_END, true);
-    lcd_ll_enable_interrupt(lcd.hal.dev, LCD_LL_EVENT_TRANS_DONE, true);
-
-    // enable intr
-    esp_intr_enable(lcd.vsync_intr);
-    esp_intr_enable(lcd.done_intr);
+#if !defined(CONFIG_IDF_TARGET_ESP32S31)
+    lcd_ll_enable_interrupt(lcd.hal.dev, PANEL_EVENTS, true);
+#endif
     return ret;
 }
 
 static void deinit_lcd_peripheral() {
     // disable and free interrupts
-    esp_intr_disable(lcd.vsync_intr);
-    esp_intr_disable(lcd.done_intr);
-    esp_intr_free(lcd.vsync_intr);
-    esp_intr_free(lcd.done_intr);
+    lcd_ll_enable_interrupt(lcd.hal.dev, PANEL_EVENTS, false);
+    esp_intr_disable(lcd.panel_intr);
+    esp_intr_free(lcd.panel_intr);
 
     lcd_ll_fifo_reset(lcd.hal.dev);
     lcd_ll_reset(lcd.hal.dev);
@@ -1039,6 +1113,10 @@ static void rebuild_line_geometry(int pclk_mhz) {
     const LcdLineTiming_t* t = &lcd.config.line;
     const int end = t->line_end > 0 ? t->line_end : 4;
     lcd.line_cycles = lcd.lcd_res_h + t->le_high_time + t->line_front_porch + end;
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    const int64_t hz = lcd.config.pixel_clock;
+    lcd.bounce_us = (int)(((int64_t)lcd.line_cycles * BOUNCE_BUF_LINES * 1000000 + hz - 1) / hz);
+#endif
     lcd.line_time_01us = (lcd.line_cycles * 10 + pclk_mhz / 2) / pclk_mhz;
     if (lcd.line_time_01us < 1) lcd.line_time_01us = 1;
     lcd.line_length_us = (lcd.line_time_01us + 9) / 10;
@@ -1221,9 +1299,16 @@ void IRAM_ATTR epd_lcd_start_frame() {
     lcd_ll_set_hsync_position(lcd.hal.dev, 1);
 
     // reset FIFO of DMA and LCD, incase there remains old frame data
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    scan_interrupts(false);
+#endif
     gdma_reset(lcd.dma_chan);
     lcd_ll_stop(lcd.hal.dev);
     lcd_ll_fifo_reset(lcd.hal.dev);
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    axi_dma_ll_tx_clear_interrupt_status(lcd.dma_dev, lcd.dma_channel, GDMA_LL_EVENT_TX_EOF);
+    lcd.previous_eof = 0;
+#endif
     lcd_ll_enable_auto_next_frame(lcd.hal.dev, true);
 
     lcd.batches = 0;
@@ -1283,6 +1368,12 @@ void IRAM_ATTR epd_lcd_start_frame() {
     esp_rom_delay_us(lcd.ckv_high_time / 10);
 
     // start LCD engine
+#if defined(CONFIG_IDF_TARGET_ESP32S31)
+    // 预填和门极启动期间保持屏蔽，丢弃上一相残留的面板事件。
+    // Keep both IRQs masked through prefill and gate startup. Discard stale panel events.
+    lcd_ll_clear_interrupt_status(lcd.hal.dev, PANEL_EVENTS);
+    scan_interrupts(true);
+#endif
     lcd.frame_t0_us = esp_timer_get_time();
     lcd_ll_start(lcd.hal.dev);
 

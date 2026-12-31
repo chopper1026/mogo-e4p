@@ -433,6 +433,15 @@ static void display_power_recovered(enum EpdDrawError result) {
     }
 }
 
+// 清白和重画都成功才有可信基准。任一步失败均保留下一次整屏重建。
+// Trust the baseline only after both clear and redraw succeed. Retry either failure as a full rebuild.
+static enum EpdDrawError rebuild_from_white(EpdiyHighlevelState* hl, enum EpdDrawMode mode, int cycles) {
+    enum EpdDrawError result = epd_clear_area_cycles_checked(epd_full_screen(), cycles, 15);
+    if (result == EPD_DRAW_SUCCESS) result = epd_hl_update_screen_from_white(hl, mode, 25);
+    if (result != EPD_DRAW_SUCCESS) s_main_fault = s_full_refresh_requested = true;
+    return result;
+}
+
 static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError error) {
     // 扫描失败后光学状态未知，必须从白底重建，不能复用半途图的 back。
     // A failed scan leaves unknown optical state; rebuild from white instead of reusing an intermediate back.
@@ -451,9 +460,8 @@ static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError
                                  s_bulk_io, s_power_fault, s_main_fault, "power_not_ready");
         return DISPLAY_DRAW_POWER_NOT_READY;
     }
-    epd_clear();
     epd_hl_waveform(hl, &E0470_WAVEFORM);
-    enum EpdDrawError result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+    enum EpdDrawError result = rebuild_from_white(hl, MODE_GC16, 3);
     s_main_fault = result != EPD_DRAW_SUCCESS;
     if (result == EPD_DRAW_SUCCESS) {
         display_power_recovered(result);
@@ -939,15 +947,7 @@ static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* 
         // Use GL16 after the single clear: unlike GC16 it does not blacken white-to-white pixels.
         const enum EpdDrawMode mode = single_clear ? MODE_GL16 : MODE_GC16;
         use_scan_for(waveform, mode);
-        if (single_clear || clear == FULL_CLEAR_STANDARD) {
-            // 清白必须确认完整，不重试也不把半清白画面当作白底。
-            // Require the clear to finish; do not retry or treat an interrupted clear as a white baseline.
-            result = epd_clear_area_cycles_checked(epd_full_screen(), single_clear ? 1 : 3, 15);
-        } else {
-            epd_clear();
-            result = EPD_DRAW_SUCCESS;
-        }
-        if (result == EPD_DRAW_SUCCESS) result = epd_hl_update_screen_from_white(hl, mode, 25);
+        result = rebuild_from_white(hl, mode, single_clear ? 1 : 3);
         s_page_refreshes = 0;
         if (result == EPD_DRAW_SUCCESS) {
             s_main_fault = false;
@@ -1069,8 +1069,7 @@ static enum EpdDrawError recover_water_turn(EpdiyHighlevelState* hl, enum EpdDra
         pclk_fallback_on_underrun_unlocked();
     }
     use_scan_for(&E0470_WAVEFORM, MODE_GC16);
-    epd_clear();
-    enum EpdDrawError recovered = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+    enum EpdDrawError recovered = rebuild_from_white(hl, MODE_GC16, 3);
 
     if (recovered == EPD_DRAW_SUCCESS) {
         display_power_recovered(recovered);
@@ -1141,8 +1140,7 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
                                      s_bulk_io, s_power_fault, s_main_fault, "power_not_ready");
             return;
         }
-        epd_clear();
-        recovered = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+        recovered = rebuild_from_white(hl, MODE_GC16, 3);
     }
 
     s_main_fault = recovered != EPD_DRAW_SUCCESS;

@@ -1166,6 +1166,22 @@ int main(void) {
         assert(clocks == 1 && safe_clock == DISPLAY_PCLK_SAFE_MHZ && display_pclk_mhz() == DISPLAY_PCLK_SAFE_MHZ);
         assert(powerons == 1 && clears == 1 && prefill == (bulk ? DISPLAY_PREFILL_BULK_IO_LINES : DISPLAY_PREFILL_NORMAL_LINES));
     }
+    // 欠载后清白也可能中断。下次输出须先重建，不能提前确认白底。
+    // Recovery clearing can also fail. Require a rebuild on the next output before trusting white.
+    {
+        int prior_draws = draws;
+        uint32_t prior_full = display_full_refresh_count();
+        memset(back, 0x55, FB_BYTES);
+        next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(draws == prior_draws && display_full_refresh_count() == prior_full);
+        assert(back[0] == 0x55 && !memcmp(front, target, FB_BYTES));
+        next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+        assert(update_display_fast_page(&hl) == EPD_DRAW_INCOMPLETE_FRAME);
+        assert(draws == prior_draws && display_full_refresh_count() == prior_full);
+        assert(update_display_fast_page(&hl) == EPD_DRAW_SUCCESS);
+        assert(white_baseline && draws == prior_draws + 1 && display_full_refresh_count() == prior_full + 1);
+    }
     // 缺波形直接沿用 GL16；扫描中断则从白底重建整屏目标，不把半途像素当作已完成。
     // Missing phases use GL16; an interrupted scan rebuilds the target from white.
     display_set_bulk_io(false);
@@ -1185,6 +1201,15 @@ int main(void) {
     assert(update_display_water_turn(&hl, (EpdRect){0, 0, 16, 16}, E0470_TURN_RTL) == EPD_DRAW_SUCCESS);
     assert(water_calls == 2 && clears == 1 && white_baseline && correct_target_at_draw);
     assert(last_mode == MODE_GC16 && !memcmp(back, target, FB_BYTES));
+    // 水波纹清白失败也必须阻止下一次差分。/ A failed ripple clear must also block the next differential.
+    memset(back, 0x55, FB_BYTES);
+    water_result = EPD_DRAW_EMPTY_LINE_QUEUE;
+    next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+    assert(update_display_water_turn(&hl, (EpdRect){0, 0, 16, 16}, E0470_TURN_RTL) == EPD_DRAW_INCOMPLETE_FRAME);
+    assert(water_calls == 3 && clears == 2 && draws == 2 && back[0] == 0x55);
+    assert(update_display_fast_page(&hl) == EPD_DRAW_SUCCESS);
+    assert(clears == 3 && draws == 3 && white_baseline && !memcmp(back, target, FB_BYTES));
+    water_result = EPD_DRAW_OTHER_ERROR;
     memcpy(front,target,FB_BYTES);memset(back,0x55,FB_BYTES);draws=clears=full_draws=0;
     // 阅读全刷与 rc90 一致：一轮原表 GC16，不先 epd_clear，也不追加白底文字输出。
     // Reader full refresh matches rc90: one original-table GC16 output, without epd_clear or a white-baseline text pass.

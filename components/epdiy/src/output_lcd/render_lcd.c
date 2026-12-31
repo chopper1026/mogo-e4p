@@ -72,13 +72,16 @@ retrieve_line_isr(RenderContext_t* ctx, uint8_t* buf) {
 }
 
 /// start the next frame in the current update cycle
-static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
+static void IRAM_ATTR handle_lcd_frame_done(void* payload, bool incomplete) {
+    RenderContext_t* ctx = payload;
     epd_lcd_frame_done_cb(NULL, NULL);
     epd_lcd_line_source_cb(NULL, NULL);
 
     // 扫描先于供数结束时解除生产者等待，禁止残留行进入下一相位。
     // Release producers if scan ends before consumption; never carry stale lines into the next phase.
-    if (ctx->lines_consumed < ctx->lines_total) {
+    // 末行已出队也可能失步，必须在唤醒任务前锁存故障时间。
+    // DMA can lose sync after the last dequeue. Timestamp the fault before waking the task.
+    if (incomplete || ctx->lines_consumed < ctx->lines_total) {
         note_feed_fault(ctx, EPD_FEED_SHORT, -1);
     }
     ctx->frame_ended = true;
@@ -94,7 +97,7 @@ void lcd_do_update(RenderContext_t* ctx) {
     epd_set_scan_mode(true, direct_pins);
 
     for (uint8_t k = 0; k < ctx->cycle_frames; k++) {
-        epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
+        epd_lcd_frame_done_cb(handle_lcd_frame_done, ctx);
         prepare_context_for_next_frame(ctx);
         ctx->frame_ended = false;
 
@@ -189,6 +192,7 @@ static void push_pixels_populate_line(RenderContext_t* ctx, int color) {
 }
 
 enum EpdDrawError epd_push_pixels_lcd(RenderContext_t* ctx, short time, int color) {
+    (void)time;
     ctx->current_frame = 0;
     ctx->lines_total = ctx->display_height;
     ctx->lines_consumed = 0;
@@ -196,7 +200,7 @@ enum EpdDrawError epd_push_pixels_lcd(RenderContext_t* ctx, short time, int colo
     assert(ctx->static_line_buffer != NULL);
 
     push_pixels_populate_line(ctx, color);
-    epd_lcd_frame_done_cb((frame_done_func_t)handle_lcd_frame_done, ctx);
+    epd_lcd_frame_done_cb(handle_lcd_frame_done, ctx);
     epd_lcd_line_source_cb((line_cb_func_t)&push_pixels_isr, ctx);
 
     epd_set_mode(1);

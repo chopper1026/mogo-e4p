@@ -6,7 +6,8 @@
 #include <stdint.h>
 
 typedef bool (*line_cb_func_t)(void*, uint8_t*);
-typedef void (*frame_done_func_t)(void*);
+/// 帧结束时同步传递扫描故障，供调用方锁存首错时间。/ Pass scan failure at completion to timestamp the first fault.
+typedef void (*frame_done_func_t)(void* payload, bool incomplete);
 
 void epd_lcd_frame_done_cb(frame_done_func_t, void* payload);
 void epd_lcd_line_source_cb(line_cb_func_t, void* payload);
