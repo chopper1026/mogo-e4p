@@ -143,7 +143,11 @@ static bool update(reader_selection_t *s, const char *text, size_t length,
     if (end > length || start >= end) return false;
     size_t n = reader_selection_utf8(text + start, end - start);
     if (!n) return false;
-    s->dict_eligible = (end - start <= READER_SELECTION_BYTES && n <= READER_SELECTION_SCALARS);
+    // 翻页后只移动可见端点，不把页首尾误当作另一端。/ Keep off-page endpoints pinned to their source bytes.
+    if (!s->before) s->start = start;
+    if (!s->after) s->end = end;
+    s->dict_eligible = !s->before && !s->after &&
+        end - start <= READER_SELECTION_BYTES && n <= READER_SELECTION_SCALARS;
     if (s->dict_eligible) {
         memcpy(s->query, text + start, end - start);
         s->query[end - start] = 0;
@@ -219,9 +223,9 @@ bool reader_selection_move(reader_selection_t *s, const char *text, size_t lengt
 bool reader_selection_range(const reader_selection_t *s, const book_layout_glyph_t *g,
     size_t count, uint32_t *start, uint32_t *end) {
     if (!s || !s->active || !g || s->anchor >= count || s->focus >= count) return false;
-    size_t lo = s->anchor < s->focus ? s->anchor : s->focus;
-    size_t hi = s->anchor > s->focus ? s->anchor : s->focus;
-    *start = g[lo].start; *end = g[hi].start + g[hi].length; return true;
+    *start = s->start;
+    *end = s->end;
+    return s->start < s->end;
 }
 bool reader_selection_hit_byte(const book_layout_glyph_t *g, size_t count, int x, int y, uint32_t *byte_off) {
     if (!g || !count) return false;
@@ -233,7 +237,7 @@ bool reader_selection_hit_byte(const book_layout_glyph_t *g, size_t count, int x
 bool reader_selection_select_range(reader_selection_t *s, const char *text, size_t length,
     const book_layout_glyph_t *g, size_t count, size_t page, uint32_t generation,
     uint32_t start_byte, uint32_t end_byte) {
-    if (!s || !text || !g || !count || start_byte >= end_byte) return false;
+    if (!s || !text || !g || !count || start_byte >= end_byte || end_byte > length) return false;
     size_t lo = SIZE_MAX, hi = SIZE_MAX;
     for (size_t i = 0; i < count; ++i) {
         uint32_t gs = g[i].start, ge = gs + g[i].length;
@@ -243,10 +247,21 @@ bool reader_selection_select_range(reader_selection_t *s, const char *text, size
         }
     }
     if (lo == SIZE_MAX) return false;
-    *s = (reader_selection_t){.active = true, .dragging = false, .anchor = lo, .focus = hi,
-        .generation = generation, .page = page};
-    if (update(s, text, length, g, count)) return true;
-    reader_selection_cancel(s);
-    return false;
+    reader_selection_t next = {.active = true, .anchor = lo, .focus = hi,
+        .generation = generation, .page = page, .start = start_byte, .end = end_byte,
+        .before = start_byte < g[0].start, .after = end_byte > g[count-1].start + g[count-1].length};
+    if (!update(&next, text, length, g, count)) return false;
+    *s = next;
+    return true;
+}
+bool reader_selection_turn(reader_selection_t *s, const char *text, size_t length,
+    const book_layout_glyph_t *g, size_t count, size_t page, uint32_t generation) {
+    if (!s || !s->active || s->dragging || !g || !count || s->start >= s->end ||
+        (page > s->page ? page - s->page : s->page - page) != 1) return false;
+    uint32_t start = s->start, end = s->end;
+    // 首次越界只选相邻一字，往返翻页不扩大已选范围。/ Add one glyph on first crossing, preserving both ends on return.
+    if (page > s->page && g[0].start >= end) end = g[0].start + g[0].length;
+    if (page < s->page && g[count-1].start + g[count-1].length <= start) start = g[count-1].start;
+    return reader_selection_select_range(s, text, length, g, count, page, generation, start, end);
 }
 void reader_selection_cancel(reader_selection_t *s) { if (s) memset(s, 0, sizeof(*s)); }

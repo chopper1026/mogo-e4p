@@ -1,7 +1,13 @@
 # 阅读字典 / Reader Dictionary
 
-在阅读正文上长按约半秒选中一个字，继续拖动可选词语，松手打开释义卡片。长按选区两端的圆点可调整范围。卡片显示在上半屏或下半屏；点「关闭」、卡片外的正文、翻页手势或翻页键先关闭卡片，本次操作不翻书。目录从底部工具栏的「目录」进入，正文和留白长按均不再打开目录。
-Hold body text for about half a second, drag to select a phrase, then release to look it up. Hold either endpoint to adjust the range. Close, an outside tap or a turn action dismisses the sheet without turning the book. Use the toolbar for the TOC; body and blank holds no longer open it.
+在 TF 卡书籍中长按正文约半秒，拖动选字。松手后可直接拖动两端的圆点，也可以长按目标字调整。段落跨页时，在圆点以外滑动正文或按翻页键，再拖动新页上的圆点，最后点「划线」保存为一条。可往回翻调整另一端。选区限同一章，超长章节限当前切片。
+In a TF card book, hold text for about half a second and drag. After lifting, drag either dot directly or hold a target character. Swipe the body away from the dots or use a page key to continue a paragraph. Adjust the visible dot, turn back to adjust the other end if needed, then tap Highlight to save one range. Stay in the same chapter and, for sliced chapters, the same slice.
+
+首次向后翻到新页会选到页首第一个字，向前翻则选到上一页末字。往返查看已选页面不改变范围。遇到章界、切片边界、纯图片页或缺少可用字格的页面，留在原页。轻点菜单和圆点以外的正文取消草稿。长按已存划线，点「重新划线」后可翻页找端点，拖动圆点松手即更新。划线位置保留完整区间，列表和导出所用的原文摘录仍以 4096 个 UTF-8 字节为限。
+Turning forward extends to the first glyph of a new page, turning backward to the last. Revisiting a selected page preserves both endpoints. Chapter and slice boundaries, image-only pages and missing glyph maps leave the draft on its current page. Tap outside the menu and handles to cancel. To edit a saved highlight, hold it, choose Re-highlight, turn to the desired endpoint and drag. Release saves the change. The full range is retained, with a 4096-byte UTF-8 limit on the stored quote used for lists and exports.
+
+同页短词可点「查词」打开释义卡片。仅支持查词的书籍松手直接打开卡片。卡片显示在上半屏或下半屏；点「关闭」、卡片外的正文、翻页手势或翻页键先关闭卡片，本次操作不翻书。目录从底部工具栏的「目录」进入，正文和留白长按均不再打开目录。
+Choose Lookup for a short single-page selection. Lookup-only books open the sheet on release. Close, an outside tap or a turn action dismisses the sheet without turning the book. Use the toolbar for the TOC; body and blank holds no longer open it.
 
 关闭卡片回到纯文字页时，整屏做一次归一化刷新，使覆盖区与其余正文墨度一致；有阅读背景时保留背景灰阶。插图页保留图片刷新路径。端点拖动中只做跟手刷新，取消后抬手再归一。
 Closing a sheet onto text normalizes the whole screen to equalize the covered and uncovered text, preserving reading-background grays. Illustration pages retain their image output. Endpoint drags use live updates and normalize after release if cancelled.
@@ -28,8 +34,8 @@ Read-only lookup prefers the manual file, falling back to legacy installed and p
 英文为独立 ZIP，将其中 `dictionaries` 文件合并到 TF 卡已有同名目录；不要覆盖或重装中文包。`english-zh.mgdict` 为英汉，`english-en.mgdict` 为英英。两文件按模式独立打开，不读取旧安装目录。按英文 ZIP 解压大小另行预留空间。
 The standalone English ZIP merges into the existing `dictionaries` directory without replacing the Chinese package. `english-zh.mgdict` and `english-en.mgdict` are independently opened; neither uses legacy paths. Reserve space for the decompressed archive.
 
-支持 TXT、EPUB 和已支持的传统 MOBI 的可选择正文；图片、章节装饰题头、页眉页脚及跨页选词不在选区内。每次最多32个 Unicode 标量、128个 UTF-8 字节。极密页面超过2048个字格，或字格表分配/绘制失败时，本页拒绝选字并提示；调整字号后可重试。用户阅读字体本身缺字时须更换覆盖这些字的字体，词库数量不能证明字体覆盖。
-Selection covers text in TXT, EPUB and supported traditional MOBI, excluding pictures, decorative chapter headers, chrome and cross-page ranges. A range is capped at 32 Unicode scalars/128 UTF-8 bytes. Pages exceeding 2048 glyph cells or failing map allocation/drawing refuse selection explicitly. Dictionary coverage does not establish font coverage.
+支持 TXT、EPUB 和已支持的传统 MOBI 的可选择正文；图片、章节装饰题头和页眉页脚不可选。查词限同页，最多 32 个 Unicode 标量、128 个 UTF-8 字节。极密页面超过2048个字格，或字格表分配/绘制失败时，本页拒绝选字并提示；调整字号后可重试。用户阅读字体本身缺字时须更换覆盖这些字的字体，词库数量不能证明字体覆盖。
+Selection covers text in TXT, EPUB and supported traditional MOBI, excluding pictures, decorative chapter headers and chrome. Lookups stay on one page and are capped at 32 Unicode scalars/128 UTF-8 bytes. Pages exceeding 2048 glyph cells or failing map allocation/drawing refuse selection explicitly. Dictionary coverage does not establish font coverage.
 
 ## 官网交付 / Website Delivery
 

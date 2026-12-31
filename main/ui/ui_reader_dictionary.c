@@ -87,18 +87,10 @@ EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb, const reader_selection_t 
     }
     const book_layout_glyph_t *ends[] = {&g[first_glyph], &g[last_glyph]};
     int handle_x[2], handle_y[2];
-    if (!vertical) {
-        handle_x[0] = ends[0]->x;
-        handle_x[1] = ends[1]->x + ends[1]->width;
-        handle_y[0] = ends[0]->y + ends[0]->height + 10;
-        handle_y[1] = ends[1]->y + ends[1]->height + 10;
-    } else {
-        int lx0 = ends[0]->x >= 6 ? ends[0]->x - 4 : ends[0]->x + ends[0]->width + 3;
-        int lx1 = ends[1]->x >= 6 ? ends[1]->x - 4 : ends[1]->x + ends[1]->width + 3;
-        handle_x[0] = lx0; handle_y[0] = ends[0]->y - 6;
-        handle_x[1] = lx1; handle_y[1] = ends[1]->y + ends[1]->height + 6;
-    }
+    const bool visible[] = {!s->before, !s->after};
     for (int i = 0; i < 2; ++i) {
+        if (!visible[i]) continue;
+        ui_reader_handle_center(ends[i], vertical, i == 1, &handle_x[i], &handle_y[i]);
         if (handle_x[i] - 7 < box.x) box.x = handle_x[i] - 7;
         if (handle_y[i] - 7 < box.y) box.y = handle_y[i] - 7;
         if (handle_y[i] + 8 > bottom) bottom = handle_y[i] + 8;
@@ -115,7 +107,7 @@ EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb, const reader_selection_t 
                 memset(covered + spans[i].x0, 1, (size_t)(spans[i].x1 - spans[i].x0));
             }
         }
-        for (int i = 0; i < 2; ++i) for (int x = handle_x[i] - 7; x <= handle_x[i] + 7; ++x)
+        for (int i = 0; i < 2; ++i) if (visible[i]) for (int x = handle_x[i] - 7; x <= handle_x[i] + 7; ++x)
             if (x >= 0 && x < width &&
                 (x - handle_x[i]) * (x - handle_x[i]) + (y - handle_y[i]) * (y - handle_y[i]) <= 49)
                 covered[x] = 1;

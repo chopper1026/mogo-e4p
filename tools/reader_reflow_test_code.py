@@ -44,6 +44,8 @@ def turn_transaction_code(*, mock_slices=False):
                       if line.startswith(("#define RE_CHAPTER_FROM(", "#define RE_CHAPTER_THROUGH("))) + "\n"
     if not mock_slices:
         code += "static bool book_layout_slice_info(uint32_t *i,uint32_t *n,uint32_t *t){(void)i;(void)n;(void)t;return false;}\n"
+    code += "static bool dictionary_can_turn(void){return false;}\n"
+    code += "static reader_step_result_t dictionary_turn_step(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(false);return READER_STEP_REFUSED;}\n"
     code += "static reader_jump_origin_t s_turn_origin;\n"
     code += function("reader_turn_restore", book) + "\n"
     return code + function("reader_controller_turn", controller) + "\n"

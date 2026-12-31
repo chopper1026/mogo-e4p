@@ -49,8 +49,10 @@ static EpdRect dictionary_union(EpdRect a, EpdRect b) {
     if (b.y < a.y) a.y = b.y;
     a.width = right - a.x; a.height = bottom - a.y; return a;
 }
-static bool dictionary_handle(reader_selection_ui_t *state,const book_layout_glyph_t *g,
+bool reader_selection_ui_capture(const reader_selection_ui_t *state,const book_layout_glyph_t *g,
     size_t count,int x,int y,bool *first) {
+    if (state->selection->dragging || (!*state->rehighlight && state->menu->mode != UI_HL_MENU_SELECT) ||
+        ui_reader_highlight_menu_hit(state->menu,x,y) != UI_HL_ACTION_NONE) return false;
     return reader_view_selection_handle(state->selection,g,count,x,y,first);
 }
 static void highlight_open_menu(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
@@ -60,6 +62,17 @@ static void highlight_open_menu(reader_selection_ui_t *state,const reader_select
     (void)ui_reader_highlight_menu_layout(state->menu, mode, hooks->card_book(),
                                           state->selection->dict_eligible, has_note,
                                           bounds, frame->width, frame->height, 48);
+}
+bool reader_selection_ui_turn(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
+    const reader_selection_ui_hooks_t *hooks) {
+    if (state->chapter != frame->chapter || !frame->reading || frame->blocked ||
+        (!*state->rehighlight && state->menu->mode != UI_HL_MENU_SELECT)) return false;
+    size_t count = 0;
+    const book_layout_glyph_t *g = book_layout_glyphs(frame->page,&count);
+    if (!reader_selection_turn(state->selection,frame->text,frame->len,g,count,frame->page,book_layout_generation()))
+        return false;
+    if (!*state->rehighlight) highlight_open_menu(state,frame,hooks,UI_HL_MENU_SELECT,g,count);
+    return true;
 }
 static void highlight_open_dictionary(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
     const reader_selection_ui_hooks_t *hooks,const book_layout_glyph_t *g,size_t count) {
@@ -82,7 +95,7 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
     *handled = true;
     size_t count = 0;
     const book_layout_glyph_t *g = book_layout_glyphs(frame->page, &count);
-    if (active && (state->selection->generation != book_layout_generation() ||
+    if (active && (state->chapter != frame->chapter || frame->stale() || state->selection->generation != book_layout_generation() ||
         state->selection->page != frame->page || !g)) return dictionary_dismiss(state,hooks);
     const bool vertical = book_layout_vertical();
     if (ev->type == UI_GESTURE_CANCEL) {
@@ -99,31 +112,55 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
         !state->selection->dragging &&
         (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R ||
          ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) return dictionary_dismiss(state,hooks);
-    if (ev->type == UI_GESTURE_PRESS && active && *state->rehighlight && !state->selection->dragging) {
+    if (active && (ev->type == UI_GESTURE_PRESS || ev->type == UI_GESTURE_LONG_PRESS)) {
         bool first = false;
-        if (dictionary_handle(state,g, count, ev->x0, ev->y0, &first)) {
-            if (first) { size_t at = state->selection->anchor; state->selection->anchor = state->selection->focus; state->selection->focus = at; }
-            state->selection->dragging = true;
-            state->selection->extend_word = false;
-            state->feedback_ms = ctx->now_ms;
+        reader_selection_t *s = state->selection;
+        bool handle = reader_selection_ui_capture(state,g,count,ev->x0,ev->y0,&first);
+        if (!handle && ev->type == UI_GESTURE_LONG_PRESS && !s->dragging &&
+            ui_reader_highlight_menu_hit(state->menu,ev->x0,ev->y0) == UI_HL_ACTION_NONE)
+            handle = reader_view_selection_handle(s,g,count,ev->x0,ev->y0,&first);
+        state->grab_x = state->grab_y = 0;
+        if (!handle) {
+            // 也可直接长按目标字，续选或回缩最近的可见端点。
+            // Holding a target glyph also extends or shrinks the nearest visible endpoint.
+            uint32_t at;
+            if (ev->type != UI_GESTURE_LONG_PRESS || state->menu->mode != UI_HL_MENU_SELECT ||
+                ui_reader_highlight_menu_hit(state->menu,ev->x0,ev->y0) != UI_HL_ACTION_NONE ||
+                !reader_selection_hit_byte(g,count,ev->x0,ev->y0,&at)) return APP_REDRAW_NONE;
+            bool move_start = !s->before && (s->after || at < s->start + (s->end - s->start) / 2);
+            first = move_start == (s->anchor <= s->focus);
+            if (s->before && s->after) {
+                // 中间页没有可见端点，长按可把终点收回本页。/ On an interior page, bring the end back to the held glyph.
+                if (!reader_selection_select_range(s,frame->text,frame->len,g,count,s->page,s->generation,
+                                                   s->start,g[count-1].start + g[count-1].length))
+                    return APP_REDRAW_NONE;
+            }
         }
-        return APP_REDRAW_NONE;
+        if (first) { size_t at = s->anchor; s->anchor = s->focus; s->focus = at; }
+        s->dragging = true;
+        s->extend_word = false;
+        if (handle) {
+            const book_layout_glyph_t *cell = &g[s->focus];
+            state->grab_x = cell->x + cell->width / 2 - ev->x0;
+            state->grab_y = cell->y + cell->height / 2 - ev->y0;
+        } else {
+            (void)reader_selection_move(s,frame->text,frame->len,g,count,ev->x0,ev->y0);
+        }
+        state->feedback_ms = ctx->now_ms;
+        if (*state->rehighlight) return APP_REDRAW_NONE;
+        // 抓住圆点时正文未变，只刷新菜单、箭头和阴影。/ A handle grab leaves the text intact. Refresh only the menu, caret and shadow.
+        EpdRect box = state->menu->box;
+        *area = handle && state->menu->mode != UI_HL_MENU_NONE
+            ? (EpdRect){box.x,box.y-8,box.width+2,box.height+16}
+            : (EpdRect){0,0,frame->width,frame->height};
+        reader_dictionary_cancel();
+        *state->dictionary = (ui_reader_dictionary_t){0};
+        *state->menu = (ui_reader_highlight_menu_t){0};
+        hooks->render(ctx, ctx->fb);
+        *state->feedback = true; return APP_REDRAW_AREA;
     }
     if (ev->type == UI_GESTURE_LONG_PRESS) {
-        if (active && (state->dictionary->open || state->menu->mode != UI_HL_MENU_NONE || *state->rehighlight)) {
-            bool first = false;
-            if (!dictionary_handle(state,g, count, ev->x0, ev->y0, &first)) return APP_REDRAW_NONE;
-            if (first) { size_t at = state->selection->anchor; state->selection->anchor = state->selection->focus; state->selection->focus = at; }
-            reader_dictionary_cancel();
-            state->dictionary->open = false;
-            *state->menu = (ui_reader_highlight_menu_t){0};
-            state->selection->dragging = true;
-            state->selection->extend_word = false;
-            state->feedback_ms = ctx->now_ms;
-            // 当前接触只能区域绘制；先重绘原页，再恢复选区。/ Active contacts use area output; restore the base page and then its selection.
-            hooks->render(ctx, ctx->fb); *area = (EpdRect){0,0,frame->width,frame->height};
-            *state->feedback = true; return APP_REDRAW_AREA;
-        }
+        state->grab_x = state->grab_y = 0;
         hooks->invalidate_locked();
         if (!g) {
             *state->notice_until = ctx->now_ms + 2400;
@@ -165,7 +202,7 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
     }
     if (ev->type == UI_GESTURE_MOVE && state->selection->dragging && ctx->now_ms - state->feedback_ms >= 120) {
         reader_selection_t previous = *state->selection;
-        if (!reader_selection_move(state->selection, frame->text, frame->len, g, count, ev->x, ev->y)) return APP_REDRAW_NONE;
+        if (!reader_selection_move(state->selection, frame->text, frame->len, g, count, ev->x + state->grab_x, ev->y + state->grab_y)) return APP_REDRAW_NONE;
         EpdRect old = ui_reader_dictionary_selection_ex(ctx->fb, &previous, g, count, vertical);
         EpdRect next = ui_reader_dictionary_selection_ex(ctx->fb, state->selection, g, count, vertical);
         *area = dictionary_union(old, next); *state->feedback = true;
@@ -177,7 +214,7 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
         return APP_REDRAW_PAGE;
     }
     if (ev->type == UI_GESTURE_RELEASE && state->selection->dragging) {
-        (void)reader_selection_move(state->selection, frame->text, frame->len, g, count, ev->x, ev->y);
+        (void)reader_selection_move(state->selection, frame->text, frame->len, g, count, ev->x + state->grab_x, ev->y + state->grab_y);
         state->selection->dragging = false;
         if (*state->highlight_id && hooks->card_book() && hooks->highlights_loaded()) {
             uint32_t start = 0, end = 0, updated_id = 0;

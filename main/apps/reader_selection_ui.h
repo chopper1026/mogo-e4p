@@ -22,6 +22,7 @@ typedef struct {
     size_t history[READER_DICTIONARY_HISTORY_MAX], history_count; ///< 本次查词的分页历史 / Pagination history of the active lookup
     size_t character, chapter; ///< 逐字查词索引、选区所属章节 / Character lookup index and owning chapter
     int64_t feedback_ms; ///< 选区局部刷新的节流时刻 / Throttle timestamp for partial selection feedback
+    int grab_x, grab_y; ///< 从圆点触点换算到字格中心 / Offset from the grabbed handle to the cell center
     bool existing_hold; ///< 长按现有划线且尚未释放 / Holding an existing highlight, before release
 } reader_selection_ui_t;
 
@@ -56,6 +57,12 @@ typedef struct {
 
 /// 清空选区和菜单并取消后台查询。/ Clear selection and menu and cancel the background lookup.
 void reader_selection_ui_cancel(reader_selection_ui_t *state);
+/// 仅新选区和重新划线直接捕获圆点，菜单按钮始终优先。/ Capture handles on drafts and range edits, giving menu buttons priority.
+bool reader_selection_ui_capture(const reader_selection_ui_t *state,const book_layout_glyph_t *g,
+    size_t count,int x,int y,bool *first);
+/// 在同一正文内接管相邻页的字格和浮层。/ Adopt adjacent page glyphs and menu within the same text.
+bool reader_selection_ui_turn(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
+    const reader_selection_ui_hooks_t *hooks);
 /// 完整处理一次选区手势；只有区域反馈写入 area。/ Handle one selection gesture; write area only for partial feedback.
 app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
     const reader_selection_ui_hooks_t *hooks,app_ctx_t *ctx,const ui_gesture_event_t *event,bool *handled,EpdRect *area);

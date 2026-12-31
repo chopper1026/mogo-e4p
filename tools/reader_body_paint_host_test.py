@@ -185,7 +185,7 @@ static void reader_chrome_draw_header(uint8_t *fb,const reader_chrome_data_t *da
 static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.battery=85,.date="11-07"};}
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
-typedef struct {bool active;char query[16];} reader_selection_t;
+typedef struct {bool active;size_t page;char query[16];} reader_selection_t;
 typedef struct {struct {size_t chapter,page;} position;} reader_session_t;
 static reader_session_t s_reader_session;
 typedef struct {bool open;} ui_reader_dictionary_t;
@@ -314,11 +314,15 @@ static uint8_t *white_frame(void){
 int main(void){
     uint8_t *fb;
     fb=white_frame();s_highlights.count=1;s_highlights_loaded=true;s_highlight_active_id=9;
-    s_dictionary_selection=(reader_selection_t){.active=true,.query="fallback"};
+    s_dictionary_selection=(reader_selection_t){.active=true,.page=1,.query="fallback"};
     s_dictionary_notice_until=10;s_dictionary_view.open=true;
     draw_reader_outer(fb,1);assert(overlay_trace==1234);
     overlay_trace=0;s_highlight_menu.mode=1;
     draw_reader_outer(fb,1);assert(overlay_trace==1235);
+    // 相邻页首次绘制不可复用原页手柄和菜单。/ Suppress old handles and menu on the first draw of an adjacent page.
+    overlay_trace=0;s_dictionary_selection.page=0;
+    draw_reader_outer(fb,1);assert(overlay_trace==12);
+    s_dictionary_selection.page=1;
     overlay_trace=0;test_night=true;
     draw_reader_outer(fb,1);assert(overlay_trace==1235 && fb[100]==0);
     test_night=false;

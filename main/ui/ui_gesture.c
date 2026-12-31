@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  * 中文：单指手势状态机，页面负责解释事件与绘制。
  * English: Single-finger gesture state machine; pages interpret and draw events.
+ * 冻结修订（2026-12-31）：划线手柄需要跨行和竖排跟手，捕获后任一轴变化都派发移动。
+ * Frozen revision (2026-12-31): emit captured motion on either axis for multi-line and vertical selection handles.
  * 冻结：翻页不画按下态；普通手势沿用 ui_kit.h 阈值，短拖取消以免误翻；配置独立纵拖容差的列表可提前跟手。显式捕获的连续控件正常抬手不取消。
  * Frozen: No press decoration for turns; ordinary gestures use ui_kit.h thresholds and cancel short drags to avoid mis-turns. Lists with an explicit vertical slop may start tracking earlier. An explicitly captured continuous control receives normal release.
  * 冻结修订（2026-12-16）：为容纳指腹轻微滑移，仅阅读正文可放宽短点按至 40 px；长按、滑动和其他界面保持原阈值。
@@ -45,7 +47,7 @@ bool ui_gesture_feed_drag(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_even
         return emit(g, UI_GESTURE_PRESS, ctx->now_ms, out);
     }
     g->last_ms = ctx->now_ms;
-    const bool x_changed = g->x != touch->x;
+    const bool changed = g->x != touch->x || g->y != touch->y;
     g->x = touch->x; g->y = touch->y;
     if (g->captured_drag) {
         if (ctx->released || !touch->touched) {
@@ -53,7 +55,7 @@ bool ui_gesture_feed_drag(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_even
             ui_gesture_reset(g);
             return result;
         }
-        return x_changed && emit(g, UI_GESTURE_MOVE, ctx->now_ms, out);
+        return changed && emit(g, UI_GESTURE_MOVE, ctx->now_ms, out);
     }
     int32_t dx = (int32_t)g->x - g->x0, dy = (int32_t)g->y - g->y0;
     int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;

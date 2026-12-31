@@ -332,6 +332,11 @@ int main(void) {
                                            (EpdRect){120, 60, 200, 40}, 684, 1216, 48));
     assert(menu.placed_below && menu.box.y > 100 && menu.count == 1 && menu.actions[0] == UI_HL_ACTION_HIGHLIGHT);
 
+    // 选区从页顶到页底，菜单不覆盖末行手柄。/ Keep the menu off the last handle of a page-wide selection.
+    assert(ui_reader_highlight_menu_layout(&menu, UI_HL_MENU_SELECT, true, false, false,
+                                           (EpdRect){12, 48, 650, 1120}, 684, 1216, 48));
+    assert(menu.box.y>120 && menu.box.y+menu.box.height<1100);
+
     // 刚保存划线切换为「写注释」「删除」。
     assert(ui_reader_highlight_menu_layout(&menu, UI_HL_MENU_JUST_SAVED, true, false, false,
                                            (EpdRect){120, 400, 200, 40}, 684, 1216, 48));
@@ -352,6 +357,17 @@ int main(void) {
     rect_draws = 0;
     ui_reader_highlight_draw_saved(fb, &list, 0, id2, g, 6, false, false);
     assert(rect_draws == 3); // 跳过 id2 后只画 id1（双线 + 点标）
+
+    // 同一划线跨两页，末端点只画在第二页。/ Only the second page of a split highlight gets the end dot.
+    for (int vertical=0;vertical<=1;++vertical) {
+        if (vertical) for (int i=0;i<3;++i) { g[i].x=40; g[i].y=200+i*32; }
+        rect_draws=0;
+        ui_reader_highlight_draw_saved(fb,&list,0,id2,g,2,vertical,false);
+        assert(rect_draws==2);
+        rect_draws=0;
+        ui_reader_highlight_draw_saved(fb,&list,0,id2,g+2,1,vertical,false);
+        assert(rect_draws==3);
+    }
 
     // 3) 多行注释编辑绘制与轻点定位光标。
     char note_buf[BOOK_HIGHLIGHT_NOTE_MAX + 1] = "第一行测试\n第二行测试";

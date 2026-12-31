@@ -536,7 +536,7 @@ static int test_turn_direction;
 bool app_book_reader_body_visible(void);
 static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
 static void reader_auto_turn_stop(void){}
-static app_redraw_t turn_page(app_ctx_t* ctx,int dir){(void)ctx;test_turn_direction=dir;return APP_REDRAW_NONE;}
+static app_redraw_t turn_page(app_ctx_t* ctx,int dir){(void)ctx;if(s_dictionary_selection.active)return dictionary_dismiss();test_turn_direction=dir;return APP_REDRAW_NONE;}
 static app_redraw_t paint_catalog_page(app_ctx_t* ctx){(void)ctx;return APP_REDRAW_AREA;}
 static int test_delete_error,test_forget_error,test_notify_count,test_delete_calls;
 static bool test_removed,test_mixed;

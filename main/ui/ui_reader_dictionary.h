@@ -12,6 +12,17 @@ typedef struct {
     size_t offset;
     size_t next_offset; ///< 没有下一页时为 0。/ Zero when no next page is available.
 } ui_reader_dictionary_t;
+/// 绘制和触摸共用的圆心，末端沿阅读方向外移。/ Shared handle centers for painting and hit testing.
+static inline void ui_reader_handle_center(const book_layout_glyph_t *cell, bool vertical, bool end,
+                                           int *x, int *y) {
+    if (vertical) {
+        *x = cell->x >= 6 ? cell->x - 4 : cell->x + cell->width + 3;
+        *y = cell->y + (end ? cell->height + 6 : -6);
+    } else {
+        *x = cell->x + (end ? cell->width : 0);
+        *y = cell->y + cell->height + 10;
+    }
+}
 /// XOR 实线下划线选区可重复调用擦除，允许动态背景不重排。
 /// Repeated XOR solid-underline selection erases cleanly without reflowing dynamic backgrounds.
 EpdRect ui_reader_dictionary_selection(uint8_t *fb, const reader_selection_t *selection,

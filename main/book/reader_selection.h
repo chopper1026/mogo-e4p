@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 chopper1026
  * SPDX-License-Identifier: GPL-3.0-only
- * 中文：有界的页内 UTF-8 选区，不持有章节或绘图资源。
- * English: Bounded page-local UTF-8 selection without chapter or drawing ownership. */
+ * 中文：同一正文内的 UTF-8 选区，不持有章节或绘图资源。
+ * English: UTF-8 selection within one text buffer without chapter or drawing ownership. */
 #pragma once
 #include "book_layout.h"
 #define READER_SELECTION_BYTES 128u
@@ -9,7 +9,9 @@
 
 typedef struct {
     bool active, dragging;
-    size_t anchor, focus;
+    size_t anchor, focus; ///< 本页可见字格 / Visible glyph indices on this page
+    uint32_t start, end; ///< 正文中完整的半开字节区间 / Full half-open byte range in the bound text
+    bool before, after; ///< 起点在前页、终点在后页 / Start precedes or end follows this page
     size_t word_first, word_last;
     bool extend_word;
     bool dict_eligible; ///< 选区在查词长度上限内 / Within dictionary lookup length cap
@@ -23,6 +25,10 @@ bool reader_selection_hit_byte(const book_layout_glyph_t *glyphs, size_t count, 
 bool reader_selection_select_range(reader_selection_t *selection, const char *text, size_t length,
     const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation,
     uint32_t start_byte, uint32_t end_byte);
+/// 用新页字格续选，回看已选页时保留两端，失败不改选区。
+/// Extend onto a new glyph map or revisit a selected page. Failure leaves the selection intact.
+bool reader_selection_turn(reader_selection_t *selection, const char *text, size_t length,
+    const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation);
 /// 英文整词或单字起选；所有指针仅本次调用借用。/ Start with a whole English word or one character; pointers are borrowed.
 bool reader_selection_begin(reader_selection_t *selection, const char *text, size_t length,
     const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation, int x, int y);

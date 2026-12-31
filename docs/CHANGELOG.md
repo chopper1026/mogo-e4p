@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 划线松手后可直接拖动圆点微调。段落跨页时，滑动正文或按翻页键接着选，最后保存为一条划线。支持同一章内连续文本页，分片长章限当前切片。/ Drag either handle after release. Swipe or use a page key to continue across text pages and save one highlight within the current chapter or slice.
+
 - 优化横排英文正文换行，按整词选择断点并适度调整词间距，减少行末留白和过宽空格。修复部分书籍段尾空格显示为方框的问题。/ Horizontal English prose now uses whole-word hyphenation and bounded spacing to reduce ragged lines and wide gaps. Nonbreaking spaces at paragraph ends no longer appear as missing glyphs.
 
 - 长按正文插图查看高清整图，大图可再长按查看原始像素，滑动移图，轻点返回原页。/ Hold an illustration for a high-quality view. Hold again on large images for native pixels, swipe to pan and tap to return.

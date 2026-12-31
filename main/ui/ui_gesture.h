@@ -42,7 +42,7 @@ typedef struct {
     bool moved; ///< 曾超出容差 / Has exceeded movement slop
     uint16_t short_tap_slop_px; ///< 仍有效的短点按扩展半径，零为无扩展 / Remaining short-tap allowance; zero disables the extension
     bool long_drag; ///< 接触起点固定的长拖能力 / Long-drag option captured at press
-    bool captured_drag; ///< 本次接触归连续横向控件 / Contact belongs to a continuous horizontal control
+    bool captured_drag; ///< 本次接触归连续控件 / Contact belongs to a continuous control
     uint8_t horizontal_owner; ///< 输入层在按下时锁定；识别器本身不解释 / Origin owner, opaque to the recognizer
     uint8_t orientation; ///< 按下时的画面方向 / Orientation at press
     bool deferred_press; ///< 侧边延迟转交按下，避免滑杆等提前生效 / Defer edge presses until local intent is clear
@@ -61,7 +61,7 @@ bool ui_gesture_feed(ui_gesture_t *gesture, const app_ctx_t *ctx, ui_gesture_eve
 bool ui_gesture_feed_options(ui_gesture_t *gesture, const app_ctx_t *ctx,
                              ui_gesture_event_t *out, bool long_drag);
 
-/// 起手锁定横向控件捕获或独立纵拖容差；两者均为零时保持默认。
-/// Latch captured horizontal control or opt-in vertical slop at press; zero keeps the default.
+/// 起手锁定连续控件捕获或独立纵拖容差；两者均为零时保持默认。
+/// Latch captured continuous control or opt-in vertical slop at press; zero keeps the default.
 bool ui_gesture_feed_drag(ui_gesture_t *gesture, const app_ctx_t *ctx,
                           ui_gesture_event_t *out, bool long_drag, bool captured_drag, uint16_t vertical_slop_px);

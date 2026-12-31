@@ -5,6 +5,8 @@
  * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
  * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
  *
+ * 冻结修订（2026-12-31）：为让跨页段落只划一次，待保存选区和重新划线可直接拖圆点，翻页仅在当前正文内接续。查词卡仍先关闭。
+ * Frozen revision (2026-12-31): to mark a split paragraph once, drag draft/edit handles directly and extend within the bound text on a turn. Lookup cards still dismiss first.
  * 冻结修订（2026-12-21）：为避免抬手轻移跨页，章内滑杆预览和提交共用移动容差，拖到轨道两端仍能选到首尾。
  * Frozen revision (2026-12-21): share movement slop between chapter preview and commit to avoid lift drift, keeping both track ends reachable.
  * 冻结修订（2026-12-21）：为避免预留翻页越过章界或触发额外加载，预留目标必须是当前排版内相邻的可见页。
@@ -624,6 +626,8 @@ static bool s_dictionary_feedback_pending;
 static ui_reader_highlight_menu_t s_highlight_menu;
 static uint32_t s_highlight_active_id;
 static bool s_highlight_rehighlight_mode;
+static bool dictionary_can_turn(void);
+static reader_step_result_t dictionary_turn_step(app_ctx_t *ctx, int dir);
 static void dictionary_cancel(void);
 static app_redraw_t dictionary_dismiss(void);
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled);
@@ -6604,7 +6608,8 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 #endif
     s_excerpt_forward = false;
     reader_auto_turn_reset();
-    if (s_dictionary_selection.active) return dictionary_dismiss();
+    const bool extending = s_dictionary_selection.active;
+    if (extending && !dictionary_can_turn()) return dictionary_dismiss();
 #if CONFIG_READER_PERF
     reader_perf_request("turn");
     READER_PERF_SCOPE(READER_PERF_ACTION);
@@ -6634,12 +6639,14 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         .slice=reader_turn_slice,
 #endif
     };
-    const reader_step_result_t step=reader_controller_turn(&s_reader_controller,&s_reader_session.position,dir,&turn_ops);
+    const reader_step_result_t step=extending ? dictionary_turn_step(ctx,dir) :
+        reader_controller_turn(&s_reader_controller,&s_reader_session.position,dir,&turn_ops);
 #ifdef MOGO_TTS
     audio_note_turn_result(step);
 #endif
     if (step != READER_STEP_MOVED) reader_writer_turn(false);
     if (step==READER_STEP_REFUSED) return APP_REDRAW_NONE;
+    if (extending && step==READER_STEP_STAY) return APP_REDRAW_PAGE;
     if (step==READER_STEP_STAY) return reader_turn_chrome(ctx)?APP_REDRAW_PAGE:APP_REDRAW_NONE;
     if (step==READER_STEP_NO_BODY) { s_view=SHELF; return APP_REDRAW_PAGE; }
     if (step!=READER_STEP_MOVED) {
@@ -6682,7 +6689,8 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
 #endif
     // 预渲染未命中时也使用 GL16；到达设定页数后在本次翻页整屏全刷。
     // A cache miss still uses GL16; the selected turn count triggers a full-screen refresh on this turn.
-    app_redraw_t redraw = paint_reading(ctx, MODE_GL16);
+    // 续选已用目标正文生成字格并叠加选区。/ The selection step already painted the body, captured glyphs and composed handles.
+    app_redraw_t redraw = extending ? APP_REDRAW_AREA : paint_reading(ctx, MODE_GL16);
     const reader_turn_frame_t frame = {
         .chrome_changed = chrome_changed, .area_redraw = redraw == APP_REDRAW_AREA,
         .from_text = from_text_frame, .from_stable = from_stable_frame,
@@ -7573,13 +7581,18 @@ static bool reader_slider_capture(const app_ctx_t *ctx, int x, int y) {
     return reader_slider_at(x, y) >= 0;
 }
 
+static reader_selection_ui_t s_selection_ui = {
+    .selection = &s_dictionary_selection, .dictionary = &s_dictionary_view, .result = &s_dictionary_result,
+    .menu = &s_highlight_menu, .highlight_id = &s_highlight_active_id, .rehighlight = &s_highlight_rehighlight_mode,
+    .feedback = &s_dictionary_feedback_pending, .notice_until = &s_dictionary_notice_until,
+};
+
 static bool dictionary_handle(const book_layout_glyph_t *g,size_t count,int x,int y,bool *first) {
-    return reader_view_selection_handle(&s_dictionary_selection,g,count,x,y,first);
+    return reader_selection_ui_capture(&s_selection_ui,g,count,x,y,first);
 }
 
 static bool book_gesture_capture_drag(const app_ctx_t *ctx, int x, int y) {
-    if (s_view == READING && s_dictionary_selection.active && s_highlight_rehighlight_mode &&
-        !s_dictionary_selection.dragging) {
+    if (s_view == READING && s_dictionary_selection.active && !s_dictionary_selection.dragging) {
         size_t gcount = 0;
         const book_layout_glyph_t *g = book_layout_glyphs(s_reader_session.position.page, &gcount);
         bool first = false;
@@ -9851,12 +9864,6 @@ static app_redraw_t title_style_scroll_gesture(app_ctx_t *ctx,const ui_gesture_e
     return reader_style_heading_scroll(ev,&dirty)?reader_style_scroll_present(ctx,dirty):APP_REDRAW_NONE;
 }
 
-static reader_selection_ui_t s_selection_ui = {
-    .selection = &s_dictionary_selection, .dictionary = &s_dictionary_view, .result = &s_dictionary_result,
-    .menu = &s_highlight_menu, .highlight_id = &s_highlight_active_id, .rehighlight = &s_highlight_rehighlight_mode,
-    .feedback = &s_dictionary_feedback_pending, .notice_until = &s_dictionary_notice_until,
-};
-
 static void dictionary_cancel(void) { reader_selection_ui_cancel(&s_selection_ui); }
 static app_redraw_t dictionary_dismiss(void) {
     dictionary_cancel();
@@ -9900,8 +9907,49 @@ static reader_selection_ui_frame_t dictionary_frame(void) {
         .stale = dictionary_selection_stale,
     };
 }
+static bool dictionary_can_turn(void) {
+    return s_view == READING && s_dictionary_selection.active && !s_dictionary_selection.dragging &&
+        (s_highlight_menu.mode == UI_HL_MENU_SELECT || s_highlight_rehighlight_mode) &&
+        s_selection_ui.chapter == s_reader_session.position.chapter &&
+        s_dictionary_selection.page == s_reader_session.position.page &&
+        s_dictionary_selection.generation == book_layout_generation() && !dictionary_selection_stale();
+}
+static reader_step_result_t dictionary_turn_step(app_ctx_t *ctx, int dir) {
+    const size_t origin = s_reader_session.position.page;
+    if ((dir != 1 && dir != -1) || (dir < 0 && !origin)) return READER_STEP_REFUSED;
+    const size_t page = dir > 0 ? origin + 1 : origin - 1;
+    // 只准备当前正文内的相邻页，不触发换章或切片加载。
+    // Prepare only an adjacent page in the bound text, without loading chapters or slices.
+    if (page >= book_layout_page_count() || !reader_prepare_page(page)) return READER_STEP_REFUSED;
+    if (!book_layout_page_is_hidden_image(page)) {
+        s_reader_session.position.page = page;
+        (void)paint_reading(ctx, MODE_GL16);
+        const reader_selection_ui_frame_t frame = dictionary_frame();
+        if (reader_selection_ui_turn(&s_selection_ui,&frame,&s_selection_hooks)) {
+            s_reader_controller.hidden.direction = 0;
+            // 菜单可伸出正文带，翻页时一并清理。/ Include any part of the menu outside the body band.
+            s_area = (EpdRect){0,0,READER_WIDTH,READER_HEIGHT};
+            lock_draw();
+            reader_view_selection(ctx->fb,page,false,&s_dictionary_selection,&s_highlight_menu,
+                                  &s_dictionary_view,&s_dictionary_result);
+            unlock_draw();
+            return READER_STEP_MOVED;
+        }
+    }
+    // 纯图片或字格缺失时不提交进度，重新绘制原页并保留草稿。
+    // An image-only page or missing glyph map cannot commit progress. Repaint the origin and keep the draft.
+    s_reader_session.position.page = origin;
+    if (reader_prepare_page(origin)) s_dictionary_selection.generation = book_layout_generation();
+    else dictionary_cancel();
+    return READER_STEP_STAY;
+}
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled) {
     if (s_view != READING || !s_text) return APP_REDRAW_NONE;
+    e0470_turn_dir_t swipe;
+    if (s_dictionary_selection.active && reader_swipe_vector_dir(ev,false,&swipe) && dictionary_can_turn()) {
+        *handled = true;
+        return turn_page(ctx,reader_swipe_turn_for_dir(swipe,app_settings_reader_tap_mode()));
+    }
     reader_selection_ui_frame_t frame = dictionary_frame();
     app_redraw_t redraw = reader_selection_ui_gesture(&s_selection_ui,&frame,&s_selection_hooks,ctx,ev,handled,&s_area);
     if (redraw == APP_REDRAW_AREA) s_mode = MODE_DU;
@@ -10434,7 +10482,8 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
         (void)app_screenshot_capture(ctx);
         return APP_REDRAW_NONE;
     }
-    if (s_dictionary_selection.active) return dictionary_dismiss();
+    if (s_dictionary_selection.active && action != APP_READER_KEY_PREV && action != APP_READER_KEY_NEXT)
+        return dictionary_dismiss();
     switch (action) {
         case APP_READER_KEY_PREV: case APP_READER_KEY_NEXT:
             s_stats_activity_ms = ctx->now_ms;
@@ -10503,7 +10552,8 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
         }
         return key == UI_KEY_2 ? reader_landscape_notice_dismiss(ctx, true) : APP_REDRAW_NONE;
     }
-    if (s_dictionary_selection.active) return dictionary_dismiss();
+    if (s_dictionary_selection.active && (s_view != READING || key < UI_KEY_1 || key > UI_KEY_3))
+        return dictionary_dismiss();
     reader_indent_hold_cancel();
     s_pressed_control = -1;
     if (s_view == CATEGORIES) {

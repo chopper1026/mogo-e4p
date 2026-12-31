@@ -425,9 +425,12 @@ static void captured_drag(void) {
     nav_feed(1,40,420,10);
     assert(gesture.captured_drag && !gesture.deferred_press && nav_presses == presses+1);
     nav_feed(1,40,420,520);
+    // 竖直移动选区手柄也需跟手。/ Track a purely vertical handle drag.
+    nav_feed(1,40,438,525);
+    assert(nav_moves==old_moves+1);
     nav_feed(1,44,440,530);
     nav_feed(1,240,340,540); nav_feed(0,0,0,550);
-    assert(nav_releases == releases+1 && nav_moves == old_moves+2 && backs == old_backs && nav_longs == old_longs);
+    assert(nav_releases == releases+1 && nav_moves == old_moves+3 && backs == old_backs && nav_longs == old_longs);
     assert(ctx.consumed && !gesture.active && latest.x == 240 && latest.y == 340);
     nav_feed(1,644,420,600); nav_feed(1,200,340,620); nav_feed(0,0,0,630);
     assert(nav_releases == releases+2 && backs == old_backs);

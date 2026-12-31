@@ -100,7 +100,9 @@ void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *hi
                 draw_clamped_rect(fb, x2, spans[s].y0, x2 + 1, spans[s].y1, width, height, UI_GRAY_BLACK);
             }
         }
-        {
+        // 跨页划线只在原文终点画点标。/ Mark the source end only once across pages.
+        const book_layout_glyph_t *tail = &glyphs[glyph_count - 1];
+        if (end <= tail->start + tail->length) {
             const hl_span_t *last = &spans[span_count - 1];
             if (!vertical) {
                 draw_clamped_rect(fb, last->x1 + 2, last->y0 - 1, last->x1 + 7, last->y0 + 4,
@@ -212,7 +214,9 @@ bool ui_reader_highlight_menu_layout(ui_reader_highlight_menu_t *menu, ui_hl_men
     bool below = false;
     if (by < top_safe_y) {
         below = true;
-        by = sel_bounds.y + sel_bounds.height + 24;
+        by = sel_bounds.y + sel_bounds.height + 36;
+        // 选区占满屏高时把菜单放在中段，留出两端手柄。/ Leave both endpoints clear on a full-height selection.
+        if (by + box_h > screen_h - 16) by = (screen_h - box_h) / 2;
         if (by + box_h > screen_h - 16) by = screen_h - 16 - box_h;
         if (by < 16) by = 16;
     }

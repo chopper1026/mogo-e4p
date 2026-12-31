@@ -31,7 +31,18 @@ unit = r'''
 #include "ui_reader_highlight.h"
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
-enum {READING,SHELF,MODE_DU};
+enum {READING,SHELF,MODE_DU,MODE_GL16};
+#include "settings.h"
+typedef enum {E0470_TURN_LTR,E0470_TURN_RTL,E0470_TURN_TTB,E0470_TURN_BTT,
+    E0470_TURN_TL_BR,E0470_TURN_TR_BL,E0470_TURN_BL_TR,E0470_TURN_BR_TL} e0470_turn_dir_t;
+#define UI_SWIPE_MIN_PX 120
+typedef enum { READER_STEP_MOVED, READER_STEP_STAY, READER_STEP_REFUSED } reader_step_result_t;
+static struct {struct {int direction;} hidden;} s_reader_controller;
+static bool split,vertical_text;
+bool app_settings_book_vertical(void){return vertical_text;}
+app_reader_tap_mode_t app_settings_reader_tap_mode(void){return APP_READER_TAP_SWIPE;}
+static app_redraw_t turn_page(app_ctx_t *ctx,int dir);
+
 static int s_view=READING,s_mode;static const char *s_text="踽踽独行";static size_t s_text_len=12;
 static bool s_toolbar,s_clear_confirm,s_landscape_notice_open,storage;
 static reader_selection_t s_dictionary_selection;static ui_reader_dictionary_t s_dictionary_view;
@@ -45,9 +56,23 @@ static reader_session_t s_reader_session;
 static int64_t s_dictionary_notice_until;
 static unsigned generation=1,queries,cancels,draws,note_opens,saves;static bool pending,ready,map_missing,card_book=true;static size_t fixture_pages=1;
 static book_layout_glyph_t glyphs[]={{0,3,10,120,30,40},{3,3,40,120,30,40},{6,3,70,120,30,40},{9,3,100,120,30,40}};
-const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *n){(void)page;*n=4;return map_missing?NULL:glyphs;}
+static book_layout_glyph_t second[]={{6,3,10,120,30,40},{9,3,40,120,30,40}};
+const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *n){
+    *n=split?2:4;
+    return map_missing?NULL:page?second:glyphs;
+}
+size_t book_layout_page_count(void){return split?2:1;}
+static bool reader_prepare_page(size_t page){assert(page<book_layout_page_count());return true;}
+bool book_layout_page_is_hidden_image(size_t page){(void)page;return false;}
+static app_redraw_t paint_reading(app_ctx_t *ctx,int mode){
+    assert(ctx->fb && mode==MODE_GL16);return APP_REDRAW_AREA;
+}
+void reader_view_selection(uint8_t *fb,size_t page,bool notice,const reader_selection_t *s,
+    const ui_reader_highlight_menu_t *m,const ui_reader_dictionary_t *d,const book_dictionary_result_t *r){
+    (void)m;(void)d;(void)r;assert(fb && !notice && s->active && s->page==page);
+}
 uint32_t book_layout_generation(void){return generation;}
-bool book_layout_vertical(void){return false;}
+bool book_layout_vertical(void){return vertical_text;}
 static bool highlight_card_book(void){return card_book;}
 static void highlights_snapshot_load(void){reader_annotations_load(&s_reader_session);}
 bool book_is_epub_comic(void){return !card_book;}
@@ -179,11 +204,20 @@ for name in ('reader_view_selection_handle', 'reader_view_selection_bounds', 'di
 
 # 只借用页面的真实适配层；手势和查词状态机作为独立翻译单元编译。
 # Borrow the real page adapters; compile the selection and lookup state machine as its own translation unit.
-adapter = BOOK.read_text().split("static reader_selection_ui_t s_selection_ui =", 1)[1].split(
+unit += function("reader_swipe_vector_dir", BOOK) + function("reader_swipe_turn_for_dir", BOOK)
+state = BOOK.read_text().split("static reader_selection_ui_t s_selection_ui =", 1)[1].split("};", 1)[0]
+unit += "static reader_selection_ui_t s_selection_ui =" + state + "};\n"
+unit += function("dictionary_handle", BOOK)
+adapter = BOOK.read_text().split("static void dictionary_cancel(void) {", 1)[1].split(
     "static app_redraw_t dictionary_tick(", 1)[0]
-unit += "static reader_selection_ui_t s_selection_ui =" + adapter + function("dictionary_tick", BOOK) + "\n"
+unit += "static void dictionary_cancel(void) {" + adapter + function("dictionary_tick", BOOK) + "\n"
 
 unit += r'''
+static app_redraw_t turn_page(app_ctx_t *ctx,int dir){
+    assert(dictionary_can_turn());
+    reader_step_result_t step=dictionary_turn_step(ctx,dir);
+    return step==READER_STEP_MOVED?APP_REDRAW_AREA:step==READER_STEP_STAY?APP_REDRAW_PAGE:APP_REDRAW_NONE;
+}
 static uint8_t fb[684*1216/2];static app_touch_t touch;
 static app_ctx_t ctx;
 static app_redraw_t event_at(ui_gesture_type_t type,int x0,int y0,int x,int y){ui_gesture_event_t e={.type=type,.x0=x0,.y0=y0,.x=x,.y=y};bool handled=false;return dictionary_gesture(&ctx,&e,&handled);}
@@ -238,6 +272,59 @@ int main(void){
  assert(event_at(UI_GESTURE_TAP,150,60,150,60)==APP_REDRAW_PAGE&&note_opens==1);
  // 点「删除」清空划线并关闭悬浮框。
  assert(event_at(UI_GESTURE_TAP,350,60,350,60)==APP_REDRAW_PAGE&&reader_annotations_view()->count==0&&saves==2&&!s_dictionary_selection.active);
+
+ // 松手后直接拖右端、再拖左端，短选区也取最近的圆点。/ Re-grab either dot without holding, even on short selections.
+ bool first=false;
+ assert(event(UI_GESTURE_LONG_PRESS,15,130)==APP_REDRAW_AREA);
+ assert(event(UI_GESTURE_RELEASE,15,130)==APP_REDRAW_PAGE);
+ assert(dictionary_handle(glyphs,4,40,170,&first)&&!first);
+ assert(event_at(UI_GESTURE_PRESS,40,170,40,170)==APP_REDRAW_AREA);
+ assert(event_at(UI_GESTURE_RELEASE,40,170,100,170)==APP_REDRAW_PAGE);
+ assert(s_dictionary_selection.start==0 && s_dictionary_selection.end==9);
+ assert(event_at(UI_GESTURE_PRESS,10,170,10,170)==APP_REDRAW_AREA);
+ assert(event_at(UI_GESTURE_RELEASE,10,170,40,170)==APP_REDRAW_PAGE);
+ assert(s_dictionary_selection.start==3 && s_dictionary_selection.end==9 && saves==2);
+ assert(event_at(UI_GESTURE_LONG_PRESS,115,130,115,130)==APP_REDRAW_AREA);
+ assert(event_at(UI_GESTURE_RELEASE,115,130,115,130)==APP_REDRAW_PAGE);
+ assert(s_dictionary_selection.start==3 && s_dictionary_selection.end==12);
+ vertical_text=true;
+ assert(dictionary_handle(glyphs,4,36,114,&first) && first);
+ assert(dictionary_handle(glyphs,4,96,166,&first) && !first);
+ vertical_text=false;
+ dictionary_cancel();
+
+ // 同章两页往返，缺字格回滚，保存为一条原文，重划时另一页保持不动。
+ // Cross a page, roll back a missing map, save one quote, then change only the visible end.
+ split=true;
+ assert(event(UI_GESTURE_LONG_PRESS,15,130)==APP_REDRAW_AREA);
+ assert(event(UI_GESTURE_RELEASE,45,130)==APP_REDRAW_PAGE);
+ assert(event(UI_GESTURE_SWIPE_R,15,130)==APP_REDRAW_NONE && s_dictionary_selection.active);
+ map_missing=true;
+ assert(event(UI_GESTURE_SWIPE_L,15,130)==APP_REDRAW_PAGE && s_reader_session.position.page==0);
+ assert(s_dictionary_selection.start==0 && s_dictionary_selection.end==6);
+ map_missing=false;
+ assert(event(UI_GESTURE_SWIPE_L,15,130)==APP_REDRAW_AREA && s_reader_session.position.page==1);
+ assert(s_dictionary_selection.before && !s_dictionary_selection.after && !s_highlight_menu.can_dictionary);
+ assert(s_dictionary_selection.start==0 && s_dictionary_selection.end==9 && !s_dictionary_selection.query[0]);
+ assert(event_at(UI_GESTURE_PRESS,40,170,40,170)==APP_REDRAW_AREA);
+ assert(event_at(UI_GESTURE_RELEASE,40,170,70,170)==APP_REDRAW_PAGE);
+ assert(event(UI_GESTURE_SWIPE_R,15,130)==APP_REDRAW_AREA && s_reader_session.position.page==0);
+ assert(!s_dictionary_selection.before && s_dictionary_selection.after && s_dictionary_selection.end==12);
+ assert(event_at(UI_GESTURE_PRESS,10,170,10,170)==APP_REDRAW_AREA);
+ assert(event_at(UI_GESTURE_RELEASE,10,170,40,170)==APP_REDRAW_PAGE);
+ assert(s_dictionary_selection.start==3 && s_dictionary_selection.end==12 && saves==2);
+ assert(event(UI_GESTURE_SWIPE_U,15,130)==APP_REDRAW_AREA && s_reader_session.position.page==1);
+ assert(event_at(UI_GESTURE_TAP,150,60,150,60)==APP_REDRAW_PAGE && saves==3);
+ assert(reader_annotations_view()->count==1 && !strcmp(reader_annotations_view()->entries[0].quote,"踽独行"));
+ dictionary_cancel();
+ assert(event(UI_GESTURE_LONG_PRESS,15,130)==APP_REDRAW_AREA && s_selection_ui.existing_hold);
+ assert(event(UI_GESTURE_RELEASE,15,130)==APP_REDRAW_PAGE && !s_highlight_menu.can_dictionary);
+ assert(event_at(UI_GESTURE_TAP,250,60,250,60)==APP_REDRAW_PAGE && s_highlight_rehighlight_mode);
+ assert(event_at(UI_GESTURE_PRESS,70,170,70,170)==APP_REDRAW_NONE && s_dictionary_selection.dragging);
+ assert(event_at(UI_GESTURE_RELEASE,70,170,40,170)==APP_REDRAW_PAGE && saves==4);
+ assert(reader_annotations_view()->count==1 && !strcmp(reader_annotations_view()->entries[0].quote,"踽独"));
+ assert(event_at(UI_GESTURE_TAP,350,60,350,60)==APP_REDRAW_PAGE && reader_annotations_view()->count==0);
+ s_reader_session.position.page=0;split=false;
 
  // 4) 拖动取消、布局代次失效、USB 与切字体失效。/ Drag cancellation, stale generation, USB and font changes.
  assert(event(UI_GESTURE_LONG_PRESS,15,130)==APP_REDRAW_AREA);before=queries;

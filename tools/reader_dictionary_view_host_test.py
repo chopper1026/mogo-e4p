@@ -61,7 +61,7 @@ int main(void) {
     size_t bytes=684*1216/2; uint8_t *guard=malloc(bytes+32), *original=malloc(bytes); assert(guard&&original);
     memset(guard,0xa5,bytes+32);uint8_t *fb=guard+16;memset(fb,0x6b,bytes);memcpy(original,fb,bytes);
     book_layout_glyph_t glyphs[]={{0,3,0,0,32,40},{3,3,652,1170,32,46}};
-    reader_selection_t s={.active=true,.anchor=0,.focus=1};
+    reader_selection_t s={.active=true,.anchor=0,.focus=1,.end=6};
     for(unsigned pass=0;pass<2;++pass){
         rotation=pass?EPD_ROT_INVERTED_PORTRAIT:EPD_ROT_PORTRAIT;
         EpdRect area=ui_reader_dictionary_selection(fb,&s,glyphs,2);

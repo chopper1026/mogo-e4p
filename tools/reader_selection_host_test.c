@@ -42,6 +42,21 @@ int main(void) {
     assert(reader_selection_hit_byte(cells,33,12,5,&hit_off) && hit_off==2);
     assert(!reader_selection_hit_byte(cells,33,999,999,&hit_off));
     assert(reader_selection_select_range(&s,many,33,cells,33,1,2,2,10) && s.dict_eligible && strlen(s.query)==8);
+    // 只保留原文区间。反向越页、跨行和变体选择符在三页间往返后仍为一条。
+    // Retain source offsets across three pages, including a reverse turn, a line break and a variation selector.
+    assert(reader_selection_select_range(&s,text,strlen(text),g+2,2,1,1,6,9));
+    assert(reader_selection_turn(&s,text,strlen(text),g,2,0,1));
+    assert(s.start==3 && s.end==9 && s.after && !s.before && !s.dict_eligible);
+    assert(reader_selection_move(&s,text,strlen(text),g,2,15,15) && s.start==0 && s.end==9);
+    assert(reader_selection_turn(&s,text,strlen(text),g+2,2,1,1));
+    assert(reader_selection_turn(&s,text,strlen(text),g+4,2,2,2));
+    assert(s.start==0 && s.end==strlen(text) && s.before && !s.after && !s.query[0]);
+    assert(reader_selection_turn(&s,text,strlen(text),g+2,2,1,2));
+    assert(s.before && s.after && s.start==0 && s.end==strlen(text));
+    assert(!reader_selection_turn(&s,text,strlen(text),NULL,0,0,2));
+    assert(!reader_selection_turn(&s,text,strlen(text),g,2,4,2));
+    assert(s.page==1 && s.start==0 && s.end==strlen(text));
+
     const char *phrase="中take off, don’t well‑being中";
     book_layout_glyph_t latin[40]; size_t count=0;
     for(size_t at=0;at<strlen(phrase);) {

@@ -139,7 +139,7 @@ void reader_view_saved_marks(uint8_t *fb,size_t page,const book_highlights_t *ma
 void reader_view_selection(uint8_t *fb,size_t page,bool notice,const reader_selection_t *selection,
     const ui_reader_highlight_menu_t *menu,const ui_reader_dictionary_t *dictionary,const book_dictionary_result_t *result) {
     if (notice) ui_reader_dictionary_notice(fb);
-    if (!selection->active) return;
+    if (!selection->active || selection->page != page) return;
     size_t count=0;
     const book_layout_glyph_t *glyphs=book_layout_glyphs(page,&count);
     ui_reader_dictionary_selection_ex(fb,selection,glyphs,count,book_layout_vertical());
@@ -311,18 +311,38 @@ void reader_view_render(uint8_t *fb,const reader_view_page_t *v,int px,const uin
 bool reader_view_selection_handle(const reader_selection_t *selection,const book_layout_glyph_t *g,
     size_t count,int x,int y,bool *first) {
     if (!g || !selection || !selection->active || !first) return false;
-    size_t ends[] = {selection->anchor, selection->focus};
-    for (int i = 0; i < 2; ++i) if (ends[i] < count) {
-        const book_layout_glyph_t *p = &g[ends[i]];
-        if (x >= p->x - 24 && x < p->x + p->width + 24 && y >= p->y - 24 && y < p->y + p->height + 30) { *first = i == 0; return true; }
+    const bool forward = selection->anchor <= selection->focus;
+    const size_t ends[] = {forward ? selection->anchor : selection->focus,
+                           forward ? selection->focus : selection->anchor};
+    // 短选区的热区会重叠，按圆心距离区分起止端。/ Resolve overlapping hit targets by distance to the painted dots.
+    int best = 36 * 36 + 1;
+    bool found = false;
+    for (int i = 0; i < 2; ++i) {
+        if (ends[i] >= count || (i ? selection->after : selection->before)) continue;
+        int cx, cy;
+        ui_reader_handle_center(&g[ends[i]], book_layout_vertical(), i == 1, &cx, &cy);
+        const int dx = x - cx, dy = y - cy;
+        if (dx < -36 || dx > 36 || dy < -36 || dy > 36) continue;
+        const int distance = dx * dx + dy * dy;
+        if (distance >= best) continue;
+        best = distance;
+        *first = (i == 0) == forward;
+        found = true;
     }
-    return false;
+    return found;
 }
 EpdRect reader_view_selection_bounds(const reader_selection_t *selection,const book_layout_glyph_t *g,
     size_t count,int width,int height) {
     uint32_t start = 0, end = 0;
     if (!reader_selection_range(selection, g, count, &start, &end))
         return (EpdRect){width / 2 - 40, height / 2 - 20, 80, 40};
+    // 跨页时菜单跟随唯一可见端点，避免竖排跨列时把圆点压在菜单下。
+    // Follow the single visible end across pages so a vertical column break cannot hide the handle.
+    if (selection->before != selection->after) {
+        const bool forward = selection->anchor <= selection->focus;
+        const book_layout_glyph_t *cell = &g[selection->before == forward ? selection->focus : selection->anchor];
+        return (EpdRect){cell->x,cell->y,cell->width,cell->height};
+    }
     int x0 = width, y0 = height, x1 = 0, y1 = 0;
     for (size_t i = 0; i < count; ++i) {
         if (g[i].start >= start && g[i].start < end) {
