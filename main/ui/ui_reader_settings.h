@@ -20,8 +20,11 @@ typedef enum {
 #define UI_READER_SETTINGS_COUNT 9
 #define UI_READER_TURN_SHEET_TOP 190
 #define UI_READER_TURN_MODE_COUNT 4
-#define UI_READER_AUTO_TURN_SHEET_TOP 640
+#define UI_READER_AUTO_TURN_SHEET_TOP 500
 #define UI_READER_AUTO_TURN_OPTION_COUNT 5
+#define UI_READER_AUTO_TURN_STEP_COUNT 4
+#define UI_READER_AUTO_TURN_MIN_SEC 3
+#define UI_READER_AUTO_TURN_MAX_SEC 180
 
 typedef struct {
     unsigned system_font_size; ///< 界面字号百分比 / UI font percentage
@@ -77,4 +80,6 @@ void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake);
 EpdRect ui_reader_auto_turn_toggle_rect(void);
 EpdRect ui_reader_auto_turn_option_rect(unsigned index);
 uint8_t ui_reader_auto_turn_option_sec(unsigned index);
+EpdRect ui_reader_auto_turn_step_rect(unsigned index);
+int ui_reader_auto_turn_step_delta(unsigned index);
 void ui_reader_auto_turn_settings_draw(uint8_t *fb, bool active, uint8_t seconds);

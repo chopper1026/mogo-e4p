@@ -186,11 +186,11 @@ void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake) {
     ui_reader_settings_switch(fb,(EpdRect){row.x+row.width-90,row.y+30,69,39},shake);
 }
 
-EpdRect ui_reader_auto_turn_toggle_rect(void) { return (EpdRect){36, 756, 612, 112}; }
+EpdRect ui_reader_auto_turn_toggle_rect(void) { return (EpdRect){36, 616, 612, 112}; }
 
 EpdRect ui_reader_auto_turn_option_rect(unsigned index) {
     return index < UI_READER_AUTO_TURN_OPTION_COUNT
-        ? (EpdRect){38 + (int)index * 124, 948, 112, 84} : (EpdRect){0};
+        ? (EpdRect){38 + (int)index * 124, 804, 112, 84} : (EpdRect){0};
 }
 
 uint8_t ui_reader_auto_turn_option_sec(unsigned index) {
@@ -198,17 +198,54 @@ uint8_t ui_reader_auto_turn_option_sec(unsigned index) {
     return index < UI_READER_AUTO_TURN_OPTION_COUNT ? options[index] : 0;
 }
 
+EpdRect ui_reader_auto_turn_step_rect(unsigned index) {
+    static const EpdRect rects[UI_READER_AUTO_TURN_STEP_COUNT] = {
+        {36, 968, 96, 88},
+        {142, 968, 96, 88},
+        {446, 968, 96, 88},
+        {552, 968, 96, 88},
+    };
+    return index < UI_READER_AUTO_TURN_STEP_COUNT ? rects[index] : (EpdRect){0};
+}
+
+int ui_reader_auto_turn_step_delta(unsigned index) {
+    static const int deltas[UI_READER_AUTO_TURN_STEP_COUNT] = {-5, -1, 1, 5};
+    return index < UI_READER_AUTO_TURN_STEP_COUNT ? deltas[index] : 0;
+}
+
 void ui_reader_auto_turn_settings_draw(uint8_t *fb, bool active, uint8_t seconds) {
     static const char *const labels[UI_READER_AUTO_TURN_OPTION_COUNT] = {"5秒", "10秒", "15秒", "20秒", "30秒"};
+    static const char *const steps[UI_READER_AUTO_TURN_STEP_COUNT] = {"-5", "-1", "+1", "+5"};
+    const unsigned shown = seconds ? seconds : 10u;
+    const bool at_min = shown <= UI_READER_AUTO_TURN_MIN_SEC;
+    const bool at_max = shown >= UI_READER_AUTO_TURN_MAX_SEC;
     draw_reading_toggle(fb, ui_reader_auto_turn_toggle_rect(), "自动翻页", "退出阅读或锁屏自动停止", active, false);
-    ui_text_box(fb, (EpdRect){56, 888, 572, 44}, 24, "翻页间隔", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){56, 748, 572, 44}, 24, "翻页间隔", EPD_DRAW_ALIGN_LEFT, false);
     for (unsigned i = 0; i < UI_READER_AUTO_TURN_OPTION_COUNT; ++i) {
         EpdRect pill = ui_reader_auto_turn_option_rect(i);
-        bool selected = ui_reader_auto_turn_option_sec(i) == seconds;
+        bool selected = ui_reader_auto_turn_option_sec(i) == shown;
         ui_fill_round_rect(fb, pill, 18, selected ? UI_GRAY_BLACK : UI_GRAY_WHITE);
         if (!selected) ui_draw_control_frame(fb, pill, 18, 0x70);
         ui_text_box(fb, (EpdRect){pill.x + 8, pill.y + 12, pill.width - 16, pill.height - 24},
                     26, labels[i], EPD_DRAW_ALIGN_CENTER, selected);
     }
-    ui_text_box(fb, (EpdRect){56, 1060, 572, 48}, 21, "手动翻页重新计时，末页自动停止", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){56, 912, 340, 44}, 24, "自定义间隔", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){408, 912, 220, 44}, 21, "3–180 秒", EPD_DRAW_ALIGN_RIGHT, false);
+    for (unsigned i = 0; i < UI_READER_AUTO_TURN_STEP_COUNT; ++i) {
+        EpdRect btn = ui_reader_auto_turn_step_rect(i);
+        bool disabled = (ui_reader_auto_turn_step_delta(i) < 0 && at_min) ||
+                        (ui_reader_auto_turn_step_delta(i) > 0 && at_max);
+        ui_fill_round_rect(fb, btn, 18, disabled ? 0xe8 : UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, btn, 18, disabled ? 0xa0 : UI_GRAY_BLACK);
+        ui_text_box(fb, (EpdRect){btn.x + 6, btn.y + 12, btn.width - 12, btn.height - 24},
+                    26, steps[i], EPD_DRAW_ALIGN_CENTER, false);
+    }
+    EpdRect readout = {246, 968, 192, 88};
+    ui_fill_round_rect(fb, readout, 18, 0xec);
+    ui_draw_control_frame(fb, readout, 18, 0x50);
+    char custom_text[24];
+    snprintf(custom_text, sizeof(custom_text), ui_tr("%u 秒"), shown);
+    ui_text_box(fb, (EpdRect){readout.x + 8, readout.y + 10, readout.width - 16, readout.height - 20},
+                30, custom_text, EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){56, 1084, 572, 48}, 21, "手动翻页重新计时，末页自动停止", EPD_DRAW_ALIGN_LEFT, false);
 }

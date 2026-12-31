@@ -7973,6 +7973,9 @@ static app_redraw_t reader_turn_settings_action(app_ctx_t *ctx,uint16_t x,uint16
 }
 
 static app_redraw_t reader_auto_turn_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t y) {
+    _Static_assert(UI_READER_AUTO_TURN_MIN_SEC == APP_READER_AUTO_TURN_MIN_SEC &&
+                   UI_READER_AUTO_TURN_MAX_SEC == APP_READER_AUTO_TURN_MAX_SEC,
+                   "auto-turn UI bounds must match settings bounds");
     if (y < UI_READER_AUTO_TURN_SHEET_TOP) {
         s_reader_panel = READER_PANEL_NONE;
     } else if (ui_rect_hit(reader_sheet_back_rect(UI_READER_AUTO_TURN_SHEET_TOP), x, y)) {
@@ -7981,19 +7984,34 @@ static app_redraw_t reader_auto_turn_settings_action(app_ctx_t *ctx, uint16_t x,
         s_auto_turn.active = !s_auto_turn.active;
         reader_auto_turn_reset();
     } else {
+        uint8_t next = 0;
         bool matched = false;
         for (unsigned i = 0; i < UI_READER_AUTO_TURN_OPTION_COUNT; ++i) {
             if (!ui_rect_hit(ui_reader_auto_turn_option_rect(i), x, y)) continue;
             matched = true;
-            if (!app_settings_set_reader_auto_turn_sec(ui_reader_auto_turn_option_sec(i))) {
-                copy_text(s_reader_notice, sizeof(s_reader_notice), "设置未保存，请重试");
-                s_reader_notice_until = ctx->now_ms + 2000;
-            } else {
-                reader_auto_turn_reset();
-            }
+            next = ui_reader_auto_turn_option_sec(i);
             break;
         }
+        if (!matched) {
+            for (unsigned i = 0; i < UI_READER_AUTO_TURN_STEP_COUNT; ++i) {
+                if (!ui_rect_hit(ui_reader_auto_turn_step_rect(i), x, y)) continue;
+                int cur = (int)app_settings_reader_auto_turn_sec();
+                int target = cur + ui_reader_auto_turn_step_delta(i);
+                if (target < APP_READER_AUTO_TURN_MIN_SEC) target = APP_READER_AUTO_TURN_MIN_SEC;
+                if (target > APP_READER_AUTO_TURN_MAX_SEC) target = APP_READER_AUTO_TURN_MAX_SEC;
+                if (target == cur) return APP_REDRAW_NONE;
+                matched = true;
+                next = (uint8_t)target;
+                break;
+            }
+        }
         if (!matched) return APP_REDRAW_NONE;
+        if (!app_settings_set_reader_auto_turn_sec(next)) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "设置未保存，请重试");
+            s_reader_notice_until = ctx->now_ms + 2000;
+        } else {
+            reader_auto_turn_reset();
+        }
     }
     invalidate_prep();
     return APP_REDRAW_PAGE;

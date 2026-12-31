@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读「设置 → 操作 → 自动翻页」新增自定义翻页间隔：保留 `5 / 10 / 15 / 20 / 30 秒` 五个快捷档，并在下方提供 `3–180 秒` 步进调节（`-5 / -1 / +1 / +5`），复用现有 NVS 与 v63 配置备份持久化。/ Added custom auto page-turn intervals (`3–180 s` via `-5 / -1 / +1 / +5` steppers) alongside the five quick presets (`5 / 10 / 15 / 20 / 30 s`) in Reader Settings → Input → Auto page turn, persisted in NVS and v63 backups.
 - 听书播放器底部工具栏新增「倍速」入口，支持 `0.8× / 1.0× / 1.25× / 1.5× / 1.75× / 2.0×` 六档本机实时变速不变调，播放中切换立即生效且不重发网络请求，本机 NVS 自动记忆。/ Added a Speed button to the read-aloud player with six live pitch-preserving presets (`0.8×` to `2.0×`), persisted locally in NVS without re-fetching audio.
 - 优化精排书籍听书输出：发往小米 MiMo 前自动剥离会误触内联标签的括号、`U+FFFC` 图片占位符、纯符号分隔行、框线与屏蔽块（如 `███` 跳过留短停顿），并自动跳过纯图或纯符号页，减少对话框样式杂音。/ Sanitize rich-layout book text before sending to MiMo—stripping tag-triggering brackets, `U+FFFC` image placeholders, decorative rules, box drawings and redaction blocks (`███` replaced by a brief pause)—and skip non-speakable pages.
 

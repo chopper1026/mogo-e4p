@@ -350,8 +350,10 @@ bool app_settings_set_reader_landscape_notice_muted(bool muted);
 /// Shake the reader body horizontally to turn: left goes back, right forward; off by default.
 bool app_settings_reader_shake_turn(void);
 void app_settings_set_reader_shake_turn(bool on);
-/// 阅读自动翻页间隔秒数（5/10/15/20/30，默认 10 秒）；启停状态仅本次阅读有效，退出阅读或锁屏自动停止。
-/// Reader auto-turn interval in seconds (5/10/15/20/30, default 10); active state is session-only and stops on exit or lock.
+/// 阅读自动翻页间隔秒数（3..180 秒，默认 10 秒）；启停状态仅本次阅读有效，退出阅读或锁屏自动停止。
+/// Reader auto-turn interval in seconds (3..180 s, default 10); active state is session-only and stops on exit or lock.
+#define APP_READER_AUTO_TURN_MIN_SEC 3
+#define APP_READER_AUTO_TURN_MAX_SEC 180
 #define APP_READER_AUTO_TURN_DEFAULT_SEC 10
 uint8_t app_settings_reader_auto_turn_sec(void);
 bool app_settings_set_reader_auto_turn_sec(uint8_t seconds);

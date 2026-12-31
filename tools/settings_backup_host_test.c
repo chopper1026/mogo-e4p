@@ -1033,7 +1033,7 @@ static void test_book_text_ink(void) {
 static void test_reader_auto_turn_and_swipe(void) {
     durable_auto_turn=-1;app_settings_init();
     assert(app_settings_reader_auto_turn_sec()==APP_READER_AUTO_TURN_DEFAULT_SEC);
-    const uint8_t invalid[]={0,1,4,6,12,25,31,60,255};
+    const uint8_t invalid[]={0,1,2,181,200,255};
     for (unsigned i=0;i<sizeof(invalid);++i)
         assert(!app_settings_set_reader_auto_turn_sec(invalid[i]) &&
                app_settings_reader_auto_turn_sec()==APP_READER_AUTO_TURN_DEFAULT_SEC);
@@ -1041,13 +1041,13 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert(!app_settings_set_reader_auto_turn_sec(20) &&
            app_settings_reader_auto_turn_sec()==APP_READER_AUTO_TURN_DEFAULT_SEC);
     commit_fails=false;
-    const uint8_t valid[]={5,10,15,20,30};
+    const uint8_t valid[]={3,5,10,12,15,20,30,45,120,180};
     for (unsigned i=0;i<sizeof(valid);++i) {
         assert(app_settings_set_reader_auto_turn_sec(valid[i]));
         app_settings_init();
         assert(app_settings_reader_auto_turn_sec()==valid[i]);
     }
-    assert(app_settings_set_reader_auto_turn_sec(15));
+    assert(app_settings_set_reader_auto_turn_sec(47));
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_SWIPE,s_reader_tap_defaults));
     app_settings_init();
     assert(app_settings_reader_tap_mode()==APP_READER_TAP_SWIPE && !app_settings_reader_vertical_turn());
@@ -1060,9 +1060,9 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
            app_settings_reader_auto_turn_sec()==30);
     file=fopen(BACKUP_FILE,"r+b");
-    assert(file&&!fseek(file,pos,SEEK_SET)&&fputc((uint8_t)~15u,file)==(int)(uint8_t)~15u&&!fclose(file));
-    assert(app_settings_backup_restore()==ESP_OK && app_settings_reader_auto_turn_sec()==15 &&
-           durable_auto_turn==15 && app_settings_reader_tap_mode()==APP_READER_TAP_SWIPE);
+    assert(file&&!fseek(file,pos,SEEK_SET)&&fputc((uint8_t)~47u,file)==(int)(uint8_t)~47u&&!fclose(file));
+    assert(app_settings_backup_restore()==ESP_OK && app_settings_reader_auto_turn_sec()==47 &&
+           durable_auto_turn==47 && app_settings_reader_tap_mode()==APP_READER_TAP_SWIPE);
     // v64: 最近阅读卡片样式（书刊/画廊/叠层）往返与校验失败拦截 / v64: recent-reading style round-trip and corruption rejection.
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));
     assert((app_settings_backup_save)()==ESP_OK);

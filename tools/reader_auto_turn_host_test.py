@@ -28,9 +28,14 @@ typedef struct { int64_t now_ms; bool user_activity; const app_touch_t *touch; }
 typedef enum { APP_REDRAW_NONE, APP_REDRAW_PAGE } app_redraw_t;
 enum { READING, SHELF, TOC };
 enum { READER_PANEL_NONE, READER_PANEL_TOOLS, READER_PANEL_REFRESH_SETTINGS, READER_PANEL_AUTO_TURN_SETTINGS };
+#define APP_READER_AUTO_TURN_MIN_SEC 3
+#define APP_READER_AUTO_TURN_MAX_SEC 180
 #define APP_READER_AUTO_TURN_DEFAULT_SEC 10
-#define UI_READER_AUTO_TURN_SHEET_TOP 640
+#define UI_READER_AUTO_TURN_SHEET_TOP 500
 #define UI_READER_AUTO_TURN_OPTION_COUNT 5
+#define UI_READER_AUTO_TURN_STEP_COUNT 4
+#define UI_READER_AUTO_TURN_MIN_SEC 3
+#define UI_READER_AUTO_TURN_MAX_SEC 180
 
 static int s_view = READING, s_reader_panel = READER_PANEL_NONE, s_reader_slider = -1;
 static char *s_text = "text";
@@ -77,7 +82,8 @@ typedef struct {
 static reader_auto_turn_t s_auto_turn;
 '''
 
-for name in ("ui_reader_auto_turn_toggle_rect", "ui_reader_auto_turn_option_rect", "ui_reader_auto_turn_option_sec"):
+for name in ("ui_reader_auto_turn_toggle_rect", "ui_reader_auto_turn_option_rect", "ui_reader_auto_turn_option_sec",
+             "ui_reader_auto_turn_step_rect", "ui_reader_auto_turn_step_delta"):
     unit += function(name, SETTINGS_UI) + "\n"
 for name in ("reader_sheet_back_rect", "reader_auto_turn_active", "reader_auto_turn_reset",
              "reader_auto_turn_stop", "reader_auto_turn_step", "reader_auto_turn_settings_action"):
@@ -119,6 +125,38 @@ static void test_sheet_actions(void) {
         assert(configured_sec == expected[i] && !s_auto_turn.next_ms);
     }
 
+    // 自定义步进按钮（-5/-1/+1/+5）支持 3..180 秒精细调节、边界夹紧与无效点击忽略。
+    // Custom steppers (-5/-1/+1/+5) adjust across 3..180 s with boundary clamping and no-op edges.
+    configured_sec = 10;
+    const int expected_deltas[UI_READER_AUTO_TURN_STEP_COUNT] = {-5, -1, 1, 5};
+    for (unsigned i = 0; i < UI_READER_AUTO_TURN_STEP_COUNT; ++i) {
+        EpdRect btn = ui_reader_auto_turn_step_rect(i);
+        assert(btn.width > 0 && btn.height > 0 && btn.x >= 36 && btn.x + btn.width <= 648);
+        assert(ui_reader_auto_turn_step_delta(i) == expected_deltas[i]);
+    }
+    EpdRect step_m5 = ui_reader_auto_turn_step_rect(0);
+    EpdRect step_m1 = ui_reader_auto_turn_step_rect(1);
+    EpdRect step_p1 = ui_reader_auto_turn_step_rect(2);
+    EpdRect step_p5 = ui_reader_auto_turn_step_rect(3);
+    // 10 + 1 = 11, 11 + 5 = 16, 16 - 5 = 11, 11 - 1 = 10
+    assert(reader_auto_turn_settings_action(&ctx, step_p1.x + 10, step_p1.y + 10) == APP_REDRAW_PAGE && configured_sec == 11);
+    assert(reader_auto_turn_settings_action(&ctx, step_p5.x + 10, step_p5.y + 10) == APP_REDRAW_PAGE && configured_sec == 16);
+    assert(reader_auto_turn_settings_action(&ctx, step_m5.x + 10, step_m5.y + 10) == APP_REDRAW_PAGE && configured_sec == 11);
+    assert(reader_auto_turn_settings_action(&ctx, step_m1.x + 10, step_m1.y + 10) == APP_REDRAW_PAGE && configured_sec == 10);
+    // 下限夹紧：5 - 5 -> 3，已在 3 时继续减返回 APP_REDRAW_NONE。
+    // Lower clamp: 5 - 5 -> 3; further decrements at 3 return APP_REDRAW_NONE.
+    configured_sec = 5;
+    assert(reader_auto_turn_settings_action(&ctx, step_m5.x + 10, step_m5.y + 10) == APP_REDRAW_PAGE && configured_sec == 3);
+    assert(reader_auto_turn_settings_action(&ctx, step_m1.x + 10, step_m1.y + 10) == APP_REDRAW_NONE && configured_sec == 3);
+    assert(reader_auto_turn_settings_action(&ctx, step_m5.x + 10, step_m5.y + 10) == APP_REDRAW_NONE && configured_sec == 3);
+    // 上限夹紧：178 + 5 -> 180，已在 180 时继续加返回 APP_REDRAW_NONE。
+    // Upper clamp: 178 + 5 -> 180; further increments at 180 return APP_REDRAW_NONE.
+    configured_sec = 178;
+    assert(reader_auto_turn_settings_action(&ctx, step_p5.x + 10, step_p5.y + 10) == APP_REDRAW_PAGE && configured_sec == 180);
+    assert(reader_auto_turn_settings_action(&ctx, step_p1.x + 10, step_p1.y + 10) == APP_REDRAW_NONE && configured_sec == 180);
+    assert(reader_auto_turn_settings_action(&ctx, step_p5.x + 10, step_p5.y + 10) == APP_REDRAW_NONE && configured_sec == 180);
+    configured_sec = 30;
+
     // 保存失败提示并保留原档位。/ Save failures display a notice and retain the previous interval.
     save_fails = true;
     s_reader_notice[0] = 0;
@@ -147,14 +185,14 @@ static void test_timer_lifecycle(void) {
     turn_calls = 0;
     s_auto_turn = (reader_auto_turn_t){.active = true};
 
-    // 五档秒数精确定时，且刷屏耗时不计入下一轮间隔。
-    // All five intervals fire on schedule without counting presentation latency toward the next interval.
-    const uint8_t stops[5] = {5, 10, 15, 20, 30};
-    for (unsigned i = 0; i < 5; ++i) {
+    // 预设档位与自定义秒数均精确定时，且刷屏耗时不计入下一轮间隔。
+    // Preset and custom intervals fire on schedule without counting presentation latency toward the next interval.
+    const uint8_t stops[] = {3, 5, 10, 12, 15, 20, 30, 45, 180};
+    for (unsigned i = 0; i < sizeof(stops); ++i) {
         configured_sec = stops[i];
         reader_auto_turn_reset();
         unsigned before_turns = turn_calls;
-        int64_t t = 10000 + (int64_t)i * 100000;
+        int64_t t = 10000 + (int64_t)i * 300000;
         ctx.now_ms = t;
         assert(reader_auto_turn_tick(&ctx) == APP_REDRAW_NONE && turn_calls == before_turns);
         // 连续心跳直至到期前 1 ms 都不翻页。/ Continuous ticks never fire 1 ms before expiry.

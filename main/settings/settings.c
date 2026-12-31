@@ -493,7 +493,7 @@ bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
         action != APP_READER_KEY_LEGACY_FULLSCREEN;
 }
 static bool reader_auto_turn_valid(uint8_t seconds) {
-    return seconds == 5 || seconds == 10 || seconds == 15 || seconds == 20 || seconds == 30;
+    return seconds >= APP_READER_AUTO_TURN_MIN_SEC && seconds <= APP_READER_AUTO_TURN_MAX_SEC;
 }
 static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
     if (mode > APP_READER_TAP_SWIPE || !actions) return false;
