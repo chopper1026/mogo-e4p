@@ -382,12 +382,20 @@ static app_redraw_t paint_control(app_ctx_t *ctx,EpdRect rect){(void)ctx;(void)r
 static bool present(app_ctx_t *ctx,app_redraw_t redraw){assert(false);return input_present(ctx,redraw);}
 #define READING 20
 #define READER_PANEL_TOOLS 1
+#define READER_PANEL_ORIGINAL 2
 #define READER_BAR_TOP 1000
 #define READER_WIDTH 684
 static bool s_toolbar;
 // 分类夹具不进入阅读页；若错误进入阅读专用路由则立即失败。
 // The category fixture stays out of the reader; fail if it reaches a reader-only route.
 static bool s_landscape_notice_open;
+// 长按会先检查插图，书架和分类页应继续处理手势。/ Long presses check images first, then fall through on shelf and category pages.
+static bool reader_open_original(app_ctx_t *ctx,int x,int y){
+    (void)ctx;(void)x;(void)y;assert(s_view!=READING);return false;
+}
+static app_redraw_t reader_original_gesture(const ui_gesture_event_t *ev){
+    (void)ev;assert(false);return APP_REDRAW_NONE;
+}
 static app_redraw_t reader_landscape_notice_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){(void)ctx;(void)ev;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t reader_chapter_scrubber_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){
     (void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;
